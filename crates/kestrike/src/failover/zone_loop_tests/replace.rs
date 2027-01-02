@@ -3478,6 +3478,146 @@ fn a_second_replacement_of_one_shard_waits_no_earlier_settle_time() {
     );
 }
 
+/// Every committed version of `key`'s record, oldest first.
+fn versions<R: Tracked>(cell: &Cell, key: Key) -> Vec<R> {
+    let store = cell.store().0.borrow();
+    let held = store.versions(&key).iter();
+    held.map(|item| R::decode(&item.value).unwrap()).collect()
+}
+
+/// Two losses of one shard in one loop keep every write the store and the provider confirmed: the first
+/// replacement flips, the new active volume reads lost, and the second replacement runs until the shard holds its
+/// generation and the volume it displaced reads retired. Each reading comes from the store's committed versions or
+/// from the provider double, and none from the loop. A: CREATE-AFTER-ISSUE holds for the second request as for the
+/// first, its receipt stood issued under its own token ahead of its create, and no version of the receipt's record
+/// goes back to an earlier request, attempt or phase. B: the provider made one volume under each receipt's token
+/// and no third (IDEMPOTENT-PROVISIONING). C: the shard record names three tenures in turn, the second
+/// replacement's last, each under the owner of the start. D: each displaced volume reads retired in its last
+/// version alone, and shard 2's record keeps every version and byte of the start. The provider lists no
+/// attachment on a displaced volume and the owner's instance alone on the active one.
+#[test]
+fn every_confirmed_write_stands_behind_a_second_loss_of_one_shard() {
+    let (mut cell, lost) = lost_zone();
+    let beside = Key::Shard(shard(2));
+    let unmoved = cell.store().0.borrow().versions(&beside).to_vec();
+    cell.run_until(FLIP_TICKS, |cell| flipped(cell, &lost));
+    replaced_once(&cell, &lost, false).unwrap();
+    cell.clean();
+    let first = cell.shard(1);
+    cell.fixture.world.volume(first.active, error());
+
+    cell.run_until(40, |cell| calls(cell) > 1);
+    let breaks = &cell.fixture.world.breaks;
+    assert!(
+        breaks.is_empty(),
+        "A: the second create went ahead of its issue write: {breaks:?}"
+    );
+    let created = made(&cell);
+    assert_eq!(
+        created.len(),
+        2,
+        "B: the second create made no volume of its own: {created:?}"
+    );
+
+    let settled = |cell: &Cell| {
+        let retired = record_of(cell, first.active).state == VolumeState::Retired;
+        cell.shard(1).generation > first.generation && retired
+    };
+    cell.run_until(FLIP_TICKS, settled);
+    for _ in 0..10 {
+        cell.tick();
+    }
+    cell.clean();
+
+    let (start, made) = (lost.generation.get(), made(&cell));
+    let receipts: Vec<Receipt> = versions(&cell, Key::Replacement(shard(1)));
+    let rank = |phase: Phase| match phase {
+        Phase::Open => 0,
+        Phase::Issued => 1,
+        Phase::Created(_) => 2,
+    };
+    let step = |held: &Receipt| {
+        (
+            held.request.generation.get(),
+            held.attempt,
+            rank(held.phase),
+        )
+    };
+    assert!(
+        receipts.is_sorted_by_key(step),
+        "A: a receipt version went back: {receipts:?}"
+    );
+    let issued = receipts.iter().filter(|held| held.phase == Phase::Issued);
+    let issued: Vec<_> = issued
+        .map(|held| (held.request.generation.get(), held.token()))
+        .collect();
+    assert_eq!(made.len(), 2, "B: the provider made {made:?}");
+    assert_ne!(made[0].0, made[1].0, "B: one token made both volumes");
+    let tokens = [
+        (start + 1, made[0].0.clone()),
+        (start + 2, made[1].0.clone()),
+    ];
+    assert_eq!(issued, tokens, "A: each request's issued version");
+    let requests = receipts.chunk_by(|a, b| a.request == b.request);
+    let closing: Vec<_> = requests
+        .map(|versions| {
+            let last = versions.last().unwrap();
+            let fenced = last.fence.map(|mark| mark.volume);
+            (last.token(), last.phase, fenced)
+        })
+        .collect();
+    let displaced = [lost.active, first.active];
+    let closed: Vec<_> = (made.iter().zip(displaced))
+        .map(|((token, volume), displaced)| {
+            (token.clone(), Phase::Created(*volume), Some(displaced))
+        })
+        .collect();
+    assert_eq!(closing, closed, "B: each request's last receipt version");
+
+    let records: Vec<ShardRecord> = versions(&cell, Key::Shard(shard(1)));
+    let tenure = |held: &ShardRecord| (held.generation.get(), held.active, held.owner);
+    let mut tenures: Vec<_> = records.iter().map(tenure).collect();
+    tenures.dedup();
+    let owner = lost.owner;
+    let named = [
+        (start, lost.active, owner),
+        (start + 1, made[0].1, owner),
+        (start + 2, made[1].1, owner),
+    ];
+    assert_eq!(tenures, named, "C: the shard record's tenures");
+    let now = cell.shard(1);
+    // A flip writes `E = 0` and its spare's host as the owner (`flip::flipped`), and the loop named each
+    // replacement spare under the shard's owner.
+    assert_eq!((now.attempts, now.spare), (0, None), "C: {now:?}");
+
+    let owner = super::directory::instance(owner.get());
+    for (volume, displaced) in [
+        (lost.active, true),
+        (first.active, true),
+        (now.active, false),
+    ] {
+        let held: Vec<VolumeRecord> = versions(&cell, Key::Volume(volume));
+        let states: Vec<VolumeState> = held.iter().map(|held| held.state).collect();
+        let ended = states
+            .iter()
+            .filter(|&&state| state >= VolumeState::Retired);
+        let retired = states.last() == Some(&VolumeState::Retired);
+        assert!(
+            states.is_sorted() && ended.count() == usize::from(displaced) && retired == displaced,
+            "D: {volume:?} read {states:?}"
+        );
+        let mut rows = cell.fixture.world.volumes.iter();
+        let listed = &rows.find(|row| row.volume == volume).unwrap().attachments;
+        let attached = match displaced {
+            true => Vec::new(),
+            false => vec![owner.as_str().to_owned()],
+        };
+        assert_eq!(*listed, attached, "the provider's listing of {volume:?}");
+    }
+    let other = cell.store().0.borrow().versions(&beside).to_vec();
+    assert_eq!(other, unmoved, "D: shard 2's record moved");
+}
+
 /// ABANDON-ENTRY on a run of complete views: a created volume that reads lost while another named volume's health is
 /// unknown is neither retired nor abandoned, and the receipt keeps its attempt, also on the first complete view
 /// after the gap; once the run of complete views reaches its length the lost volume is retired and the receipt

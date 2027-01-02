@@ -41441,6 +41441,7 @@
         "failover::zone_loop::tests::replace::a_receipt_past_the_next_generation_takes_no_effect",
         "failover::zone_loop::tests::replace::a_superseded_issued_receipt_alarms_on_the_next_loss",
         "failover::zone_loop::tests::replace::a_second_replacement_of_one_shard_waits_no_earlier_settle_time",
+        "failover::zone_loop::tests::replace::every_confirmed_write_stands_behind_a_second_loss_of_one_shard",
         "failover::zone_loop::tests::replace::a_lost_replacement_is_retired_only_on_a_complete_view",
         "failover::zone_loop::tests::survey::the_zone_holds_withhold_replacement_work_and_keep_the_latch",
         "failover::zone_loop::tests::survey::replacements_take_inflight_units_for_provider_work_alone",

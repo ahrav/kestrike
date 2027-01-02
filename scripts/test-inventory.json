@@ -3360,6 +3360,7 @@
             "failover::zone_loop::tests::replace::a_create_stopped_between_its_volume_record_and_its_receipt_settles_on_the_retry_of_its_token",
             "failover::zone_loop::tests::replace::a_create_stopped_between_its_two_writes_still_holds_beside_another_shard_s_impaired_volume",
             "failover::zone_loop::tests::replace::a_second_replacement_of_one_shard_waits_no_earlier_settle_time",
+            "failover::zone_loop::tests::replace::every_confirmed_write_stands_behind_a_second_loss_of_one_shard",
             "failover::zone_loop::tests::replace::a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_move_s_end",
             "failover::zone_loop::tests::replace::a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_peer",
             "failover::zone_loop::tests::replace::a_shard_whose_stated_layout_passes_the_floor_alone_serves_and_its_lost_volume_alarms_layout",
