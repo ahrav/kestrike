@@ -158,6 +158,18 @@ attach stands live in the volume's record, and a stopped loop ends no attach:
 - `net::takeover_history_tests::fleet::degraded_tests::a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal`
 - `failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach`
 
+The former texts are false of a host whose marks are missing. Where the loop's
+marks of a lost host already stand, or the last of them still lands, the named
+standby takes its shards over with no further act of the loop, and the two
+meanings ask for that takeover. A third case shows it:
+
+- `failover::takeover::tests::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair`
+
+That takeover makes one call to the control plane, its listing of the volume's
+attachments right ahead of its ownership write. A denied call holds it back in
+no case: the marks then decide (`Takeover::listing_refuses` in
+`crates/kestrike/src/failover/takeover.rs`).
+
 What is lost against the former texts: while the deny stands or the reconciler
 is stopped, a user of a shard of such a host gets no answer from the cache and
 reads the origin, and nothing bounds that time.

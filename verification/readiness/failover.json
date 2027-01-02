@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "aa566b68aa8032b8b8a851f25b8edc92f894fbacdaddbafe4e638d615205726d",
+  "gamedays_sha256": "cb801e7d15ac2626e715bea74c2d8428dbd598c02b477652b7599120182e34dd",
   "runbooks_sha256": "b2d9b3ae92989f1f5a74a4d804b9718a1f49d851f3d6dbfc8b400f6c50f9f3a8",
   "alarms_sha256": null
  },
@@ -364,7 +364,7 @@
    "excluded": {}
   },
   "control-plane-outage": {
-   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; unless the loop's marks already stand, or the provider's answers for the last of them came before and its write still lands, a host lost under it keeps its shards by record and their volumes, unserved, and a standby takes them over only once the loop's calls answer again and it has fenced that host",
+   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; where the loop's marks of a lost host already stand, or the provider's answers for the last of them came before and its write still lands, the named standby takes that host's shards over without the control plane; every other host lost under the outage keeps its shards by record and their volumes, unserved, and a standby takes them over only once the loop's calls answer again and it has fenced that host",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,
@@ -372,7 +372,7 @@
    "excluded": {}
   },
   "reconciler-stop": {
-   "meaning": "with the zone reconciler stopped no volume is created, and unless the loop's marks already stand or the last of them, sent before, still lands, no named standby takes a shard over and a lost host's shards wait unserved on their volumes; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences each lost host whose shards still wait, their standbys take over, and standby repair resumes",
+   "meaning": "with the zone reconciler stopped no volume is created; where the loop's marks of a lost host already stand, or the last of them, sent before, still lands, each named standby still takes its shard over on the surviving volume; every other lost host's shards wait unserved on their volumes, and no standby takes one over until the reconciler returns; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences each lost host whose shards still wait, their standbys take over, and standby repair resumes",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,

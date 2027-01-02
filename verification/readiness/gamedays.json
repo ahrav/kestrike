@@ -250,8 +250,8 @@
     "a provider-side outage",
     "a reconciler that writes wrong records",
     "how long a stopped host's shards stay unserved: the deny's end or the reconciler's return lets the fence go on and does not end the wait, and nothing bounds it",
-    "a takeover whose fence stood complete ahead of the deny or of the reconciler's stop, or whose last mark the loop had sent by its stop, or had every provider answer for by the deny",
-    "a takeover behind an operator who retires the stopped host in the directory"
+    "GD-7 stages no host whose fence stood complete ahead of the deny or of the reconciler's stop, or whose last mark was sent or answered for by then; the two failure classes say what holds for one",
+    "GD-7 stages no operator who retires the stopped host in the directory"
    ],
    "hypothesis": [
     {"clause": "a denied control-plane call is never read as host or volume loss: on a healthy fleet the reconciler defers, provisions nothing and moves no designation", "bound": null, "items": ["control-plane-outage-staging"]},
