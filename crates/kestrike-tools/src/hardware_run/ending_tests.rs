@@ -333,32 +333,37 @@ fn holding(bench: &Bench) -> Vec<String> {
 }
 
 /// `closed_behind` runs the bench's case and records a lane signal once the log holds the
-/// `ready` event and `planted` has returned, so the lane closes a ready case. Ahead of
-/// `planted` the helper thread binds a guard to the identity of the leader, whose pid the
-/// file `leader` holds and which the lane holds unreaped by then. `closed_behind` drops the
-/// guard behind the run: it ends a group that the role's end left with no row, and sends
-/// nothing where the lane or `run` has reaped the leader.
+/// `ready` event and `planted` has returned, so the lane closes a ready case. Behind the run,
+/// on the thread that alone waits for the case, it binds a guard to the leader, whose pid the
+/// file `leader` holds, where that number still names the bench's own case
+/// ([`Group::late`]), and drops it: the guard ends a group that the role's end left with no
+/// row, and a number that the lane or `run` has given up by a reap is bound to nobody.
 fn closed_behind(
     execution: &mut Execution<'_>,
     bench: &Bench,
     planted: impl FnOnce() + Send,
 ) -> Ran {
-    let (log, interrupt, written) = (log(bench), &bench.interrupt, bench.at("leader"));
-    thread::scope(|scope| {
-        let bound = scope.spawn(move || {
+    let (log, interrupt) = (log(bench), &bench.interrupt);
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
             until("the lane records the readiness", || {
                 fs::read_to_string(&log).is_ok_and(|log| log.contains("\"ready\""))
             });
-            let pid = fs::read_to_string(&written).expect("the leader wrote its pid");
-            let bound = Group::new(pid.trim().parse().expect("the leader's pid is a number"));
             planted();
             interrupt.record(libc::SIGTERM);
-            bound
         });
-        let ran = run(execution, bench);
-        drop(bound.join().expect("the helper thread ends"));
-        ran
-    })
+        run(execution, bench)
+    });
+    let pid = fs::read_to_string(bench.at("leader")).expect("the leader wrote its pid");
+    let pid = pid.trim().parse().expect("the leader's pid is a number");
+    drop(Group::late(pid, &stand_in(bench)));
+    ran
+}
+
+/// The path of the bench's stand-in, which the command line of the bench's case holds and
+/// that of no other process does: the mark by which [`Group::late`] knows the case.
+fn stand_in(bench: &Bench) -> String {
+    format!("{}/exe", bench.root())
 }
 
 fn closed(execution: &mut Execution<'_>, bench: &Bench) -> Ran {
@@ -1001,13 +1006,12 @@ pub(crate) fn refused_proof(label: &str, faults: Faults) -> Finished {
     }
     let (place, tables) = (&bench.place, [&bench.place.proc, &held_table]);
     let interrupt = &bench.interrupt;
-    let (ran, group, bound) = thread::scope(|scope| {
+    let (ran, group) = thread::scope(|scope| {
         let set = scope.spawn(move || {
             until("the lane marks the case's group", || {
                 group_marker(&place.markers()).is_some()
             });
             let group = group_marker(&place.markers()).expect("the group's marker stands");
-            let bound = Group::new(group);
             for table in tables {
                 std::os::unix::fs::symlink(format!("/proc/{group}"), table.join(group.to_string()))
                     .expect("the leader's entry is linked");
@@ -1018,12 +1022,13 @@ pub(crate) fn refused_proof(label: &str, faults: Faults) -> Finished {
                 fs::write(record.join("stat"), b"1 (init) \xff").expect("the record is written");
             }
             interrupt.record(libc::SIGTERM);
-            (group, bound)
+            group
         });
         let ran = run(&mut execution, &bench);
-        let (group, bound) = set.join().expect("the set-up ends");
-        (ran, group, bound)
+        (ran, set.join().expect("the set-up ends"))
     });
+    // The thread that alone waits for the case binds the guard, behind the run.
+    let bound = Group::late(group, &stand_in(&bench));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let halt = ran
         .halt

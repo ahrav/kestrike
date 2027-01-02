@@ -6,7 +6,8 @@
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,27 @@ const BROOD: &str = r#"sleep 600 & echo READY; read line < "$CUE"; exit 0"#;
 pub(crate) struct Group {
     group: u32,
     record: File,
+    /// What the drop does with the group's number where the leader's record still reads.
+    sink: fn(libc::pid_t),
+}
+
+/// The sink of a `Group` that ends what it holds: SIGKILL to the group, then a poll of `waitpid`
+/// for the leader until it is reaped, an error comes back or [`LIMIT`] is reached.
+fn ended_by_sigkill(group: libc::pid_t) {
+    // SAFETY: `killpg` takes two integers. The caller read the leader's record just now, so the
+    // leader is an unreaped child of this process, and `group` names the group the test started.
+    unsafe { libc::killpg(group, libc::SIGKILL) };
+    let begun = Instant::now();
+    while begun.elapsed() < LIMIT {
+        let mut status = 0;
+        // SAFETY: `waitpid` writes only `status`, a live local; `group` is the PID of a child
+        // of this process that no other value waits on.
+        let reaped = unsafe { libc::waitpid(group, &mut status, libc::WNOHANG) };
+        if reaped != 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 impl Group {
@@ -48,7 +70,46 @@ impl Group {
         Self {
             group,
             record: crate::process::tests::open_record(pid),
+            sink: ended_by_sigkill,
         }
+    }
+
+    /// `late` binds the leader `group` for a caller that may come behind the leader's reap: the
+    /// thread that alone waits for the case calls it once the role's run has returned, where a
+    /// case that was reaped inside that run has given its number up. It opens the entry of
+    /// `group` in the kernel's process table once and reads the command line and the record
+    /// through that one descriptor, so both are of one process, whatever process holds the
+    /// number later. It binds that process only where its command line holds `token`, a text
+    /// that the test put into the command of its own case alone, such as the path of the
+    /// stand-in under the test's scratch directory. For an entry that is gone, that reads no
+    /// more or that holds another command line it gives none, and nobody is signalled.
+    pub(crate) fn late(group: u32, token: &str) -> Option<Self> {
+        Self::late_to(group, token, ended_by_sigkill)
+    }
+
+    fn late_to(group: u32, token: &str, sink: fn(libc::pid_t)) -> Option<Self> {
+        let entry = File::open(format!("/proc/{group}")).ok()?;
+        let within = |name: &std::ffi::CStr| {
+            let flags = libc::O_RDONLY | libc::O_CLOEXEC;
+            // SAFETY: `openat` reads the descriptor of `entry`, which stands open, and the
+            // NUL-terminated `name`.
+            let opened = unsafe { libc::openat(entry.as_raw_fd(), name.as_ptr(), flags) };
+            // SAFETY: a descriptor that `openat` returned is open and owned by nothing else.
+            (opened >= 0).then(|| unsafe { File::from_raw_fd(opened) })
+        };
+        let mut line = Vec::new();
+        within(c"cmdline")?.read_to_end(&mut line).ok()?;
+        let named = line
+            .windows(token.len())
+            .any(|part| part == token.as_bytes());
+        if token.is_empty() || !named {
+            return None;
+        }
+        Some(Self {
+            group,
+            record: within(c"stat")?,
+            sink,
+        })
     }
 }
 
@@ -57,21 +118,7 @@ impl Drop for Group {
         if crate::process::tests::released(&self.record) {
             return;
         }
-        let group = libc::pid_t::try_from(self.group).expect("a pid fits pid_t");
-        // SAFETY: `killpg` takes two integers. The leader's record read just now, so the leader
-        // is an unreaped child of this process, and `group` names the group the test started.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-        let begun = Instant::now();
-        while begun.elapsed() < LIMIT {
-            let mut status = 0;
-            // SAFETY: `waitpid` writes only `status`, a live local; `group` is the PID of a child
-            // of this process that no other value waits on.
-            let reaped = unsafe { libc::waitpid(group, &mut status, libc::WNOHANG) };
-            if reaped != 0 {
-                return;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
+        (self.sink)(libc::pid_t::try_from(self.group).expect("a pid fits pid_t"));
     }
 }
 
@@ -753,4 +800,78 @@ fn a_kill_the_log_cannot_record_stands_in_the_entry_and_fails_the_role() {
     assert_eq!(marker(&place, KILLED), kill_marker());
     let ended = lane.end(&mut served.supervised, &mut served.entry);
     assert!(ended.is_ok(), "{ended:?}");
+}
+
+thread_local! {
+    /// The numbers that the sink [`noted`] was given on this thread.
+    static NOTED: std::cell::RefCell<Vec<libc::pid_t>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A sink for a [`Group`] that records the group's number and signals nobody.
+fn noted(group: libc::pid_t) {
+    NOTED.with(|noted| noted.borrow_mut().push(group));
+}
+
+/// A child of this test in a group of its own that waits on its standard input, which the
+/// test holds open, with `mark` as a word of its command line. `waiting` returns once the
+/// kernel's table shows the child's own command line, which holds `mark`: between its fork and
+/// its `exec` the child shows this test's command line, and while the `exec` runs an empty one.
+fn waiting(mark: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", "read line", mark])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("the child starts");
+    let line = format!("/proc/{}/cmdline", child.id());
+    until("the child shows its own command line", || {
+        fs::read(&line)
+            .is_ok_and(|line| line.windows(mark.len()).any(|part| part == mark.as_bytes()))
+    });
+    child
+}
+
+/// The double that ends a case's group by its number binds one process, and a binding that
+/// comes late signals nobody. The case's leader holds the test's mark in its command line.
+/// Bound while the leader lives and dropped, the double gives the sink the leader's number
+/// once: the control. Bound while the leader lives and dropped behind the leader's reap, it
+/// gives the sink nothing. Asked for the number behind that reap, it binds nothing. Asked for
+/// the number of another live child of this test, whose command line holds no such mark, as
+/// a process that took the case's number would, it binds nothing, and that child runs on.
+///
+/// The case rejects a double that binds whatever process holds the number at its call: it
+/// gives the sink the number of the other child.
+#[test]
+fn a_late_binding_of_a_case_s_group_signals_no_process_that_is_not_the_case() {
+    let place = Place::new("kill-late-binding");
+    let mark = place.scratch.0.join("exe");
+    let mark = mark.to_str().expect("the scratch path is UTF-8");
+    let taken = || NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut()));
+    let mut case = waiting(mark);
+    let number = libc::pid_t::try_from(case.id()).expect("a pid fits pid_t");
+    let bound = Group::late_to(case.id(), mark, noted).expect("a live case binds");
+    drop(bound);
+    assert_eq!(taken(), [number], "a live case that is bound is ended");
+    let bound = Group::late_to(case.id(), mark, noted).expect("a live case binds");
+    case.kill().expect("the case is killed");
+    case.wait().expect("the case is reaped");
+    drop(bound);
+    assert!(
+        taken().is_empty(),
+        "a binding dropped behind the reap signals nobody"
+    );
+    assert!(
+        Group::late_to(case.id(), mark, noted).is_none(),
+        "a number whose process was reaped binds nothing"
+    );
+    let mut other = waiting("another");
+    assert!(
+        Group::late_to(other.id(), mark, noted).is_none(),
+        "a process that holds the number and is not the case binds nothing"
+    );
+    assert!(taken().is_empty(), "nobody is signalled");
+    assert_eq!(held(other.id()).ok(), Some(Held::Running));
+    other.kill().expect("the other child is killed");
+    other.wait().expect("the other child is reaped");
 }
