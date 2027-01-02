@@ -1770,7 +1770,7 @@ fn a_start_refused_ahead_of_its_environment_s_initialization_returns_its_refusal
 ///
 /// The control returns its stage's refusal with nothing asked of the function, ends the ring, gives the lock back and lifts the mark. The entered start returns `Contained`, naming the arena's stage alone, behind one ask of its stages that read the register and wrote nothing. The ring stands with a range pinned, and the lock and the mark of the boot stay, behind a release that ran to its end, with the arena unmapped once and no mapping of the start left standing; its polling thread parks with the notice of a function in reach.
 ///
-/// The case rejects a start that takes a log with no line of a probe for proof that no probe ran, and so returns its stage's refusal, ends the ring with the library's pins, gives the lock back and lifts the mark; a start that is contained behind a refusal ahead of the initialization's call; and a release that is told as run to its end over an arena whose unmap the platform refused.
+/// The case rejects a start that takes a log with no line of a probe for proof that no probe ran, and so returns its stage's refusal, ends the ring with the library's pins, gives the lock back and lifts the mark; a start that is contained behind a refusal ahead of the initialization's call; and a release that is told as run to its end and made no unmap of the arena, which then still stands mapped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
