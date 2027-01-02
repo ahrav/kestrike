@@ -6,14 +6,14 @@
 | Revision | 60 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
-| Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The last four do not stop it for a shard whose own record reads and names an owner whose host is gone, while the last survey that could tell read the store table as this zone's. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
+| Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The last four, a failed read of the zone's census aside, do not stop it for a shard whose own record reads and names an owner whose host is gone, while the last survey that could tell read the store table as this zone's. Where that survey read the table as another fleet's, or none could tell yet, a zone with no fresh host report and an unread record beside the shard's own do not stop it either, on each survey whose read of that owner's report was answered and not refused; an answer that no report stands is such an answer. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
 | Entry conditions | Alarm `shard-unserved`, or a shard row of `status.json` whose `unserved_past` reads true. |
 | Global abort | A step would act: every act is a step of the runbook that step 2 names. |
 | Required access | `{state_dir}` on `{reconciler_host}`; for the journal lines of step 4, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); `{store_read_role}`; `{report_viewer}`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
-| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed, no document showed the count or the service has no source of host reports, the record's owner passes [the serving check](README.md#the-serving-check) (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed or no document showed the count, the record's owner passes [the serving check](README.md#the-serving-check) (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. In a service with no source of host reports a number that stands passes no row, also where that check passes: one of the last two ends it. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `shard-unserved` (page). |
 | Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |
@@ -29,15 +29,20 @@ not end in a run whose every admitted directory listed a host in the zone: no cl
 fire. In a run that admitted a directory with no host in the zone the warm-up can end, and the clocks that run then are
 those of the shards whose owner's host the directory lists as retired and whose instance the listing shows shutting down
 or terminated, stopping or stopped for at least `stopped_dwell_us`, or absent from `absent_ticks` complete listings in a
-row. They run only while the last survey that could tell read the store table as this zone's. A survey can tell whose
-the table is where the store answers every read of it, those of its count of unnamed volumes aside, and, of the shards
-whose records it read whole, a live attach entry of an active volume's record binds an instance: this zone's where the
-directory lists one of those instances in the zone, another fleet's where it lists none. On every other survey the last
-such reading stands. While no survey of the run has read the table as this zone's, a shard of this zone whose owner's
-host is gone and whose owner's report is unread or refused does not count. Its row then reads `unserved_us` null, also
-beside `holds.warm_up` false, and no page comes for it: do not take that null for a served shard. Where the table is
-another fleet's and the last such reading ahead of a shard's listing was as this zone's, the page can be for a shard of
-that fleet.
+row. They run while the last survey that could tell read the store table as this zone's. In a service with a source of
+host reports they run also on each survey whose read of that owner's report was answered and not refused, whatever the
+table read as; the service of this tree has no such answer, since its source answers for no host. A survey can tell
+whose the table is where it reads the census, where the store answers each of its reads of a listed shard's records and
+of its page 0 and each read of a volume's record or a receipt by which it judges their volumes, an absence and bytes
+that do not decode among the answers, and where, of the listed shards whose records it read whole, a live attach entry
+of an active volume's record binds an instance. What its count of unnamed volumes, its pass over the directory's disks
+or its restart read leaves unanswered changes nothing of that. The table is this zone's where the directory lists one of
+those instances in the zone, another fleet's where it lists none. On every other survey the last such reading stands.
+While no survey of the run has read the table as this zone's, a shard of this zone whose owner's host is gone does not
+count at a loop time at which no read of the owner's report was answered, and a refused report is no answer. Its row
+then reads `unserved_us` null, also beside `holds.warm_up` false, and no page comes for it: do not take that null for a
+served shard. Where the table is another fleet's and the last such reading ahead of a shard's listing was as this
+zone's, the page can be for a shard of that fleet.
 
 The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard is served while the last report of its
 record's owner is fresh and holds a serving entry, with no refusal and nothing withheld, for the active volume at the
@@ -387,23 +392,24 @@ shard, and hears nothing of it while its clock stands still.
   `part.events.refused` rises once for a run of equal refused reports, names no host and counts no `Duplicate`. No
   printed field shows a failed read of the owner's report: `complete.reports` false says that the read of some host's
   report failed, and names none. A document with none of these signs and `complete.reports` true read the shard, and
-  the count stands still because it read the shard served. Where the service has a source of host reports, read on until
-  it reads null, and pass no row on a number that stands. In a service with none, as the reconciler service of this
-  tree, no survey reads a shard served. Behind a takeover by another host `unserved_us` and `unserved_past` keep their
-  last readings there, as long as the same run and directory keep the shard and its new owner is not gone: wait for no
-  null. Take a row that reads `OwnerUnknown` on either document through step 2. For each other row read the shard record
-  and take [the serving check](README.md#the-serving-check) of the owner that it names, by reports read apart from this
-  service and whatever the row's class. Where it passes, this step passes, and the runbook of step 2 still holds the
-  volume. Where it fails or cannot be proved, the shard stays with the runbook that holds it, or goes to
-  `{escalation_owner}` with both documents. Pass no row whose `state` reads `OwnerUnknown` on either document: the loop
-  reads that owner's host
-  other than live, also on the surveys that still hold its last report fresh, so take the row through step 2 by the
-  table's line of that state. A served shard can read another class than `Served`: an impaired or lost volume, a
-  replacement and a retirement request each fix the class of the row. This step then passes, and the runbook of step 2
-  still holds the volume.
+  the count stands still because it read the shard served. Read on until it reads null, and pass no row on a number that
+  stands. In a service with no source of host reports, as the reconciler service of this tree, no survey reads a shard
+  served. Behind a takeover by another host `unserved_us` and `unserved_past` keep their last readings there, as long as
+  the same run and directory keep the shard and its new owner is not gone, so no null can come. Read on there as well
+  until this step's Timeout ends, and use that time: take a row that reads `OwnerUnknown` on either document through
+  step 2, and for each other row read the shard record and take [the serving check](README.md#the-serving-check) of the
+  owner that it names, by reports read apart from this service and whatever the row's class. Its outcome is evidence
+  beside the two documents and passes no row: also where the check passes, this step does not. The shard stays with the
+  runbook of step 2 where that runbook holds it, and takes the Deviation in every other case. Its row stays open until a
+  document of another run or `directory_version` stands and the Deviation passes it. Pass no row whose `state` reads
+  `OwnerUnknown` on either document: the loop reads that owner's host other than live, also on the surveys that still
+  hold its last report fresh, so take the row through step 2 by the table's line of that state. A served shard can read
+  another class than `Served`: an impaired or lost volume, a replacement and a retirement request each fix the class of
+  the row. This step then passes, and the runbook of step 2 still holds the volume.
 - **Timeout:** 32 periods from the first document that reads the shard served, a period being the longer of `tick_us`
-  and `report_period_us`: 320 s at the defaults. At its end a row that has not read null on two documents fails this
-  step: take the Deviation, and where no new document arrived,
+  and `report_period_us`: 320 s at the defaults. In a service with no source of host reports no document reads the shard
+  served, so there the time counts from the first of this step's two documents. At its end a row that has not read null
+  on two documents fails this step: take the Deviation, and where no new document arrived,
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service).
 - **Deviation:** `unserved_us` rises in the same run and directory: the loop counted more time down, and the outages add
   up. `unserved_past` reads true where the last judgment read the shard down and the count is past the bound, so beside
@@ -417,7 +423,9 @@ shard, and hears nothing of it while its clock stands still.
   reads the same number at the timeout: the owner sealed fewer than 30 serving reports in a row in that time, and its
   clock can stand still. Take the alarm row that fires among those the Applies-to row names for the inputs that stop a
   clock, and escalate to `{escalation_owner}` with both documents where none fires. Take this step again once
-  `unserved_us` reads another value.
+  `unserved_us` reads another value. In a service with no source of host reports the same number says nothing of the
+  owner's reports, since no survey reads them: take the same alarm row or escalation, and hand over the outcome of the
+  serving check with both documents.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.
 - **Evidence:** both rows, or the shard record and the owner's entry.
