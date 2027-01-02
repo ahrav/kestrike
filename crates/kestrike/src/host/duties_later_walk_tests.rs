@@ -76,16 +76,18 @@ fn object_of(row: &CaptureEntry) -> u8 {
     object_under(&row.key).expect("a row of the case's keys")
 }
 
+/// The payload units of `row`, counted from the payload's first.
+fn units_of(row: &CaptureEntry) -> Vec<u64> {
+    let extents = (row.extents.iter()).map(|bits| ExtentLocator::from_bits(*bits));
+    let spans = extents.map(|at| (at.start_unit()..).take(at.len_units() as usize));
+    spans.flatten().collect()
+}
+
 /// Whether no row of `others` holds the key, the slot or a payload unit of `row`.
 fn stands_free(row: &CaptureEntry, others: &[CaptureEntry]) -> bool {
-    let units = |row: &CaptureEntry| -> Vec<u64> {
-        let extents = (row.extents.iter()).map(|bits| ExtentLocator::from_bits(*bits));
-        let spans = extents.map(|at| (at.start_unit()..).take(at.len_units() as usize));
-        spans.flatten().collect()
-    };
-    let taken = units(row);
+    let taken = units_of(row);
     others.iter().all(|other| {
-        let shared = units(other).iter().any(|unit| taken.contains(unit));
+        let shared = units_of(other).iter().any(|unit| taken.contains(unit));
         other.key != row.key && other.slot() != row.slot() && !shared
     })
 }

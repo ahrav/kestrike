@@ -492,6 +492,35 @@ pub(in super::super) fn left_to_their_removes(left: &Left) -> Vec<(usize, Captur
     left.passes.saved.iter().filter_map(removed).collect()
 }
 
+/// Whether a replay that excludes nothing can bring `row` back from the place that it had, where `row` is the one that
+/// the INVALIDATE at index `at` of the ledger took from a pass's walk. Two records of the run say so.
+///
+/// - The tenure's own notes: no later published FILL took the row's key, its slot or a payload unit of it. Nor did two
+///   published FILLs since the pass began take one slot or one unit: such a replay can hold both, and a load refuses them.
+/// - The device's capture: the tenure wrote each payload unit of the row once where the ledger holds the row's FILL, and
+///   never where the tenure found the row on the volume. So a FILL that was refused or awaits its publication wrote none.
+fn left_in_place(left: &Left, at: usize, row: &CaptureEntry) -> bool {
+    let fills = |from: usize| -> Vec<CaptureEntry> {
+        let changes = left.notes.changes[from..].iter();
+        changes.filter_map(|(_, row)| row.clone()).collect()
+    };
+    let (of, _) = (left.passes.saved.iter().find(|(_, saved)| *saved == at))
+        .expect("the note of the pass that saved the row");
+    let mut stood = left.passes.turns.values().flatten();
+    let began = stood
+        .find(|stood| stood.of == *of)
+        .expect("a turn of that pass")
+        .began;
+    let since = fills(began);
+    let apart = |at: usize| stands_free(&since[at], &since[at + 1..]);
+    let filled = |of: &Mutation| matches!(of, Mutation::Fill(n, _) if *n == object_of(row));
+    let own = usize::from(left.acked[..at].iter().any(filled));
+    let writes = |unit: &u64| left.written.iter().filter(|at| *at == unit).count();
+    stands_free(row, &fills(at + 1))
+        && (0..since.len()).all(apart)
+        && units_of(row).iter().all(|unit| writes(unit) == own)
+}
+
 /// The row that the INVALIDATE at index `at` of the ledger took, by the tenure's own notes. Pass `of` saved it ahead of
 /// its walk's visit to the slot.
 fn saved_row(left: &Left, (of, at): (PassOf, usize)) -> CaptureEntry {
@@ -700,8 +729,8 @@ const COVERED: Shape = Shape {
 };
 
 /// Runs `judge` at each cut behind the acknowledgment of one INVALIDATE in each of four tenures of [`COVERED`], with
-/// whether the cut's record names the checkpoint that holds the member's row. Each round behind the acknowledgment is cut
-/// with four draws.
+/// whether the cut's record names the checkpoint that holds the member's row, as it does at one cut of each tenure or
+/// more. Each round from the acknowledgment to the last one of the uncut tenure is cut with four draws.
 ///
 /// The INVALIDATE took a member ahead of the walk's visit to its slot, the owner acknowledged it while that walk went
 /// on, and the walk's pass published later. The tenures are those of the first four seeds of 1 to [`SEEDS`] with such an
@@ -717,10 +746,23 @@ fn at_each_cut_behind_an_acknowledgment(judge: impl Fn(&Witness<'_>, bool)) {
         saved.any(|&(of, at)| {
             let row = saved_row(&whole, (of, at));
             let n = object_of(&row);
-            let cuts = (1..).flat_map(|round| (0..4).map(move |draw| (round, draw)));
+            let rounds = 0..=whole.rounds - whole.first;
+            let cuts = rounds.flat_map(|round| (0..4).map(move |draw| (round, draw)));
             let mut lefts = cuts
-                .map(|cut| (cut, tenure_of(seed, COVERED, Some(cut))))
-                .take_while(|(_, left)| left.cut)
+                .map(|(round, draw)| {
+                    let left = tenure_of(seed, COVERED, Some((round, draw)));
+                    let name = format!(
+                        "seed {seed}, cut {round} rounds behind the first, draw {draw}: object {n}, removed at place \
+                         {}, {row:?}",
+                        at + 1
+                    );
+                    assert!(
+                        left.cut,
+                        "{name}: the tenure ended {:?} ahead of its cut",
+                        left.ended
+                    );
+                    (name, left)
+                })
                 .skip_while(|(_, left)| !left.covers_acked.contains(&n))
                 .peekable();
             let walks = |stood: Stood| stood.of == of && stood.state == WALKING;
@@ -728,13 +770,10 @@ fn at_each_cut_behind_an_acknowledgment(judge: impl Fn(&Witness<'_>, bool)) {
             if !inside {
                 return false;
             }
-            for ((round, draw), left) in lefts {
-                let name = format!(
-                    "seed {seed}, cut {round} rounds behind the first, draw {draw}: object {n}, removed at place {}, \
-                     {row:?}",
-                    at + 1
-                );
+            let mut over = 0;
+            for (name, left) in lefts {
                 let named = left.record.checkpoint.map(named_by) == Some(of);
+                over += usize::from(named);
                 assert!(
                     left.passes.saved.contains(&(of, at)),
                     "{name}: the side list of the pass grew by one row at the INVALIDATE"
@@ -742,6 +781,10 @@ fn at_each_cut_behind_an_acknowledgment(judge: impl Fn(&Witness<'_>, bool)) {
                 let (left, row) = (&left, row.clone());
                 judge(&Witness { name, left, at, row }, named);
             }
+            assert!(
+                over > 0,
+                "premise: seed {seed}: a cut's record names the checkpoint of pass {of:?}"
+            );
             true
         })
     };
@@ -756,6 +799,13 @@ fn at_each_cut_behind_an_acknowledgment(judge: impl Fn(&Witness<'_>, bool)) {
         "premise: 4 of {SEEDS} seeds acknowledge an INVALIDATE inside the walk that saved its member's row, and that \
          walk's pass publishes"
     );
+}
+
+/// Whether one of `told` answers the INVALIDATE that the client of `left` sent for object `n`. It does where it repeats
+/// the request's id, its key, its interval and the epoch of the session that sent it.
+fn answered(left: &Left, told: &[Invalidated], n: u8) -> bool {
+    let mut sent = left.sent.iter().filter(|sent| sent.key == object_key(n));
+    sent.any(|sent| told.contains(sent))
 }
 
 #[test]
@@ -781,8 +831,17 @@ fn an_acknowledged_invalidate_that_took_a_member_inside_the_walk_of_its_checkpoi
             return;
         }
         assert!(
-            left.told.contains(&n),
-            "{name}: the client had its INVALIDATED ahead of the cut"
+            answered(left, &left.told, n),
+            "{name}: the client had the INVALIDATED of its own request ahead of the cut"
+        );
+        let other = |told: &Invalidated| Invalidated {
+            request: !told.request,
+            ..*told
+        };
+        let others_told: Vec<_> = left.told.iter().map(other).collect();
+        assert!(
+            !answered(left, &others_told, n),
+            "control: {name}: an answer with another id is not counted"
         );
         let mut staged = loaded.staged.iter().filter(|of| of.key == row.key);
         assert_eq!(
@@ -814,16 +873,15 @@ fn unpaged(left: &Left) -> Shared {
     store
 }
 
-/// The code leaves no store without the page, since a page commits ahead of the acknowledgment.
+/// The code leaves no store without the page, since a page commits ahead of the acknowledgment. The cuts are the case's
+/// own over the checkpoint, over the same maintained owner. That owner can give the place of the removed row to a later
+/// FILL, and a cut at which one may have used it is not judged ([`left_in_place`]).
 #[test]
 fn control_with_neither_its_page_nor_its_remove_a_restart_serves_the_key_of_an_invalidate_acknowledged_inside_the_walk()
  {
-    let _never = crate::storage::warm_sim::caller_never_maintains(
-        "the planted replay restores a removed entry over units that no later object took",
-    );
     let cuts = Cell::new(0);
     at_each_cut_behind_an_acknowledgment(|witness, named| {
-        if !named {
+        if !named || !left_in_place(witness.left, witness.at, &witness.row) {
             return;
         }
         let (name, n) = (&witness.name, object_of(&witness.row));
@@ -848,16 +906,13 @@ fn control_with_neither_its_page_nor_its_remove_a_restart_serves_the_key_of_an_i
     assert!(cuts.get() > 0, "premise: {counts}");
 }
 
-/// Each restart lacks one of the two. The REMOVE's block stands where each block of the change lies below the first hole
-/// that the cut left on the medium.
+/// Each restart lacks one of the two, at the cuts that the control above judges. The REMOVE's block stands where each
+/// block of the change lies below the first hole that the cut left on the medium.
 #[test]
 fn control_the_page_alone_keeps_the_key_out_and_the_remove_alone_does_once_its_block_stands() {
-    let _never = crate::storage::warm_sim::caller_never_maintains(
-        "the planted replay restores a removed entry over units that no later object took",
-    );
     let cuts = Cell::new([0; 2]);
     at_each_cut_behind_an_acknowledgment(|witness, named| {
-        if !named {
+        if !named || !left_in_place(witness.left, witness.at, &witness.row) {
             return;
         }
         let (name, left, n) = (&witness.name, witness.left, object_of(&witness.row));

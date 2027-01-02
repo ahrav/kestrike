@@ -42,6 +42,7 @@ use crate::host::serve::loop_tests::{
     TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,
     staged_restart_as_on, staged_short_on, staged_single_reach,
 };
+use crate::net::{InvalidateSent, Invalidated};
 use crate::storage::device::BlockWrite;
 use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
@@ -101,12 +102,17 @@ struct Left {
     publishes: Vec<Asked>,
     /// The reads that the device held and that had moved no byte, each by its first byte and its length.
     reads: Vec<(u64, u64)>,
+    /// The payload units that the tenure's writes covered by the cut, whether or not they landed: each unit once for each
+    /// write, counted from the payload's first.
+    written: Vec<u64>,
     /// What the turn had done ahead of a cut inside it.
     within: Within,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
-    /// The objects for whose INVALIDATE the client has taken an INVALIDATED.
-    told: Vec<u8>,
+    /// Each INVALIDATE that the client sent, in the form of the INVALIDATED that answers it.
+    sent: Vec<Invalidated>,
+    /// The INVALIDATEDs that the client has taken.
+    told: Vec<Invalidated>,
     paged: Vec<u8>,
     queued: usize,
     table: (Vec<Registrant>, u8),
@@ -380,7 +386,8 @@ struct Shape {
     walk: Option<u32>,
     /// A covered tenure removes under no coverage page until its Publish of this number.
     paged_from: u64,
-    /// Has the stage's client send each covered INVALIDATE again over the wire and fills [`Left::told`].
+    /// Has the stage's client send each covered INVALIDATE again over the wire and fills [`Left::sent`] and
+    /// [`Left::told`].
     asks: bool,
     /// `Some` moves the cut from the start of its round to this place inside the duties' turn of the round. A turn that
     /// does not come to the place leaves the tenure uncut.
@@ -802,6 +809,7 @@ struct CutVolume {
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
     reads: Vec<(u64, u64)>,
+    written: Vec<u64>,
     released: usize,
 }
 
@@ -814,7 +822,12 @@ fn cut_power(
     (turn, seed): (u64, u64),
 ) -> Result<CutVolume, String> {
     let waiting = waiting_on(control)?;
-    let events = control.capture().events;
+    let capture = control.capture();
+    let (payload, unit) = (layout().units, IO_UNIT as u64);
+    let written = crate::storage::owner_fixture::captured_writes_from(&capture, payload * unit)
+        .flat_map(|(_, at)| at.start() / unit - payload..at.end().div_ceil(unit) - payload)
+        .collect();
+    let events = capture.events;
     let reads = (control.held().iter())
         .filter(|held| held.operation == Operation::Read && !held.moved)
         .map(|held| {
@@ -850,6 +863,7 @@ fn cut_power(
         waiting,
         landed,
         reads,
+        written,
         released,
     })
 }
@@ -981,7 +995,8 @@ fn tenure_or_cut(
             let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
-            let (told, mut asked_again) = (RefCell::new(Vec::<u8>::new()), 0);
+            let sent = RefCell::new(Vec::<Invalidated>::new());
+            let told = RefCell::new(Vec::<Invalidated>::new());
             let queued = Cell::new(0);
             let span = Cell::new((u64::MAX, 0));
             let turned = Cell::new(None::<u64>);
@@ -1054,9 +1069,11 @@ fn tenure_or_cut(
                     publications: publications.get(),
                     publishes: publishes.borrow().clone(),
                     reads: kept.reads,
+                    written: kept.written,
                     within,
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
+                    sent: sent.borrow().clone(),
                     told: told.borrow().clone(),
                     queued: queued.get(),
                     table: table_of(&table),
@@ -1091,14 +1108,15 @@ fn tenure_or_cut(
                     }
                     if shape.asks && !dead.get() {
                         let mut client = rounds.client.borrow_mut();
-                        let taken = std::iter::from_fn(|| client.take_invalidated());
-                        (told.borrow_mut()).extend(taken.filter_map(|of| object_under(&of.key)));
+                        (told.borrow_mut()).extend(std::iter::from_fn(|| client.take_invalidated()));
                         // The entry is that of the tenure's own INVALIDATE, so the owner answers the client for it.
-                        let covers = covers.borrow();
-                        while let Some(n) = covers.get(asked_again)
-                            && client.invalidate(object_key(*n), 0, 5).is_ok()
+                        let (covers, mut sent) = (covers.borrow(), sent.borrow_mut());
+                        let (low, high) = (0, 5);
+                        while let Some(key) = covers.get(sent.len()).map(|n| object_key(*n))
+                            && let Ok(InvalidateSent { request, epoch }) =
+                                client.invalidate_under(key, low, high)
                         {
-                            asked_again += 1;
+                            sent.push(Invalidated { request, key, low, high, epoch });
                         }
                     }
                     if let Some((offset, seed)) = cut.filter(|_| shape.instant.is_none())
@@ -1397,9 +1415,11 @@ fn tenure_or_cut(
                 record: stored_record(&stage.store),
                 publishes: publishes.take(),
                 reads: Vec::new(),
+                written: Vec::new(),
                 within: Within::default(),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
+                sent: sent.take(),
                 told: told.take(),
                 paged: paged_in(&stage.store),
                 queued: queued.get(),
