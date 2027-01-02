@@ -1062,7 +1062,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("ahead.rs".to_owned(), 1),
         ("arrival.rs".to_owned(), 1),
         ("arrival_tests.rs".to_owned(), 1),
-        ("binding_tests.rs".to_owned(), 2),
+        ("binding_tests.rs".to_owned(), 3),
         ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
@@ -6817,7 +6817,9 @@ fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
 
 #[test]
 fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
-    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
+    super::binding::head_form! {
+        crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
+    }
     assert_eq!(
         super::binding::planned_record(),
         crate::storage::store_tests::record()

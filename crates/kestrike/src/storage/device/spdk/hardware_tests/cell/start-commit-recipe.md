@@ -170,7 +170,7 @@ as text.
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of
 single reach (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty),
-two items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
+three items of the binding cases (`cell/binding_tests.rs`), the head form's value in three cases whose figure the
 head's write room changes, three items of the owner's cases (`cell/owner_tests.rs`), two that name the read
 share and the case of a warm open over the cell's arena with its fixtures, the bodies of the cases of a
 nonzero `write_join`, the joined part of the case in `cell/measure_tests.rs`, the head form's answer in three
@@ -187,7 +187,10 @@ The first item of the binding cases is seven methods of the case kernel `Settled
 (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
 declares none of the seven, so the start tree compiles `Settled` with the other methods of `Kernel`
 alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the gated rig
-of `hardware_tests/gated/`, a module the start tree does not hold. The three cases of the write room are the
+of `hardware_tests/gated/`, a module the start tree does not hold. The third is the first line of the case
+`the_planned_record_and_session_are_the_store_and_recovery_fixtures`, which sets `store_tests::PAGE_CAP`, the
+page cap that the head's store fixture reads for its record, to the 4096 of the planned record: the start
+commit's fixture states that page cap itself and holds no such word. The three cases of the write room are the
 commands in flight at the cut of
 `exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop` (four in
 the start form, seven in the head form, whose fill writes also hold the idle read share's slots but one), the
