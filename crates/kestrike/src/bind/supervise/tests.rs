@@ -2182,7 +2182,7 @@ fn a_start_and_a_reset_turn_back(name: &str, other: &[u8]) {
 /// An open file ends in its line feed (OPEN-WHOLE, RECORD-TOLD): over the open line's tag and a line
 /// that no line feed ends, under the open file's name, a start and a reset turn back. A supervisor
 /// writes the open file whole, its line feed with it, so a rule that took a tagged file with no line
-/// feed would let a start replace, and a reset empty, a file that no supervisor wrote.
+/// feed would let a start replace, and a reset empty, a file that this build does not recognize.
 #[test]
 fn a_tagged_line_that_no_line_feed_ends_is_no_open_file_and_turns_a_start_and_a_reset_back() {
     exact_child::run(

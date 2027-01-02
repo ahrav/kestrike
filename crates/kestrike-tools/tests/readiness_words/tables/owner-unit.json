@@ -39,7 +39,11 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"before": "### Step 1: "}, {"flat": true}],
    "in": [
-    "While the file stands the unit starts `supervise` again each second, and each start ends so: stop the unit, move the file to a path outside the state directory and keep it, then start the unit"
+    "Where `supervise` printed the line, that start ended ahead of its first child and made and changed nothing, and the line shows nothing of the child before it; while the file stands the unit starts `supervise` again each second, and each start ends so: stop the unit.",
+    "Where `reset` printed the line, which ends with the same words, no unit starts anything again by it and there is no loop to stop",
+    "Then, ahead of a start and ahead of a `reset`, read the last child's end as the paragraph on the stop above orders, and hold it to the start that ran in this boot; where the entry was `supervisor`, the moved file is the one place where that end may stand.",
+    "An end that is missing, that a signal made, that names another start or that cannot be read there proves nothing: neither start the unit nor run `reset` on it, and escalate to `{escalation_owner}` with the line and the moved file.",
+    "Only behind an end that lets that act follow, by that paragraph and the unit's rules below, start the unit, or run `reset` again where the line was its line."
    ]
   },
   {
