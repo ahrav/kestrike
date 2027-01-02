@@ -721,7 +721,7 @@ A completed get gives the object's bytes and both lengths, and the manifest's al
 ### `Missing`
 
 - `Missing` returns no object and elects no reader of the origin; a caller that reads its origin coordinates those reads itself ([A service's own reads of the origin](#a-services-own-reads-of-the-origin)).
-- A get that finds a fill of the key whose upload is granted and ready, or a publication of the key that is still mapped, joins it and is no miss. So "elects no reader" speaks of a get ahead of any such fill. The join holds for a key with no object, and not for a key whose expired object is still mapped: each get of that key ends `Missing`, also beside a put whose upload is granted. The owner removes an expired object only to make room, so on a volume with room it can stay mapped until a put of the key is published or an invalidate removes it.
+- A get that finds a fill of the key whose upload is granted and ready, or a publication of the key that is still mapped, joins it and is no miss. So "elects no reader" speaks of a get ahead of any such fill.
 - What may happen: two gets of one key ahead of any fill may each get a ticket and each end `Missing`; where the local table is full, a get is refused as `Busy` instead.
 - "A get may read a live incumbent, miss on one that has expired but is still mapped, or join a fill once absence is proved; `Missing` does not say that nobody is refreshing the key."
 - "Joining shares a producer, not its bytes, its device read or its success: each joined reader makes its own read under its own deadline and caps. A service that wants one cache read for several callers groups them before the get and hands out the bytes, not the ticket, which is taken once."
@@ -949,29 +949,45 @@ A service can keep such an answer under one key: the newest twenty rows of a fol
 
 ### An object cut into pieces
 
-An owner holds no object above 253,888 bytes ([The two byte limits](#the-two-byte-limits)). A service can keep a larger object as pieces of at most that size, each under a key of its own. The owner does not know that the pieces belong together.
+An owner takes no put whose body is above its own `object_bytes`, which is 253,888 bytes at the most ([The two byte limits](#the-two-byte-limits)). A service can keep a larger object as pieces, each under a key of its own. The owner does not know that the pieces belong together, so every client of the object writes and reads the one form below.
 
-1. **Put a head under the object's name.** The head opens with the object's version and its length. The version is a number that the store never gives out twice ([A store that goes back](#a-store-that-goes-back)).
-2. **Name each piece by the version as well.** The key of piece `i` is a digest of the object's name, the version and `i`. Send each piece to the head's shard, so that one client process reads the whole object.
-3. **Put the pieces first and the head last.** Each put carries the object's version. Put the head once the put of every piece has ended `Published`. The purge of a save names the head alone. [The order of a save](#a-new-submit-is-a-new-write) gives its place beside the store's commit.
-4. **Read in two steps.** Get the head. Its version names the pieces, and its length gives their count where every piece but the last has one size. Then get the pieces together. The reader has the object only where every get ended `Complete`.
+1. **Put a head under the object's name.** The head's body opens with three numbers: the object's version, its length in bytes and the size of its pieces. Each is an unsigned integer of 64 bits in little-endian order. The version is a number that the store never gives out twice ([A store that goes back](#a-store-that-goes-back)).
+2. **Cut at the size that the head states.** Pieces count from 0. Each piece but the last has that size, and the last holds the rest. The writer chooses the size, 1 byte or more. A reader takes it from the head and from nowhere else, since another client can have cut at another size. The body of a piece is at most the owner's `object_bytes`, and at most the `body_cap` of each client that puts it or gets it.
+3. **Give each key a tag and fields of a fixed width.** Each key is a digest of 32 bytes, and every client forms it with one function, as SHA-256. The head's key digests the byte 1 and then the object's name. The key of piece `i` digests the byte 2, the version, the size of the pieces, `i` and then the name, with each number in the head's form. The input of every other key that the service digests opens with another byte. Then no head and no piece shares its input with another record, whatever bytes a name holds. The size stands in the key because two clients can put one version cut at two sizes.
+4. **Send each piece to the head's shard,** and not to a shard that the piece's own key would choose, so that one client process can put and read the whole object.
+5. **Put the pieces first and the head last.** Each put carries the object's version. Put the head once the put of every piece has ended `Published`. The purge of a save names the head alone. [The order of a save](#a-new-submit-is-a-new-write) gives its place beside the store's commit.
+6. **Read in two steps.** Get the head. The length divided by the size of the pieces, rounded up, is their count. Then get the pieces. Return no byte before the get of every piece has ended `Complete` and the joined length is the head's length.
+
+**A piece that does not come.** Where the get of a piece ends `Missing`, drop the bytes that you have: the read is a miss. Any ending other than `Missing` and `Complete` keeps its own name and is no miss. Drop the bytes there as well. So a piece above the reader's `body_cap` can end `Failed` with status 11. [Gets](#gets) says what each ending means to the service. Where the owner looks up the key of a head or of a piece for a get:
+
+- A hit reads the object that stands under the key.
+- A lookup that proves the key has no object can join a fill of the key whose upload is granted ([`Missing`](#missing)).
+- A lookup that finds the object expired and still mapped joins nothing, and a get that it decides ends `Missing`.
 
 **The hazard.** Names that leave out the version let a reader join the bytes of two versions:
 
-1. A reader gets the first piece of version 1.
-2. A writer purges the object and puts all pieces of version 2 under the same names.
+1. A reader gets the head and the first piece of version 1.
+2. A writer saves version 2 under the same names. For one piece after another, and then for the head, it purges the key, waits for `Acknowledged` and puts the new bytes.
 3. The reader gets the other pieces, and they are of version 2.
 
-Every get ends `Complete`, and a get returns no version, so nothing tells the reader. This happens also where the writer purges each piece and waits for each `Acknowledged`.
+Where every get ends `Complete`, nothing tells the reader: a get returns no version, and the joined length can be the head's, as where the two versions are equally long. The purges do not prevent it.
 
 **The limits:**
 
-- **Places.** Ask no more pieces at a time than your client has places for gets at the owner. A get past them waits there for a place and can end `Pressure` ([`Pressure`](#pressure)).
-- **Room.** No purge names the pieces of an older version. They keep their room until the owner evicts them or removes them behind the end of their life. An owner that needs room removes expired objects first, so give the pieces of an object that changes often a short life (`ttl_ms`).
-- **An older head.** A reader that took the head ahead of a purge ends with the whole older object, or with a miss where a piece has gone. It can still get the older pieces behind the purge's `Acknowledged`.
+- **Places.** Ask no more pieces at a time than your client has places for gets at the owner. A get past them may wait there for a place, or be refused at once and end `Pressure` ([`Pressure`](#pressure)). The client's free entries, wire slots and fetch boxes bound the gets at a time as well ([Sizing a get](#sizing-a-get-the-window-and-the-boxes)).
+- **Room.** No purge names the pieces of an older version, so they can keep their room behind it. The end of a piece's life ends its new hits and not its room: an expired piece can stay in place. The owner's upkeep looks for expired objects in steps under a budget, can pass over one that a read holds, and can evict a live object while an expired one stands. With a short life (`ttl_ms`) the older pieces of an object that changes often expire sooner, and that upkeep can then remove them. It promises no time for it.
+- **A save that fails in its middle.** Where the put of a piece does not end `Published`, do not put the head. The pieces already put are not taken back. An early piece can also expire or be evicted ahead of the head's put, and a reader of that head can then miss the piece.
+- **One source, and the order of two writers.** Cut all pieces of a version from one snapshot of the source, in a later try as well. The put of a head compares no version with the head that it replaces, so the service orders the purges and the puts of two writers itself ([Versions](#versions)).
+- **An older head.** A reader that took the head ahead of a purge can return the whole older object, also behind the purge's `Acknowledged`, while the older pieces stand. Under that head it returns no byte of the newer version.
 - **Keys.** Each piece counts in the owner's `keys_max`, and so does the head.
 
-Three cases at a planned owner over the simulated link show this on an object of five pieces (`crates/kestrike/src/host/plan_pieces_tests.rs`). One reads it in two steps, also where each receipt of the reader is lost. One saves a new version between the reader's get of the head and its gets of the pieces, and the reader ends with the whole older version. One is the hazard, under names that leave out the version.
+Five cases at a planned owner over the simulated link show this on an object of five pieces (`crates/kestrike/src/host/plan_pieces_tests.rs`):
+
+- The object is read whole in two steps, also where each receipt of the reader is lost, and also in pieces of another size.
+- A save stands between a reader's get of the head and its gets of the pieces. It is of a new version, or of the same version at another size. The reader has the whole older object.
+- A reader asks for the head throughout a save. Once it has the head, it gets every piece.
+- An object whose name is the input of another's piece under names with no tag stands beside that other object.
+- Names that leave out the version give one read the bytes of two versions.
 
 ## Invalidates
 
