@@ -1145,8 +1145,9 @@ fn observe_detects_against_the_sample_another_monitor_recorded_during_the_fetch(
 }
 
 /// A history holds one finished attempt at hour 2 and two at hour 3, and a
-/// saved file of an earlier hour is opened with it. Rejects a trend that goes
-/// on behind the observation on screen.
+/// saved file of an earlier hour, with no finish, is opened with it. Rejects a
+/// trend that goes on behind the observation on screen, and one that leaves
+/// that observation out.
 #[test]
 fn the_attempts_trend_of_an_older_saved_file_ends_at_its_observation() {
     let dir = std::env::temp_dir().join(format!("campaign-monitor-trend-{}", std::process::id()));
@@ -1168,7 +1169,7 @@ fn the_attempts_trend_of_an_older_saved_file_ends_at_its_observation() {
         history.record(sample).unwrap();
     }
     let trends = [1, 2, 3].map(|hour| Derived::observe(at(hour, 0), &mut history).attempts);
-    assert_eq!(trends, [vec![], vec![1], vec![1, 2]]);
+    assert_eq!(trends, [vec![0], vec![0, 1], vec![0, 1, 2]]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

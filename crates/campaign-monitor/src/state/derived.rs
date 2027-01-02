@@ -79,7 +79,8 @@ impl Derived {
     /// Attempts to record the snapshot's sample (a possible file write for a
     /// file-backed history, which can wait for another writer's lock and
     /// reloads what another monitor wrote), detects signals in `snapshot`
-    /// against the samples `history` then holds, sanitizes the snapshot and
+    /// against the samples that `history` then has for its stamp, sanitizes the
+    /// snapshot and
     /// signal text, and derives the rest from the sanitized text. Detection
     /// and the sample read the text as fetched; both history-reading
     /// detectors skip samples at or after the snapshot's own time, so neither
@@ -103,7 +104,7 @@ impl Derived {
                 .record(Sample::of(&snapshot))
                 .err()
                 .map(|error| format!("history not recorded: {error}"));
-            let signals = detect(&snapshot, history.samples());
+            let signals = detect(&snapshot, history.samples_at(snapshot.observed_ms));
             (signals, history_error, from_jobs.finish(), unclean.finish())
         });
         let attempts = history

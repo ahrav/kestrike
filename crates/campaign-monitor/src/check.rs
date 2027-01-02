@@ -67,8 +67,8 @@ pub fn open_history(
 }
 
 /// Runs `check` once: fetches a snapshot, records its sample in `history`,
-/// detects against the samples `history` then holds, prints the report to
-/// `out`, and returns the exit code. A failed
+/// detects against the samples that `history` then has for its stamp, prints
+/// the report to `out`, and returns the exit code. A failed
 /// fetch prints the failure through [`fail`] and returns [`EXIT_SNAPSHOT`];
 /// a failed record prints the full report and returns [`EXIT_HISTORY`]
 /// instead of the signals' code.
@@ -90,7 +90,7 @@ pub fn check(
         }
     };
     let recorded = history.record(Sample::of(&snapshot));
-    let signals = detect(&snapshot, history.samples());
+    let signals = detect(&snapshot, history.samples_at(snapshot.observed_ms));
     let report = if options.mode == (Mode::Check { json: true }) {
         format!("{}\n", json_report(&snapshot, &signals))
     } else {
@@ -337,6 +337,18 @@ mod tests {
         (code, serde_json::from_slice(&out).unwrap())
     }
 
+    /// Runs `check --json` over `s.json` of `dir` with the history `h.jsonl`
+    /// there, opened as the command line opens it.
+    fn check_saved(dir: &std::path::Path) -> (u8, Value) {
+        let line = format!(
+            "check --json --file {0}/s.json --history {0}/h.jsonl",
+            dir.display()
+        );
+        let options = parse(&args(&line), None).unwrap();
+        let history = open_history(&options, &mut Vec::new(), &mut Vec::new()).unwrap();
+        run_check(&line, history)
+    }
+
     #[test]
     fn a_failed_snapshot_exits_3_with_the_failure_object() {
         let (code, report) = run_check(
@@ -477,13 +489,7 @@ mod tests {
                 "space": {"free_bytes": free_gib << 30, "free_inodes": 1_000_000},
             }));
             std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
-            let line = format!(
-                "check --json --file {0}/s.json --history {0}/h.jsonl",
-                dir.display()
-            );
-            let options = parse(&args(&line), None).unwrap();
-            let history = open_history(&options, &mut Vec::new(), &mut Vec::new()).unwrap();
-            let (code, report) = run_check(&line, history);
+            let (code, report) = check_saved(&dir);
             (code, report["signals"][0]["title"].clone())
         };
         let quiet = (0, Value::Null);
@@ -502,6 +508,77 @@ mod tests {
             filling,
             "the same snapshot behind the archive"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Saved files are checked with one history, each at its hour with its free
+    /// GiB. A disk that loses 10 GiB an hour is full 10 hours behind 100. Rejects
+    /// a check that leaves the older series out, which then has no forecast of
+    /// its own, one that compares it with the newer series or is silent since
+    /// that one is newer, one that gives up the newer series for it, and a
+    /// forecast from an archive where a nearer sample shows no loss.
+    #[test]
+    fn an_older_series_of_saved_files_has_its_own_forecast_beside_the_newer_one() {
+        let fills = |hours: u64| Some(format!("state filesystem fills in about {hours}h00m"));
+        for (order, checks) in [
+            vec![
+                (26, 100, None),
+                (1, 110, None),
+                (2, 100, fills(10)),
+                (2, 100, fills(10)),
+                (27, 90, fills(9)),
+            ],
+            vec![
+                (25, 100, None),
+                (26, 100, None),
+                (1, 300, None),
+                (26, 100, None),
+            ],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = scratch(&format!("series-{order}"));
+            for (hour, free_gib, title) in checks {
+                let observed = crate::state::tests::complete(json!({
+                    "observed_ms": hour * 3_600_000u64, "state": "/s",
+                    "space": {"free_bytes": (free_gib as u64) << 30, "free_inodes": 1_000_000},
+                }));
+                std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
+                let (code, report) = check_saved(&dir);
+                let wanted = if title.is_some() { EXIT_WARNING } else { 0 };
+                assert_eq!(code, wanted, "{order}, hour {hour}: {report}");
+                assert_eq!(report["signals"][0]["title"].as_str(), title.as_deref());
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The sample of an older saved file is longer than a line of the history
+    /// can be. Rejects a check that ends by its signals although its sample is in
+    /// no history, and one that loses what the history held.
+    #[test]
+    fn an_older_saved_file_whose_sample_cannot_be_written_exits_4() {
+        let dir = scratch("older-unwritable");
+        let write = |hour: u64, groups: Value| {
+            let observed = crate::state::tests::complete(json!({
+                "observed_ms": hour * 3_600_000, "state": "/s", "failure_groups": groups,
+            }));
+            std::fs::write(dir.join("s.json"), observed.to_string()).unwrap();
+        };
+        write(26, json!([]));
+        assert_eq!(check_saved(&dir).0, 0);
+        let held = std::fs::read(dir.join("h.jsonl")).unwrap();
+        let identity = "a".repeat(crate::history::LINE_BYTES as usize);
+        write(
+            1,
+            json!([{"kind": "violation", "identity": identity, "findings": ["a-0001"],
+                    "profiles": ["get"], "runs": [0], "unresolved": 1}]),
+        );
+        let (code, report) = check_saved(&dir);
+        assert_eq!(code, EXIT_HISTORY);
+        assert_eq!(report["worst"], "critical");
+        assert_eq!(std::fs::read(dir.join("h.jsonl")).unwrap(), held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
