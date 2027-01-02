@@ -6993,13 +6993,13 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
         let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
         for (holder, refusal) in forms.into_iter().take(2 - usize::from(start_form)) {
             let held = holder();
-            // A glob of a block hides an item of the file. Where the bind module holds `DirectoryLockRefusal`, the name is that type inside this block and `of` is its downcast; where the module holds none, the name stays the file's type, whose `of` reads the word. `OwnerLock` is the bind module's in both trees.
-            let (beside, typed, asked_of) = {
+            let beside = OwnerLock::acquire(state.path()).map(drop).unwrap_err();
+            // A glob of a block hides an item of the file. Where the bind module holds `DirectoryLockRefusal`, the name is that type inside this block and `of` is its downcast; where the module holds none, the name stays the file's type, whose `of` reads the word. `beside` is the refusal of the cell's own `OwnerLock`, acquired outside the block, so either `of` reads what that wrapper hands on.
+            let (typed, asked_of) = {
                 use crate::bind::*;
-                let beside = OwnerLock::acquire(state.path()).map(drop).unwrap_err();
                 let typed = DirectoryLockRefusal::of(&beside).map(|_| BY_DIRECTORY);
                 let asked_of = std::any::TypeId::of::<DirectoryLockRefusal>();
-                (beside, typed, asked_of)
+                (typed, asked_of)
             };
             drop(held);
             let worded = DirectoryLockRefusal::of(&beside).map(|_| BY_DIRECTORY);
