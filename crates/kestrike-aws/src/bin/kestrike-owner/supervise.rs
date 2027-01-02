@@ -242,8 +242,8 @@ pub(crate) const FAILED: u8 = 1;
 /// The command line or the configuration is refused, with nothing locked or started; or a child ended with
 /// the status of a refusal, and the supervisor started no next child.
 pub(crate) const REFUSED: u8 = 2;
-/// A child's store cycle ended: the supervisor started no next child, and no start follows until the part
-/// that its line names is done.
+/// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset,
+/// by the part that its line names: no start follows until that part is done.
 pub(crate) const CYCLE: u8 = 9;
 
 /// The four command lines this module answers.

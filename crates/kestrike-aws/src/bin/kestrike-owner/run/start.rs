@@ -1221,7 +1221,8 @@ impl Start<'_> {
 }
 
 /// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
-/// status 9 keeps its supervisor from the next child, and returns `End::Failed` for every other end.
+/// status 9 requests a reset and keeps its supervisor from the next child, and returns `End::Failed` for
+/// every other end.
 pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     match cleared {
         Err(_) if !ran && end != End::Cycle => End::Failed,

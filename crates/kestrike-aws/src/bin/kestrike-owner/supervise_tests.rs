@@ -186,7 +186,7 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
 
 /// A supervision's end names the word's status: 0 behind a stop request that was carried out; the child's
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
-/// each with its line; and 1 behind a supervision that ended short,
+/// each with the line that says what the next start waits for; and 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
 /// may still stand. The line behind status 9 has the form of a lost store cycle's line: it speaks first of a
 /// child's line that is missing, cut or another run's, says that the state is then not known, and then

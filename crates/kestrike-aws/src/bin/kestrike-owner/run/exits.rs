@@ -282,8 +282,9 @@ impl End {
 /// - A waiting role ended with no exit of the closed set, the status of a line that was not written whole
 ///   hides the exit, and a status outside the table is no end of `run`: each names no label.
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
-///   an operator: no restart changes a refused configuration, key file or value of the start, and behind a
-///   cycle's end no start follows until the part that its line names is done. Every other end is followed
+///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
+///   behind a cycle's end follows a reset, by the part that its line names: no start follows until that part
+///   is done. Every other end is followed
 ///   by the next start.
 pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let listed = ENDS
