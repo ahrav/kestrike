@@ -2248,7 +2248,11 @@ every 300 seconds, in every phase, paused phases included, while the
 runner's 100-millisecond poll runs, the previous upload has ended and the
 local record can be written; a snapshot observation, which can take up to
 60 seconds, holds the poll. The stored record's age can pass that period
-by the time one put takes. With no assignment in force the stint length is
+by the time one put takes. NOT KEPT on the input that
+`a_paused_runner_keeps_its_stored_record_fresh` plays: behind two slow
+puts in a row the stored record's age reaches the time that both puts
+took, and so passes that period by nearly the time of two puts. With no
+assignment in force the stint length is
 60 seconds.
 A change of the stint length in force starts an upload at the next poll,
 and until an upload stores the new length, uploads follow the shorter of

@@ -46,7 +46,13 @@ its children stop. Until a stop is requested it starts an upload of its
 health record to hosts/<instance-id>/health.json at least every half
 stint length and every 300 seconds while its poll runs, and at a stop it
 stores a record in phase stopped last; the host's role needs write
-access to its own hosts/<instance-id>/. Its --state is an absolute path.
+access to its own hosts/<instance-id>/. NOT KEPT on the input that
+a_slow_record_put_delays_the_next_one_until_it_ends plays: an upload
+starts later while the upload before it has not ended. NOT KEPT on the
+input that
+each_record_put_follows_its_save_and_a_raised_stint_is_stored_once_a_record_saves
+plays: an upload starts later while the local record cannot be written.
+Its --state is an absolute path.
 It exits
 2 when it cannot start: another runner holds the state directory or
 serves the instance, or the
