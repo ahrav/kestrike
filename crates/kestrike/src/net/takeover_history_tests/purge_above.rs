@@ -1,8 +1,9 @@
 //! An INVALIDATE for versions 3 to 5 of one key, judged by what the next tenure serves of that key.
 //!
 //! An acknowledged one preserves the key's version 7 object across a warm restart or takeover. One whose coverage page
-//! write committed and whose owner was lost with no answer given leaves versions 3, 4 and 5 out of the next tenure and
-//! preserves version 6, the first above its range.
+//! write committed and whose owner was lost with no answer given leaves versions 3, 4 and 5 out of the next tenure,
+//! which serves version 6, the first above the range, and version 2, the last below it. Where that page write did not
+//! commit, the next tenure serves versions 3, 4 and 5 too.
 
 use super::hold_order::{acknowledge, covered};
 use super::readmitted::restart_of;
@@ -147,14 +148,15 @@ struct Behind {
 }
 
 /// C publishes the member at `version` and makes its INSERT record durable. C's owner takes its client's INVALIDATE of
-/// the versions [`NAMED`] and commits the page write with an unknown reply, so it answers no client. C's host is lost
-/// there: D takes over inside C's tenure, so C takes no turn behind the cut, and starts from A's checkpoint, C's suffix
-/// and the stored pages. The world draws nothing, so a run replays from its row.
+/// the versions [`NAMED`] and issues the page write, which the store applies exactly where `committed`. Its reply is
+/// unknown either way, so the owner answers no client. C's host is lost there: D takes over inside C's tenure, so C
+/// takes no turn behind the cut, and starts from A's checkpoint, C's suffix and the stored pages. The world draws
+/// nothing, so a run replays from its row.
 ///
-/// `served` is the row's expected answer. The history records the INVALIDATE where it names the member's version, as
-/// unanswered with its page write committed. It records none where the INVALIDATE names other versions, since the event
-/// stands for every label of its object.
-fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
+/// The history records the INVALIDATE where it names the member's version, as unanswered with what its page write left
+/// of the member. It records none where the INVALIDATE names other versions, since the event stands for every label of
+/// its object.
+fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
     let mut world = World::new(4, false);
     // The owner declines a wire INVALIDATE of a principal that may not upload.
     world.uploads = true;
@@ -188,7 +190,7 @@ fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
         let held = c.owner.held_invalidations();
         assert_eq!(held, 1, "premise, {row}: C's owner holds the INVALIDATE");
         let before = writes_of_page(world);
-        world.records.schedule(Arm::Timeout { commit: true });
+        world.records.schedule(Arm::Timeout { commit: committed });
         let (mut client, mut acknowledged) = (store_client(&world.records), Vec::new());
         let now = c.time();
         let covered = (c.owner).cover_pending(&mut client, &mut acknowledged, now);
@@ -199,8 +201,8 @@ fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
         }
         assert_eq!(
             writes_of_page(world),
-            (before.0 + 1, before.1),
-            "premise, {row}: the page write committed and its reply is unknown"
+            (before.0 + usize::from(committed), before.1),
+            "premise, {row}: the page write committed as the row says and its reply is unknown"
         );
         assert_eq!(
             (acknowledged.len(), c.client.take_invalidated()),
@@ -221,18 +223,24 @@ fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
         let stored = store_client(&world.records).read::<CoveragePage>(page);
         let stored = stored.expect("premise: the page reads").into_value();
         let named = Interval::new(CacheVersion(NAMED.0), CacheVersion(NAMED.1)).unwrap();
-        let entry = encode_entries(&[(object_key(MEMBER), named)]);
+        let (entries, left) = match committed {
+            true => (
+                encode_entries(&[(object_key(MEMBER), named)]),
+                Left::Covered,
+            ),
+            false => (Vec::new(), Left::Neither),
+        };
         assert_eq!(
             (stored.fence, stored.saturated, stored.entries),
-            (taken.session().get(), false, entry),
-            "premise, {row}: the page that D fenced holds the INVALIDATE's entry alone"
+            (taken.session().get(), false, entries),
+            "premise, {row}: the page that D fenced holds the INVALIDATE's entry alone where its write committed, and no entry otherwise"
         );
-        if !served {
+        if (NAMED.0..=NAMED.1).contains(&version) {
             world.events.push(Event::Unanswered {
                 n: MEMBER,
                 label: first(MEMBER),
                 tenure: c.tenure,
-                left: Some(Left::Covered),
+                left: Some(left),
             });
         }
         let saved = Some(world.a.named);
@@ -260,19 +268,29 @@ fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
 /// not its owner answered, and no other nonzero version of the key. The property is RETAINED-OR-REFUSED of the warm load
 /// over CARRY-FORWARD of the coverage, and the obligation record
 /// `unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal` states it for an
-/// unanswered INVALIDATE. Each row publishes the member at one version of its key. The load's count of omitted entries
-/// shows that the coverage, and no lost record, kept a missed one out.
+/// unanswered INVALIDATE. Each row publishes the member at one version of its key.
+///
+/// The load's count of omitted entries shows that no lost record kept a missed one out. No count names the cover: an
+/// entry with an absent expiry pair counts as a covered one does. So each missed version has a second row, whose page
+/// write did not commit. D restores and serves that version there, so the committed range alone keeps it out.
+///
+/// C's owner removes a member at or below the top of the range as it takes the INVALIDATE, so version 2 is gone for the
+/// rest of C's tenure. No interval holds version 2 and no record of its removal reached the media, so D restores it.
 #[test]
 fn a_takeover_behind_an_unanswered_invalidate_misses_each_version_of_its_range_and_serves_the_next_above()
  {
     let rows = [
-        ("the low end of the range", 3, false),
-        ("inside the range", 4, false),
-        ("the top of the range", 5, false),
-        ("directly above the range", 6, true),
+        ("the low end of the range", 3, true, false),
+        ("inside the range", 4, true, false),
+        ("the top of the range", 5, true, false),
+        ("directly above the range", 6, true, true),
+        ("directly below the range", 2, true, true),
+        ("the low end, no page write committed", 3, false, true),
+        ("inside, no page write committed", 4, false, true),
+        ("the top, no page write committed", 5, false, true),
     ];
-    for (row, version, served) in rows {
-        let behind = lost_unanswered(row, version, served);
+    for (row, version, committed, served) in rows {
+        let behind = lost_unanswered(row, version, committed);
         println!("{row}, version {version}: {behind:?}");
         let (answer, loaded) = match served {
             true => ((Fetched::Complete, content(MEMBER, first(MEMBER))), (5, 0)),
