@@ -1076,3 +1076,77 @@ fn a_put_s_wait_for_a_source_slot_reaches_the_snapshot_through_the_polling_threa
     );
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
+
+/// A REQUEST THAT REACHES ITS DEADLINE IN THE TABLE IS OFFERED TO NO ENGINE AND COUNTS NOTHING, over the mock port with no owner, at scripted instants. Behind the first turn a get, a put and an invalidate are submitted with a deadline one millisecond out, and the timer is moved to that deadline. The second turn's drain finds each at its deadline: the table writes the ending itself, `Expired` for the get and the invalidate and `NotStarted` for the put, and hands the polling side no start, so no engine is offered one of the three. The snapshot behind the second turn holds the gets refused for no session and each count of a put and an invalidate at zero. A get, a put and an invalidate with a far deadline follow: the third turn offers each to the engine, which holds no session, and each ends `OwnerUnavailable` and counts once for no session.
+///
+/// The case rejects a runtime in which no reading of the deadline stands ahead of the offer, neither the drain's nor that of the driver's submit nor that of its step: the first three are then offered, end `OwnerUnavailable` and count once each. Each of the three readings alone ends a request at its deadline with no offer, so the case tells none of them from the others.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_request_that_reaches_its_deadline_in_the_table_is_offered_to_no_engine_and_counts_nothing() {
+    use super::super::handle::Ticket;
+    use super::done;
+    /// The three counts for no session as a snapshot holds them: the gets, the puts and the invalidates.
+    fn no_session(counters: &Counters) -> [Option<u64>; 3] {
+        [
+            counters.refusals.map(|gets| gets.no_session),
+            counters.put_refusals.map(|puts| puts.no_session),
+            (counters.invalidate_refusals).map(|invalidates| invalidates.no_session),
+        ]
+    }
+    /// A get, a put and an invalidate of one key, each ending at `deadline_us`; returns their tickets in that order.
+    fn three(handle: &Handle, deadline_us: u64) -> [Ticket; 3] {
+        let got = handle.get(KEY, 0, deadline_us);
+        let mut lent = handle.lend().expect("an entry is free");
+        assert!(lent.write(&[0xB7; 300]), "the object fits the caps");
+        let put = lent.put(KEY, 1, 5, 295, 60_000, 0, deadline_us);
+        let invalidated = handle.invalidate(KEY, 5, 5, 0, deadline_us);
+        [
+            got.expect("the table takes the get").ticket,
+            put.expect("the table takes the put").ticket,
+            (invalidated.expect("the table takes the invalidate")).ticket,
+        ]
+    }
+    let (mut due, mut far) = (None, None);
+    let mut read = Vec::new();
+    at_one_instant(|| {
+        over_mock_port(
+            SIX,
+            |_| {},
+            |_, handle, turn| {
+                let outcomes = |tickets: [Ticket; 3]| {
+                    tickets.map(|ticket| done(handle.take(ticket)).outcome())
+                };
+                match turn {
+                    1 => {
+                        due = Some(three(handle, READ_US + 1_000));
+                        SIMULATED_US.set(Some(READ_US + 1_000));
+                    }
+                    2 => {
+                        let ended = outcomes(due.take().expect("the first step submitted"));
+                        read.push((ended, no_session(&handle.counters())));
+                        far = Some(three(handle, READ_US + 60_000_000));
+                    }
+                    _ => {
+                        let ended = outcomes(far.take().expect("the second step submitted"));
+                        read.push((ended, no_session(&handle.counters())));
+                    }
+                }
+                turn < 3
+            },
+        )
+    });
+    assert_eq!(
+        read,
+        [
+            (
+                [Outcome::Expired, Outcome::NotStarted, Outcome::Expired],
+                [Some(0); 3]
+            ),
+            ([Outcome::OwnerUnavailable; 3], [Some(1); 3])
+        ],
+        "the endings of a get, a put and an invalidate, and the gets, the puts and the invalidates counted for no session: at their deadline in the table, then offered to an engine with no session"
+    );
+}

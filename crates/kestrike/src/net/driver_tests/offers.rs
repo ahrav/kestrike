@@ -917,3 +917,62 @@ fn a_count_at_its_largest_value_stands_there_behind_further_puts_an_engine_refus
         finish(&mut scene, held);
     });
 }
+
+/// A PUT BEHIND A STOP COUNTS NOTHING, AND ONE BEHIND A LIFTED STOP COUNTS IN THE TURN THAT REFUSED IT. Four gets in flight hold the engine's four request slots, under an owner that takes no turn. In the first run two puts are submitted. Each of five turns has the engine refuse the first put a request slot, which sets the stop of that turn's pass, and offers the engine no second put: the driver counts the first put once for request pressure, and the second, which no engine was offered, counts nothing. In the second run a put, an invalidate of another key and a second put are submitted in that order. The one turn behind them has the engine refuse the first put, which sets the stop; the transport takes the INVALIDATE, which lifts it; and the second put, offered behind it, is refused a request slot as the first was: the driver counts two puts in that one turn.
+///
+/// The case rejects a pass that offers the engine a put behind a stop, whose first run counts two, and a pass that lifts no stop behind an INVALIDATE the transport took, whose second run counts one.
+#[test]
+fn a_put_behind_a_stop_counts_nothing_and_one_behind_a_lifted_stop_counts_in_that_turn() {
+    let sizes = Sizes {
+        entries: 7,
+        ..SIZES
+    };
+    let counted = |lifted: bool| {
+        let mut read = None;
+        scene_sized(0x0E3, slot_zero, &[], sizes, |mut scene| {
+            let held = hold_room(&mut scene, 4);
+            let before = turned_down(&scene);
+            let put = |scene: &mut Scene<'_, '_>, at: u8| {
+                let (asked, body) = put_of(300, u64::from(at));
+                scene.submit(key(2 + at), asked, &body, WAIT_US)
+            };
+            let first = put(&mut scene, 0);
+            let invalidate = lifted.then(|| {
+                let asked = Request::Invalidate { low: 0, high: 9 };
+                scene.submit(key(9), asked, &[], WAIT_US)
+            });
+            let second = put(&mut scene, 1);
+            let now = scene.now();
+            for _ in 0..if lifted { 1 } else { 5 } {
+                scene.round();
+            }
+            assert_eq!(
+                (
+                    [first, second].map(|id| scene.driver.admitted_us(id)),
+                    invalidate.map(|id| scene.driver.admitted_us(id))
+                ),
+                ([None; 2], lifted.then_some(Some(now))),
+                "premise: the engine admitted neither put, and the transport took the INVALIDATE in its turn"
+            );
+            let after = turned_down(&scene);
+            let puts = after.puts.request_pressure - before.puts.request_pressure;
+            let moved = TurnedDown {
+                puts: PutRefusals {
+                    request_pressure: after.puts.request_pressure,
+                    ..before.puts
+                },
+                ..before
+            };
+            assert_eq!(after, moved, "no other count moved");
+            read = Some(puts);
+            let pending = [first, second].into_iter().chain(invalidate);
+            finish(&mut scene, held.into_iter().chain(pending));
+        });
+        read.expect("the scene ran")
+    };
+    assert_eq!(
+        (counted(false), counted(true)),
+        (1, 2),
+        "the puts counted for request pressure: two that wait through five turns, and two in the one turn whose INVALIDATE the transport took between them"
+    );
+}
