@@ -675,12 +675,18 @@ impl<'a> Tree<'a> {
     /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`, under
     /// `timeout`, which sends the script `SIGTERM` at [`INSIDE`] and then exits with 124. A run that
     /// `timeout` ended is no answer of the script: it fails the case here, by a line of its own.
+    ///
+    /// `setpriv` stands between the two and gives the script's shell `SIGTERM` as its parent-death
+    /// signal. Where the test process is ended hard, the runner's signal ends `timeout`, which
+    /// passes none on; the shell then gets `SIGTERM` by the death of `timeout`, and its trap ends the
+    /// job's group as at the limit.
     #[track_caller]
     fn install_sh(&self, args: &[&str]) -> Output {
         let mut command = program("timeout", self.scratch);
         command
             .args(["--foreground", "-s", "TERM"])
             .arg(INSIDE.as_secs().to_string())
+            .args(["setpriv", "--pdeathsig", "TERM"])
             .arg("bash")
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
