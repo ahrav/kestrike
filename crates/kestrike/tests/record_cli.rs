@@ -455,6 +455,8 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     }
 }
 
+/// The remedy of hexadecimal text stands for one line and for the lines that `xxd -p` writes by itself, 60 digits in
+/// each but the last. It rejects a hint that reads one line alone, and one that takes lines of another width.
 #[test]
 fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     let record = shard_record().encode();
@@ -476,9 +478,15 @@ fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
                   does\n";
     let mut upper_line = hex(&record, true);
     upper_line.push(b'\n');
+    let wrapped = |columns: usize| {
+        let digits = hex(&record, false);
+        let lines: Vec<&[u8]> = digits.chunks(columns).collect();
+        [&lines.join(&b'\n')[..], b"\n"].concat()
+    };
     let cases = [
         (hex(&record, false), "a shard record"),
         (upper_line, "a shard record"),
+        (wrapped(60), "a shard record"),
         (hex(&volume, false), "a volume record"),
     ];
     for (value, spelled) in cases {
@@ -491,7 +499,7 @@ fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     }
     let plain = hex(&[0; 30], false);
     let odd = &hex(&record, false)[..9];
-    for value in [plain.as_slice(), odd] {
+    for value in [plain.as_slice(), odd, &wrapped(64)] {
         assert_refused(
             "shard#7",
             &decode(&["shard#7"], value),

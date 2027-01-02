@@ -15,10 +15,10 @@ texts alone, so a change could take most seeds out of a row that stays and
 pass with no line.
 
 What it asks for is one `Weakens-Test` line with its reason, also where a
-member goes because its case went. That line clears every shortened number and
-list of `scripts/test-inventory.json`, and no other finding: a case of the
-tools crate that the same change removes is `case-removed` and asks for a line
-of its own. One change of `main` since
+member goes because its case went. That line clears each `budget-lowered`
+finding of `scripts/test-inventory.json`, a text that goes among them, and no
+other key: a case of the tools crate that the same change removes is
+`case-removed` and asks for a line of its own. One change of `main` since
 1 December would have been asked for it: a scheduled root of the fleet left
 its row, which went from 333 members to 332, when the case behind it had
 changed.

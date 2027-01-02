@@ -6525,10 +6525,10 @@ file and the reason, and where standard output does not take the report, and 2 f
 A diagnostic is written as a best effort, and a path or a member's name that holds a line feed is
 written as it stands. A closed standard output takes no byte and leaves the status as the rows
 give it. A line that carries the mark `no_install` or `no_digests` is an input that cannot be
-judged, and one that carries `owner_unstated` is compared as any other and noted on standard
-error; a row of [Rules held twice](#rules-held-twice) names the pair program's files that
-declare the marks' names, write a mark on a line and give a run its mark. The tool takes no
-`--help`.
+judged. On an input that can be judged, each line that carries `owner_unstated` adds a note, and
+the mark changes no verdict. The note goes to standard error. A row of
+[Rules held twice](#rules-held-twice) names the pair program's files that declare the marks'
+names, write a mark on a line and give a run its mark. The tool takes no `--help`.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_compare::`): a table over a hand-written

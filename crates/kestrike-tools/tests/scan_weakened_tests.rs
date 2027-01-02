@@ -988,8 +988,8 @@ fn guide_s_classes() -> String {
     classes.replace('\n', " ")
 }
 
-/// It rejects a guide that leaves a reader to take a literal range for a budget that the scan reads, and one
-/// that denies the argument of `Some` which the scan does read.
+/// It runs changes that cut a literal range or an argument of a call, and asks the guide for the quoted words. It
+/// does not reject a guide that keeps those words and denies them.
 #[test]
 fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
     let repo = Repo::new("ranges");
@@ -1017,7 +1017,8 @@ fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
     }
 }
 
-/// It rejects a guide that leaves a reader to take the budgets of a file that moves as compared.
+/// It runs a move with and without a cut budget, and asks the guide for the quoted words. It does not reject a guide
+/// that keeps those words and denies them.
 #[test]
 fn a_budget_lowered_in_a_file_that_moves_passes_and_the_guide_gives_it_to_the_reviewer() {
     let repo = Repo::new("moved");
@@ -1585,7 +1586,8 @@ fn a_count_or_a_field_that_leaves_an_object_that_remains_blocks() {
 /// The row that loses runs holds no number of them beside its list, and each change cuts a list `members` at the
 /// root, one inside another row, one in a list among the lane's rows and one in the rows of a list beside the lane
 /// as well. It rejects a scan that reads a row's numbers and texts alone, one that counts a list only beside
-/// `executions`, and one that takes each list of this name, or that of an item of a nested list, for a row's runs.
+/// `executions`, one that takes each list of this name, or that of an item of a nested list, for a row's runs, and
+/// one that compares rows without an `id` by their places in the list.
 #[test]
 fn a_row_that_remains_and_loses_members_blocks() {
     let repo = Repo::new("members");
@@ -1641,6 +1643,13 @@ fn a_row_that_remains_and_loses_members_blocks() {
         assert_eq!(run.outcome(), (Some(0), ""), "{kept}: {}", run.stderr);
         repo.reset(&full);
     }
+    let unnamed =
+        |runs: [&[&str]; 2]| inventory(&runs.map(|runs| object(&[("members", list(runs))])));
+    repo.change(&[(INVENTORY, &unnamed([&three, &others]))]);
+    let head = repo.change(&[(INVENTORY, &unnamed([&others, &three]))]);
+    let run = repo.scan_parent(&head);
+    let kept = "two rows without an id change places";
+    assert_eq!(run.outcome(), (Some(0), ""), "{kept}: {}", run.stderr);
 }
 
 #[test]

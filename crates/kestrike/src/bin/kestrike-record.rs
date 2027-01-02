@@ -10,6 +10,7 @@
 //! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
 //! the same text of a set and through no call of that word.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
@@ -82,24 +83,30 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
 /// The symbols of each line but the last that `base64` writes where no option sets another width.
 const BASED_COLUMNS: usize = 76;
 
-/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
-/// only, and an optional trailing line feed. The symbols stand on one line of any length, or in lines of
-/// [`BASED_COLUMNS`] symbols with one to [`BASED_COLUMNS`] in the last. `unbased` returns `None` for other input.
-fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+/// The digits of each line but the last that `xxd -p` writes where no option sets another width.
+const HEXED_COLUMNS: usize = 60;
+
+/// `joined` returns the symbols of `text` without an optional trailing line feed. They stand on one line of any
+/// length, or in lines of `columns` symbols with one to `columns` in the last; `joined` returns `None` for lines of
+/// another width. A line feed in any other place stays among the symbols, and the reader's alphabet refuses it.
+fn joined(text: &[u8], columns: usize) -> Option<Cow<'_, [u8]>> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
-    let joined: Vec<u8>;
-    let text = if text.contains(&b'\n') {
-        let (whole, last) = text.as_chunks::<{ BASED_COLUMNS + 1 }>();
-        if last.is_empty() || whole.iter().any(|line| line[BASED_COLUMNS] != b'\n') {
-            return None;
-        }
-        // A line feed in any other place stays among the symbols, and the alphabet below refuses it.
-        let symbols = whole.iter().flat_map(|line| &line[..BASED_COLUMNS]);
-        joined = symbols.chain(last).copied().collect();
-        joined.as_slice()
-    } else {
-        text
-    };
+    if !text.contains(&b'\n') {
+        return Some(Cow::Borrowed(text));
+    }
+    let whole = text.chunks_exact(columns + 1);
+    let last = whole.remainder();
+    if last.is_empty() || whole.clone().any(|line| line[columns] != b'\n') {
+        return None;
+    }
+    let symbols = whole.flat_map(|line| &line[..columns]);
+    Some(symbols.chain(last).copied().collect())
+}
+
+/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
+/// only, in the lines that [`joined`] takes at [`BASED_COLUMNS`]. `unbased` returns `None` for other input.
+fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+    let text = joined(text, BASED_COLUMNS)?;
     if text.is_empty() || !text.len().is_multiple_of(4) {
         return None;
     }
@@ -133,10 +140,10 @@ fn unbased(text: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// `unhexed` accepts one or more pairs of case-insensitive hexadecimal digits followed by an optional line feed
-/// and returns the bytes they spell. `unhexed` returns `None` for other input.
+/// `unhexed` accepts one or more pairs of case-insensitive hexadecimal digits, in the lines that [`joined`] takes at
+/// [`HEXED_COLUMNS`], and returns the bytes they spell. `unhexed` returns `None` for other input.
 fn unhexed(text: &[u8]) -> Option<Vec<u8>> {
-    let text = text.strip_suffix(b"\n").unwrap_or(text);
+    let text = joined(text, HEXED_COLUMNS)?;
     if text.is_empty() || !text.len().is_multiple_of(2) {
         return None;
     }

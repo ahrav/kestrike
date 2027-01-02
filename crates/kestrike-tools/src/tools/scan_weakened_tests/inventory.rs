@@ -30,14 +30,20 @@ struct Document<'v> {
     members: Vec<(Text, usize)>,
 }
 
-/// Whether `path` is the list `members` of a qualified row, `qualified.LANE.rows[ROW].members`, whose length is
+/// Whether `path` is the list `members` of a qualified row, `qualified.LANE.rows[ID].members`, whose length is
 /// the row's count of runs. No key and no `id` holds a `.` or a bracket, so a part of the path without a bracket
-/// is one key, and each `[` of a part is one step into a list.
+/// is one key, and each `[` of a part is one step into a list. No `id` is all digits, so digits alone between the
+/// brackets are the position of a row without an `id`, where a reorder puts another row: such a list is not taken.
 fn states_runs(path: &Text) -> bool {
     let parts: Vec<&[u8]> = path.as_bytes().split(|byte| *byte == b'.').collect();
-    let steps = |part: &[u8]| part.iter().filter(|byte| **byte == b'[').count();
-    matches!(parts[..], [b"qualified", lane, row, b"members"]
-        if steps(lane) == 0 && row.starts_with(b"rows[") && steps(row) == 1)
+    let [b"qualified", lane, row, b"members"] = parts[..] else {
+        return false;
+    };
+    let id = row
+        .strip_prefix(b"rows[")
+        .and_then(|row| row.strip_suffix(b"]"));
+    let position = |id: &[u8]| is_digits(id.iter().map(|&byte| byte.into()));
+    !lane.contains(&b'[') && id.is_some_and(|id| !id.contains(&b'[') && !position(id))
 }
 
 impl<'v> Document<'v> {

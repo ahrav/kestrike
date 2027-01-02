@@ -485,8 +485,8 @@ fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
 }
 
 /// The first role fails where no save of it meets the limit, the second where a directory stands at the file
-/// that it writes. It rejects a parent that hands on the role's text alone, whose one test ID passes alone with
-/// no check made, and one that names that ID as the case to repeat.
+/// that it writes. It rejects a helper that gives the role's raw text, whose one test ID passes alone with no check
+/// made, and one that names that ID as the case to repeat. It does not call the two parents.
 #[test]
 fn a_failed_limited_role_names_the_case_that_repeats_it() {
     let row = row_named(LIMITED_ROW);
