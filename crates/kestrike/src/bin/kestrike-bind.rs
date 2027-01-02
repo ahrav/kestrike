@@ -1419,7 +1419,7 @@ fn bind_slip(
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
         BindError::Marked(refusal) => marked_slip(refusal, arguments),
-        BindError::Root { state_dir, rule } => root_slip(state_dir, *rule),
+        BindError::Root { state_dir, rule } => root_slip(state_dir, *rule, arguments),
         BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
             if arguments.earlier_boot && unwritable(full) =>
         {
@@ -1622,7 +1622,7 @@ fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip>
     }
 }
 
-fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
+fn root_slip(state_dir: &Path, rule: RootRule, arguments: &Arguments) -> Option<Slip> {
     let dir = escaped_path(state_dir);
     let kept = "this command took no device lock and wrote no driver file and no record";
     match rule {
@@ -1649,6 +1649,19 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
                 "give {dir} one --eni with its --peer addresses and no --volume; where its record names \
                  a volume, the directory above it serves no shared drive: give the drive another \
                  --state-dir"
+            ),
+        ),
+        RootRule::Inside if arguments.earlier_boot => Slip::of(
+            format!(
+                "the record {dir}/mappings stands in a directory above the state directory, and it does not \
+                 read or names a device of this command: behind this bind two state directories would record \
+                 one device; this command wrote no driver file and no record"
+            ),
+            format!(
+                "where the binding meant belongs to {dir}, give that one as --state-dir; where two state \
+                 directories name one device, the operator of {dir} rules on that record, by a bind with \
+                 --earlier-boot or a release in that directory; where that record does not read, or that \
+                 operator cannot be reached, escalate with this output to the owner of the host's bindings"
             ),
         ),
         RootRule::Inside => Slip::of(
@@ -8006,6 +8019,23 @@ mod tests {
             &[
                 "give a --state-dir outside /run/kb",
                 "/run/kb/owner.0 to /run/kb/owner.7",
+            ],
+        );
+        assert_slip(
+            &bind_lines(
+                &root("/run/kb", RootRule::Inside),
+                &bind_request(&["--earlier-boot"]),
+                None,
+            ),
+            "kestrike-bind: Root(Inside) { state_dir: \"/run/kb\" }",
+            &[
+                "the record /run/kb/mappings stands in a directory above the state directory",
+                "does not read or names a device of this command",
+                "wrote no driver file and no record",
+            ],
+            &[
+                "the operator of /run/kb rules on that record",
+                "escalate with this output",
             ],
         );
         assert_slip(

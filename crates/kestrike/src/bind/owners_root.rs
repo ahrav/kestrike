@@ -6,8 +6,12 @@
 //! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
 //! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
 //!   that ancestor is its parent with a controller record. A first bind is held to it from both sides: it takes no
-//!   directory below such an entry, and none above another owner's directory that its command names. A bind over
-//!   its own record of an earlier boot is held to neither, since that record stands whatever the bind answers.
+//!   directory below such an entry, and none above another owner's directory that its command names.
+//! - ONE-CLAIM-ABOVE: no bind leaves a device recorded both in its own directory and in one above it. A first bind
+//!   keeps it by INSIDE-NO-OTHER, with no read of the record above. A bind over its own record of an earlier boot
+//!   stands below a record that came later, so it reads each record above and goes on beside those that share no
+//!   device with it ([`unclaimed_above`]). A record above that does not read refuses it, since nothing then shows
+//!   which devices that record names.
 //! - ROOT-MARK: the process of a root's owners lays one mark of the boot, in the root. A bind and a release in
 //!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
 //!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
@@ -17,7 +21,8 @@
 //!   given the link reads no mark of the root.
 //!
 //! [`check`] reads the other directories without their locks, so two concurrent binds in one root can each miss
-//! the other's record.
+//! the other's record. A bind over its own record of an earlier boot reads the records above its directory again
+//! under the locks of its devices, which every bind that records one of them takes ahead of its record.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -170,8 +175,57 @@ pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindE
         })
 }
 
-/// `over` states that the bind goes over the directory's own record of an earlier boot, which leaves
-/// INSIDE-NO-OTHER unasked.
+fn broken(state_dir: &Path, rule: RootRule) -> Result<(), BindError> {
+    let state_dir = state_dir.to_owned();
+    Err(BindError::Root { state_dir, rule })
+}
+
+/// Refuses with `Root(Inside)` the first directory above `own`, `root` apart, whose entry at the record's name
+/// `admits` does not take.
+///
+/// # Errors
+///
+/// That refusal, and `Mappings` where the look at a name fails otherwise than with `NotFound`.
+fn outside(
+    own: &Path,
+    root: Option<&Path>,
+    admits: impl Fn(&Path) -> bool,
+) -> Result<(), BindError> {
+    for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
+        match fs::symlink_metadata(mappings_path(above)) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
+            Ok(_) if admits(above) => {}
+            Ok(_) => return broken(above, RootRule::Inside),
+        }
+    }
+    Ok(())
+}
+
+/// ONE-CLAIM-ABOVE, for a bind over its own record of an earlier boot: refuses where a record in a directory above
+/// that of `lock` does not read or `claims` says that it names a device of the bind. The caller that holds the
+/// bind's device locks gets an answer that stands until it lets them go: every bind takes a device's lock ahead of
+/// its record of the device.
+///
+/// # Errors
+///
+/// The errors of [`outside`].
+pub(super) fn unclaimed_above(
+    lock: &OwnerLock,
+    claims: impl Fn(&Mappings) -> bool,
+) -> Result<(), BindError> {
+    outside(lock.state_dir(), None, |above| {
+        record(above).is_ok_and(|held| !held.is_some_and(|held| claims(&held)))
+    })
+}
+
+/// `over` is the directory's own record of an earlier boot where the bind goes over it.
+///
+/// A first bind asks that no directory above its own holds an entry at the record's name, but the directory of the
+/// drive that its `owner.<k>` belongs to, and that its command names no other owner's directory below its own. A
+/// bind over `over` asks less, since both records can stand by then and refusing it would leave its devices down at
+/// every boot: each record above must read and name none of the devices of `over`. Either way no device that the bind
+/// records is recorded above it as well, so no device has two owners (ONE-CLAIM-ABOVE).
 ///
 /// # Errors
 ///
@@ -182,13 +236,9 @@ pub(super) fn check(
     host: &Host,
     lock: &OwnerLock,
     request: &BindRequest<'_>,
-    over: bool,
+    over: Option<&Mappings>,
 ) -> Result<(), BindError> {
     let own = lock.state_dir();
-    let broken = |state_dir: &Path, rule| {
-        let state_dir = state_dir.to_owned();
-        Err(BindError::Root { state_dir, rule })
-    };
     for owner in owners(own) {
         match record(&owner).map_err(BindError::Mappings)? {
             None => {}
@@ -198,15 +248,10 @@ pub(super) fn check(
         }
     }
     let drive = drive_above(own).map_err(BindError::Mappings)?;
-    if !over {
-        let root = drive.as_ref().map(|place| place.root);
-        for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
-            match fs::symlink_metadata(mappings_path(above)) {
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
-                Ok(_) => return broken(above, RootRule::Inside),
-            }
-        }
+    if let Some(earlier) = over {
+        unclaimed_above(lock, |held| held.shares_device(earlier))?;
+    } else {
+        outside(own, drive.as_ref().map(|place| place.root), |_| false)?;
         for other in request.others {
             // The consult of the other owners' records refuses a name that leads to no directory.
             let Ok(named) = fs::canonicalize(other) else {

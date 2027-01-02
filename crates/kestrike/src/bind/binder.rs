@@ -2086,7 +2086,7 @@ impl<K: Kernel> Binder<K> {
             {
                 return Err(BindError::Request);
             }
-            owners_root::check(&self.host, lock, request, over.is_some())?;
+            owners_root::check(&self.host, lock, request, over)?;
             let checks = || -> Result<_, BindError> {
                 let controller = request
                     .device
@@ -2153,7 +2153,10 @@ impl<K: Kernel> Binder<K> {
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)
+            self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)?;
+            over.map_or(Ok(()), |earlier| {
+                self.check_above(lock, &consulted, earlier)
+            })
         })?;
         // Resolving the next hops can remove and refresh neighbor entries,
         // a change to the ENI's network state, so it runs once the ownership
@@ -2623,6 +2626,29 @@ impl<K: Kernel> Binder<K> {
             }
         }
         Ok(())
+    }
+
+    /// ONE-CLAIM-ABOVE for a bind over `earlier`, under the locks of `devices`, which are the bind's own. A record
+    /// above claims a device that it names, whatever boot wrote it. As in
+    /// [`check_unrecorded`](Self::check_unrecorded), it claims by address as well unless an earlier boot wrote it:
+    /// behind a reboot another device can stand at a recorded address.
+    fn check_above(
+        &self,
+        lock: &OwnerLock,
+        devices: &[Consulted<'_>],
+        earlier: &Mappings,
+    ) -> Result<(), BindError> {
+        let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
+        owners_root::unclaimed_above(lock, |held| {
+            let at = |bdf: &str| devices.iter().any(|device| device.bdf == bdf);
+            let there = held.nvme.iter().any(|nvme| at(&nvme.bdf))
+                || held.eni.iter().any(|eni| at(&eni.eni.bdf));
+            let past = matches!(
+                held.check_current(&instance, &boot),
+                Err(MappingsError::Boot)
+            );
+            held.shares_device(earlier) || (there && !past)
+        })
     }
 
     /// Moves `bdf` from `driver`, the kernel driver the second check found

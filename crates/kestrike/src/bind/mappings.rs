@@ -1415,6 +1415,14 @@ impl Mappings {
         }
     }
 
+    /// Whether the two records name one volume, one controller's serial or one ENI, at whatever addresses.
+    pub(crate) fn shares_device(&self, other: &Self) -> bool {
+        let controller = self.nvme.as_ref().zip(other.nvme.as_ref());
+        let eni = self.eni.as_ref().zip(other.eni.as_ref());
+        controller.is_some_and(|(one, two)| one.volume == two.volume || one.serial == two.serial)
+            || eni.is_some_and(|(one, two)| one.eni.id == two.eni.id)
+    }
+
     /// The fields in file order, every recorded section present.
     fn fields(&self) -> io::Result<Vec<(&'static str, String)>> {
         let w = &self.wc;

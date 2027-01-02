@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::net::Ipv4Addr;
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::{Path, PathBuf};
 
 use super::binder::{
@@ -19,6 +20,7 @@ use super::fixture::{
 };
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
+use super::replay_control::{Ahead, ahead_of};
 
 struct Function {
     id: &'static str,
@@ -56,6 +58,12 @@ const ADDED: [(&str, u32, &str); 2] = [
 ];
 
 const PEER: [Ipv4Addr; 1] = [Ipv4Addr::new(10, 0, 1, 9)];
+
+/// The volume of [`Root::second`]'s controller, and its address.
+const SECOND: &str = "vol-0bbbbbbbbbbbbbbbbb";
+const SECOND_BDF: &str = "0000:00:1e.0";
+
+type Devices = (Option<&'static str>, Option<usize>);
 
 struct Root {
     fixture: Fixture,
@@ -97,6 +105,11 @@ impl Root {
                 self.fixture.neighbor(netdev, &entry);
             }
         }
+    }
+
+    fn second(&self) {
+        let serial = "vol0bbbbbbbbbbbbbbbbb";
+        (self.fixture).controller("nvme2", SECOND_BDF, serial, 4096);
     }
 
     fn drive(&self) -> PathBuf {
@@ -156,6 +169,16 @@ impl Root {
         self.requested(devices, others, |request| binder.bind(request))
     }
 
+    fn rebind(
+        &self,
+        state_dir: &Path,
+        devices: (Option<&str>, Option<usize>),
+        others: &[PathBuf],
+    ) -> Result<(String, Mappings), BindError> {
+        let binder = self.binder(state_dir.to_owned());
+        self.requested(devices, others, |request| binder.bind_earlier(request).0)
+    }
+
     fn release(&self, state_dir: PathBuf, others: &[PathBuf]) -> Result<Released, BindError> {
         self.binder(state_dir).release_kept(others).0
     }
@@ -203,7 +226,7 @@ impl Root {
     }
 }
 
-fn refused(result: Result<Mappings, BindError>) -> String {
+fn refused<T>(result: Result<T, BindError>) -> String {
     result.map_or_else(|refusal| refusal.to_string(), |_| "bound".to_owned())
 }
 
@@ -328,21 +351,16 @@ fn a_drive_s_record_beside_owners_names_the_controller_alone() {
 
 #[test]
 fn an_owner_s_directory_below_a_drive_s_record_names_one_function_alone() {
-    const SECOND: &str = "vol-0bbbbbbbbbbbbbbbbb";
-    let second = |root: &Root| {
-        let serial = "vol0bbbbbbbbbbbbbbbbb";
-        (root.fixture).controller("nvme2", "0000:00:1e.0", serial, 4096);
-    };
     let root = Root::bound(0);
-    second(&root);
+    root.second();
     for function in [Some(1), None] {
         let below = root.bind(root.owner(0), (Some(SECOND), function), &[root.drive()]);
         assert_eq!(refused(below), broken("FunctionAlone", &root.owner(0)));
     }
-    assert_eq!(root.driver("0000:00:1e.0"), "nvme");
+    assert_eq!(root.driver(SECOND_BDF), "nvme");
 
     let root = Root::new();
-    second(&root);
+    root.second();
     root.bind(root.owner(0), (Some(SECOND), Some(1)), &[])
         .expect("a parent with no record leaves `owner.0` one owner's own directory");
     let above = root.bind(root.drive(), (Some(VOLUME), None), &[]);
@@ -365,32 +383,197 @@ fn a_state_directory_inside_another_record_s_directory_is_refused() {
     assert_eq!(root.driver(SECONDARY_BDF), "ena");
 }
 
-/// The later bind names no other directory, so nothing tells it of the record below its own.
+/// The later bind names no other directory, so nothing tells it of the record below its own. The one that binds
+/// again second goes beside a record of the running boot.
 #[test]
 fn behind_a_reboot_a_record_below_a_later_bind_s_directory_and_the_later_one_each_bind_again() {
-    let root = Root::new();
-    let below = root.drive().join("shard7");
-    root.bind(below.clone(), (None, Some(0)), &[]).unwrap();
-    root.bind(root.drive(), (Some(VOLUME), None), &[])
-        .expect("premise: a bind that names no directory below its own");
-    let both = [root.drive(), below.clone()];
-    root.reboot_over(both.to_vec());
-    let first = root.bind(root.drive().join("shard8"), (None, Some(1)), &[]);
-    assert_eq!(
-        refused(first),
-        broken("Inside", &root.drive()),
-        "a first bind below a record"
-    );
-    for (directory, devices, bdf) in [
-        (below, (None, Some(0)), ENI_BDF),
-        (root.drive(), (Some(VOLUME), None), BDF),
+    let volumes: (Devices, &str) = ((Some(SECOND), None), SECOND_BDF);
+    let interface: (Devices, &str) = ((None, Some(0)), ENI_BDF);
+    for ((claimed, at), below_first, named) in [
+        (volumes, true, false),
+        (volumes, false, false),
+        (volumes, true, true),
+        (interface, true, false),
+        (interface, false, true),
     ] {
-        let binder = root.binder(directory.clone());
-        let (bound, ..) = root.requested(devices, &both, |request| binder.bind_earlier(request));
-        let (boot, mappings) = bound.unwrap_or_else(|refusal| panic!("{directory:?}: {refusal}"));
-        assert_eq!((boot.as_str(), mappings.boot.as_str()), (BOOT, LATER_BOOT));
-        assert_eq!(root.driver(bdf), "vfio-pci", "{directory:?}");
+        let case = format!("{claimed:?}, the lower one first: {below_first}, named: {named}");
+        let root = Root::new();
+        root.second();
+        let below = root.drive().join("shard7");
+        root.bind(below.clone(), claimed, &[]).unwrap();
+        root.bind(root.drive(), (Some(VOLUME), None), &[])
+            .expect("premise: a bind that names no directory below its own");
+        let both = [root.drive(), below.clone()];
+        root.reboot_over(both.to_vec());
+        let first = root.bind(root.drive().join("shard8"), (None, Some(1)), &[]);
+        assert_eq!(
+            refused(first),
+            broken("Inside", &root.drive()),
+            "{case}: a first bind below a record"
+        );
+        let others: &[PathBuf] = if named { &both } else { &[] };
+        let mut order = [
+            (below, claimed, at),
+            (root.drive(), (Some(VOLUME), None), BDF),
+        ];
+        if !below_first {
+            order.reverse();
+        }
+        for (directory, devices, bdf) in order {
+            let bound = root.rebind(&directory, devices, others);
+            let (boot, mappings) =
+                bound.unwrap_or_else(|refusal| panic!("{case}, {directory:?}: {refusal}"));
+            assert_eq!((boot.as_str(), mappings.boot.as_str()), (BOOT, LATER_BOOT));
+            assert_eq!(root.driver(bdf), "vfio-pci", "{case}, {directory:?}");
+        }
     }
+}
+
+/// A directory whose record names `devices` in the earlier boot, inside one that holds no record yet.
+struct Nested {
+    root: Root,
+    below: PathBuf,
+    devices: Devices,
+    stale: Vec<u8>,
+}
+
+impl Nested {
+    fn rebooted(devices: Devices) -> Self {
+        let root = Root::new();
+        let below = root.drive().join("shard7");
+        root.bind(below.clone(), devices, &[]).unwrap();
+        root.reboot_over(vec![below.clone()]);
+        let stale = fs::read(mappings_path(&below)).unwrap();
+        Self {
+            root,
+            below,
+            devices,
+            stale,
+        }
+    }
+
+    /// The bytes of the lower record behind `change`.
+    fn changed(&self, change: impl FnOnce(&mut Mappings)) -> Vec<u8> {
+        let mut record = Mappings::read(&mappings_path(&self.below)).unwrap();
+        change(&mut record);
+        let aside = self.root.fixture.root.join("changed");
+        record.write(&aside).unwrap();
+        fs::read(aside).unwrap()
+    }
+
+    /// A record of the running boot that names the lower record's devices at an address of no device.
+    fn at_another_address(&self) -> Vec<u8> {
+        self.changed(|record| {
+            record.boot = LATER_BOOT.to_owned();
+            let nvme = record.nvme.iter_mut().map(|nvme| &mut nvme.bdf);
+            let eni = record.eni.iter_mut().map(|eni| &mut eni.eni.bdf);
+            for bdf in nvme.chain(eni) {
+                *bdf = "0000:00:1d.0".to_owned();
+            }
+        })
+    }
+
+    fn record_above(&self, bytes: impl AsRef<[u8]>) {
+        record_at(mappings_path(&self.root.drive()), bytes).unwrap();
+    }
+}
+
+/// The state that a run which ends between its record and its first driver write leaves in `state_dir`.
+fn cut_behind_its_record(root: &Root, state_dir: PathBuf, devices: Devices) {
+    struct Cut;
+    let ahead = ahead_of("secondCapture", || panic_any(Cut));
+    let ended = catch_unwind(AssertUnwindSafe(|| root.bind(state_dir, devices, &[])));
+    drop(ahead);
+    let cut = ended.is_err_and(|payload| payload.is::<Cut>());
+    assert!(cut, "premise: the run ends behind its record");
+}
+
+/// Two records of one boot that claim one device leave it two owners. No rebind here names the directory above its
+/// own, so each refusal rests on the rebind's own read of the record there.
+#[test]
+fn a_rebind_below_a_record_that_claims_its_device_or_does_not_read_is_refused_and_keeps_its_own() {
+    type Above = fn(&Nested) -> Option<Ahead>;
+    let rows: [(&str, Above); 8] = [
+        (
+            "a run of this boot that ended behind its record",
+            |nested| {
+                cut_behind_its_record(&nested.root, nested.root.drive(), nested.devices);
+                None
+            },
+        ),
+        ("a bind of this boot", |nested| {
+            let root = &nested.root;
+            root.bind(root.drive(), nested.devices, &[])
+                .expect("premise: a bind that names no directory below its own");
+            None
+        }),
+        ("a record of the earlier boot", |nested| {
+            nested.record_above(&nested.stale);
+            None
+        }),
+        ("a record of another instance", |nested| {
+            let other = "i-0fedcba9876543210".to_owned();
+            nested.record_above(nested.changed(|record| record.instance = other));
+            None
+        }),
+        (
+            "a record of this boot that names another address",
+            |nested| {
+                nested.record_above(nested.at_another_address());
+                None
+            },
+        ),
+        (
+            "a record of this boot that names another device at the address",
+            |nested| {
+                nested.record_above(nested.changed(|record| {
+                    record.boot = LATER_BOOT.to_owned();
+                    if let Some(nvme) = &mut record.nvme {
+                        nvme.volume = SECOND.to_owned();
+                        nvme.serial = "vol0bbbbbbbbbbbbbbbbb".to_owned();
+                    }
+                    if let Some(eni) = &mut record.eni {
+                        eni.eni.id = FUNCTIONS[1].id.to_owned();
+                    }
+                }));
+                None
+            },
+        ),
+        ("a record that does not read", |nested| {
+            nested.record_above("format=5\n");
+            None
+        }),
+        (
+            "a record that names another address and takes its name ahead of the rebind's device lock",
+            |nested| {
+                let above = mappings_path(&nested.root.drive());
+                let bytes = nested.at_another_address();
+                Some(ahead_of("deviceLock", move || {
+                    record_at(above, bytes).unwrap()
+                }))
+            },
+        ),
+    ];
+    let mut passed = Vec::new();
+    for devices in [(Some(VOLUME), None), (None, Some(0))] {
+        for (case, above) in rows {
+            let nested = Nested::rebooted(devices);
+            let ahead = above(&nested);
+            let root = &nested.root;
+            let answer = refused(root.rebind(&nested.below, devices, &[]));
+            drop(ahead);
+            let kept = fs::read(mappings_path(&nested.below)).unwrap() == nested.stale;
+            if (&answer, kept) != (&broken("Inside", &root.drive()), true) {
+                passed.push(format!(
+                    "{case}, {devices:?}: {answer}, its record kept: {kept}"
+                ));
+            }
+        }
+    }
+    assert!(
+        passed.is_empty(),
+        "no refusal by the record above: {passed:#?}"
+    );
 }
 
 #[test]
