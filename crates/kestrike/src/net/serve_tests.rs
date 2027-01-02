@@ -4638,6 +4638,66 @@ fn a_first_fragment_waits_on_its_receipt_from_its_first_send_and_charges_no_retr
     }
 }
 
+/// An empty object's one frame opens the wait on its receipt at its first send. The read's end at 0 leaves the request outside any wait, so a frame that a poll offered and no sender took charges no retry at the ticks ahead of the send at 1,500; the frame that a duplicate GET stages again moves no retry; and the first retry falls due one interval behind the first send.
+#[test]
+fn an_empty_frame_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_of_it() {
+    let empty = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    let frame = [(Kind::Data, 0)];
+    let mut core = core();
+    let request = get(2, 0, 1);
+    let id = started(&mut core, &request, 8);
+    core.read_done(id, ReadEnd::Complete(empty), 0);
+    core.check_indexes();
+    let mut offered = Vec::new();
+    let taken = core.poll(0, 8, |frames| {
+        frames.for_each(|out| offered.push((out.header.kind, out.header.index)));
+        0
+    });
+    assert_eq!(
+        (taken, offered),
+        (0, frame.to_vec()),
+        "the poll at the read's end offers the frame, and its sender takes none"
+    );
+    core.check_indexes();
+    for held in [CONFIG.retry_us, 1_499] {
+        core.tick(held);
+        assert_eq!(
+            core.report().retries,
+            0,
+            "the tick at {held}: a frame that has not gone out charges no retry"
+        );
+        core.check_indexes();
+    }
+    assert_eq!(kinds(&poll(&mut core, 1_500)), frame, "the first send");
+    core.check_indexes();
+    assert_eq!(core.get(session(8), &request, 1_900), GetOutcome::Duplicate);
+    core.check_indexes();
+    assert_eq!(
+        kinds(&poll(&mut core, 1_900)),
+        frame,
+        "the duplicate GET stages the frame again"
+    );
+    core.check_indexes();
+    core.tick(2_499);
+    assert_eq!(
+        core.report().retries,
+        0,
+        "the tick at 2,499: less than one interval behind the first send"
+    );
+    core.check_indexes();
+    core.tick(2_500);
+    assert_eq!(
+        core.report().retries,
+        1,
+        "the tick at 2,500: one interval behind the first send, which the send at 1,900 leaves"
+    );
+    core.check_indexes();
+}
+
 #[test]
 fn a_fragment_the_short_request_pass_stages_charges_no_retry_ahead_of_the_poll_that_sends_it() {
     const AT: u64 = Shaper::CONTROL_US;

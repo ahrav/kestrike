@@ -206,7 +206,10 @@ pub enum FillFailure {
     /// The volume's buffers, command table or write budget refused the
     /// upload's writes.
     StoragePressure = 7,
-    /// The index had no place for the object.
+    /// The index had no place for the object; or the tenure's suffix log did
+    /// not take the publication's record, in any state but that of a
+    /// required log that never opened; or the copy of the candidate's entry
+    /// for that record found no memory.
     ObjectPressure = 8,
 }
 

@@ -4,8 +4,10 @@
 //! log, a widest record of the PUT's count of extents that would end at or past the tenure's bound; behind it the
 //! read gives the journal's room, for which a PUT of one extent waits and a PUT of several extents ends. A required
 //! log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing at the
-//! PREPARE by themselves: each leaves the journal short of room. What else the log refuses, it refuses at the shard
-//! hold of several extents or at the publication.
+//! PREPARE by themselves: each leaves the journal short of room. A full queue leaves the journal short of room as
+//! well, at a PREPARE as at the publication, and the shard hold does not ask for it. A stalled block, a membership
+//! whose projected replay bound exceeds the log's entry cap and a record whose body the log refuses stay with the
+//! publication. What else the log refuses, it refuses at the shard hold of several extents or at the publication.
 //!
 //! Each case runs one scene on one thread over the simulated link, device and clock. The scene's volume attaches
 //! under its storage's prefix layout, whose delta region holds [`REGION`] blocks, and a case opens the tenure's
@@ -23,7 +25,7 @@
 
 use super::super::adapters::{FRAGMENT, drive};
 use super::super::fetch::Outcome;
-use super::super::frame::{Kind, Status};
+use super::super::frame::{Header, Kind, Status};
 use super::super::geometry::FragmentGeometry;
 use super::super::owner::OwnerConfig;
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
@@ -74,6 +76,9 @@ const SERVICE_TURNS: u64 = 40;
 
 /// One reply of the owner to peer 1: its kind, and the status of a PUT ERROR.
 type Reply = (Kind, Option<Status>);
+
+/// One terminal as the wire carries it: its kind, the request and the key its header names, and its status.
+type Terminal = (Kind, u64, [u8; 32], Option<Status>);
 
 /// A scene over a storage whose metadata prefix holds a delta region of [`REGION`] blocks, with PUT granted to both
 /// peers.
@@ -210,16 +215,38 @@ fn send_prepare(
     (at, name, serial, body_len)
 }
 
-/// Sends the fragments of `object` behind the PREPARE `prepare` and returns the owner's PUT replies behind twenty
-/// turns.
-fn supply(scene: &mut Scene<'_, '_>, prepare: (u64, u8, u64, u32), object: &[u8]) -> Vec<Reply> {
+/// Sends the fragments of `object` behind the PREPARE `prepare` and turns the scene twenty times.
+fn send_fragments(scene: &mut Scene<'_, '_>, prepare: (u64, u8, u64, u32), object: &[u8]) {
     let (at, name, serial, _) = prepare;
     for index in 0..FragmentGeometry::fragments(object.len() as u64) as u32 {
         let (header, body) = scene.fragment_from(1, at, serial, name, object, index);
         scene.inject_edited(1, &header, &body, |_| {});
     }
     scene.turns(20);
+}
+
+/// Sends the fragments of `object` behind the PREPARE `prepare` and returns the owner's PUT replies behind twenty
+/// turns.
+fn supply(scene: &mut Scene<'_, '_>, prepare: (u64, u8, u64, u32), object: &[u8]) -> Vec<Reply> {
+    send_fragments(scene, prepare, object);
     replies(scene)
+}
+
+/// The terminals among `frames`, every frame the owner sent toward one peer, in send order: each PUT RESULT and
+/// PUT ERROR and each DATA and ERROR of a GET, none left out.
+fn terminals(frames: &[Header]) -> Vec<Terminal> {
+    (frames.iter())
+        .filter(|frame| {
+            matches!(
+                frame.kind,
+                Kind::PutResult | Kind::PutError | Kind::Data | Kind::Error
+            )
+        })
+        .map(|frame| {
+            let status = Status::from_wire(frame.status);
+            (frame.kind, frame.request, frame.key, status)
+        })
+        .collect()
 }
 
 /// The journal's side of the owner's PUT report: the reservations refused, those of them refused for want of the
@@ -980,15 +1007,16 @@ fn a_publication_under_a_log_at_its_bound_ends_object_pressure_behind_a_lost_try
     });
 }
 
-/// The statuses a PUT and a GET that joined its fill read where the publication refuses the fill, the PUT's first.
-/// The PUT is granted behind a lost try of the capture mutex, a GET of its key from the other peer parks on the
-/// upload, and the publication's refusal answers both. Each link of that road is read: the READY behind the one
-/// lost try, the GET parked with no ERROR ahead of the fragments, the payload written, one refused publication and
-/// no refused reservation, and the GET answered.
+/// The terminals a PUT and a GET that joined its fill read where the publication refuses the fill: the PUT's
+/// request, then the terminals toward the PUT's peer and those toward the GET's. The PUT is granted behind a lost
+/// try of the capture mutex, a GET of its key from the other peer parks on the upload, and the publication's
+/// refusal answers both. Each link of that road is read: the READY behind the one lost try, the GET parked with no
+/// terminal ahead of the fragments, the payload written, one refused publication and no refused reservation, and
+/// the GET answered.
 fn refused_with_a_joined_get(
     scene: &mut Scene<'_, '_>,
     object: &[u8],
-) -> (Vec<Status>, Vec<Option<Status>>) {
+) -> (u64, Vec<Terminal>, Vec<Terminal>) {
     let storage = scene.storage;
     let lost = storage.capture_lost();
     let before = (
@@ -1005,18 +1033,13 @@ fn refused_with_a_joined_get(
     let get = scene.get(0, request(1, 1), 21);
     scene.inject(0, &get);
     scene.turns(4);
-    let early = scene.sent(0);
+    let early = terminals(&scene.sent(0));
     assert!(
-        scene.owner.parked_count() == 1 && early.iter().all(|reply| reply.kind != Kind::Error),
+        scene.owner.parked_count() == 1 && early.is_empty(),
         "premise: the GET joins the granted fill and waits for it: {early:?}"
     );
-    let put: Vec<_> = (supply(scene, prepare, object).into_iter())
-        .filter_map(|(_, status)| status)
-        .collect();
-    let got: Vec<_> = (scene.sent(0).iter())
-        .filter(|reply| reply.kind == Kind::Error)
-        .map(|reply| Status::from_wire(reply.status))
-        .collect();
+    send_fragments(scene, prepare, object);
+    let (put, got) = (terminals(&scene.sent(1)), terminals(&scene.sent(0)));
     let after = scene.owner.put_report();
     assert_eq!(
         (
@@ -1029,7 +1052,7 @@ fn refused_with_a_joined_get(
         (0, 1, 0, true, 0),
         "the publication refuses the fill behind its payload write and the GET is answered: {after:?}"
     );
-    (put, got)
+    (prepare.0, put, got)
 }
 
 #[test]
@@ -1045,20 +1068,15 @@ fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_a
             let get = scene.get(0, request(1, 1), 21);
             scene.inject(0, &get);
             scene.turns(4);
-            assert_eq!(ends(&supply(&mut scene, prepare, &object)), []);
-            let answers = |scene: &mut Scene<'_, '_>| {
-                (scene.sent(0).iter())
-                    .filter(|reply| matches!(reply.kind, Kind::Data | Kind::Error))
-                    .map(|reply| (reply.kind, Status::from_wire(reply.status)))
-                    .collect::<Vec<_>>()
-            };
+            send_fragments(&mut scene, prepare, &object);
             assert_eq!(
                 (
-                    answers(&mut scene),
+                    terminals(&scene.sent(1)),
+                    terminals(&scene.sent(0)),
                     scene.owner.parked_count(),
                     scene.owner.put_report().record_waiters
                 ),
-                (vec![], 1, 1),
+                (vec![], vec![], 1, 1),
                 "the GET waits for the fill, and the fill for the log"
             );
             let (put, got) = if opens {
@@ -1070,10 +1088,12 @@ fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_a
                 let refused = Some(Status::Contended);
                 ((Kind::PutError, refused), (Kind::Error, refused))
             };
+            let named = |(kind, status): Reply, request: u64| (kind, request, key(21), status);
             assert_eq!(
-                (ends(&replies(&mut scene)), answers(&mut scene)),
-                (vec![put], vec![got]),
-                "the log opens: {opens}: the PUT and the GET that joined its fill read one outcome"
+                (terminals(&scene.sent(1)), terminals(&scene.sent(0))),
+                (vec![named(put, prepare.0)], vec![named(got, request(1, 1))]),
+                "the log opens: {opens}: the PUT and the GET that joined its fill read one outcome, each under \
+                 its own request and the key of both"
             );
         });
     }
@@ -1082,19 +1102,24 @@ fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_a
 /// The other side of the follower's status: under a log that is full the GET that joined the fill reads
 /// `ObjectPressure` as its PUT does. The log stands at its tenure's bound, nine spent blocks from its start, and
 /// the road is the one of the case above, so the two differ in the log's state alone. A follower's terminal that
-/// read `Contended` for every refusal of the log would pass that case and fail this one on the GET's ERROR.
+/// read `Contended` for every refusal of the log would pass that case and fail this one on the GET's ERROR. Each
+/// terminal is read with the request and the key its header names, so an ERROR that names another request or
+/// another key fails the case on either link.
 #[test]
 fn a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_as_the_put_does() {
     log_scene(|mut scene| {
         open(&scene, LIMITS, (0, REGION), 0);
         assert_eq!(spend(&mut scene, REGION), REGION);
+        let (put, sent, got) = refused_with_a_joined_get(&mut scene, &payload(1_000, 44));
+        let refused = Some(Status::ObjectPressure);
         assert_eq!(
-            refused_with_a_joined_get(&mut scene, &payload(1_000, 44)),
+            (sent, got),
             (
-                vec![Status::ObjectPressure],
-                vec![Some(Status::ObjectPressure)]
+                vec![(Kind::PutError, put, key(21), refused)],
+                vec![(Kind::Error, request(1, 1), key(21), refused)]
             ),
-            "the log is full, and the PUT and the GET that joined its fill read one status"
+            "the log is full, and the PUT and the GET that joined its fill read one status, each under its own \
+             request and the key of both"
         );
     });
 }

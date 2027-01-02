@@ -90,7 +90,7 @@ pub(super) const READ_ROUNDS: u32 = {
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServeConfig {
-    /// Microseconds a wait on a receipt lasts without receipt progress before a retry from the base falls due, counted from the first send of the frame that opens the wait: the `now_us` of the poll whose sent prefix first holds that frame, so the interval also covers the time a caller's turn spends ahead of its send; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
+    /// Microseconds a wait on a receipt lasts without receipt progress before a retry falls due, counted from the first send of the frame that opens the wait: the `now_us` of the poll whose sent prefix first holds that frame, so the interval also covers the time a caller's turn spends ahead of its send; the first retry since the last progress resends the last sent fragment alone and each later one starts at the base, and each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
     pub retry_us: u64,
     /// Retries before a stalled request ends: the retries that fell due and that a tick counted, whether or not a poll sent the frames each one queued.
     pub attempts: u32,
@@ -2571,7 +2571,7 @@ impl ServeCore {
         self.short_moved(serve.unsent_short(), 0);
         serve.ended = true;
         self.count_ending(serve);
-        // Ending clears `disarmed`. Nothing reads the flag of an ended request: a manifest bound after the end sets it again and arms nothing, so the due time stays at `u64::MAX`.
+        // Ending clears `disarmed`. Nothing sets the flag of an ended request: a manifest bound after the end writes no flag, the read's end returns ahead of its write, and a tick writes it only ahead of a request's deadline, where a due time of `u64::MAX` is never reached.
         serve.disarmed = false;
         serve.empty_due = false;
         self.egress_need = 0;
@@ -2620,7 +2620,7 @@ impl ServeCore {
         self.arm(id, retry_at);
     }
 
-    /// Advances timers at `now_us`: deadlines end requests `TimedOut`, and stalled requests retry from their base or end after their last attempt; a cached terminal past its horizon is ignored where it is read.
+    /// Advances timers at `now_us`: deadlines end requests `TimedOut`, and stalled requests retry, the first time since their last progress with their last sent fragment alone and each later time from their base, or end after their last attempt; a cached terminal past its horizon is ignored where it is read.
     /// A tick before the bound returns at once.
     #[inline]
     pub fn tick<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, now_us: u64) {

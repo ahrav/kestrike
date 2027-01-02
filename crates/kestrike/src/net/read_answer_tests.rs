@@ -477,7 +477,7 @@ fn a_read_that_resumes_behind_an_answer_waits_a_full_interval_for_each_receipt()
             (parked, vec![data(2), data(3)], (false, 0)),
             true
         ),
-        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the chunk that ends the wait, at its first fragment and at the first new fragment, and with no retry allowed the unanswered receipt ends the request one interval later"
+        "a read that resumes behind an answer starts its receipt's retry interval of 1 ms at the first send of its first fragment and of the first new fragment, each in the poll at the instant of the chunk that ends the wait, and with no retry allowed the unanswered receipt ends the request one interval later"
     );
 }
 
