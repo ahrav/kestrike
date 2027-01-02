@@ -1355,7 +1355,7 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
 /// the red heading and no credit over this attempt's failure record. A lane that ended at its head for the
 /// name would write no failure record, and its summary would print the earlier attempt's credit.
 #[test]
-fn a_readonly_reference_name_ends_the_qemu_lane_with_a_failure_record_and_no_credit() {
+fn a_readonly_name_for_the_lane_s_copies_ends_the_qemu_lane_with_a_failure_record_and_no_credit() {
     let fx = Fixture::new();
     let (mut env, _, _) = setup(&fx, Case::Pass);
     fx.write("evidence/report.json", CREDITED);

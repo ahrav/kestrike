@@ -1720,19 +1720,17 @@ workspace() {
   # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
   # under `target`, which a clean of the checkout takes. Each run so builds the lab tree from an empty directory,
   # the state in which the figures above were read.
-  # The trap removes by the name `LAB_DIR`. The step clears that name of a name reference and of a value ahead
-  # of the trap and fails the lane where the name does not clear. The name then takes what a `mktemp` that
-  # exited 0 printed, and the line's next command empties it where `mktemp` failed, so the trap of a lane that
-  # `fail` ends there reads no path that a failed `mktemp` printed. The guest lane clears and sets
-  # `QEMU_REFERENCE` so, and the Quint lane `QUINT_TOOLS`. A removal that fails in the trap fails the lane.
-  # Five limits stand. A stop between the making of a directory and its naming leaves that directory behind,
-  # as a lane that is killed does. A stop that arrives inside the assignment of a `mktemp` that prints a path
-  # and fails runs the stop handler ahead of the command that empties the name, and the trap reads that path;
-  # the guest lane holds its stop at that line. A startup file that makes another name of the script a name
-  # reference to one of the three names lets an assignment to that name change what the trap reads: the lane
-  # clears the three names and not each name of the script. The guest lane's and the Quint lane's own removal
+  # The trap removes by the name `LAB_DIR`. The line ahead of it clears that name of a name reference and of a
+  # value and fails the lane where the name does not clear. The guest lane clears `QEMU_REFERENCE` by the same
+  # line, and the Quint lane `QUINT_TOOLS`. Six limits stand, and that line changes none of them. A stop between
+  # the making of a directory and its naming leaves that directory behind, as a lane that is killed does. A
+  # startup file that makes another name of the script a name reference to one of the three names lets an
+  # assignment to that name change what the trap reads. The guest lane's and the Quint lane's own removal
   # stands ahead of the line that takes the trap away, so a stop between the two lets the trap remove by a
-  # name that is free again. The trap holds a path and not the directory's identity.
+  # path that is free again. The trap holds a path and not the directory's identity. At the lab step and in
+  # the Quint lane the name takes what a `mktemp` that failed printed, and the trap removes that path. The
+  # Quint lane names its directory a second time, by what `cd` and `pwd -P` print for the first name, and the
+  # trap removes by that second path.
   # Behind `lab-refused-empty`, the lane case's last probe and the last of the lane's lab commands, the lane
   # appends one line to lab-test.txt: that each lab command returned 0. Each command of the step and of the
   # lane case fails the lane where it returns another status than 0, and so does each check of a log's lines
@@ -1747,7 +1745,7 @@ workspace() {
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
   unset -n LAB_DIR && unset -v LAB_DIR && [[ ! -R LAB_DIR && -z ${LAB_DIR+set} ]] || fail "LAB_DIR does not unset and may hold a directory this run did not make"
   trap '[ -z "${LAB_DIR-}" ] || rm -rf "$LAB_DIR"' EXIT
-  LAB_DIR=$(mktemp -d "$PWD/target/lab.XXXXXX") || { LAB_DIR=; fail "mktemp could not make the lab step's directory under target"; }
+  LAB_DIR=$(mktemp -d "$PWD/target/lab.XXXXXX") || fail "mktemp could not make the lab step's directory under target"
   lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$LAB_DIR"
     CARGO_BUILD_BUILD_DIR="$LAB_DIR" "${STABLE_CARGO[@]}")
   lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
@@ -3380,7 +3378,7 @@ quint() {
   unset -n QUINT_TOOLS && unset -v QUINT_TOOLS && [[ ! -R QUINT_TOOLS && -z ${QUINT_TOOLS+set} ]] || fail "QUINT_TOOLS does not unset and may hold a directory this run did not make"
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
-  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || { QUINT_TOOLS=; fail "mktemp could not make the Quint lane's tools directory under target"; }
+  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
   made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"
   QUINT_TOOLS=${made%$'\nx'}
   step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help

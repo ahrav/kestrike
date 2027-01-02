@@ -455,94 +455,107 @@ fn a_tools_name_left_as_a_reference_to_a_local_of_the_lane_removes_the_lanes_bui
     assert_eq!(lane.read("evidence/quint.exit"), "0\n");
 }
 
-/// A startup file makes `QUINT_TOOLS` readonly with the path of a directory of the caller, over an evidence
-/// directory that holds an earlier run's records. The lane ends at the line that clears the name, behind its
-/// removal of the earlier records and ahead of its exit trap and of its tools' build: Bash says on standard
-/// error that the name does not unset, the lane ends with status 1 and a failure record that names the name,
-/// no record of the earlier run stands, and the caller's directory stays. A lane that ended at its head for
-/// the name would leave the earlier run's records to its summary.
-#[test]
-fn a_readonly_tools_name_ends_the_quint_lane_at_its_place_with_a_failure_record() {
+/// One run of the Quint lane behind a startup file that holds `line`, in which `CALLERS` stands for the path
+/// of a directory of the caller, over an evidence directory that holds an earlier run's records. The lane ends
+/// at the line that clears the name, behind its removal of the earlier records and ahead of its exit trap and
+/// of its tools' build: Bash says on standard error that the name does not unset, the lane ends with status 1
+/// and a failure record that names the name, no record of the earlier run stands, and the caller's directory
+/// stays. The case takes an inherited `argv` out of the lane's environment first.
+fn quint_under_a_name_that_does_not_clear(line: &str) {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     let evidence = lane.path("evidence");
     earlier(&evidence);
     let named = lane.path("named");
     written(&named.join("kept"), "kept\n");
-    written(
-        &lane.path("startup"),
-        &format!("readonly QUINT_TOOLS={}\n", shell_word(&named)),
-    );
+    let line = line.replace("CALLERS", &shell_word(&named));
+    written(&lane.path("startup"), &format!("{line}\n"));
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command
+        .env_remove("argv")
         .env("BASH_ENV", lane.path("startup"))
         .env("LC_ALL", "C");
     let step = lane.run(command);
+    let shown = format!("{line}: {}", shown(&step));
     assert_eq!(
         fs::read_to_string(named.join("kept")).ok().as_deref(),
         Some("kept\n"),
-        "the caller's directory: {}",
-        shown(&step)
+        "the caller's directory: {shown}"
     );
-    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(step.code, Some(1), "{shown}");
     let said = step
         .stderr
         .lines()
         .filter(|line| line.ends_with(": unset: QUINT_TOOLS: cannot unset: readonly variable"))
         .count();
-    assert_eq!(said, 1, "Bash's line of the name: {}", shown(&step));
-    assert_eq!(calls(&lane), "identity\n", "{}", shown(&step));
-    cleared(&evidence, &shown(&step));
+    assert_eq!(said, 1, "Bash's line of the name: {shown}");
+    assert_eq!(calls(&lane), "identity\n", "{shown}");
+    cleared(&evidence, &shown);
     let failure = lane.read("evidence/failure.txt");
-    assert!(
-        failure.contains("QUINT_TOOLS"),
-        "{failure}: {}",
-        shown(&step)
-    );
+    assert!(failure.contains("QUINT_TOOLS"), "{failure}: {shown}");
 }
 
-/// A stand-in for `mktemp` in the Quint lane. For the template of the lane's tools directory it writes its
-/// words to the file `STUB_MARK` names, prints the path `STUB_PRINTED` names and exits 1, and makes nothing.
-/// Each other call starts the program `STUB_REAL` names with the call's own words.
+/// A startup file makes `QUINT_TOOLS` readonly with the path of a directory of the caller. A lane that ended
+/// at its head for the name would leave the earlier run's records to its summary.
+#[test]
+fn a_readonly_tools_name_ends_the_quint_lane_at_its_place_with_a_failure_record() {
+    quint_under_a_name_that_does_not_clear("readonly QUINT_TOOLS=CALLERS");
+}
+
+/// A startup file leaves `QUINT_TOOLS` as a readonly reference to `argv`, a local name of the lane's function.
+/// The reference does not clear, so the lane ends as for a readonly name. A lane that cleared by `unset -v`
+/// alone would go on under the reference and end with status 0.
+#[test]
+fn a_readonly_reference_under_the_tools_name_ends_the_quint_lane_at_its_place() {
+    quint_under_a_name_that_does_not_clear("declare -rn QUINT_TOOLS=argv");
+}
+
+/// A stand-in for `mktemp` in the Quint lane. For the template of the lane's tools directory it starts the
+/// program `STUB_REAL` names with its own words, which makes the directory, writes its words and that
+/// program's line to the file `STUB_MARK` names, prints the line and exits 1. Each other call starts the
+/// program `STUB_REAL` names with the call's own words.
 const MKTEMP: &str = r#"#!/bin/bash
 case "$*" in
   *quint-tools.*)
-    printf '%s\n' "$*" > "$STUB_MARK" || exit 2
-    printf '%s\n' "$STUB_PRINTED"
+    made=$("$STUB_REAL" "$@") || exit 2
+    printf '%s\n%s\n' "$*" "$made" > "$STUB_MARK" || exit 2
+    printf '%s\n' "$made"
     exit 1 ;;
 esac
 exec "$STUB_REAL" "$@"
 "#;
 
-/// The lane takes its tools directory's name from a `mktemp` that exited 0 alone. A `mktemp` that prints a path
-/// and exits 1 fails the lane with its own line, ahead of the tools' build, and the exit trap leaves the
-/// printed path, a directory of the caller here, in place. The stand-in's mark holds the words of the lane's
-/// call, so the printed path came from the `mktemp` of the lane's line.
+/// A `mktemp` that makes the lane's tools directory under `target`, prints its path and exits 1 fails the lane
+/// with its own line, ahead of the tools' build, and the exit trap removes the directory: `target` holds no
+/// tools directory. The stand-in's mark holds the words of the lane's call and the path of the directory that
+/// it made there. A lane that emptied the name behind a failed `mktemp` would leave that directory under
+/// `target`.
 #[test]
-fn a_mktemp_that_prints_a_path_and_fails_ends_the_quint_lane_and_leaves_the_printed_path() {
+fn a_mktemp_that_makes_the_tools_directory_and_fails_ends_the_quint_lane_and_leaves_no_directory() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     executable(&lane.bin().join("mktemp"), MKTEMP);
-    let printed = lane.path("printed");
-    written(&printed.join("kept"), "kept\n");
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command
-        .env("STUB_PRINTED", &printed)
         .env("STUB_MARK", lane.path("mark"))
         .env("STUB_REAL", lane.path("shell/mktemp"));
     let step = lane.run(command);
+    let mark = lane.read("mark");
+    let made = mark
+        .strip_prefix("-d target/quint-tools.XXXXXX\ntarget/quint-tools.")
+        .expect("the stand-in's mark holds the lane's words and a path under target");
     assert_eq!(
-        lane.read("mark"),
-        "-d target/quint-tools.XXXXXX\n",
-        "the stand-in's mark: {}",
+        (made.len(), made.ends_with('\n'), made.contains('/')),
+        (7, true, false),
+        "the made directory's name: {mark}: {}",
         shown(&step)
     );
-    assert_eq!(
-        fs::read_to_string(printed.join("kept")).ok().as_deref(),
-        Some("kept\n"),
-        "the printed path: {}",
-        shown(&step)
-    );
+    let left: Vec<String> = fs::read_dir(root.join("target"))
+        .expect("the checkout's target lists")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("quint-tools."))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "{}", shown(&step));
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), "identity\n", "{}", shown(&step));
     assert_eq!(

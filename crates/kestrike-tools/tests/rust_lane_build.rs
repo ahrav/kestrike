@@ -2067,43 +2067,45 @@ fn a_readonly_reference_under_the_lab_name_ends_the_lab_step_at_its_place() {
     lab_under_a_readonly_name("declare -rn LAB_DIR=record");
 }
 
-/// A stand-in for `mktemp` in the lab step's lines. It writes its words to the file `LAB_MARK` names, prints
-/// the path `LAB_PRINTED` names and exits 1, and makes nothing.
+/// A stand-in for `mktemp` in the lab step's lines. It starts the program `LAB_REAL` names with its own words,
+/// which makes the directory, writes its words and that program's line to the file `LAB_MARK` names, prints
+/// the line and exits 1.
 const LAB_MKTEMP: &str = r#"#!/bin/bash
-printf '%s\n' "$*" > "$LAB_MARK" || exit 2
-printf '%s\n' "$LAB_PRINTED"
+made=$("$LAB_REAL" "$@") || exit 2
+printf '%s\n%s\n' "$*" "$made" > "$LAB_MARK" || exit 2
+printf '%s\n' "$made"
 exit 1
 "#;
 
-/// The lab step takes its directory's name from a `mktemp` that exited 0 alone. A `mktemp` that prints a path
-/// and exits 1 fails the lane with the step's own line, ahead of each command of the step, and the exit trap
-/// leaves the printed path, a directory of the caller here, in place. The stand-in's mark holds the words of
-/// the step's call, so the printed path came from the `mktemp` of the step's line.
+/// The case holds the first sentence of the entry of 2026-12-28 in `docs/DECISIONS.md`: "The `workspace`
+/// lane's lab step builds into a directory that the run makes and removes". A `mktemp` that makes the step's
+/// directory under `target`, prints its path and exits 1 fails the lane with the step's own line, ahead of
+/// each command of the step, and the exit trap removes the directory: `target` holds no entry. The stand-in's
+/// mark holds the words of the step's call and the path of the directory that it made there. A step that
+/// emptied the name behind a failed `mktemp` would leave that directory under `target`.
 #[test]
-fn a_mktemp_that_prints_a_path_and_fails_ends_the_lab_step_and_leaves_the_printed_path() {
+fn a_mktemp_that_makes_the_lab_directory_and_fails_ends_the_lab_step_and_leaves_no_directory() {
     let program = lab_program(&lane_script());
     let lane = Lane::new();
     executable(&lane.bin().join("cargo"), LAB_CARGO);
     executable(&lane.bin().join("mktemp"), LAB_MKTEMP);
-    let printed = lane.path("printed");
-    made(&printed);
-    fs::write(printed.join("kept"), "kept\n").expect("the caller's file is written");
     let mut command = lab_step(&lane, &program, "top", "top", "");
     command
-        .env("LAB_PRINTED", &printed)
+        .env("LAB_REAL", lane.path("shell/mktemp"))
         .env("LAB_MARK", lane.path("mark"));
     let ran = lane.run(command);
     let shown = format!("{}{}", ran.stdout, ran.stderr);
+    let mark = lane.read("mark");
+    let target = format!("{}/target/lab.", lane.path("top").display());
+    let made = mark
+        .strip_prefix(&format!("-d {target}XXXXXX\n{target}"))
+        .expect("the stand-in's mark holds the step's words and a path under target");
     assert_eq!(
-        lane.read("mark"),
-        format!("-d {}/target/lab.XXXXXX\n", lane.path("top").display()),
-        "the stand-in's mark: {shown}"
+        (made.len(), made.ends_with('\n'), made.contains('/')),
+        (7, true, false),
+        "the made directory's name: {mark}: {shown}"
     );
-    assert_eq!(
-        fs::read_to_string(printed.join("kept")).ok().as_deref(),
-        Some("kept\n"),
-        "the printed path: {shown}"
-    );
+    assert_eq!(lab_left(&lane, "top"), Vec::<String>::new(), "{shown}");
     assert_eq!(ran.code, Some(1), "{shown}");
     assert_eq!(
         lane.read("top/evidence/failure.txt"),

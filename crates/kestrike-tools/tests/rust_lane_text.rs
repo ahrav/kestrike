@@ -1863,9 +1863,11 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The step's directory is the
 /// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
-/// that removes it by the name `LAB_DIR`, which the step clears of a name reference and of a value ahead of the
-/// trap and sets to the empty string where `mktemp` fails, and the two lines the lane prints ahead of the step
-/// name that directory. The lane prints the step's marker
+/// that removes it by the name `LAB_DIR`, which the line ahead of the trap clears of a name reference and of a
+/// value, and the two lines the lane prints ahead of the step name that directory. The guest lane clears
+/// `QEMU_REFERENCE` by the same line and the Quint lane `QUINT_TOOLS`, each directly ahead of its trap: the case
+/// holds the three lines by their bytes, so a line whose two `unset`s stand the other way round fails it.
+/// The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
 /// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
 /// the cases of its word `run` (`run/tests.rs`); and, from `supervise_tests.rs`, the cases of its words
@@ -1920,7 +1922,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n",
         "  unset -n LAB_DIR && unset -v LAB_DIR && [[ ! -R LAB_DIR && -z ${LAB_DIR+set} ]] || fail \"LAB_DIR does not unset and may hold a directory this run did not make\"\n",
         "  trap '[ -z \"${LAB_DIR-}\" ] || rm -rf \"$LAB_DIR\"' EXIT\n",
-        "  LAB_DIR=$(mktemp -d \"$PWD/target/lab.XXXXXX\") || { LAB_DIR=; fail \"mktemp could not make the lab step's directory under target\"; }\n",
+        "  LAB_DIR=$(mktemp -d \"$PWD/target/lab.XXXXXX\") || fail \"mktemp could not make the lab step's directory under target\"\n",
         "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$LAB_DIR\"\n",
         "    CARGO_BUILD_BUILD_DIR=\"$LAB_DIR\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
@@ -1945,6 +1947,13 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
         step
     );
+    // The guest lane's and the Quint lane's line, each with its trap behind it; the lab step's stands above.
+    for name in ["QEMU_REFERENCE", "QUINT_TOOLS"] {
+        let lines = format!(
+            "  unset -n {name} && unset -v {name} && [[ ! -R {name} && -z ${{{name}+set}} ]] || fail \"{name} does not unset and may hold a directory this run did not make\"\n  trap '[ -z \"${{{name}-}}\" ] || rm -rf \"${name}\"' EXIT\n"
+        );
+        assert_eq!(script.matches(&lines).count(), 1, "{name}");
+    }
     assert_eq!(script.matches("kestrike_lab").count(), 1);
     assert_eq!(script.matches("KESTRIKE_LAB_SETTER").count(), 1);
     let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);
