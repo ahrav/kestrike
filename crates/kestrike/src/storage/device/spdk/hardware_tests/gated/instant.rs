@@ -606,13 +606,15 @@ pub(super) struct Look<'l> {
 ///   the cycle's pattern record, which the cell's check asks of an open that it accepts;
 /// - the state directory is synced, behind those reads: the owner takes the mark of its pending publish
 ///   away and syncs the directory only then, so a line ahead of that sync could stand over a mark that a
-///   power loss returns.
+///   power loss returns;
+/// - the clock, read behind the sync, stands inside the end of the fill's wait, once that wait began.
 ///
 /// It returns `false`, with no line, where no trip record stands.
 ///
 /// # Errors
 ///
-/// As [`point::credited`]; a fill's line beside no pattern record; the failure of the sync; and the
+/// As [`point::credited`]; a fill's line beside no pattern record; the failure of the sync; a trip record
+/// that was read at or behind the end of the fill's wait, or under a clock that gives no reading; and the
 /// failure of the line's write. Each gives no line.
 fn lined_behind(
     tag: &str,
@@ -633,6 +635,17 @@ fn lined_behind(
         }
     }
     (look.sync)(dir).map_err(|error| format!("the state directory's sync: {:?}", error.kind()))?;
+    let (end, now) = look.within;
+    let end = end
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if end.is_some_and(|end| !inside(now(), end)) {
+        return Err(format!(
+            "{TRIP} of start {} was read at or behind the end of the fill's wait",
+            start.1
+        ));
+    }
+    drop(end);
     lined(tag, instant, out).map(|()| true)
 }
 
@@ -803,15 +816,15 @@ const LAID: &str = "the cycle's pattern record stands: an earlier fill of the cy
 /// workload with its shape and pattern, a ledger that holds no act and a pattern record that does not
 /// stand. Where the hold of the state directory's last start and of that state stands
 /// ([`point::credited`]), it lays the cycle's pattern record durably, under the lifecycle lock and the
-/// reserve of the cell's fill, and then writes the line behind the last look ([`lined_behind`]). The
-/// cycle's second start opens with no fill ahead of it, and the
+/// reserve of the cell's fill, and then writes the line behind the last look ([`lined_behind`]), inside
+/// one limit of `now` from its entry. The cycle's second start opens with no fill ahead of it, and the
 /// cell's check refuses an open that it accepts beside no pattern record: the record this fill lays is
 /// the one that check reads.
 ///
 /// # Errors
 ///
-/// With 2, the refusals of the cell's fill's steps named above and [`LAID`]. With 1, the start history
-/// that does not read, the errors of [`point::credited`] and of
+/// With 2, the refusals of the cell's fill's steps named above and [`LAID`]. With 1, a clock that gives
+/// no reading, the start history that does not read, the errors of [`point::credited`] and of
 /// [`lined_behind`], [`unreached`] where no confirmed trip record stands, and the failure of the pattern
 /// record's publish.
 fn at_open(
@@ -830,6 +843,7 @@ fn at_open(
     if patterned(exercise, &workload).map_err(refusal)?.1 {
         return Err(refusal(LAID.to_owned()));
     }
+    let end = window(&mut || now(), base.limit_s).ok_or_else(|| failure("the clock".to_owned()))?;
     let last = last_start(dir)
         .map_err(|error| failure(format!("the start history: {:?}", error.kind())))?;
     let held = (dir, (base, last), instant);
@@ -851,7 +865,7 @@ fn at_open(
     let look = Look {
         fill: true,
         sync,
-        within: (&Mutex::new(None), now),
+        within: (&Mutex::new(Some(end)), now),
         word: None,
     };
     match lined_behind("INSTANT", held, &look, out).map_err(failure)? {
@@ -876,7 +890,8 @@ impl Drop for Ended<'_> {
 /// parks at its hold and answers no act behind it, so the act in flight at the hold ends with its channel
 /// or at its limit; the line is written while that call waits. Where every act was acknowledged with no
 /// line yet, the hold can still come, at a suffix block behind the last acknowledgment, and `held_fill`
-/// waits one limit of `now` for the line.
+/// waits one limit of `now` for the line: the watcher reads that clock behind each look and writes no
+/// line at or behind the end of that wait, and none where the clock gives no reading.
 ///
 /// # Errors
 ///
@@ -905,8 +920,16 @@ pub(super) fn held_fill(
         let sent = (pattern.acts().into_iter())
             .try_for_each(|act| acted(call, book, session, pattern, act));
         if sent.is_ok() {
-            let stop = window(&mut || now(), base.limit_s);
-            while !watcher.is_finished() && stop.is_some_and(|stop| inside(now(), stop)) {
+            // The limit stands under its lock from the reading of the wait's start: a look that finds
+            // none there read its record ahead of this wait. A clock that gives no reading leaves a
+            // limit that is passed.
+            let mut limit = end
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stop = window(&mut || now(), base.limit_s).unwrap_or(0);
+            *limit = Some(stop);
+            drop(limit);
+            while !watcher.is_finished() && inside(now(), stop) {
                 std::thread::sleep(WATCH);
             }
         }
