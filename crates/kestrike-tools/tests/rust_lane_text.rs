@@ -2178,7 +2178,7 @@ fn assert_usage(argument: &str, expected: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_usage_names_the_quint_shards_and_the_join() {
-    assert_usage("no-such-lane", "|quinttools|quint [0|1|join]|");
+    assert_usage("no-such-lane", "|quinttools|quint [0|1|2|3|4|5|6|7|join]|");
 }
 
 #[cfg(target_os = "linux")]

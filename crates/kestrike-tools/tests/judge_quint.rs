@@ -910,6 +910,8 @@ fn the_lanes_runner_deadline_is_the_judges_shard_deadline() {
     assert_eq!(deadlines, [wanted.as_str()]);
 }
 
+/// The lane asks for a shard's artifact name three times: for its index and for index 0 ahead of
+/// its first write, where it ends at an index that the run lacks, and for the name it prints.
 #[test]
 fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words() {
     let script = lane();
@@ -925,6 +927,8 @@ fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words()
             "trees",
             "installed",
             "judge",
+            "artifact",
+            "artifact",
             "artifact",
             "shard",
             "identity",
