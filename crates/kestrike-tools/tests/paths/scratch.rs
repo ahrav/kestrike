@@ -21,9 +21,14 @@
 //! point does not decode to an absolute path counts as a mount found. The refusal is every
 //! value's whose directory encloses the mount point: a suite's value leaves its tree while a mount
 //! stands below a row's directory inside it, whether the row's value still holds its path or gave
-//! it up. The table is a snapshot: the look does not show a mount made between the read and the
-//! removal, as another thread of the process can make one. On a host that is not Linux, which
-//! serves no such table and on which no case mounts, a removal is the removal by name.
+//! it up. On a host that is not Linux, which serves no such table and on which no case mounts, a
+//! removal is the removal by name.
+//!
+//! What the look does not show: a mount made between the read and the removal, as another thread
+//! of the process can make one, since the table is a snapshot; a table cut at the end of a line
+//! with no error, which reads as a whole one; a stand-in at the table's name, as a file bound
+//! over it, which is read as the table; and a mount over a directory above the scratch, which
+//! puts another tree at the made path, since a value holds no identity of its directory.
 //!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
