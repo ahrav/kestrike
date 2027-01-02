@@ -41,7 +41,8 @@ holds the staged file open for writing as its standard output and has
 not begun its copy, and only the writer process holds a writable
 descriptor for the staged executable. What the change adds is an end: a
 writer that waits for its installer ends once the installer, and each
-child forked from it in that step that started no program, has ended.
+child forked from it while the gate lives that started no program, has
+ended.
 
 Reason: the writer stopped itself and waited for `SIGCONT`. A stopped
 process hears nothing of its starter's end, and the three things that

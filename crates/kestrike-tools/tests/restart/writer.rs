@@ -4,7 +4,7 @@ mod cases {
     use std::fs::{self, File};
     use std::io::{self, Read, Write};
     use std::os::fd::{AsFd, AsRawFd};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -222,6 +222,62 @@ mod cases {
         assert!(absent(&file), "that writer published no file");
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
 
+        // The kernel refuses a reader that is not root the descriptors of a process that has
+        // given up its memory and is not reaped. The read of the writer's standard input here
+        // kills the writer, waits for the report of its end and answers as the kernel does
+        // then, so the look behind that read names the end.
+        for refusal in [libc::EACCES, libc::ESRCH] {
+            let mut looks = 0;
+            let ending = install_with(&file, b"", 0o755, "exec /bin/sleep 30", LIMIT, |child| {
+                Gate::new()?.holds_by(child, LIMIT, Instant::now, |id| {
+                    looks += 1;
+                    let writer = rustix::process::Pid::from_child(child);
+                    rustix::process::kill_process(writer, rustix::process::Signal::KILL)?;
+                    let begun = Instant::now();
+                    while report(id, libc::WEXITED | libc::WNOWAIT)?.is_none() {
+                        assert!(begun.elapsed() < LIMIT, "the killed writer ends");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(io::Error::from_raw_os_error(refusal))
+                })
+            })
+            .expect_err("a writer that ends behind a refused look is refused");
+            assert_eq!(looks, 1, "the report behind the refused look ends the wait");
+            assert_eq!(
+                ending.to_string(),
+                format!("the writer ended ahead of its wait: code {killed}, status {signal}"),
+                "errno {refusal}"
+            );
+            assert!(childless(), "the writer that ended is reaped");
+            assert!(absent(&file), "that writer published no file");
+            assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+        }
+        // A writer whose standard input is refused at every look is refused at the limit, and
+        // the error names the refusal.
+        let denied = || io::Error::from_raw_os_error(libc::EACCES);
+        let mut read = 0;
+        let unread = install_with(&file, b"", 0o755, "exec /bin/sleep 30", LIMIT, |child| {
+            let clock = || {
+                let past = readings.get(read).copied();
+                read += 1;
+                first + past.unwrap_or(Duration::from_secs(3600))
+            };
+            Gate::new()?.holds_by(child, limit, clock, |_| Err(denied()))
+        })
+        .expect_err("a writer whose standard input is refused for good is refused");
+        assert_eq!(read, 3, "a refused look waits as a look away from the gate");
+        assert_eq!(unread.kind(), io::ErrorKind::TimedOut, "{unread}");
+        assert_eq!(
+            unread.to_string(),
+            format!(
+                "the writer ran 300ms without its wait, its standard input refused: {}",
+                denied()
+            )
+        );
+        assert!(childless(), "the writer refused at the limit is reaped");
+        assert!(absent(&file), "that writer published no file");
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
         // The writer waits at a FIFO behind its open of the staged file. The clock's second
         // reading lets the writer go, waits until procfs names one pipe as the writer's standard
         // input and as its descriptor 3, and passes the limit, so the look behind that reading
@@ -372,6 +428,9 @@ mod cases {
     /// `install_beside_with` to return an error identifying the failed condition.
     /// On a scripted clock, a reading at the limit keeps `Gate::holds` waiting and the next
     /// reading, one nanosecond past the limit, ends it with `TimedOut`.
+    /// A writer that ends behind a look whose read of its standard input the kernel refuses is
+    /// named by its end, and one whose every such read is refused is refused at the limit, with
+    /// the refusal in the error.
     /// A writer that reaches the gate inside the reading that passes the limit is found by the
     /// look behind that reading, and its file is installed.
     /// A writer waiting at its open installs the file even when another child's exit is pending,
@@ -745,6 +804,16 @@ mod cases {
     /// writer that had stopped itself. The case holds the writer, and the child the step started
     /// or forked, by a pidfd that kills it at the case's end. A program the step started still
     /// runs at the writer's end.
+    ///
+    /// In the arm `forked` the case stops the holder ahead of the kill, so the holder keeps
+    /// what it holds across its installer's end, and reads a reading end of the gate that the
+    /// case opened at the writer's descriptor 3. Behind the installer's reaped end that read
+    /// finds a writing end of the gate still held, the holder's, and the writer has not ended.
+    /// The case closes its end of the gate behind that read. The holder ends once the case
+    /// continues it, and the writer behind it.
+    ///
+    /// Behind the writer's end the killed installer's one staging directory stands, and its
+    /// file `executable` is empty: the writer copied nothing at the gate's end.
     fn ends_without_its_installer(case: &str, arm: &str) {
         waitable().expect("the installer can be waited for");
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
@@ -783,9 +852,41 @@ mod cases {
         };
         let writer = pinned(&writers[0]);
         let other = others.first().map(pinned);
+        let held = (arm == "forked").then(|| {
+            let gate = File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(format!("/proc/{}/fd/3", writer.pid))
+                .expect("the gate opens at the writer's descriptor 3");
+            let holder = other.as_ref().expect("the holder is pinned");
+            let stopped = holder.signal(libc::SIGSTOP);
+            assert!(stopped.expect("the holder is signalled"), "the holder runs");
+            gate
+        });
         installer.0.kill().expect("the installer takes SIGKILL");
         let reaped = installer.0.wait().expect("the installer is reaped");
         assert_eq!(reaped.signal(), Some(libc::SIGKILL));
+        if let Some(mut gate) = held {
+            let read = gate.read(&mut [0]).map_err(|error| error.kind());
+            // The case's own end of the gate closes here, ahead of the holder's end and of the
+            // count of what the installer left.
+            drop(gate);
+            assert_eq!(
+                read,
+                Err(io::ErrorKind::WouldBlock),
+                "the holder holds a writing end of the gate behind its installer's end"
+            );
+            assert!(
+                !writer.ended(),
+                "the writer does not end ahead of the holder"
+            );
+            let holder = other.as_ref().expect("the holder is pinned");
+            let continued = holder.signal(libc::SIGCONT);
+            assert!(
+                continued.expect("the holder is signalled"),
+                "the holder stood"
+            );
+        }
         let killed = Instant::now();
         while !writer.ended() {
             let waited = killed.elapsed();
@@ -796,6 +897,19 @@ mod cases {
             let other = other.as_ref().expect("the program is pinned");
             assert!(!other.ended(), "the program runs on at the writer's end");
         }
+        let staged = |entry: &fs::DirEntry| {
+            let name = entry.file_name();
+            name.to_string_lossy().starts_with(".stand-in-")
+        };
+        let left = fs::read_dir(start.place()).expect("the place is read");
+        let left: Vec<_> = left.filter_map(Result::ok).filter(staged).collect();
+        assert_eq!(left.len(), 1, "one staging directory stays: {left:?}");
+        let copied = fs::read(left[0].path().join("executable"));
+        assert_eq!(
+            copied.expect("the staged file stands"),
+            b"",
+            "the writer copied nothing at the gate's end"
+        );
         drop(input);
         assert!(start.taken(), "the installer claimed its token");
     }
@@ -821,7 +935,8 @@ mod cases {
     }
 
     /// A holder keeps its copy of the gate's writing end until its own end, which its release
-    /// pipe brings with the installer's, so the writer ends behind the holder.
+    /// pipe brings with the installer's, so the writer ends behind the holder and not ahead of
+    /// it.
     #[test]
     fn a_writer_waiting_at_its_open_ends_behind_a_holder_its_killed_installer_forked() {
         const CASE: &str = "restart::writer::cases::a_writer_waiting_at_its_open_ends_behind_a_holder_its_killed_installer_forked";
@@ -840,12 +955,20 @@ mod cases {
     /// the writer's standard error ahead of its change of directory. The case rejects a stage
     /// that names its directory to the writer by such a number. The restarted process puts its
     /// standard error back ahead of its assertions.
+    ///
+    /// The gate of `install_beside` stands above those numbers as well. The step writes a line
+    /// to descriptor 2, and the writer here exits with status 9 where its read at the gate gives
+    /// it a line that is not empty: it stays at the gate until the step returns and copies
+    /// behind the installer's byte.
     #[test]
     fn a_process_with_two_standard_descriptors_closed_writes_a_stand_in() {
         let Some(place) = started_again(CLOSED_AT) else {
             return restarted(CLOSED, CLOSED_AT, "closed", &[]);
         };
         let file = place.join("stand-in");
+        let beside = place.join("beside");
+        let reads = "set -C; umask 077; exec 3<&1 > executable; read go <&3 || exit 1; \
+                     [ -z \"$go\" ] || exit 9; exec /bin/cat 3<&-";
         let error = io::stderr().as_fd().try_clone_to_owned();
         let error = error.expect("standard error is copied");
         // SAFETY: the restarted process runs this one case, and no other thread of it opens a
@@ -855,12 +978,21 @@ mod cases {
             libc::close(libc::STDERR_FILENO);
         }
         let installed = install(&file, TEXT.as_bytes(), 0o755, |_| {});
+        let stayed = install_beside_with(&beside, TEXT.as_bytes(), 0o755, reads, LIMIT, || {
+            let line = b"early\n";
+            // SAFETY: `write` reads the bytes of `line`, which lives across the call, and
+            // descriptor 2 is this process's to write to, open or closed.
+            let _a_closed_descriptor_takes_no_line =
+                unsafe { libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len()) };
+        });
         // SAFETY: `error` is open, and 2 is this process's to give.
         let restored = unsafe { libc::dup2(error.as_raw_fd(), libc::STDERR_FILENO) };
         assert_eq!(restored, libc::STDERR_FILENO, "standard error is put back");
         installed.expect("the writer installs the file");
         written(&file);
-        assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+        stayed.expect("a line to descriptor 2 leaves the writer at the gate");
+        written(&beside);
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 2);
     }
 
     /// An install adds to the executable's count of forks what a start with a working directory

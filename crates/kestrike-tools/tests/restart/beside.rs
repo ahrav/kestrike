@@ -1,11 +1,12 @@
 //! The stand-in writer waits at its installer's [`Gate`] with the staged file open for writing, and
 //! `beside` runs before the installer's byte lets the writer copy. A waiting writer ends by itself
-//! once no process holds the gate's writing end.
+//! once no process holds the gate's writing end; one that somebody else stopped ends once it is
+//! continued and no process holds that end.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -24,6 +25,9 @@ pub(super) const WAITS_AT_ITS_OPEN: &str =
     "set -C; umask 077; exec 3<&1 > executable; read go <&3 || exit 1; exec /bin/cat 3<&-";
 
 const PAUSE: Duration = Duration::from_millis(2);
+
+/// The least number of a gate's descriptor: above the standard streams.
+const FLOOR: RawFd = 3;
 
 /// `install_beside` installs `path` through the stand-in writer and calls `beside` once, while
 /// the writer waits at the gate with the staged file open for writing as its standard output.
@@ -80,8 +84,17 @@ pub(super) struct Gate {
 }
 
 impl Gate {
+    /// `new` makes the gate with both ends at [`FLOOR`] or above. In a process with closed
+    /// standard descriptors the kernel gives the pipe their numbers, and a line that a step
+    /// writes to such a number would end the writer's read ahead of [`Gate::released`].
     pub(super) fn new() -> io::Result<Self> {
-        let (read, write) = io::pipe()?;
+        let (mut read, mut write) = io::pipe()?;
+        if read.as_raw_fd() < FLOOR {
+            read = rustix::io::fcntl_dupfd_cloexec(&read, FLOOR)?.into();
+        }
+        if write.as_raw_fd() < FLOOR {
+            write = rustix::io::fcntl_dupfd_cloexec(&write, FLOOR)?.into();
+        }
         Ok(Self { read, write })
     }
 
@@ -93,8 +106,10 @@ impl Gate {
 
     /// `holds` waits until `writer` has the gate as its standard input and then requires
     /// descriptor 1 of `writer` to target a path with basename `executable` and have access mode
-    /// `O_WRONLY`. A shell that started on the staged bytes has the gate as its standard input
-    /// only across a read that it redirects from the gate, and that read ends only with
+    /// `O_WRONLY`. The writer's script must put the gate on its standard input by the redirection
+    /// of its one read and nowhere else, as [`WAITS_AT_ITS_OPEN`] does; for another script the
+    /// look shows no read. A shell that started on the staged bytes has the gate as its standard
+    /// input only across that read, and that read ends only with
     /// [`Gate::released`] or with the last copy of the writing end, so neither procfs read races
     /// the writer.
     ///
@@ -107,15 +122,32 @@ impl Gate {
     ///
     /// # Errors
     ///
-    /// `holds` propagates errors from [`report`] and the procfs reads. A writer exit report
-    /// produces an error. The function returns `TimedOut` when a look finds the writer away from
-    /// the gate behind a reading of `clock` that exceeds the first reading by more than `limit`.
+    /// `holds` propagates errors from [`report`] and the procfs reads, but for a read of the
+    /// writer's standard input that finds no entry or is refused with `EACCES` or `ESRCH`: the
+    /// kernel gives the descriptors of a process that has given up its memory to root, so such a
+    /// look finds the writer away from the gate and the next report names its end. A writer exit
+    /// report produces an error. The function returns `TimedOut` when a look finds the writer away
+    /// from the gate behind a reading of `clock` that exceeds the first reading by more than
+    /// `limit`, and the error names the refusal where that look was refused.
     /// A standard output of the waiting writer other than the one required produces an error.
     pub(super) fn holds(
         &self,
         writer: &Child,
         limit: Duration,
+        clock: impl FnMut() -> Instant,
+    ) -> io::Result<()> {
+        let input = |id: u32| fs::metadata(format!("/proc/{id}/fd/0"));
+        self.holds_by(writer, limit, clock, input)
+    }
+
+    /// `holds_by` is [`Gate::holds`] with `input` as the read of the standard input of the writer
+    /// with the process id it is given.
+    pub(super) fn holds_by(
+        &self,
+        writer: &Child,
+        limit: Duration,
         mut clock: impl FnMut() -> Instant,
+        mut input: impl FnMut(u32) -> io::Result<fs::Metadata>,
     ) -> io::Result<()> {
         let (id, asked) = (writer.id(), libc::WEXITED | libc::WNOWAIT);
         let gate = fs::metadata(format!("/proc/self/fd/{}", self.read.as_raw_fd()))?;
@@ -130,18 +162,22 @@ impl Gate {
                     "the writer ended ahead of its wait: code {code}{status}"
                 )));
             }
-            // A writer that ends behind the report leaves no entry, and the next report names
-            // its end.
-            match fs::metadata(format!("/proc/{id}/fd/0")) {
+            // A writer that ends behind the report leaves no entry, or one that the kernel
+            // refuses, and the next report names its end.
+            let refused = match input(id) {
                 Ok(input) if (input.dev(), input.ino()) == (gate.dev(), gate.ino()) => break,
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(_) => None,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EACCES | libc::ESRCH)) => {
+                    Some(format!(", its standard input refused: {error}"))
+                }
                 Err(error) => return Err(error),
-            }
+            };
             if late {
+                let refused = refused.unwrap_or_default();
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("the writer ran {limit:?} without its wait"),
+                    format!("the writer ran {limit:?} without its wait{refused}"),
                 ));
             }
             std::thread::sleep(PAUSE);
