@@ -1,13 +1,16 @@
-# 2027-01-02. Six rules that changes of December loosened stand again
+# 2027-01-02. Six rules that changes of December loosened stand again, one of them in a new form
 
 Between 25 and 29 December 2026 changes of this repository loosened six rules
 that stood before them. Three belong to the test programs that judge a recorded
 run, and three to the product. Three readers of three makers, none of them the
 maker of the changes' writers, held each old rule against its text, its code and
 its cases. An old rule gives way only where all three find it false,
-contradictory or impossible, and no rule got three such votes. All three uphold
-rules 1, 2 and 4. On rules 3, 5 and 6 they are divided, and each waits for
-evidence that is named there and then for a ruling of its own. The readers ran no
+contradictory or impossible. At the first reading no rule got three such votes: all
+three upheld rules 1, 2 and 4, and on rules 3, 5 and 6 they were divided, since a run
+was missing. The runs were made on the same day, over simulated devices, and three
+readers of three makers ruled again. Rule 3 gives way to the form that stands there.
+Rules 5 and 6 give way only to words that ask for a record which no start has today, so
+the refusal stands until such a record is written. The readers themselves ran no
 case. Beside each rule stands what the code does today. It goes on doing so until
 a change brings the rule back, and no claim rests on a loosened form.
 
@@ -39,7 +42,10 @@ a change brings the rule back, and no claim rests on a loosened form.
 
    **Unchanged:** the refusal itself, which the entry of 2026-12-24 on whole-load
    refusal accepts for a damaged journal history. What a whole read of a unit ends
-   has changed since, and this decision does not rule on that change. Two results
+   has changed since. The older rule on that stands as well, by three readers of three
+   makers: a restore that answered behind a recorded damage of the entry's unit ends
+   the excuse of that damage. The record `history-oracle-judges-positive-preservation`
+   carries its mark. Two results
    that leaned on the loosened form are read again before anything rests on them:
    a load that finds no whole data unit, and a history that ends with no verdict.
 
@@ -64,21 +70,25 @@ a change brings the rule back, and no claim rests on a loosened form.
    benefit and no contradiction in the old rule. A change that brings the rule back
    makes the same count ahead of itself and behind, and reports both.
 
-3. **Whose reads are counted.** The check of rule 2 counts the reads of all tenures
-   of the shard together.
+3. **Whose reads are counted.** The serving tenure keeps the count of rule 2. A tenure
+   that was deposed and still ran as the watch opened may make one read-only view more
+   in its whole life. In it it learns of its successor, and it withdraws in that turn.
+   It makes no other read and no write, the drop of an attachment among them, and it
+   serves and publishes nothing. No later watch renews that view. Reads, the successor
+   seen and the exit are told by tenure. A proved excess fails. Where the totals leave
+   open which tenure read, the judge gives no verdict.
 
-   **Today** it counts by the host that sent the request and takes the deposed
-   tenures as one pool. That pool may read the volume record at most as many times as
-   there are deposed tenures whose duties ran at the sample. Its shard reads must
-   equal its volume reads and one more for each volume read that returned a version
-   above every one that the duties of that host had read or written of that record.
-   It may write nothing and read no other record.
+   **What this takes the place of.** The older form counted the reads of all tenures of
+   the shard together. Three readers of three makers find it false, by a run that
+   anybody can repeat: a paused owner made one view more, learned that it was deposed
+   and withdrew, with the product's promises kept, and the older count failed that run.
+   **Lost by the new form:** the shard's total can pass the older ceiling by one last
+   view for each deposed tenure, and a pass of the serving tenure no longer shows that
+   a deposed one was idle.
 
-   **Lost by that:** the one sum over the shard. Two views of one deposed tenure can
-   also fit in the pool. Two readers find the old count false, since it charges the
-   successor for the view by which a paused owner learns that it was deposed. The
-   third asks for a run that shows such a withdrawal, with the product's promises
-   kept and the old count failing.
+   **Today** the check counts the deposed views of one watch in one pool, by the host
+   that sent the request. So one tenure can look again in a later watch, or twice while
+   another does not look. This project brings the count by tenure in one change.
 
 4. **A host that reads itself unhealthy.** While a host's own health bit reads
    false, it publishes and confirms no nomination of another host as dead. Asked
@@ -120,15 +130,21 @@ a change brings the rule back, and no claim rests on a loosened form.
    lower slot first under the higher root's ID. A higher root sequence breaks no
    tie. The warm gate and a soak store's refusal are as they were.
 
-   **For 5 and 6** one reader finds the old rule false and one contradictory: a
-   late root write of an earlier format, which the recovery's text allows for, can
-   keep a healthy device closed. The third upholds it: a root names no shard, no
-   code checks who wrote the two, and a reset can take away the sign that another
-   shard used the device. **Lost today** is that stop. Each of the two is judged
-   again on a history of its own that anybody can repeat: the late write can happen
-   on that device, this shard wrote both roots, and a right start is refused. A
-   device whose two roots were written by two shards brings each back as well. Until
-   such a ruling no exception by who wrote the roots is adopted.
+   **For 5 and 6** three readers of three makers ruled on a run of each that anybody can
+   repeat. On a simulated device a late root write of an earlier format of this shard
+   lands, and the old rule refuses a start that would serve whole. So each rule gives
+   way, and only to words that ask for a record which no start has today: a durable
+   record beside the roots, which shows that this shard wrote both in two earlier
+   committed tenures and that the device was this shard's without a break from the first
+   of them to this start, with the strictly higher root under the committed label's ID
+   where the device has one. **Until such a record is written, the refusal with no write
+   stands for each such pair.** The code of today does not keep it: the order of the two
+   roots alone decides. This project brings the refusal back in one change.
+   **Lost once the new words hold:** a proved stale ID no longer stops a start for a
+   look at both roots, and a cold start overwrites them. **What the refusal costs:** a
+   healthy device on which such a late write of its own landed stays shut, so for it the
+   promise that a device opens again with no person is not kept. Nobody has seen such a
+   landing on a device.
 
 Reason: a rule that this project's agents wrote is loosened on a proof, or on a
 case that anybody can repeat, that it is impossible, contradictory or false, and
@@ -140,12 +156,14 @@ evidence is disputed, the old rule stands and the dispute is named.
 What each costs: under rule 1 runs fail that pass today, each by members that
 nobody served and that no damage on their own units explains. The counts of refused
 PUTs under rule 2 compare the two forms of that day, and none was taken of the
-older form in this tree. Rule 3 can fail a run in which the product did
-right. Rule 4 without a road for the standby's place brings the reported stall
+older form in this tree. Rule 3 gives no verdict on a run whose totals leave
+open which tenure read. Rule 4 without a road for the standby's place brings the
+reported stall
 back. Under rules 5 and 6 a healthy device with such a pair can stay shut, and no
 step for an operator is shown here.
 
-As rules these six supersede the entry of 2026-12-27 on a view's two reads in one
+As rules these six, rule 3 in the form that stands above, supersede the entry of
+2026-12-27 on a view's two reads in one
 store call, the entry of 2026-12-27 on a host's own health bit, the entry of
 2026-12-26 on a stale slot under a committed single-reach label, and the entry of
 2026-12-27 on a cold start on shared reach. Each of them stays as the account of

@@ -114,27 +114,28 @@ a marked sentence.
   words come with a later change. Each clause with the second mark is
   ruled on again behind a run or gets its case back; until then no claim rests on
   the later words of one.
-- **Three records on starts and on waiting reads.** Three readers of three makers
-  ruled on nine older clauses in two sittings. Seven stand, and carry the mark that
+- **Two records on starts and on waiting reads.** Three readers of three makers
+  ruled on nine older clauses in two sittings. Six stand, and carry the mark that
   the code does not keep them: how long a start goes on with its fence behind a
   throttled write, how long it waits there, what it does at a slow table, when a
   retry's clock starts, when the purges of a full page are answered, how narrow a
-  reply ring may be, and that a GET bound to a read draws no answer. All but the last
-  come back in the code, each with a cure for the fault that it was turned for; the
-  last cannot stand beside the rule by which a GET behind a stalled read ends
-  complete, and which of the two gives way is judged again. Two give way to stronger
+  reply ring may be. All come
+  back in the code, each with a cure for the fault that it was turned for. A third
+  sitting let one more clause give way, that a GET bound to a read draws no answer:
+  no build keeps it beside the rule by which a GET behind a stalled read ends
+  complete. Two more give way to stronger
   words than today's: how many store calls a start spends, whose mark names both the
   older clause and the one thing that the ruling changes in it, and what a start
   checks of its reply ring, whose words come with a later change.
-- **Eight records on who may serve and on what an acknowledged INVALIDATE rests.**
-  Three readers of three makers ruled on four older rules, and all four stand. Two
+- **Six records on who may serve and on what an acknowledged INVALIDATE rests.**
+  Three readers of three makers ruled on two older rules, and both stand. They
   come back in the code, each with a cure for the fault that it was turned for, and
   carry the mark that they are not kept: an owner answers a repeat of an acknowledged
   INVALIDATE with no page write only on its own coverage write, and a Report that
-  gave no answer in time ends the owner's window at once. Two carry the mark "turned
-  without a ruling" and are judged again: in which builds a first start that was cut
-  off is taken up, and how long the owner of a replaced volume can serve older bytes.
-  Until then no claim rests on the later words of one.
+  gave no answer in time ends the owner's window at once. Two more older rules gave
+  way at a second sitting, and the records keep their present words: in which builds a
+  first start that was cut off is taken up, and how long the owner of a replaced
+  volume can serve older bytes.
 - **The step that ends a killed process's writes.** The first disable of the
   controller behind the kill is that step only where the start's proof or its first
   connect finds the controller enabled. Two places of the guarantees say so again. And
