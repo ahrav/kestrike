@@ -987,6 +987,26 @@ impl OwnerLock {
         super::replay_control::act_ahead_of("ownerLockHeld");
         // LOCK-FILE: the mode is read back on the locked descriptor, since the change's return is no proof of it.
         Self::closed(file.metadata()?.mode())?;
+        let canonical = Self::led(given, directory)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        let named = match directory.links(OsStr::new(LOCK_NAME), file) {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => false,
+            named => named?,
+        };
+        Ok(named.then_some(canonical))
+    }
+
+    /// The canonical path of `given`, where that path and `given` each lead to `directory`: the lock's two
+    /// lookups of its state path. A release that finds its admitted directory vacant makes them as well, ahead
+    /// of its answer, since it takes no lock there.
+    ///
+    /// # Errors
+    ///
+    /// The error of `fs::canonicalize` on `given`, then the lookup error of the canonical path or of `given`,
+    /// each `NotFound` for a path that names no entry by then, and `Other` where the final entry of the canonical
+    /// path or the directory that `given` resolves to is another one than `directory`.
+    pub(crate) fn led(given: &Path, directory: &HeldDirectory) -> io::Result<PathBuf> {
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");
@@ -996,13 +1016,7 @@ impl OwnerLock {
         if OtherDirectory::unless_same(directory, &labelled).is_err() {
             return Err(io::Error::other(OTHER_DIRECTORY));
         }
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("ownerLockLook");
-        let named = match directory.links(OsStr::new(LOCK_NAME), file) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => false,
-            named => named?,
-        };
-        Ok(named.then_some(canonical))
+        Ok(canonical)
     }
 
     fn held(directory: &HeldDirectory) -> io::Result<Arc<DirectoryHold>> {

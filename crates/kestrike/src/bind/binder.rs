@@ -3438,7 +3438,9 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `named` is what the caller names of the record: a volume, as [`release_expecting`](Self::release_expecting)
     /// takes it, or an identity, as [`release_identified`](Self::release_identified) does. With `None` the release
-    /// takes the record it finds, and it returns `Ok(None)` where the directory holds none.
+    /// takes the record it finds, and it returns `Ok(None)` where the directory holds none. It takes no lock in a
+    /// directory that holds neither a lock file nor a record, and answers `Ok(None)` for it only while the state
+    /// path still leads there ([`OwnerLock::led`]): otherwise it refuses as its lock would.
     ///
     /// # Errors
     ///
@@ -3451,7 +3453,8 @@ impl<K: Kernel> Binder<K> {
         named: Option<Named<'_>>,
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
         if named.is_none() && OwnerLock::vacant(admitted) {
-            return (Ok(None), Vec::new());
+            let led = OwnerLock::led(&self.state_dir, admitted);
+            return (led.map(|_| None).map_err(BindError::Lock), Vec::new());
         }
         let (ended, kept) = self.release_read(Some(admitted), others, None, named);
         let found = ended.and_then(|found| match found {

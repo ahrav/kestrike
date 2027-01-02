@@ -9855,6 +9855,11 @@ mod tests {
     /// file that an acquisition would close to other users, a staging file that its sweep would remove, and a
     /// record. An empty directory there is answered by the same refusal and by no word of a directory that holds
     /// no record.
+    ///
+    /// The admitted directory holds a record in the first rows and nothing in the last ones. A release that names
+    /// no record finds the admitted directory vacant there, and it refuses as its lock would, with no entry made
+    /// in the admitted directory: the line `nothing to release` would name a path that leads to another
+    /// directory, which holds a record in one of those rows.
     #[test]
     fn a_release_leaves_a_directory_that_takes_its_path_behind_the_admission_as_it_stood() {
         use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
@@ -9877,13 +9882,16 @@ mod tests {
             &["--volume", VOLUME],
             &["--record", "eni.id=eni-0123456789abcdef0"],
         ];
-        for (files, form) in [&occupied[..], &[]]
-            .into_iter()
-            .flat_map(|files| forms.map(|form| (files, form)))
-        {
+        let recorded: &[(&str, u32)] = &[("mappings", 0o600)];
+        let rows = [recorded, &[]].into_iter().flat_map(|own| {
+            [&occupied[..], &[]]
+                .into_iter()
+                .flat_map(move |files| forms.map(|form| (own, files, form)))
+        });
+        for (own, files, form) in rows {
             let dir = state_scratch("admitted");
             let [state, other, aside] = ["state", "other", "aside"].map(|name| dir.join(name));
-            laid(&state, &[("mappings", 0o600)]);
+            laid(&state, own);
             laid(&other, files);
             let standing = |directory: &Path| -> Vec<(String, u64, u32, u64)> {
                 let names = entries(directory).into_iter();
@@ -9906,12 +9914,22 @@ mod tests {
             };
             let (released, _) = released_line(&binder, &admitted, &arguments);
             let after = standing(&state);
+            let unlocked = standing(&aside);
             std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(after, before, "{form:?}: the other directory's entries");
+            assert_eq!(
+                after, before,
+                "{form:?} from {own:?}: the other directory's entries"
+            );
             assert!(
                 matches!(&released, Err(BindError::Lock(_))),
-                "{form:?} beside {files:?}: {released:?}"
+                "{form:?} from {own:?} beside {files:?}: {released:?}"
             );
+            if own.is_empty() && form.is_empty() {
+                assert!(
+                    unlocked.is_empty(),
+                    "beside {files:?}: the vacant directory that was admitted holds {unlocked:?}"
+                );
+            }
         }
     }
 
