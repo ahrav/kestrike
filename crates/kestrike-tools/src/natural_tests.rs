@@ -157,6 +157,7 @@ fn the_order_is_the_u128_order() {
 fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
     let one = natural(1);
     let (refused, bytes) = asked(|| one.shifted(1 << 63));
+    assert!(refused.as_ref().is_err_and(Refusal::found_no_room));
     assert_eq!(fault(refused), RESERVATION);
     assert!(
         bytes >= 1 << 60,

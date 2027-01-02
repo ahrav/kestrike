@@ -687,6 +687,7 @@ fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
         assert_eq!(values.capacity(), 1, "{name}");
         let refusal = reserve(&mut values, usize::MAX / 2, "an arm's lags").expect_err(name);
         assert_eq!(refusal.kind(), Kind::Fault, "{name}");
+        assert!(refusal.found_no_room(), "{name}");
         assert_eq!(
             refusal.sentence().to_str(),
             Some("an arm's lags do not fit in memory"),

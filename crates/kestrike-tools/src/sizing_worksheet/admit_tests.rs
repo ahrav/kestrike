@@ -764,7 +764,7 @@ fn an_evidence_file_that_finds_no_room_is_a_fault_of_its_input_for_the_refused_r
     const WORDS: usize = 1 << 20;
     let scratch = Scratch::new("sizing-admit-no-room");
     let file = scratch.0.join("evidence");
-    std::fs::write(&file, vec![b' '; 2 * WORDS]).expect("the evidence is written");
+    crate::hit_gate::test_support::file(&file, &vec![b' '; 2 * WORDS]);
     let shown = file.to_str().expect("a scratch path is UTF-8");
     let mut documents = Documents::of(row("measured"));
     let path = json::parse(r#"["values", "detection", 0, "evidence", "path"]"#).expect("a path");

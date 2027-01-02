@@ -134,7 +134,8 @@ fn admitted(
         &catalog,
         &profiles,
         &environ,
-    )?;
+    )
+    .map_err(|faulted| faulted.fault)?;
     let image = match &again {
         Value::Object(members) => members.get("image_sha256").cloned(),
         _ => None,

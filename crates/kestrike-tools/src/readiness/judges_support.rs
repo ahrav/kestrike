@@ -5,7 +5,7 @@
 //! digests the call records in `seen` before it answers, or `{mirror: true}` for a rerun that
 //! reproduces the run record the result of `gd-GD-2` holds.
 
-use super::{Judges, ended, graded, rerun};
+use super::{Faulted, Judges, ended, graded, rerun};
 use crate::gameday::test_support::tree;
 use crate::gameday::{Command, command};
 use crate::hit_gate::Refusal;
@@ -168,13 +168,13 @@ impl Judges for StandIn {
         self.answer(path)
     }
 
-    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal> {
+    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Faulted> {
         self.logged("rerun", vec![evidence.map_or(Value::Null, word)]);
         if let Some(reruns) = &self.reruns {
-            return Ok(reruns.reran(evidence));
+            return reruns.ran(evidence);
         }
         let key = evidence.cloned().unwrap_or_else(|| Text::from(NONE_KEY));
-        self.answer(&key)
+        Ok(self.answer(&key)?)
     }
 
     fn rehearsal(&mut self, path: &Text) -> Result<Value, Refusal> {
@@ -212,22 +212,35 @@ pub(crate) fn refusing(_: &Value, _: &Value) -> Result<(Option<Object>, Option<T
 /// `Rerunning` supplies this digest to [`ended`] as `sha256 {IMAGE}` and a line feed.
 pub(crate) const IMAGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
-/// `Rerunning::reran` returns [`rerun`]'s own sentence where the evidence is none or names no path.
+/// `Rerunning::ran` returns [`rerun`]'s own sentence where the evidence is none or names no path.
 /// For a path that exists, it returns what [`ended`] reads of the `failing` exit and standard
 /// error where `failing` is set, and else of the game-day judge's command, run in the test's
-/// process over `catalog` and `profiles` written under `scratch`.
+/// process over `catalog` and `profiles` written under `scratch`. Where `crowded` is set beside
+/// `failing`, the rerun leaves a record of [`CROWDED`] bytes, and [`ended`] runs under a limit that
+/// grants the image's digest and refuses the room for the record's bytes and for the sentence
+/// of that fault.
 pub(crate) struct Rerunning {
     pub(crate) catalog: Value,
     pub(crate) profiles: Value,
     /// The parent of each rerun's own directory, apart from the evidence directory.
     pub(crate) scratch: std::path::PathBuf,
-    /// The exit code and the standard error that [`Rerunning::reran`] hands [`ended`] for a path
+    /// The exit code and the standard error that [`Rerunning::ran`] hands [`ended`] for a path
     /// that exists.
     pub(crate) failing: Option<(i32, &'static str)>,
+    /// Whether the record's read of a `failing` rerun finds no room.
+    pub(crate) crowded: bool,
 }
 
+/// The bytes of the record that a crowded rerun leaves.
+const CROWDED: usize = 1 << 15;
+
 impl Rerunning {
+    /// The rerun's result, where the rerun is no fault.
     pub(crate) fn reran(&self, evidence: Option<&Text>) -> Value {
+        self.ran(evidence).expect("the rerun is no fault")
+    }
+
+    fn ran(&self, evidence: Option<&Text>) -> Result<Value, Faulted> {
         let directory = evidence.and_then(Text::to_os).map(std::path::PathBuf::from);
         let Some(directory) = directory.filter(|path| std::fs::symlink_metadata(path).is_ok())
         else {
@@ -239,22 +252,32 @@ impl Rerunning {
                 &self.catalog,
                 &self.profiles,
                 &environ,
-            )
-            .expect("a rerun of no directory gives its sentence");
+            );
         };
         let evidence = evidence.expect("a directory stands for evidence");
         let scratch = Scratch::under(&self.scratch, "rerun");
         let record = scratch.0.join("record.json");
         let printed = format!("sha256 {IMAGE}\n");
         if let Some((code, said)) = self.failing {
-            return ended(
-                Some(code),
-                printed.as_bytes(),
-                said.as_bytes(),
-                &record,
-                evidence,
-            )
-            .expect("the record's read meets no refused reservation");
+            let read = || {
+                ended(
+                    Some(code),
+                    printed.as_bytes(),
+                    said.as_bytes(),
+                    &record,
+                    evidence,
+                )
+            };
+            if !self.crowded {
+                return read();
+            }
+            crate::hit_gate::test_support::file(&record, &vec![b' '; CROWDED]);
+            // The limit grants the digest's 64 bytes and a copy of the record's path, and it
+            // refuses the record's bytes and the fault's sentence, which is longer than the
+            // path by more than eight bytes.
+            let limit = (record.as_os_str().len() + 8).max(IMAGE.len());
+            assert!(limit < CROWDED, "the record's path takes {limit} bytes");
+            return crate::heap::limited(limit, read);
         }
         let catalog = scratch.0.join("catalog.json");
         let profiles = scratch.0.join("profiles.json");
@@ -277,6 +300,5 @@ impl Rerunning {
             &record,
             evidence,
         )
-        .expect("the record's read meets no refused reservation")
     }
 }

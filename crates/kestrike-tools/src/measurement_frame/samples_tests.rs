@@ -1047,6 +1047,8 @@ fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
             (Kind::Fault, format!("{list} do not fit in memory")),
             "{grants}"
         );
+        let reserved = granting(grants, call).is_err_and(|fault| fault.found_no_room());
+        assert!(reserved, "{grants}: the fault answers for the reservation");
     }
     assert_eq!(
         granting(7, call).expect("both reader fields"),

@@ -1354,36 +1354,52 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
 /// Under a limit that refuses every request of the allocator, the command's `refused` writes the
 /// line of a refusal that holds a sentence and returns 2, and returns 120 where the stream refuses
 /// the write and where it refuses the flush behind the line's bytes. Each call makes one request,
-/// for the line's room, which the limit refuses. With room a refused flush returns 120 as well.
+/// for the line's room, which the limit refuses. With room a refused flush returns 120 as well. A
+/// plain fault and the fault of a refused reservation take the same line: a handler that told the
+/// second by its answer for the reservation would write the mark's fixed line in its place.
 #[test]
 fn the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused() {
-    let worded = Refusal::fault(Text::from("the bytes do not fit in memory"));
+    let sentence = || Text::from("the bytes do not fit in memory");
     let line = "recovery-packages: refused: the bytes do not fit in memory\n";
     let sink = |stream| Sink {
         stream,
         bytes: Vec::with_capacity(96),
     };
-    let mut err = sink(Stream::Buffer);
-    let mut full = sink(Stream::Fails);
-    let mut unflushed = sink(Stream::FlushFails);
-    let (exits, asks) = limited(0, || {
-        refusals(|| {
-            [
-                super::refused(&mut err, &worded),
-                super::refused(&mut full, &worded),
-                super::refused(&mut unflushed, &worded),
-            ]
-        })
-    });
-    assert_eq!(
-        exits,
-        [2, 120, 120],
-        "a written line, a failed write, a failed flush"
-    );
-    assert_eq!(std::str::from_utf8(&err.bytes), Ok(line));
-    assert_eq!(std::str::from_utf8(&unflushed.bytes), Ok(line));
-    assert_eq!(asks, 3, "requests the limit refused");
-    let mut unflushed = sink(Stream::FlushFails);
-    assert_eq!(super::refused(&mut unflushed, &worded), 120, "with room");
-    assert_eq!(std::str::from_utf8(&unflushed.bytes), Ok(line));
+    for worded in [
+        Refusal::fault(sentence()),
+        Refusal::unreserved(Ok(sentence())),
+    ] {
+        let reserved = worded.found_no_room();
+        let mut err = sink(Stream::Buffer);
+        let mut full = sink(Stream::Fails);
+        let mut unflushed = sink(Stream::FlushFails);
+        let (exits, asks) = limited(0, || {
+            refusals(|| {
+                [
+                    super::refused(&mut err, &worded),
+                    super::refused(&mut full, &worded),
+                    super::refused(&mut unflushed, &worded),
+                ]
+            })
+        });
+        assert_eq!(
+            exits,
+            [2, 120, 120],
+            "a written line, a failed write, a failed flush: {reserved}"
+        );
+        assert_eq!(std::str::from_utf8(&err.bytes), Ok(line), "{reserved}");
+        assert_eq!(
+            std::str::from_utf8(&unflushed.bytes),
+            Ok(line),
+            "{reserved}"
+        );
+        assert_eq!(asks, 3, "requests the limit refused: {reserved}");
+        let mut unflushed = sink(Stream::FlushFails);
+        assert_eq!(super::refused(&mut unflushed, &worded), 120, "with room");
+        assert_eq!(
+            std::str::from_utf8(&unflushed.bytes),
+            Ok(line),
+            "{reserved}"
+        );
+    }
 }

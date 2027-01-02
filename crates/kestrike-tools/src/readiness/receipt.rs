@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use super::{
-    Committed, Confirm, DOMAINS, GAMEDAY, Judges, RESOLVED, check, check_inputs, class_cells,
-    entry_place, grade_item, lift_contradictions, misplaced, read_index, register, valid_until,
-    verdict,
+    Committed, Confirm, DOMAINS, Faulted, GAMEDAY, Judges, RESOLVED, check, check_inputs,
+    class_cells, entry_place, grade_item, lift_contradictions, misplaced, read_index, register,
+    valid_until, verdict,
 };
 use crate::gameday::PACKAGE;
 use crate::hit_gate::{Kind, Refusal};
@@ -389,6 +389,25 @@ fn lanes(inputs: &Object, revision: &Text, judges: &mut dyn Judges) -> Result<Ve
     Ok(judged)
 }
 
+/// `reran` is [`called`] for the rerun over the evidence directory `evidence`. The rerun's fault
+/// keeps the image its child printed ahead of it: behind `missing` and `read`, the result holds
+/// that digest as `image_sha256`, where [`image`] reads it. A fault with no image adds no member.
+fn reran(judges: &mut dyn Judges, evidence: Option<&Text>) -> Value {
+    let mut printed = Value::Null;
+    let mut result = called(judges, |judges| {
+        judges.rerun(evidence).map_err(|Faulted { fault, image }| {
+            printed = image;
+            fault
+        })
+    });
+    if let Value::Object(missing) = &mut result
+        && matches!(printed, Value::String(_))
+    {
+        missing.insert("image_sha256", printed);
+    }
+    result
+}
+
 fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal> {
     let mut judged = Object::new();
     for entry in listed(inputs, "gamedays")? {
@@ -415,7 +434,7 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
                 Value::Null => None,
                 other => Some(word(other, "an evidence directory")?),
             };
-            value.insert("rerun", called(judges, |judges| judges.rerun(evidence)));
+            value.insert("rerun", reran(judges, evidence));
         }
         judged.insert(id.clone(), Value::Object(value));
     }
@@ -431,7 +450,8 @@ fn gamedays(inputs: &Object, judges: &mut dyn Judges) -> Result<Object, Refusal>
 /// is [`PACKAGE`], and `rehearsal` for each runbook. The error of a judge other than the rehearsal
 /// judge becomes that evidence's
 /// `missing`, `refused: Refusal: ` or `refused: Fault: ` by the error's kind and then its
-/// sentence, with `read`, the digests of that call's reads; `judge` refuses a rehearsal record
+/// sentence, with `read`, the digests of that call's reads, and for the rerun with the image its
+/// child printed ahead of the fault; `judge` refuses a rehearsal record
 /// that its judge cannot read or whose digest is not the entry's, naming the entry. [`grade_item`] grades each record item
 /// with the index's entries and `caller.confirms`. `judge` calls `caller.again` after grading all
 /// items and projecting the packages, and before assembling the receipt.

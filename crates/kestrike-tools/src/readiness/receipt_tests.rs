@@ -1782,11 +1782,13 @@ fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
 /// first: a scratch removes by its path and holds nothing of the directory it lies in, so each
 /// evidence copy drops ahead of the directory that holds it, and that directory ahead of the
 /// runbooks' tree, on a return and on an unwind. With the tree dropped first, the nested values
-/// would remove by names that are released and that another process can take.
+/// would remove by names that are released and that another process can take. Where `crowded` is
+/// set, the record's read of a failing rerun finds no room ([`Rerunning`]).
 struct Admission {
     evidence: std::cell::RefCell<Vec<crate::paths::tests::Scratch>>,
     scratch: crate::paths::tests::Scratch,
     planted: Planted,
+    crowded: bool,
 }
 
 impl Admission {
@@ -1797,6 +1799,7 @@ impl Admission {
             planted,
             scratch,
             evidence: std::cell::RefCell::new(Vec::new()),
+            crowded: false,
         }
     }
 
@@ -1819,6 +1822,7 @@ impl Admission {
             profiles: full.get("context.fis").expect("the profiles").clone(),
             scratch: self.scratch.0.clone(),
             failing,
+            crowded: self.crowded,
         }
     }
 
@@ -2212,6 +2216,31 @@ fn a_wrong_shaped_or_oversized_directory_is_the_judges_refusal_passed_on() {
         named(&held)
     );
     assert_eq!(at(&shown, &["rerun", "refused"]), &word(&refused));
+}
+
+/// A rerun whose child ended at 0 and printed its image, and whose record finds room neither for
+/// its bytes nor for that fault's sentence, stands in the receipt as the marked fault beside the
+/// image: the game-day judge's entry among the owning judges holds the digest the child printed,
+/// the rerun's evidence is `refused: Fault: ` with no sentence, and GD-2 is UNVERIFIED. A rerun
+/// that took the fault for no record would read `missing` with the exit and the last line, and
+/// one that dropped the image with the fault would leave null for the game-day judge.
+#[test]
+fn a_rerun_whose_record_finds_no_room_keeps_its_fault_and_its_image_in_the_receipt() {
+    let admission = Admission {
+        crowded: true,
+        ..Admission::new()
+    };
+    let held = admission.held();
+    let (items, shown, receipt) = admission.admitted(Some(&held), &kept, None, true, Some((0, "")));
+    assert_eq!(at(&shown, &["rerun", "refused"]), &word("refused: Fault: "));
+    assert_eq!(
+        at(
+            &Value::Object(receipt),
+            &["owning_judges_sha256", "gameday-judge"]
+        ),
+        &word(IMAGE)
+    );
+    assert_eq!(grades(&items), texts_of(&["UNVERIFIED"]));
 }
 
 #[test]

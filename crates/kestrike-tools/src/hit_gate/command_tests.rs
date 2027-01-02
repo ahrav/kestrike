@@ -2040,40 +2040,48 @@ impl Write for Pieces {
 /// lone surrogate as its escape, and a line feed. With room it reaches the stream by one write. Under
 /// a limit that refuses every request of the allocator, `refused` writes the same bytes in several
 /// writes and returns 2, returns 120 where the write fails, here on a descriptor opened for reading,
-/// and makes one request a line, the line's own, which the limit refuses.
+/// and makes one request a line, the line's own, which the limit refuses. A plain fault and the
+/// fault of a refused reservation take the same line: a handler that told the second by its answer
+/// for the reservation would write the mark's fixed line in its place.
 #[test]
 fn the_line_of_a_refusal_with_a_sentence_is_written_in_pieces_where_its_room_is_refused() {
     let codes = "the bytes of ".chars().map(u32::from).chain([0xdc80]);
     let mut sentence = Text::from_code_points(codes).expect("each code point is in range");
     sentence.push_str(" do not fit in memory");
-    let worded = Refusal::fault(sentence);
     let line = "hit-gate: refused: the bytes of \\udc80 do not fit in memory\n";
     let sink = || Pieces {
         bytes: Vec::with_capacity(128),
         writes: 0,
     };
-    let mut whole = sink();
-    assert_eq!(super::refused(&mut whole, &worded), 2, "with room");
-    assert_eq!(
-        (std::str::from_utf8(&whole.bytes), whole.writes),
-        (Ok(line), 1)
-    );
-    let mut pieces = sink();
-    let read_only = File::open("/dev/null").expect("the null device opens for reading");
-    let mut unwritable = Unbuffered(read_only.as_fd());
-    let ((taken, failed), asks) = limited(0, || {
-        refusals(|| {
-            (
-                super::refused(&mut pieces, &worded),
-                super::refused(&mut unwritable, &worded),
-            )
-        })
-    });
-    assert_eq!(taken, 2, "the written line's exit");
-    assert_eq!(std::str::from_utf8(&pieces.bytes), Ok(line));
-    assert!(pieces.writes > 1, "{} writes", pieces.writes);
-    assert_eq!(failed, 120, "the failed write's exit");
-    assert_eq!(asks, 2, "requests the limit refused");
+    for worded in [
+        Refusal::fault(sentence.clone()),
+        Refusal::unreserved(Ok(sentence)),
+    ] {
+        let reserved = worded.found_no_room();
+        let mut whole = sink();
+        assert_eq!(super::refused(&mut whole, &worded), 2, "with room");
+        assert_eq!(
+            (std::str::from_utf8(&whole.bytes), whole.writes),
+            (Ok(line), 1),
+            "{reserved}"
+        );
+        let mut pieces = sink();
+        let read_only = File::open("/dev/null").expect("the null device opens for reading");
+        let mut unwritable = Unbuffered(read_only.as_fd());
+        let ((taken, failed), asks) = limited(0, || {
+            refusals(|| {
+                (
+                    super::refused(&mut pieces, &worded),
+                    super::refused(&mut unwritable, &worded),
+                )
+            })
+        });
+        assert_eq!(taken, 2, "the written line's exit: {reserved}");
+        assert_eq!(std::str::from_utf8(&pieces.bytes), Ok(line), "{reserved}");
+        assert!(pieces.writes > 1, "{} writes", pieces.writes);
+        assert_eq!(failed, 120, "the failed write's exit: {reserved}");
+        assert_eq!(asks, 2, "requests the limit refused: {reserved}");
+    }
 }
 
 /// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;

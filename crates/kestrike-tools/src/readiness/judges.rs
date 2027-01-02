@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::{Committed, PINS, dated, rerun};
+use super::{Committed, Faulted, PINS, dated, rerun};
 use crate::environ::Environ;
 use crate::hit_gate::{self, Form, Kind, Lane, ObligationIds, Refusal, read_file};
 use crate::json::{Object, Value};
@@ -53,8 +53,9 @@ pub trait Judges {
     fn fis(&mut self, profile: &Text, files: &Value, revision: &Text) -> Result<Value, Refusal>;
     /// `gameday` returns the parsed game-day run record at `path` and its identity.
     fn gameday(&mut self, path: &Text) -> Result<Value, Refusal>;
-    /// `rerun` runs the game-day judge on the evidence directory `evidence` names.
-    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal>;
+    /// `rerun` runs the game-day judge on the evidence directory `evidence` names. Its fault keeps
+    /// the image the child printed ahead of it.
+    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Faulted>;
     /// `rehearsal` returns the SHA-256 of the rehearsal record at `path`.
     fn rehearsal(&mut self, path: &Text) -> Result<Value, Refusal>;
     /// `forget` clears the map returned by [`Judges::seen`].
@@ -322,7 +323,7 @@ impl<'a> Adapters<'a> {
     /// # Errors
     ///
     /// `rerun` passes on the refusals of [`resolved`] and [`rerun`](fn@rerun).
-    pub fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal> {
+    pub fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Faulted> {
         if let Some(evidence) = evidence {
             self.tree(evidence)?;
         }

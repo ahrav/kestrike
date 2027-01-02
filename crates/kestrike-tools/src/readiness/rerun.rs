@@ -57,6 +57,23 @@ const RECORD_WHAT: &str = "the game-day judge's record";
 /// 0700 that the rerun made.
 const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 
+/// The fault of a rerun, with the image its child printed ahead of the fault.
+#[derive(Debug, PartialEq)]
+pub struct Faulted {
+    /// The fault.
+    pub fault: Refusal,
+    /// What a result of [`rerun`] holds as `image_sha256`: the digest the child printed, or null
+    /// where the fault stands ahead of a child's image line.
+    pub image: Value,
+}
+
+impl From<Refusal> for Faulted {
+    fn from(fault: Refusal) -> Self {
+        let image = Value::Null;
+        Self { fault, image }
+    }
+}
+
 /// `rerun` runs the game-day judge on `evidence` under the parsed game-day `catalog`, null where the
 /// catalog is absent, and the parsed fault-injection `profiles`. `Ok` holds one of three objects:
 ///
@@ -88,8 +105,9 @@ const JUDGED_RECORD_LIMIT: u64 = u64::MAX;
 /// cannot be shared with the child; if a variable name holds `=` behind its first byte; if the child
 /// fails to start; if the wait reports a stopped child or returns an error other than `ECHILD`; if
 /// an output file cannot be read or closed; or if the read or the parse of the child's record is a
-/// fault, as [`ended`] states. A symbolic link at the scratch directory's name, or a
-/// failed removal of the scratch directory, replaces the earlier result with a fault.
+/// fault, as [`ended`] states, which keeps the image the child printed. A symbolic link at the
+/// scratch directory's name, or a failed removal of the scratch directory, replaces the earlier
+/// result with a fault.
 ///
 /// # Panics
 ///
@@ -103,7 +121,7 @@ pub fn rerun(
     catalog: &Value,
     profiles: &Value,
     environ: &Environ,
-) -> Result<Value, Refusal> {
+) -> Result<Value, Faulted> {
     let Some(evidence) = evidence else {
         return Ok(missing(Text::from(NO_EVIDENCE)));
     };
@@ -152,22 +170,23 @@ pub fn rerun(
 ///   suffix `; no record written` when the refusal has both, and gives `missing` with the rest.
 /// - For a record from [`judged_record`], `ended` admits the record if code 0 accompanies the verdict
 ///   `HELD` or code 1 accompanies another verdict. It refuses mismatched code and verdict pairs.
-/// - Every other code, and code 0 or 1 without such a record, gives `missing` with the code and the
-///   last line.
+/// - Every other code, and code 0 or 1 without such a record where its read and its parse are no
+///   fault, gives `missing` with the code and the last line.
 ///
 /// # Errors
 ///
-/// At code 0 or 1, the fault of the record's read or parse, a refusal of [`Kind::Fault`]: a status,
-/// a block size, a read or a close that failed, or a reservation the allocator refused, whose
-/// fault can be [`Refusal::unfit`]. A refusal of [`Kind::Refused`], as for a record that is absent
-/// or does not open, is no regular file or is no JSON, is no record.
+/// At code 0 or 1, the fault of the record's read or parse, a refusal of [`Kind::Fault`], with the
+/// image as the result would hold it: a status, a block size, a read or a close of the opened
+/// record that failed, or a reservation the allocator refused, whose fault can be
+/// [`Refusal::unfit`]. A refusal of [`Kind::Refused`], as for a record that is absent or does not
+/// open, is no regular file or is no JSON, is no record.
 pub fn ended(
     code: Option<i32>,
     printed: &[u8],
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Result<Value, Refusal> {
+) -> Result<Value, Faulted> {
     let Some(code) = code else {
         return Ok(with_image(Text::from(LOST), Value::Null));
     };
@@ -182,7 +201,7 @@ fn concluded(
     said: &[u8],
     written: &Path,
     evidence: &Text,
-) -> Result<Value, Refusal> {
+) -> Result<Value, Faulted> {
     // A launcher's exit 126 or 127 reports that the tool did not run, so `image` names no image of
     // the tool and the result holds null.
     let image = match image {
@@ -212,8 +231,17 @@ fn concluded(
         );
         return Ok(with_image(sentence, image));
     }
-    if matches!(code, 0 | 1)
-        && let Some(record) = parsed(written)?
+    // The fault of the record's read or parse takes the image with it: the move asks nothing of
+    // the allocator, which may have just refused.
+    let record = if matches!(code, 0 | 1) {
+        match parsed(written) {
+            Ok(record) => record,
+            Err(fault) => return Err(Faulted { fault, image }),
+        }
+    } else {
+        None
+    };
+    if let Some(record) = record
         && let Some([seal, run_status, verdict]) = identity(&record)
     {
         if (code == 0) != (*verdict == "HELD") {
@@ -317,7 +345,7 @@ struct Request<'a> {
 
 /// `reran` takes one reading of SIGCHLD's disposition, made before any directory or child. Only the
 /// sentence [`SIGCHLD_IGNORED`] stops the rerun; every other reading lets it go on.
-fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Refusal> {
+fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Faulted> {
     if reading.is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
         return Ok(missing(Text::from(IGNORED)));
     }
@@ -325,12 +353,14 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     let Some((program, words)) = launcher.filter(|(program, _)| !program.is_empty()) else {
         return Err(Refusal::fault(Text::from(
             "the launcher's words are empty, so the game-day judge cannot start",
-        )));
+        ))
+        .into());
     };
     if request.target.as_os_str().is_empty() {
         return Err(Refusal::fault(Text::from(
             "the directory '' is an empty path and holds no scratch directory",
-        )));
+        ))
+        .into());
     }
     let target = std::path::absolute(request.target).map_err(|error| {
         failed(
@@ -360,12 +390,9 @@ fn reran(request: &Request<'_>, reading: Result<(), String>) -> Result<Value, Re
     let result = guarded(&scratch, || inside(request, program, words, &scratch));
     match removed(&scratch) {
         Ok(()) => result,
-        Err(error) => Err(failed(
-            "the directory ",
-            &scratch,
-            " cannot be removed: ",
-            &error,
-        )),
+        Err(error) => {
+            Err(failed("the directory ", &scratch, " cannot be removed: ", &error).into())
+        }
     }
 }
 
@@ -410,7 +437,7 @@ fn inside(
     program: &OsStr,
     words: &[OsString],
     scratch: &Path,
-) -> Result<Value, Refusal> {
+) -> Result<Value, Faulted> {
     owner_only(scratch)?;
     let build = scratch.join("build");
     fs::create_dir(&build)

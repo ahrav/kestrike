@@ -262,6 +262,7 @@ impl Bench {
             &Value::Null,
             environ,
         )
+        .map_err(|faulted| faulted.fault)
     }
 
     fn emptied(&self) {
@@ -661,14 +662,16 @@ fn the_limit_of_the_rerun_s_read_of_its_record_lies_above_the_default_read_limit
     assert_eq!(JUDGED_RECORD_LIMIT, u64::MAX);
 }
 
-/// A record whose read fails is a fault of the rerun and no `missing`. The first record is a good
-/// one padded past the limit, so the limit refuses the room for its bytes alone, and with room the
-/// same file is admitted. With the sentence's requests granted the fault names the record and says
-/// its bytes do not fit; under a limit eight bytes above the path's length it is the marked fault.
-/// Both answer for the refused reservation. The second record is the process's memory file, whose
-/// read the system fails: a fault in the system's words, which answers for no reservation. An
-/// absent record under the first limit is still `missing` with the exit and the last line, so the
-/// faults come from the reads and not from the limit.
+/// A record whose read fails is a fault of the rerun and no `missing`, and the fault keeps the
+/// image the child printed. The first record is a good one padded past the limit, so the limit
+/// refuses the room for its bytes alone, and with room the same file is admitted. With the
+/// sentence's requests granted the fault names the record and says its bytes do not fit; under a
+/// limit that grants the image's digest and eight bytes above the path's length it is the marked
+/// fault. Both answer for the refused reservation. The second record is the process's memory file,
+/// whose read the system fails: a fault in the system's words, which answers for no reservation.
+/// An absent record under the first limit is still `missing` with the exit and the last line, so
+/// the faults come from the reads and not from the limit. A rerun that dropped the image with
+/// the fault would hold null beside each fault.
 #[test]
 fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
     const WORDS: usize = 1 << 14;
@@ -676,9 +679,12 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
     let path = scratch.0.join("record.json");
     let mut record = record_text("a seal").into_bytes();
     record.resize(2 * WORDS, b' ');
-    put(&path, &record);
+    crate::hit_gate::test_support::file(&path, &record);
     let evidence = Text::from("ev");
-    let read = |record: &Path| ended(Some(0), b"", b"", record, &evidence);
+    let digest = "5".repeat(64);
+    let printed = format!("sha256 {digest}\n");
+    let image = Value::String(Text::from(digest.as_str()));
+    let read = |record: &Path| ended(Some(0), printed.as_bytes(), b"", record, &evidence);
 
     let admitted = read(&path).expect("with room the record reads");
     assert!(
@@ -687,6 +693,8 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
     );
 
     let worded = crate::heap::limited(WORDS, || read(&path)).expect_err("the bytes find no room");
+    assert_eq!(worded.image, image);
+    let worded = worded.fault;
     assert_eq!(
         (worded.kind(), worded.found_no_room(), worded.to_string()),
         (
@@ -700,17 +708,25 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
     );
 
     let spelled = path.as_os_str().len();
-    let marked = crate::heap::limited(spelled + 8, || read(&path));
-    assert_eq!(marked, Err(Refusal::unfit()));
-    assert!(Refusal::unfit().found_no_room());
+    let marked = crate::heap::limited((spelled + 8).max(digest.len()), || read(&path));
+    let fault = Refusal::unfit();
+    assert!(fault.found_no_room());
+    assert_eq!(
+        marked,
+        Err(Faulted {
+            fault,
+            image: image.clone()
+        })
+    );
 
     let failed = read(Path::new("/proc/self/mem")).expect_err("the system fails the read");
     let opens = "the game-day judge's record '/proc/self/mem' cannot be read: ";
     assert_eq!(
-        (failed.kind(), failed.found_no_room()),
+        (failed.fault.kind(), failed.fault.found_no_room()),
         (Kind::Fault, false)
     );
-    assert!(failed.to_string().starts_with(opens), "{failed}");
+    assert!(failed.fault.to_string().starts_with(opens), "{failed:?}");
+    assert_eq!(failed.image, image);
 
     let absent = crate::heap::limited(WORDS, || read(&scratch.0.join("absent")));
     let absent = absent.expect("an absent record is no fault");
@@ -723,20 +739,35 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_and_no_missing_record() {
 }
 
 /// A record that reads whole and whose parse finds no room is a fault of the rerun and no
-/// `missing`. The record holds a good record's members and an array of 4,096 zeros. Under the
-/// limit its bytes find room and the array's items do not, so the fault is the parse's, the
-/// marked fault; with room the same file is admitted. A rerun that took the parse's fault for a
-/// record that is no JSON would answer `missing` with the exit and the last line.
+/// `missing`. The record holds a good record's members and an array of zeros. The limit is the
+/// greatest request of the read: the file's bytes and one more, or one block of the file as the
+/// reader takes it. The array holds at least as many zeros as a block holds bytes, so its text
+/// fits the limit and its parsed items, each the size of a [`Value`], do not: the fault is the
+/// parse's, the marked fault, and with room the same file is admitted. A rerun that took the
+/// parse's fault for a record that is no JSON would answer `missing` with the exit and the last
+/// line.
 #[test]
 fn a_record_whose_parse_finds_no_room_is_a_fault_of_the_rerun_and_no_missing_record() {
-    const WORDS: usize = 1 << 14;
+    use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new("readiness-rerun-parse");
     let path = scratch.0.join("record.json");
+    let block_of = |path: &Path| {
+        let reported = fs::metadata(path).expect("the status reads").blksize();
+        match usize::try_from(reported).expect("a block size fits") {
+            ..=1 => 8192,
+            block => block.min(8 << 20),
+        }
+    };
+    let zeros = block_of(&scratch.0).max(1 << 12);
     let good = record_text("a seal");
     let held = good.strip_suffix('}').expect("the record is an object");
-    let record = format!("{held}, \"pad\": [{}]}}", vec!["0"; 4096].join(","));
-    assert!(record.len() < WORDS, "{} bytes", record.len());
-    put(&path, record.as_bytes());
+    let record = format!("{held}, \"pad\": [{}]}}", vec!["0"; zeros].join(","));
+    crate::hit_gate::test_support::file(&path, record.as_bytes());
+    let limit = (record.len() + 1).max(block_of(&path));
+    assert!(
+        zeros * size_of::<Value>() > limit,
+        "{zeros} items under a limit of {limit} bytes"
+    );
     let evidence = Text::from("ev");
     let read = || ended(Some(0), b"", b"", &path, &evidence);
 
@@ -748,13 +779,14 @@ fn a_record_whose_parse_finds_no_room_is_a_fault_of_the_rerun_and_no_missing_rec
 
     let what = Text::from(RECORD_WHAT);
     let bytes = || read_file(&path, Form::Text, &what, Some(JUDGED_RECORD_LIMIT));
-    let bytes = crate::heap::limited(WORDS, bytes);
+    let bytes = crate::heap::limited(limit, bytes);
     assert_eq!(
         bytes.as_deref(),
         Ok(record.as_bytes()),
         "the bytes find room"
     );
-    assert_eq!(crate::heap::limited(WORDS, read), Err(Refusal::unfit()));
+    let marked = Refusal::unfit().into();
+    assert_eq!(crate::heap::limited(limit, read), Err(marked));
 }
 
 /// A record whose read the system fails is a fault of the rerun at exit 1 as at exit 0, in the
@@ -768,7 +800,7 @@ fn a_record_whose_read_fails_is_a_fault_of_the_rerun_at_exit_1_as_at_exit_0() {
         "the game-day judge's record '/proc/self/mem' cannot be read: Input/output error";
     for code in [0, 1] {
         let failed = ended(Some(code), b"", b"", memory, &evidence);
-        let failed = failed.expect_err("the system fails the read");
+        let failed = failed.expect_err("the system fails the read").fault;
         assert_eq!(
             (failed.kind(), failed.found_no_room(), failed.to_string()),
             (Kind::Fault, false, sentence.to_owned()),
@@ -893,13 +925,13 @@ fn kept_its_time(directory: &Path) -> bool {
 
 /// `outcome` is the rerun's object under `result`, or its refusal's sentence under `fault` beside the
 /// refusal's kind.
-fn outcome(result: Result<Value, Refusal>) -> Value {
+fn outcome(result: Result<Value, Faulted>) -> Value {
     let mut outcome = Object::new();
     match result {
         Ok(value) => {
             outcome.insert("result", value);
         }
-        Err(refusal) => {
+        Err(Faulted { fault: refusal, .. }) => {
             outcome.insert("fault", Value::String(refusal.sentence().clone()));
             let kind = format!("{:?}", refusal.kind());
             outcome.insert("kind", Value::String(Text::from(kind)));
@@ -909,7 +941,7 @@ fn outcome(result: Result<Value, Refusal>) -> Value {
 }
 
 fn faulted(sentence: Text) -> Value {
-    outcome(Err(Refusal::fault(sentence)))
+    outcome(Err(Refusal::fault(sentence).into()))
 }
 
 fn listed(directory: &Path) -> Value {
@@ -2705,7 +2737,7 @@ fn a_failed_close_of_a_scratch_file_or_an_output_file_is_a_fault() {
             assert_eq!(result.ok(), Some(exit_zero(&evidence)));
             continue;
         };
-        let refusal = result.expect_err("a failed close is a fault");
+        let refusal = result.expect_err("a failed close is a fault").fault;
         assert_eq!(refusal.kind(), Kind::Fault, "{failing:?}");
         let sentence = plain_text(refusal.sentence());
         if closes == 4 {
@@ -3297,7 +3329,7 @@ fn a_failed_creation_by_name_is_a_fault_with_its_own_error_ahead_of_the_child() 
             assert_eq!(result.ok(), Some(exit_zero(&evidence)));
             continue;
         }
-        let refused = result.expect_err("the creation by name fails");
+        let refused = result.expect_err("the creation by name fails").fault;
         assert_eq!(refused.kind(), Kind::Fault, "{removing:?}");
         let sentence = text!(
             "an output file in ",

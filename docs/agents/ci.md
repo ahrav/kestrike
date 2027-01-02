@@ -4358,8 +4358,7 @@ and in the grader's rerun together. The receipt's `owning_judges_sha256`
 holds the build-time digest of each of the ten modules of `OWNING`, `verify_receipts` and
 `control_text` among them, and, under `gameday-judge`, the
 SHA-256 of its running image that the tool printed under `--identity` when the
-rerun started it, or null where no tool printed one, as at exit 126 and 127, or
-where the rerun ended in a fault behind the one it printed.
+rerun started it, or null where no tool printed one, as at exit 126 and 127.
 The digest identifies the image that ran and is no proof of the revision. A run
 record of a package whose `judge` is null that would read VERIFIED after aging
 reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class

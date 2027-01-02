@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::record::pinned_bytes;
-use super::{Adapters, Committed, Context, Judges, failed_injection, filled, lane_events};
+use super::{Adapters, Committed, Context, Faulted, Judges, failed_injection, filled, lane_events};
 use crate::acceptance;
 use crate::hardware_lane::{self, check_manifest};
 use crate::hit_gate::binding::got;
@@ -612,7 +612,7 @@ impl Judges for OwningJudges<'_> {
         self.adapters.gameday(path)
     }
 
-    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Refusal> {
+    fn rerun(&mut self, evidence: Option<&Text>) -> Result<Value, Faulted> {
         self.adapters.rerun(evidence)
     }
 

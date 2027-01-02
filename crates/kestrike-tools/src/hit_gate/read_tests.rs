@@ -659,28 +659,52 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
     );
 }
 
+/// The variable that names the start of a case that [`apart`] runs in a process of its own.
+const APART: &str = "KESTRIKE_HIT_GATE_READ_APART";
+
+/// `apart` returns true in the process that runs the case `name` of this module alone, and starts
+/// that process otherwise, with a new scratch directory as its working directory. A case that
+/// runs its body there names its files by relative paths, which open them whatever the scratch
+/// directory's own path holds, and meets no watch of another case.
+fn apart(name: &str) -> bool {
+    if crate::restart::started_again(APART).is_some() {
+        return true;
+    }
+    let scratch = Scratch::new("hit-gate-read-apart");
+    let executable = std::env::current_exe().expect("the test executable is named");
+    let mut launcher = std::process::Command::new(executable);
+    launcher.current_dir(&scratch.0);
+    crate::restart::rerun(launcher, module_path!(), name, APART);
+    false
+}
+
 /// Where the allocator refuses the room for a file's bytes and each request behind it, the read is
 /// the marked fault. `read_sized` makes two requests, for the bytes' room and for the first bytes of
-/// the sentence, and the limit refuses both. `read_open_with`, over a path of one byte and under a
-/// limit of that byte, makes the same two refused requests and asks for no place of the refused
-/// read: a watch stands, so a place would ask for the working directory's path, and that request
-/// would end the test executable.
+/// the sentence, and the limit refuses both. `read_open_with`, over the file's path of one byte
+/// and under a limit of that byte, makes the same two refused requests and asks for no place of
+/// the refused read: a watch stands, so a place would ask for the working directory's path, and
+/// that request would end the test executable.
 #[test]
 fn a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault() {
-    let (scratch, path) = sixty_four();
+    if !apart("a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault") {
+        return;
+    }
+    let path = Path::new("f");
+    fs::write(path, [b'x'; 64]).expect("the file is written");
     let what = file();
     let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
     let steps = steps(&own, &close);
-    let opened = File::open(&path).expect("the file opens");
-    let name = || super::try_named(&path, Form::Text, &what);
+    let opened = File::open(path).expect("the file opens");
+    let name = || super::try_named(path, Form::Text, &what);
     let (outcome, asks) = limited(0, || {
         refusals(|| super::read_sized(&opened, &name, READ_LIMIT, &steps))
     });
     assert_eq!(outcome, Err(Refusal::unfit()));
     assert_eq!(asks, 2, "requests the limit refused");
-    let watch = Watch::over(&scratch.0);
+    let home = fs::canonicalize(".").expect("the working directory resolves");
+    let watch = Watch::over(&home);
     let (outcome, asks) = limited(1, || {
-        refusals(|| read_open_with(opened, Path::new("f"), Form::Text, &what, None, &steps))
+        refusals(|| read_open_with(opened, path, Form::Text, &what, None, &steps))
     });
     drop(watch);
     assert_eq!(outcome, Err(Refusal::unfit()));
@@ -694,11 +718,13 @@ fn a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault() {
 /// request, a file under its whole path is the marked fault in either form, behind two refused
 /// requests: for the bytes' room and for the first request of the sentence. The text form borrows
 /// the path and is refused the copy of it that the sentence takes; the pure form is refused the
-/// room of its spelling. A read that spelled its path ahead of the bytes, to hold it across the
-/// read, would end the test executable at that request.
+/// room of its spelling. A read that spelled its path ahead of the bytes by a request that ends
+/// the process, to hold it across the read, would end the test executable at that request.
 #[test]
 fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
-    let (_scratch, path) = sixty_four();
+    let scratch = Scratch::new("hit-gate-read-whole");
+    let path = scratch.0.join("f");
+    fs::write(&path, [b'x'; 64]).expect("the file is written");
     let what = file();
     let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
     let steps = steps(&own, &close);
@@ -721,7 +747,7 @@ fn a_read_under_its_whole_path_asks_nothing_for_the_path_ahead_of_its_bytes() {
 #[test]
 fn a_read_has_been_refused_nothing_for_its_path_when_it_asks_for_its_bytes() {
     const UNWINDS: usize = 128;
-    let scratch = plain_scratch("hit-gate-read-order");
+    let scratch = Scratch::new("hit-gate-read-order");
     let path = scratch.0.join("f".repeat(200));
     fs::write(&path, [b'x'; 64]).expect("the file is written");
     let what = file();
@@ -748,20 +774,22 @@ fn a_read_has_been_refused_nothing_for_its_path_when_it_asks_for_its_bytes() {
 /// A read that spelled the path through a table of its parts would end the test executable at the
 /// table's request.
 ///
-/// With no watch the read asks nothing for the path: under [`BLOCK`], which refuses the room of
-/// the spelling, it gives its bytes as well. A watch of another case can live for a moment and
-/// ask this read for its place, so the case reads again where the read is refused, up to a
-/// thousand times.
+/// The case runs in a process of its own, where no watch of another case lives. With no watch the
+/// read asks nothing for the path: under [`BLOCK`], which refuses the room of the spelling, it
+/// gives its bytes and is refused no request. A read that asked for the spelling ahead of the
+/// watch and dropped the refusal would be refused one.
 #[test]
 fn a_read_by_the_pure_form_of_a_path_of_many_parts_builds_no_table_of_them() {
     const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
     const PARTS: usize = 1 << 13;
     const BLOCK: usize = 512;
-    let scratch = Scratch::new("hit-gate-read-parts");
-    let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    fs::create_dir(home.join("d")).expect("the directory is made");
-    fs::write(home.join("f"), b"hello\n").expect("the file is written");
-    let path = home.join(format!("{}f", "d/../".repeat(256)));
+    if !apart("a_read_by_the_pure_form_of_a_path_of_many_parts_builds_no_table_of_them") {
+        return;
+    }
+    let home = fs::canonicalize(".").expect("the working directory resolves");
+    fs::create_dir("d").expect("the directory is made");
+    fs::write("f", b"hello\n").expect("the file is written");
+    let path = PathBuf::from(format!("{}f", "d/../".repeat(256)));
     assert!(path.as_os_str().len() > BLOCK && 2 * path.as_os_str().len() <= PARTS);
     let what = file();
     let own = |opened: &File, most: u64, _: usize| read_at_most(opened, most, BLOCK);
@@ -769,20 +797,14 @@ fn a_read_by_the_pure_form_of_a_path_of_many_parts_builds_no_table_of_them() {
     let read = |limit: usize| {
         let opened = File::open(&path).expect("the file opens");
         limited(limit, || {
-            read_open_with(opened, &path, Form::Path, &what, None, &steps)
+            refusals(|| read_open_with(opened, &path, Form::Path, &what, None, &steps))
         })
     };
-    assert_eq!(read(PARTS), Ok(b"hello\n".to_vec()), "with no watch");
-    let bare = (0..1000).find_map(|_| {
-        let bytes = read(BLOCK).ok();
-        if bytes.is_none() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        bytes
-    });
-    assert_eq!(bare.as_deref(), Some(&b"hello\n"[..]), "with no watch");
+    let hello = || Ok(b"hello\n".to_vec());
+    assert_eq!(read(PARTS), (hello(), 0), "with no watch");
+    assert_eq!(read(BLOCK), (hello(), 0), "with no watch and no room");
     let watch = Watch::over(&home);
-    assert_eq!(read(PARTS), Ok(b"hello\n".to_vec()), "under a watch");
+    assert_eq!(read(PARTS).0, hello(), "under a watch");
     assert_eq!(watch.seen(), [(PathBuf::from("f"), Some(HELLO.to_owned()))]);
 }
 
@@ -790,16 +812,21 @@ fn a_read_by_the_pure_form_of_a_path_of_many_parts_builds_no_table_of_them() {
 /// and notes nothing: a watch's record holds each read that gave bytes, so such a read gives
 /// none. The limit grants the file's bytes and the read's one block and refuses the one request
 /// of the pure spelling, behind which the read asks for nothing more and closes the file once.
-/// With room the same read gives its bytes, and the watch holds it.
+/// With room the same read gives its bytes, and the watch holds it. The case runs in a process
+/// of its own, so its watch asks no read of another case for a place.
 #[test]
 fn a_read_under_a_watch_whose_spelling_finds_no_room_is_the_marked_fault_and_notes_nothing() {
     const HELLO: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
     const BLOCK: usize = 512;
-    let scratch = Scratch::new("hit-gate-read-unplaced");
-    let home = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
-    fs::create_dir(home.join("d")).expect("the directory is made");
-    fs::write(home.join("f"), b"hello\n").expect("the file is written");
-    let path = home.join(format!("{}f", "d/../".repeat(256)));
+    if !apart(
+        "a_read_under_a_watch_whose_spelling_finds_no_room_is_the_marked_fault_and_notes_nothing",
+    ) {
+        return;
+    }
+    let home = fs::canonicalize(".").expect("the working directory resolves");
+    fs::create_dir("d").expect("the directory is made");
+    fs::write("f", b"hello\n").expect("the file is written");
+    let path = PathBuf::from(format!("{}f", "d/../".repeat(256)));
     assert!(path.as_os_str().len() > BLOCK);
     let what = file();
     let own = |opened: &File, most: u64, _: usize| read_at_most(opened, most, BLOCK);
@@ -824,21 +851,25 @@ fn a_read_under_a_watch_whose_spelling_finds_no_room_is_the_marked_fault_and_not
 }
 
 /// The sentence of a read whose bytes find no room takes the room of the path's pure spelling
-/// and not of the path as given. The path is `./` a thousand times over ahead of `f`, and the
-/// limit refuses the room for the file's bytes and a request of the given path's length, while
-/// it grants each request of the sentence that names `f`. A spelling that asked for the given
-/// path's length would be refused, and the read would be the marked fault with no sentence.
+/// and not of the path as given. The path is `./` a thousand times over ahead of `f`, which names
+/// the file in the working directory of the case's own process, and the limit refuses the room
+/// for the file's bytes and a request of the given path's length, while it grants each request of
+/// the sentence that names `f`. A spelling that asked for the given path's length would be
+/// refused, and the read would be the marked fault with no sentence.
 #[test]
 fn the_sentence_of_a_read_takes_the_room_of_its_pure_spelling_and_not_of_the_path_given() {
     const SENTENCE: usize = 512;
-    let scratch = Scratch::new("hit-gate-read-short");
-    let stored = scratch.0.join("f");
-    fs::write(&stored, vec![b' '; 8 * SENTENCE]).expect("the file is written");
+    if !apart(
+        "the_sentence_of_a_read_takes_the_room_of_its_pure_spelling_and_not_of_the_path_given",
+    ) {
+        return;
+    }
     let given = PathBuf::from(format!("{}f", "./".repeat(1000)));
+    fs::write(&given, vec![b' '; 8 * SENTENCE]).expect("the file is written");
     let what = file();
     let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
     let steps = steps(&own, &close);
-    let opened = File::open(&stored).expect("the file opens");
+    let opened = File::open(&given).expect("the file opens");
     let refusal = limited(SENTENCE, || {
         read_open_with(opened, &given, Form::Path, &what, None, &steps)
     })
@@ -855,24 +886,24 @@ fn the_sentence_of_a_read_takes_the_room_of_its_pure_spelling_and_not_of_the_pat
 
 /// The sentence of a read whose bytes find no room spells the path as the form holds it, also
 /// where the pure form is written with a fallible reservation: a `.` component stays in the text
-/// form and is dropped from the pure one. The limit refuses the room for the file's bytes and
-/// grants each request of the sentence, and the fault answers for the refused reservation.
+/// form and is dropped from the pure one. The path is `./f` in the working directory of the
+/// case's own process, so each sentence is worked by hand. The limit refuses the room for the
+/// file's bytes and grants each request of the sentence, and the fault answers for the refused
+/// reservation.
 #[test]
 fn the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form() {
-    let scratch = plain_scratch("hit-gate-read-no-room");
-    let given = scratch.0.join("./f");
-    fs::write(&given, vec![b' '; 2 * WORDS]).expect("the file is written");
+    if !apart("the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form") {
+        return;
+    }
+    let given = Path::new("./f");
+    crate::hit_gate::test_support::file(given, &vec![b' '; 2 * WORDS]);
     let what = file();
     let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
     let steps = steps(&own, &close);
-    let top = scratch.0.display();
-    for (form, spelled) in [
-        (Form::Text, format!("'{top}/./f'")),
-        (Form::Path, format!("PosixPath('{top}/f')")),
-    ] {
-        let opened = File::open(&given).expect("the file opens");
+    for (form, spelled) in [(Form::Text, "'./f'"), (Form::Path, "PosixPath('f')")] {
+        let opened = File::open(given).expect("the file opens");
         let refusal = limited(WORDS, || {
-            read_open_with(opened, &given, form, &what, None, &steps)
+            read_open_with(opened, given, form, &what, None, &steps)
         })
         .expect_err("the bytes find no room");
         assert_eq!(
@@ -887,7 +918,7 @@ fn the_sentence_of_a_read_that_finds_no_room_spells_the_path_in_its_form() {
 }
 
 /// A limit that refuses the room for a file of twice as many bytes and grants each request of a
-/// sentence that names a scratch path.
+/// sentence that names the file.
 const WORDS: usize = 1 << 14;
 
 /// The pure form that a sentence spells with a fallible reservation is the one `spelled` gives,

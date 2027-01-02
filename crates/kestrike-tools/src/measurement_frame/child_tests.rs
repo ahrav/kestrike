@@ -1719,26 +1719,58 @@ fn a_searched_program_the_kernel_refuses_fails_its_start_and_no_shell_runs_it() 
     }
 }
 
-/// The fault of output the allocator refuses room for names the program and gives the allocator's
-/// words. Where the allocator refuses the sentence as well, the fault is the marked one, behind one
-/// request, which the limit refuses.
+/// Output that the allocator refuses room for is a fault of the refused reservation at both places
+/// that hold it: the growth of a stream's bytes in `read` and the chunk of the drain. The stream is
+/// ready and holds more bytes than the limit grants, and the chunk is longer than the limit. Under
+/// a limit that grants the sentence, the fault names the program and gives the allocator's words,
+/// which the case takes from a reservation of its own that the same limit refuses. Under a limit
+/// that refuses every request the fault is the marked one, behind two refused requests: for the
+/// room and for the sentence's first bytes. A place that worded its fault with an infallible
+/// sentence would answer for no reservation, and would end the test executable under the second
+/// limit.
 #[test]
 fn output_whose_room_and_sentence_are_refused_is_the_marked_fault() {
-    let refused = Vec::<u8>::new()
-        .try_reserve(usize::MAX)
-        .expect_err("no such room");
+    const ROOM: usize = 1 << 10;
     let program = OsStr::new("git");
-    let worded = super::unheld(program, &refused);
-    assert_eq!(
-        (worded.is_unfit(), worded.to_string()),
-        (
-            false,
-            format!("`git`: its output cannot be held: {refused}")
-        )
-    );
-    let (marked, asks) = crate::heap::limited(0, || {
-        crate::heap::refusals(|| super::unheld(program, &refused))
-    });
-    assert_eq!(marked, crate::hit_gate::Refusal::unfit());
-    assert_eq!(asks, 1, "requests the limit refused");
+    let refused = crate::heap::limited(ROOM, || Vec::<u8>::new().try_reserve(4 * ROOM))
+        .expect_err("the limit refuses the room");
+    let sentence = format!("`git`: its output cannot be held: {refused}");
+    let bytes = [b'x'; 4 * ROOM];
+    let grown = |limit: usize| {
+        let mut stream = Some(&bytes[..]);
+        let (mut into, mut chunk) = (Vec::new(), [0; 4 * ROOM]);
+        crate::heap::limited(limit, || {
+            let read = || read(&mut stream, &mut into, libc::POLLIN, program, &mut chunk);
+            crate::heap::refusals(read)
+        })
+    };
+    let drained = |limit: usize| {
+        let pipes = Pipes {
+            stdin: None,
+            input: &[],
+            stdout: None,
+            stderr: None,
+            out: Vec::new(),
+            err: Vec::new(),
+        };
+        crate::heap::limited(limit, || {
+            crate::heap::refusals(|| match pipes.drain(program, None, &mut Instant::now) {
+                super::Drained::Failed(fault) => Err(fault),
+                _ => Ok(()),
+            })
+        })
+    };
+    type Held = (Result<(), crate::hit_gate::Refusal>, usize);
+    let holds = |place: &str, (worded, _): Held, (marked, asks): Held| {
+        let worded = worded.expect_err("the room is refused");
+        assert_eq!(
+            (worded.found_no_room(), worded.to_string()),
+            (true, sentence.clone()),
+            "{place}"
+        );
+        assert_eq!(marked, Err(crate::hit_gate::Refusal::unfit()), "{place}");
+        assert_eq!(asks, 2, "{place}: requests the limit refused");
+    };
+    holds("a stream's bytes", grown(ROOM), grown(0));
+    holds("the drain's chunk", drained(ROOM), drained(0));
 }

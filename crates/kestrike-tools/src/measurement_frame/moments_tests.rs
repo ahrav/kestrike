@@ -233,12 +233,23 @@ fn the_median_asks_the_allocator_for_one_index_buffer_alone() {
     assert_eq!(bytes, given.len() * std::mem::size_of::<usize>());
 }
 
-/// Where the allocator refuses the room for the median's index buffer and then every request, the
-/// median is the marked fault: it makes two requests, for the buffer and for the first bytes of the
-/// fault's sentence, and the limit refuses both.
+/// Where the allocator refuses the room for the median's index buffer and grants the sentence, the
+/// median is a fault that names the copy and answers for the refused reservation: thirty-two
+/// values take 128 bytes of indexes or more, which a limit of 64 bytes refuses, and the sentence
+/// takes 57. Where
+/// the limit refuses every request, the median is the marked fault: it makes two requests, for the
+/// buffer and for the first bytes of the fault's sentence, and the limit refuses both.
 #[test]
 fn a_median_whose_buffer_and_sentence_find_no_room_is_the_marked_fault() {
-    let given = [3.0, 1.0, 2.0];
+    let given = [1.0; 32];
+    let worded = limited(64, || median(&given)).expect_err("the buffer finds no room");
+    assert_eq!(
+        (worded.found_no_room(), worded.to_string()),
+        (
+            true,
+            "the median's copy exceeds the memory the allocator grants".to_owned()
+        )
+    );
     let (got, asks) = limited(0, || refusals(|| median(&given)));
     assert_eq!(got, Err(Refusal::unfit()));
     assert_eq!(asks, 2, "requests the limit refused");

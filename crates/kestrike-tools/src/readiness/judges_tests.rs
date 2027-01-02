@@ -285,6 +285,11 @@ impl Bench {
             format!("'{}'", root.0.display()),
             "the recorded sentences quote the scratch root as it stands, so TMPDIR holds no single quote, backslash, tab or other character that a quoted text escapes"
         );
+        Self::over(root)
+    }
+
+    /// A bench over `root`, whatever its path holds: for a case that quotes no path by hand.
+    fn over(root: Scratch) -> Self {
         let launcher = root.0.join("stand-in.sh");
         put(&launcher, stand_in().as_bytes());
         Self {
@@ -520,7 +525,7 @@ fn call(adapters: &mut Adapters<'_>, call: &str, path: &Text) -> Result<Value, R
         "gameday" => adapters.gameday(path),
         "rehearsal" => adapters.rehearsal(path),
         "hit_gate" => adapters.hit_gate(path),
-        "rerun" => adapters.rerun(Some(path)),
+        "rerun" => adapters.rerun(Some(path)).map_err(|faulted| faulted.fault),
         "evidence" => adapters
             .evidence(path, "acceptance evidence file")
             .map(|_| Value::Null),
@@ -974,7 +979,11 @@ fn the_rerun_adapter_judges_the_named_directory_and_keeps_the_output_out_of_it()
         }
         placed_before(&bench, row);
         let mut adapters = bench.adapters();
-        let found = outcome(adapters.rerun(evidence.as_ref()));
+        let found = outcome(
+            adapters
+                .rerun(evidence.as_ref())
+                .map_err(|faulted| faulted.fault),
+        );
         holds(row, &found, root);
         controlled(row);
         assert_eq!(
@@ -1562,7 +1571,7 @@ fn a_rerun_of_evidence_named_by_escaped_bytes_records_the_tree_of_those_bytes() 
     folder(&root.join(file.to_os().expect("an escaped name is bytes")));
     let path = text!(Text::from_os(root.as_os_str()), "/", file);
     let mut adapters = bench.adapters();
-    let found = outcome(adapters.rerun(Some(&path)));
+    let found = outcome(adapters.rerun(Some(&path)).map_err(|faulted| faulted.fault));
     holds(row, &found, root);
     assert_eq!(
         bench.handed("evidence"),
@@ -1892,8 +1901,8 @@ fn a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room() {
 #[test]
 fn a_fault_of_a_refused_reservation_keeps_its_mark_under_the_path_as_given() {
     const WORDS: usize = 1 << 14;
-    let bench = Bench::new();
-    fs::write(bench.at("é.json"), vec![b' '; 2 * WORDS]).expect("the record is written");
+    let bench = Bench::over(Scratch::new("readiness-judges-no-room"));
+    crate::hit_gate::test_support::file(&bench.at("é.json"), &vec![b' '; 2 * WORDS]);
     let escapes = Text::from_code_points([0xdcc3, 0xdca9]).expect("two code points of a text");
     let decoded = bench.text("é.json");
     let given = decoded.replace(&Text::from("é"), &escapes);
@@ -1902,7 +1911,7 @@ fn a_fault_of_a_refused_reservation_keeps_its_mark_under_the_path_as_given() {
     let refusal = crate::heap::limited(WORDS, || adapters.rehearsal(&given));
     let refusal = refusal.expect_err("the bytes find no room");
     let spelled = given.repr();
-    assert!(spelled.ends_with("/\\udcc3\\udca9.json'"), "{spelled}");
+    assert!(spelled.contains("/\\udcc3\\udca9.json"), "{spelled}");
     let sentence =
         format!("rehearsal record {spelled} cannot be read: the bytes do not fit in memory");
     assert_eq!(

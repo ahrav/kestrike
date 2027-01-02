@@ -4,8 +4,8 @@
 //! reads in the place of the launcher. The stand-in appends its argument count and its arguments,
 //! each ended by a NUL byte, to `$0.log`, writes `READINESS_ADMISSION_CASE` to `$0.case`, copies its
 //! own command line to `$0.cmdline`, the catalog to `$0.catalog` and the profiles to `$0.profiles`,
-//! prints the image digest, writes the record at the path of `--record=` and exits with the case's
-//! code.
+//! prints the image digest, runs the case's line for the record at the path of `--record=`, which
+//! writes the record unless the case names another line, and exits with the case's code.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
@@ -483,9 +483,13 @@ fn a_rerun_whose_record_does_not_read_exits_1_with_the_fault_and_prints_no_docum
         repr(&given)
     );
     assert_eq!((ran.code, ran.out.as_str(), ran.err), (Some(1), "", fault));
-    assert!(
-        fs::symlink_metadata(&given).is_err(),
-        "the scratch is removed"
+    let scratch = given.parent().expect("the record stands in a directory");
+    assert_eq!(
+        fs::symlink_metadata(scratch)
+            .map(drop)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "the rerun's scratch directory is removed"
     );
 
     let top = Top::recording(":", 0, "");

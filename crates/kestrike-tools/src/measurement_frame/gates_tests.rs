@@ -3,7 +3,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::{READS, Stopped, parent_gates, spelled_gates, stopped_gates};
+use super::{Place, READS, Stopped, Tracked, Walk, parent_gates, spelled_gates, stopped_gates};
+use crate::heap::{asked, limited};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -11,7 +12,7 @@ use crate::measurement_frame::replay::{manifest, recorded, replay};
 use crate::measurement_frame::tracked_tree::{environ, git, output, sources, starts, tracked_tree};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -1004,6 +1005,42 @@ fn an_untracked_or_linked_file_above_declares_nothing() {
 fn a_file_above_that_cannot_be_read_or_listed_is_refused_with_its_place() {
     contrast("parent_over_limit", "parent_within_limit");
     contrast("parent_refused", "parent_within_limit");
+}
+
+/// A fault of a read above the target returns from the walk's wrapper as it came, with nothing
+/// asked of the allocator. Under a limit that refuses every request, the worded fault of a refused
+/// reservation and the marked fault each come back, for a file below the root and for the root
+/// itself. A wrapper that looked up the place ahead of the fault's arm would end the test
+/// executable at the join of the place's parts, and for the root at its `.`. A refusal of the
+/// refused kind takes the prefix and the place.
+#[test]
+fn a_fault_returns_from_the_walk_s_wrapper_with_no_lookup_of_its_place() {
+    let mut sources = sources(Path::new("/top"));
+    let walk = Walk {
+        sources: &mut sources,
+        listed: std::sync::Arc::new(Tracked::new()),
+        root: Place::new(&Text::from("/top")),
+    };
+    let below = Place::new(&Text::from("/top/crates/x/src/lib.rs"));
+    let worded = Refusal::unreserved(try_text!(
+        "source PosixPath('/top/crates/x/src/lib.rs') cannot be read: the bytes do not fit in \
+         memory"
+    ));
+    assert!(!worded.is_unfit() && worded.found_no_room());
+    for place in [&below, &walk.root] {
+        for fault in [worded.clone(), Refusal::unfit()] {
+            let kept = fault.clone();
+            let wrapped = || walk.wrapped("its parent module ", place, fault);
+            assert_eq!(limited(0, || asked(wrapped)), (kept, 0));
+        }
+    }
+    let refused = Refusal::refused(Text::from("the bytes are not UTF-8 from byte 3"));
+    assert_eq!(
+        walk.wrapped("its parent module ", &below, refused),
+        Refusal::refused(Text::from(
+            "its parent module crates/x/src/lib.rs: the bytes are not UTF-8 from byte 3"
+        ))
+    );
 }
 
 #[test]

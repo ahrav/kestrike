@@ -1177,21 +1177,24 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
 
 /// Under a limit that refuses every request of the allocator, `refused` writes the line of a refusal
 /// that holds a sentence and returns 2, and returns 120 where the stream refuses the write. Each
-/// call makes one request, for the line's room, which the limit refuses.
+/// call makes one request, for the line's room, which the limit refuses. A plain fault and the
+/// fault of a refused reservation take the same line: a handler that told the second by its
+/// answer for the reservation would write the mark's fixed line in its place.
 #[test]
 fn the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused() {
-    let worded = Refusal::fault(Text::from("the bytes do not fit in memory"));
-    let mut err = Vec::with_capacity(96);
-    let ((taken, failed), asks) = limited(0, || {
-        refusals(|| (refused(&mut err, &worded), refused(&mut Full, &worded)))
-    });
-    assert_eq!(taken, 2, "the written line's exit");
-    assert_eq!(
-        std::str::from_utf8(&err),
-        Ok("measurement-frame: refused: the bytes do not fit in memory\n")
-    );
-    assert_eq!(failed, 120, "the failed write's exit");
-    assert_eq!(asks, 2, "requests the limit refused");
+    let sentence = || Text::from("the bytes do not fit in memory");
+    let line = "measurement-frame: refused: the bytes do not fit in memory\n";
+    let reserved = Refusal::unreserved(Ok(sentence()));
+    for worded in [Refusal::fault(sentence()), reserved] {
+        let mut err = Vec::with_capacity(96);
+        let ((taken, failed), asks) = limited(0, || {
+            refusals(|| (refused(&mut err, &worded), refused(&mut Full, &worded)))
+        });
+        assert_eq!(taken, 2, "the written line's exit");
+        assert_eq!(std::str::from_utf8(&err), Ok(line), "{worded:?}");
+        assert_eq!(failed, 120, "the failed write's exit");
+        assert_eq!(asks, 2, "requests the limit refused");
+    }
 }
 
 #[test]

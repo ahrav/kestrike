@@ -3298,9 +3298,11 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
 
 /// The fault of a refused reservation holds its sentence where the sentence found room and is the
 /// marked fault where the allocator refused the sentence as well. Both answer for the refused
-/// reservation, which a fault of another cause does not. Where the allocator refuses the
-/// room for a campaign's run ids and then every request, the grouping makes two requests, for the
-/// ids and for the sentence's first bytes, and returns the marked fault.
+/// reservation, which a fault of another cause does not. The grouping of a campaign of 64 runs
+/// reserves their ids first: under a limit of 64 bytes, which refuses that room and grants the
+/// sentence's 43, it returns the fault that names the run ids and answers for the reservation;
+/// where the limit refuses every request, it makes two requests, for the ids and for the sentence's
+/// first bytes, and returns the marked fault.
 #[test]
 fn a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault() {
     let sentence = Text::from("the campaign's run ids do not fit in memory");
@@ -3316,13 +3318,23 @@ fn a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault() {
         .expect_err("no such room");
     assert_eq!(Refusal::unreserved(Err(refused)), Refusal::unfit());
     assert!(Refusal::unfit().found_no_room());
-    let (q, object, id, runs) = (Object::new(), Object::new(), Text::new(), [Value::Null]);
+    let (q, object, id) = (Object::new(), Object::new(), Text::new());
+    let runs = vec![Value::Null; 64];
     let campaign = super::Campaign {
         object: &object,
         id: &id,
         runs: &runs,
     };
     let mut tally = super::Tally::default();
+    let grouped = limited(64, || super::grouped(&q, &campaign, &mut tally).map(drop));
+    let grouped = grouped.expect_err("the ids find no room");
+    assert_eq!(
+        (grouped.found_no_room(), grouped.to_string()),
+        (
+            true,
+            "the campaign's run ids do not fit in memory".to_owned()
+        )
+    );
     let (outcome, asks) = limited(0, || {
         refusals(|| super::grouped(&q, &campaign, &mut tally).map(drop))
     });
