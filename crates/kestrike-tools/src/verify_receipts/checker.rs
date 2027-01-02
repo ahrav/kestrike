@@ -387,7 +387,8 @@ fn litmus_tests(litmus: &Path, tests: &Value) -> Result<Vec<PathBuf>, Fault> {
 ///
 /// - `verus` and `kani`: the list `<tool> committed` prints;
 /// - `tlc`: the declaration, then the files of [`judge_tlc::model_files`];
-/// - `quint`: the declaration, then the paths `judge-quint model-files` prints, one a line;
+/// - `quint`: the declaration, the TLC registry, which declares the jar of the temporal cases, then the paths
+///   `judge-quint model-files` prints, one a line;
 /// - a job of [`TAG_COMPARE`]: the declaration alone;
 /// - every other job, read from its declaration. A declaration with a member `tests` binds
 ///   itself and the paths [`litmus_tests`] resolves against the sibling `litmus` directory. A
@@ -420,12 +421,15 @@ pub fn checker_inputs(
         "verus" => return listed("committed", None),
         "kani" => return listed("committed", Some(evidence)),
         "tlc" => inputs.extend(judge_tlc::model_files(top).map_err(judge_fault)?),
-        QUINT => inputs.extend(repository_paths(
-            starts,
-            limit,
-            checker.tool,
-            "model-files",
-        )?),
+        QUINT => {
+            inputs.push(top.join(judge_tlc::REGISTRY));
+            inputs.extend(repository_paths(
+                starts,
+                limit,
+                checker.tool,
+                "model-files",
+            )?);
+        }
         job if TAG_COMPARE.contains(&job) => {}
         _ => {
             let Value::Object(declared) = read_json(&spelled(&declaration))? else {

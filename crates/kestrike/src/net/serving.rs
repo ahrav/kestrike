@@ -493,3 +493,59 @@ impl LabStop {
         self.word.flag()
     }
 }
+
+/// The stop request of a program that holds a hosted client: the guard of the process's SIGTERM, and of each of
+/// SIGINT and SIGHUP that the install does not find ignored, with the record of which signal first asked the
+/// program to stop. While the value lives, the action of each signal it took is the close handler, which sets
+/// the record and ends no process, and the signal is open on the thread that installed the guard. The value is
+/// neither `Send` nor `Sync`: its drop runs on the installing thread, where it blocks each signal again that the
+/// thread had blocked and then tries to put back the action the install replaced. The drop reports no failure
+/// of either call, so a refused one leaves the mask or the action as the guard had it. At most one guard of the
+/// process holds the signals, the crate's own serving guard among them.
+///
+/// A program installs the guard ahead of its first custody, reads [`StopRequest::asked`] in its loop, leaves the
+/// loop at a name, stops its client in ordinary code and keeps the guard until that stop has returned. Behind
+/// the drop a signal meets the action the install replaced, and the default action of each of the three ends
+/// the process with no stop. A park of a hosted client's runtime sets SIGINT and SIGHUP ignored for the process,
+/// over the guard's handler as over any other, and the drop then leaves both as the park set them; SIGTERM
+/// reaches the handler behind a park too, while the guard lives. An install behind such a park takes SIGTERM
+/// alone.
+///
+/// A statement that checks the install's result and binds no guard drops the guard where the statement ends,
+/// and so does `let _ = StopRequest::install()?;`, whose pattern binds nothing: the guard holds the signals only
+/// while a binding with a name keeps it.
+#[must_use = "a dropped guard no longer holds the stop signals: keep it until the client's stop has returned"]
+pub struct StopRequest {
+    /// Its drop tries to put back the actions the install replaced.
+    _serving: Serving,
+}
+
+impl StopRequest {
+    /// Installs the close handler for SIGTERM, and for each of SIGINT and SIGHUP whose action does not read
+    /// ignored, and opens each signal it took on the calling thread. The install clears the record; a signal
+    /// that was pending for the thread runs the handler inside the install, so [`StopRequest::asked`] can name
+    /// it at the return.
+    ///
+    /// # Errors
+    ///
+    /// - `ErrorKind::Other`, with no error number, while the process's one registration is held: by another
+    ///   install on its way, by a live guard, by a guard's drop that has not ended, or by the claim under which
+    ///   a client program's start sets the signal's action. The refusal changes no action and no mask.
+    /// - The error number of a refused `sigaction` or `pthread_sigmask`. Behind a refusal of SIGTERM's own
+    ///   action the signals stand as they stood; behind every other one the install has tried to put back each
+    ///   action it replaced, with no report of that attempt.
+    pub fn install() -> std::io::Result<Self> {
+        let serving = Serving::try_installed()?;
+        Ok(Self { _serving: serving })
+    }
+
+    /// The name of the signal whose handler first recorded a request since the process's last install,
+    /// `SIGTERM`, `SIGINT` or `SIGHUP`, and `None` while none has. The call reads the process's one record and
+    /// borrows no guard, so a loop reads it under a guard that another frame holds. The record outlives the
+    /// guard: behind the drop the call answers what the guard's life left, until the next install clears it,
+    /// and in a process that never installed a guard it answers `None`. A signal that is pending and has not
+    /// reached the handler is no request yet.
+    pub fn asked() -> Option<&'static str> {
+        Serving::requested().then(Serving::asked)
+    }
+}

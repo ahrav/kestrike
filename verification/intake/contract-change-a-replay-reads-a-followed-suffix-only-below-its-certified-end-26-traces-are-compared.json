@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-26-traces-are-compared",
+  "kind": "contract-change",
+  "changed": "The invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end says that suffix-chain-trace-correspondence compares 26 traces of the suffix model with the load and the two store writes, where it said 24. No other word of the record changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The count is of the traces that suffix-chain-trace-correspondence holds, which gained refillTombLanded and refillNeitherLanded. What this record states of a replay stands as it was."
+  }
+}

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 275 |
+| Revision | 280 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -83,7 +83,7 @@ attempt it started as `refused`, with its check and `next = stop`, and waits aga
 wait's next role read carries that attempt's recovery part at the tenure of the nomination's target (`standing` in
 `host/recover.rs`) where that read returns `Standby`, `Unnamed` or `Retired`: a role read that fails publishes no
 new status, and one that returns `Restart` or `Fresh` ends the wait as a rerun (`Rerun::RoleChanged`) with no
-standby status. The attempt counts toward `entries.recovery.attempts` if a later host report includes a
+standby status. Where the publication sees three or more completed checks of the host-local record in a row refused, a recorded standby's status carries that refusal in the attempt's place, with check `local`, a null tenure and no count ([a host-local refusal](#a-record-read-failed-or-a-host-local-refusal)). The attempt counts toward `entries.recovery.attempts` if a later host report includes a
 tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
 status), in either case built from the same process's recovery status for this volume.
 
@@ -501,7 +501,7 @@ with the agent, which keeps it in memory.
   | any, with kind `takeover` | `restart` | A takeover that leaves this host only the same-host restart; the next incarnation reads its role from the record. Return to step 2 on the next report. |
   | any, with kind `fresh` | `stop` or `restart` | [Fresh acquisition](#a-fresh-acquisition-that-refused-with-no-retirement-request) |
   | `records`, `fresh`, `local` | `stop` | [Record read failed](#a-record-read-failed-or-a-host-local-refusal) |
-  | `deposed` | `stop` | Read the shard record and the record of the volume it names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names another owner, another active volume or a later tenure of this host, a later tenure exists and there is nothing to do. Where the shard record still names this host at the refused tenure and the volume record's `shard:` line reads `none`, no later tenure exists: the refusal is the missing name, it recurs at every start, and [the fresh acquisition's section](#a-fresh-acquisition-that-refused-with-no-retirement-request) states where that shows and what the act is. Go to [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards), whose naming of the record is the one way out. |
+  | `deposed` | `stop` | Read the shard record and the record of the volume it names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names another owner, another active volume or a later tenure of this host, a later tenure exists: stop once the owner that the record names passes [the serving check](README.md#the-serving-check), and where it does not within `{recovery_wait}`, return to step 1. Where the shard record still names this host at the refused tenure and the volume record's `shard:` line reads `none`, no later tenure exists: the refusal is the missing name, it recurs at every start, and [the fresh acquisition's section](#a-fresh-acquisition-that-refused-with-no-retirement-request) states where that shows and what the act is. Go to [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards), whose naming of the record is the one way out. |
   | `named`, kind `restart`, beside a shard record of shared reach | `stop` | [A record that no host can complete on](#a-record-that-no-host-can-complete-on): the shard record names a checkpoint that the volume record's layout cannot hold, and the entry reads `entries.phase` parked. |
   | `coverage` | `hold` | [Coverage fencing](#a-coverage-fencing-refusal) |
   | outcome `running` with `recovery-stuck` | | [Stuck attempt](#a-recovery-attempt-that-runs-too-long) |
@@ -571,10 +571,7 @@ a role read that unwinds; a read of the restart role or of a retired role keeps 
 unwound (`Rerun(Unwound)`) a lab `run` that ends does so with status 9, and no start follows until an operator has made
 the `reset`, which goes behind that observed end. A `run` that keeps its custody has not ended and takes no `reset`
 ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) says how it reads).
-The `reset` empties the store's records, so no start behind it reads the record that this restart read.
-The volume stays active
-and retained, and the shard stays unavailable until an operator acts or the
-volume is lost (`failover/restart.rs`, `Check::Unheld`).
+The `reset` empties the store's records, so no start behind it reads the record that this restart read. It begins a new lab cycle and resumes no hold, and the wipe of the volume and the stop of the clients go ahead of it. Until then the volume stays active and retained, and the shard stays unavailable until an operator acts or the volume is lost (`failover/restart.rs`, `Check::Unheld`).
 
 On the kernel's driver a controller reset, a reboot, and a stop and start of the holder's instance were read to end
 in this state; on the cache's own driver the detach of the volume's last attachment was, while a hard reboot of the
@@ -737,7 +734,7 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   states the earlier hold on that volume: keep it and return to step 1 for the active volume. Otherwise escalate
   with both, the volume retained. For the
   withdrawn tenure: `entries.flip` turns true or `retirement-requested` pages: open [RB-retirement](RB-retirement.md);
-  a later tenure appears in the shard record: record it and stop; `entries.hold` reads `pending` or `superseded`: a
+  a later tenure appears in the shard record: record it, and stop once the owner it names passes [the serving check](README.md#the-serving-check), since a record can name an owner that does not serve; where it does not pass within `{recovery_wait}`, read the record again and resume this shard's pass at step 1; `entries.hold` reads `pending` or `superseded`: a
   deposing command status followed the hold and the withdrawal keeps `unheld`. With `pending` the Report that
   judges the holder after the status is owed (STATUS-REJUDGE), and `entries.flip` turns true when it shows a foreign
   holder while the flip is open; otherwise the tenure stays withdrawn and polling while its authority is open
@@ -816,8 +813,7 @@ the rerun after the store answers again. One hold of this section parks and has 
 failed with store class `codec` or `absent` (`entries.ended` `refused`; `restart_exit` in `host/recover.rs`),
 since it would refuse again on every rerun over the same pages. A bump or a closing write that the store client returned
 as unknown, as behind a throttle, is no hold of this section: its class is `unknown`, `unknown-recovery-write` pages it,
-and the next
-start sends a bump of its own. Leave the supervisor running, and read the table's throttled writes as
+and the next start sends a bump of its own. A lab `run` that such a write ended with status 9 has no next start ahead of an operator's `reset`, which empties the records. Leave a supervisor that runs as it is, and read the table's throttled writes as
 [RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage) states. The rerun bumps from the same `E` when the refusal
 came before the bump, and from the next `E` after a bump the store committed: an acknowledged bump, or a bump
 refused `log` or `regression`, which the client returns only after the commit (`bump_target` in
@@ -903,10 +899,7 @@ names no tenure masks nothing in the row.
 For those three holds step S1's precondition has no entry to read, and no report names the hold's class. One cause has a source
 outside the report, the read of the writer principal's denied calls, which is `TBD - BLOCKS EXECUTION`. It shows a
 write of the restart that the store denied, for a bump a denied write under the shard record's key `shard#<shard>`
-(`text` in `storage/store/dynamo.rs`), and that request's class is `refused` (`Refusal::Denied`; `classify`): step S1
-admits the hold by that call where the bump sent no other request. A denied call shows its own request alone. A bump
-throttled first and then denied returns as unknown and can have committed, so where an earlier request of the same bump
-stands beside the denied one, or the read does not show whether one does, take the outcome as unknown and open
+(`text` in `storage/store/dynamo.rs`), and that request's class is `refused` (`Refusal::Denied`; `classify`): step S1 admits the hold by that call where that write, the bump or the restart's closing write, sent no other request. A denied call shows its own request alone. Either write, throttled first and then denied, returns as unknown and can have committed, so where an earlier request of the same write stands beside the denied one, or the read does not show whether one does, take the outcome as unknown and open
 [RB-unknown-write](RB-unknown-write.md). Escalate to `{escalation_store}` with the denied call in either case. A
 denied read shows in the same read and is no evidence of a refused write: the client reads every failed read
 `unavailable`, denied or not (`read`). A hold with no denied write of its restart
@@ -919,7 +912,7 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
 - **Effect:** READ-ONLY
 - **Precondition:** `entries.recovery.store` names a class other than `unknown`. A hold with no entry meets it
   by a denied write of its restart in the read of the writer principal's denied calls, which is
-  `TBD - BLOCKS EXECUTION`: the class is then `refused`, unless another request of the same bump stands beside it or the
+  `TBD - BLOCKS EXECUTION`: the class is then `refused`, unless another request of the same write stands beside it or the
   read does not show whether one does (the paragraph ahead of this step).
 - **Target proof:** the class and the shard; for a hold with no entry, the denied call's key, which names the
   shard.
@@ -1109,7 +1102,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   refuses `unfenced` where the second entry names the pair, and refuses `recorded-holder` again where neither
   does. Until a poll reads such a record the tenure stays
   withdrawn and polling (`withdrawn` in `host/serve.rs`).
-- **Timeout:** `{recovery_wait}`; `shard-blocked` tickets after three reports of class `blocked`. A firing of
+- **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
+  periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states. `shard-blocked` tickets after three reports of class `blocked`. A firing of
   the row ends at a status that counts no blocked shard, and it fires again only once 30 consecutive statuses
   have counted none (`again` of the row in `failover/report/alarms.json`): a count that returns sooner
   resumes the ended firing and raises no second ticket. The row reads the zone's count, so another shard that
@@ -1121,8 +1116,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   it that passes its record checks and its local-record step, refuses `named` until an operator rewrites the record or
   its volume is replaced (`Check::Named` in `failover/restart.rs`); escalate to `{escalation_owner}` with the two
   records. For the withdrawn tenure: `entries.flip` turns true or `retirement-requested`
-  pages: open [RB-retirement](RB-retirement.md). `entries.ended` reads `deposed`, or a later tenure appears in the
-  shard record: record it and stop. `entries.hold` reads `pending` or `superseded`: a deposing command status
+  pages: open [RB-retirement](RB-retirement.md). `entries.ended` reads `deposed`, or a later tenure appears in the shard record: record it, and stop once the owner it names passes [the serving check](README.md#the-serving-check); where it does not pass within `{recovery_wait}`, read the record again and resume this shard's pass at step 1. `entries.hold` reads `pending` or `superseded`: a deposing command status
   followed the hold, and the withdrawal keeps `recorded-holder`. With `pending` the Report that judges the holder
   after the status is owed (STATUS-REJUDGE). When it comes before the rerun and gives a retirement trigger that
   no hold rule covers (RECORDED-HOLDER-HOLD, NO-HOLDER-HOLD, LAPSE-UNVERIFIED), `entries.flip` turns true while
@@ -1150,7 +1144,7 @@ It ends in one of three ways (`withdrawn` in `host/serve.rs`):
 - The lapse verifies: the shard record names the tenure beside a volume record that admits every deferred pair,
   or a conclusive Report in the window lists none of them. The incarnation ends `Rerun::Withdrawn`, and the next
   one runs the same-host restart.
-- A later tenure shows: the process ends `Deposed`, and there is nothing to do.
+- A later tenure shows: the process ends `Deposed`, and the pass ends once the owner of that tenure passes [the serving check](README.md#the-serving-check).
 
 ### Step L1: Watch the poll's judgment
 
@@ -1249,7 +1243,10 @@ successor observation or a planned exit closed the flip first. It ends at its ne
   shard record names another host owner, or a stop request ended the process while that transfer was
   outstanding. Every other withdrawal of this section ends the serving tenure on the turn that takes it, ahead
   of the stop flag (`serve` and `withdrawn` in `host/serve.rs`).
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{takeover_wait}`: where a standby takes the shard over, the fence's mark, ahead of which no takeover
+  writes, stands two settle periods and two ticks behind the loop's detach at the earliest, 620 s at the default
+  configuration.
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states.
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The restart refuses:
   return to step 2 and take its check through step 3. `entries.withdrawal` reads `planned`: follow
   [RB-handoff](RB-handoff.md#step-3-watch-the-exit). `entries.ended` reads `stopped`: read the shard record.
@@ -3803,13 +3800,20 @@ record the entry and escalate to `{escalation_owner}` with it.
   teardown publishes nothing, so the process's last status stays `serving`. Once the process gives no status for
   longer than `RESTART_GRACE_US` (60 s) after that status, the health bit reads false (`healthy` in
   `host/agent.rs`) and the standby takes the shard over as in
-  [a held owner on a live host](#a-held-owner-on-a-live-host). That needs the supervisor held for the grace: a
-  supervisor that runs the next incarnation sooner ends the silence, the bit stays true, and the new incarnation
+  [a held owner on a live host](#a-held-owner-on-a-live-host). From the stop until a
+  successor serves, the shard serves nothing, and no constant bounds that time. The grace, the standby's finding and
+  the loop's detach come first. The loop's mark, ahead of which no takeover writes, stands 620 s behind that detach at
+  the earliest at the default configuration, and later where a listing still holds the attachment or cannot be read.
+  Where the volume's whole listing already omits the instance, the loop requests no detach (`ZoneLoop::detach`), so no call starts that count, and the mark needs its two settled listings all the same: read the volume record for the host's mark, a `Detach` with no instance behind its ended entry, and the volume's listing. The successor's start follows
+  ([when a host or a volume is lost](../../sizing.md#when-a-host-or-a-volume-is-lost)). The takeover needs the
+  supervisor held for the grace: a supervisor that runs the next incarnation sooner ends the silence, the bit stays
+  true, and the new incarnation
   runs the same-host restart. The command names which of the two it does.
 - **Expected invariant:** one of two outcomes, and the volume stays: with the supervisor held past the grace, at
   most one takeover per nomination; with a rerun inside the grace, the owner's same-host restart, read on its
   entry (`entries.recovery.outcome` `completed`, then `entries.served` rising).
-- **Timeout:** `RESTART_GRACE_US` (60 s) plus `{takeover_wait}`.
+- **Timeout:** `RESTART_GRACE_US` (60 s) plus `{takeover_wait}`. Read the fence first, by the row of the check
+  `unfenced` in [RB-shard-unserved](RB-shard-unserved.md), and behind the takeover the successor's `entries.served`.
 - **Deviation:** no takeover after the grace with the supervisor held: follow step H1's deviation. A nomination
   the arbiter declines `Quorum` names its decline in no report field and raises no alarm while the owner's host reads live. Once that host reads lost, the shard's row reads `QuorumUnreachable`, on which `quorum-unreachable` pages, where the standby's possible probers span fewer partitions than a quorum counts, and `StandbyStalled` past the loop's bound otherwise; one it declines `ClockUntrusted` shows as `detector.clock` `untrusted` in the standby host's reports and, once the owner's host reads lost, as that blocker ([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)); the
   standby host's `detector.nominations`, a count over all its shards since the agent started, gains none for it.
@@ -3898,9 +3902,7 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
      report holds that entry, as beside an owner that ends at each start, one read of the host shows it: the owner's
      supervisor has no child. The phase that the word `status` of the owner's program prints for a child that runs is
      the last one recorded, of unknown age, and no proof by itself. A missing or mismatched entry is no proof either.
-     A report's entry names no process. Where the supervisor has a child, read the word `status` ahead of the two reports
-     and once more at the act: both reports issued behind the first read, and one `incarnation=` in both, tie the park to
-     that child, and without them the owner is unproven.
+     A report's entry names no process. Where the supervisor has a child, read the word `status` ahead of the two reports and once more at the act: both reports issued behind the first read, and one `incarnation=` in both. Where the entry reads `held` or `parked`, that child's `start` line prints `phase=Held` or `phase=Parked` at both reads as well, which the child itself wrote: a report can carry its predecessor's held entry for the restart grace (`RESTART_GRACE_US`) behind the child's first status. For a child of several owners that line prints no phase of a single shard ([RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive)), so there the one proof is a supervisor with no child. Without all of these the owner is unproven.
      With none of these make no change. What is read proves it for the volume, the `g`, the `E` and the child that it
      names, and for the moment of the act alone: where the record or the supervisor shows another by then, the owner is
      unproven again. The hold on the record's format that proof 3 asks blocks this step on this tree all the same.
@@ -4409,9 +4411,9 @@ takeover refuses it the same way and stays in its wait. The width refusal ends u
 formats 5 to 7, as a build of this revision does, and the act that starts the parked owner under it is `TBD - BLOCKS EXECUTION`
 ([RB-rollback](RB-rollback.md) states the park). `Local::Ended` on a planned transfer's target is the transfer to an
 ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
-and `owner-attach-ended`, read in the recovery and standby-capacity guides). A waiting standby runs the takeover's check of its host-local record once in each view period (`stand_by` in
-`host/recover.rs` calls `bound` of `failover/restart.rs`, the takeover's second step). From the third view period
-in a row whose check refuses, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
+and `owner-attach-ended`, read in the recovery and standby-capacity guides). A waiting standby runs the takeover's check of its host-local record once in each view period whose role read answers
+(`stand_by` in `host/recover.rs` calls `bound` of `failover/restart.rs`, the takeover's second step). A period whose role read fails completes no check and leaves the count as it
+stands. A period that takes a nomination publishes ahead of its check, so its own refusal shows at a later publication that still sees three or more: a check that passes ahead of it sets the count to 0. Where a publication sees three or more completed checks in a row refused, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
 `takeover`, `entries.recovery.outcome` `refused`, `entries.recovery.check` `local` and `entries.recovery.next`
 `stop`, with `entries.tenure` null. The zone loop reads that entry as the host's statement that its takeover will
 refuse. Beside an owner whose host reads live, whatever the owner's report reads of `health`, it reads the standby
@@ -4541,9 +4543,7 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
 
 - `deposed` and `superseded` end the process `Deposed`. Read the shard record and the record of the volume it
   names active ([reading a store record](README.md#reading-a-store-record)). Where the shard record names
-  another owner, another active volume or a later tenure of this host, a later tenure exists, and there is
-  nothing to do. Where the shard record still names this host at the refused tenure and the volume record names
-  no shard, no later tenure exists: the sequence refuses a volume whose record names no shard (`judged_volume`
+  another owner, another active volume or a later tenure of this host, a later tenure exists: stop once the owner that the record names passes [the serving check](README.md#the-serving-check), and where it does not within `{recovery_wait}`, return to step 1. Where the shard record still names this host at the refused tenure and the volume record names no shard, no later tenure exists: the sequence refuses a volume whose record names no shard (`judged_volume`
   in `failover/poll.rs`), a restart over the same records refuses the same way, and a serving owner whose poll
   reads such a record ends `Deposed` as well. The volume record's own field shows the second reading: its
   `shard:` line reads `none` where the record names no shard and the shard's number where it names one, and a
@@ -4734,7 +4734,9 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   both causes under that build, and an artifact that writes wide formats ends the second alone: name both in the
   escalation unless an open line of that incarnation names the check. On either format compare
   the `reach:` line with the kind and the PCI pair that the host's mappings name. On that host
-  `kestrike-inspect plan --config <file>` prints the mapping's kind behind `kind=`; the read of its PCI pair:
+  `kestrike-inspect plan --config <file>`, with `--owner <k>` for a file that states several owners, prints the mapping's
+  kind behind `kind=`, where the file plans over it; where the command refuses the file or the mapping, it prints no
+  kind, so take its refusal into the escalation and conclude nothing of the mapping. The read of its PCI pair:
   `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
   escalate to `{escalation_owner}` with the entry, the `format:` and `reach:` lines and the mapping where it was read.
   A `window` park is a setting to correct: `window_us` in the owner's configuration file is above 10,000,000
@@ -4754,13 +4756,15 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   `store_deadline_us` needs the store client's own deadline lowered with it ([RB-activation](RB-activation.md), step 2). Where the times that hold do not fit a window of 10 s, change nothing
   and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop
   with `kestrike-inspect plan --config <file>` on that host, as the user the owner runs as. It loads the file by the
-  owner's loader and makes the start's plan, and starts no owner. Exit 0 with one line that opens `shape=` is a file
-  that loads and plans. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
-  (`--config`) or the host's mappings; `unknown argument --config` is an earlier build's answer and says nothing of
+  owner's loader and makes the start's plan, and starts no owner. For a file that states several owners,
+  run it once for each with `--owner <k>`, from 0, since the file alone is refused with exit 1 once the mappings name a volume. Exit 0 with one line that opens `shape=` is a file
+  that loads and plans over a new volume or a new range: it says nothing of a volume that stands, of the build's gate
+  or of the host's processors and pages, and it reads no key file, so it does not see a client or a PUT grant whose
+  principal has no key or is no client. The start can still refuse each. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
+  (`--config`), the host's mappings, also where they name no volume, an argument, or an answer that the command could not write; `unknown argument --config` is an earlier build's answer and says nothing of
   the file. The command does not hold `window_us` to 10,000,000. The parked process then
   has to end, since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
-  stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process whose latest entry reads
-  this refusal. Stopping it: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). The stop
+  stall and of a standby do not apply: `{oncall}` and `{approver}` agree on the process that is its supervisor's child at the act. Read the word `status` of the owner's program ahead of two reports of the host that advance, and once more at the act: both prints show one `incarnation=` and `phase=Parked`, and both reports hold the entry of this shard and its active volume that reads this refusal, since an entry can outlive the child that wrote it. A stop of the process ends every owner in it: where its file names more than one shard range, stop nothing and escalate to `{escalation_owner}` for a planned restart of that process. Stopping it: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). The stop
   leaves its supervisor free to start the next incarnation, which runs the sequence: return to step 2 on the next
   report.
   Leave the shard record, the volume and the zone's configuration as they are: none of them causes this park, of
@@ -5276,9 +5280,7 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
   state of the tenure that ended. Step 2's Precondition admits this referral.
 - The entry reads serving, `entries.phase` neither `held` nor `parked`, and `entries.refusal` reads null: that is what the owner's process published, and not its state at the seal or now. It does not show
   that a refusal cleared, and a host report is not ordered against a status by itself. Nor does one report show that
-  the process still runs ([the serving check](README.md#the-serving-check)). Record the entry. The
-  shard's pass ends on a later usable document, read from the same state directory and new by step 1's rule,
-  whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
+  the process still runs ([the serving check](README.md#the-serving-check)). Record the entry. The shard's pass ends on a later usable document, read from the same state directory and new by step 1's rule, whose row of the shard reads `class` `Served`, once the owner that the record names passes the serving check too: the class of an owner that withholds its reads is `Served` as well. Where the owner passes and the row stays `Blocked`, another blocker stands, such as an impaired volume: end this pass and take that blocker by [step 1](#step-1-find-the-blocked-shard). In every other case the pass stays open to the bound until both do.
 - The entry reads another state than serving: the owner has yet to serve. Go to step 2
   with the entry; step 2's Precondition admits this referral. Where the entry names no
   `entries.recovery.check`, its `entries.recovery.outcome` reads `running` or `completed`, it reads neither
@@ -5288,8 +5290,7 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
   takes step 3's Deviation at once. Record the entry in progress with its `entries.recovery.outcome`, `.attempts` and `.age_us`, and read the
   owner's entry again on each report that is new by step 1's rule. An entry that gains a label of step 3's
   table goes to step 3 with it, and `recovery-stuck`, where it fires, opens
-  [Stuck attempt](#a-recovery-attempt-that-runs-too-long). The shard's pass ends on a later usable document
-  whose row of the shard reads `class` `Served`; until one does, the pass stays open to the bound.
+  [Stuck attempt](#a-recovery-attempt-that-runs-too-long). The shard's pass ends on a later usable document whose row of the shard reads `class` `Served`, once the owner that the record names passes the serving check too. Where the owner passes and the row stays `Blocked`, another blocker stands, such as an impaired volume: end this pass and take that blocker by [step 1](#step-1-find-the-blocked-shard). In every other case the pass stays open to the bound until both do.
 - The entry reads serving and `entries.refusal` reads `admission`: the owner's serving window is closed.
   On a shard of single reach the window follows the owner's shard-record reads (RECORD-WINDOW in
   `failover/serving.rs`): where the entry's `entries.store.unavailable` rose, open
@@ -5304,7 +5305,7 @@ volume or tenure than the record is no entry of this shard: record the mismatch 
 the `takeover` attempt at its start, records `refused` with its check and `next = stop`, and waits again
 (`host/recover.rs`). Where the wait's next role read publishes a status
 ([What the code does](#what-the-code-does)), that status carries the attempt as kind `takeover`
-with outcome `refused`, its check and `next` `stop`. If a later host report includes a
+with outcome `refused`, its check and `next` `stop`, except where the publication sees three or more completed host-local checks in a row refused, whose refusal takes its place: that entry reads check `local`, no tenure and no count, and shows nothing of the stopped attempt. If a later host report includes a
 tenure or final held entry built from the same process's recovery status for this volume, it shows the cumulative
 count, not a history of stops. No row reads a stopped takeover as such. One check pages through its own row: a
 takeover that stops on a record that names suffixes and no checkpoint (`Check::SuffixOnly` in
@@ -5498,7 +5499,9 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   for the shard and the record keeps naming that owner. The blocker fences nothing. Where that entry reads ended,
   the fence has started: the loop goes on with it, and the record names the standby
   owner once the mark of every displaced host stands.
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
+  periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states.
 - **Deviation:** the row reads `Unobserved`, or it reads another blocker or none on a document whose `complete.store`,
   `complete.instances` or `complete.reports` reads false: the document does not judge the premise, and the page does
   not ring a second time when the row returns. Keep this step open, take the unread source by its own ticket, and read
@@ -5594,8 +5597,7 @@ nomination arrives.
 The act goes by the cause. Read the standby host's fresh report
 ([reading a host report](README.md#reading-a-host-report)): `detector.clock`, and the entry of the shard's active
 volume with `entries.phase` `standby`, `entries.role` `standby`, `entries.named` true and `entries.readiness`
-other than `detached`. An `untrusted` clock takes the repair of that host's clock
-source, and an absent wait entry the start of the standby's process on that host. Where the clock reads trusted
+other than `detached`. An `untrusted` clock takes the repair of that host's clock source. A wait entry that two reports of that host lack, of one `writer.boot` and a higher `sequence`, takes the start of the standby's process there, and only where the supervisor on that host answers that none runs: a standby that refuses at its local check runs on, and its entry reads `unrecorded` once three checks in a row refused. Where the clock reads trusted
 and the wait entry stands, read that entry's `entries.recovery`. A `kind` `takeover` with the `outcome` `refused`
 and a `check` other than `unfenced` is a takeover that stopped ahead of the fence's check, which the count reads
 as no nomination: go to [a stopped takeover](#a-stopped-takeover). With the check `unfenced` the standby states

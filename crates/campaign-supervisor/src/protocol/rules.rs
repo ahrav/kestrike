@@ -28,7 +28,8 @@ words! {
         Fleet = "fleet",
         /// A scripted history's own checks.
         History = "history",
-        /// The oracle over recorded rows.
+        /// The oracle over recorded rows, and the two rules of the takeover
+        /// harness's report match.
         Oracle = "oracle",
     }
 }
