@@ -1368,7 +1368,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
 - no slot unit and no suffix block went unread: a read that the device fails, a short read and a read that a stop
   ended are no verification refusal and hold. The start issues no such read again, and one failed read of several
   units leaves each of them unread, save the first read of a slot window that the item on the reads of a unit alone takes;
-  a data unit that this read loses counts as unread here
+  a data unit that this read leaves unread counts here
   ([a unit or block that went unread](#a-warm-load-held-on-a-unit-or-block-the-device-cannot-read)). The load
   refuses `unreadable` with no cause, the verdict reads `Hold(Cause)`, and `unread_units` or `suffix_unread` counts
   the unit or block. A load that refuses for another cause beside an unread unit or block holds as well, with
@@ -2063,26 +2063,49 @@ Which unread unit or block holds (`Fold::apply` in `storage/recovery/delta_repla
 
 - A unit of the named slot holds: unit 0, which carries the counts, and each data unit. The start installs and serves
   nothing, takes no fill, writes nothing to the device and leaves the checkpoint named, and each next start reads the
-  unit again. No count of starts and no time ends that.
+  unit again. No count of starts and no time ends that. Two things do not keep this rule. A start whose engine budget
+  does not hold the warm plan refuses ahead of its first read of the slot and can clear the checkpoint, whatever an
+  earlier start left unread there
+  ([a warm plan that the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold)). And an owner of a
+  build without this rule can go on without a data unit that its reads did not return and publish another slot: the
+  record holds no mark that keeps such an owner out, a standby or a rollback of that build among them.
 - The reads of a unit alone. The first read of a slot window over several units that ends in the NVMe status
   Unrecovered Read Error is a read of no single unit, so the load reads each unit of the window alone, once, where each
   of these stands: the tenure runs capture passes; the slot holds two or more data units; no unit of the slot is
   unread yet; fewer than four windows of this load were read so (`SPLIT_WINDOWS` in `storage/checkpoint.rs`); and the
   deadline of these reads has not passed. That deadline is 600 s behind the attempt's begin, and the serving loop ends the
   start's progress statuses there too (`PROGRESS_US` in `host/agent.rs`). A unit, unit 0 among them, whose own read returns it
-  whole is read and installs where it passes its checks, and where every unit of the slot does the start opens. A unit
-  whose own read fails, comes back short or ends in any other way is unread: the load reads no further unit alone, and
-  the start holds. Where another unit of the window fails a check, the load reads that unit once more by a command over
-  it alone. Where its two reads agree, the start goes on with the rows of that unit lost; where they differ or that
-  command fails, the unit is unread and the start holds. At 64 units a window a load reads one unit by itself at most
+  whole is read. Where every unit of the slot is, the start goes on as an ordinary warm load of the bytes that its reads
+  returned: an entry that an INVALIDATE covers stays out, and each later check can still refuse the load. A unit
+  whose own read fails, comes back short or ends in any other way is unread: the load reads no further unit of such a
+  window alone, and the start holds. A window of one unit, as at either end of the slot, is an ordinary window: it is
+  read behind an unread unit as well, and read again where it fails its check. Where another unit of a window read so
+  fails a check, the load reads that unit once more by a command over it alone. Where its two reads agree on a failed
+  data unit, the slot holds another whole entry and no other check refuses, the start goes on without the rows of that
+  unit, as the next item states; where they differ or that command fails, the unit is
+  unread and the start holds. At 64 units a window a load reads one unit by itself at most
   516 times. Both numbers are assumed: they hold down the reads that one start adds behind failed commands, and no
-  reading of a real failing disk stands behind them. So a slot with a fifth such window holds each start, and so does
-  a device on which the reads alone do not fit in the deadline, also where each unit would read alone. At the deadline
+  reading of a real failing disk stands behind them. So a start holds over a fifth such window, and over a device on
+  which its reads alone do not fit in the deadline, also where each unit would read alone. That is a hold of that start:
+  a later one, whose commands are of another length or end sooner, opens over the same slot only where its reads return
+  every unit. At the deadline
   a unit whose read is due or under way stays unread, and the start holds once its remaining ordinary reads end, which
   can be past the agent's silence grace of 60 s. The report does not tell this end from a failed read. The held
   incarnation's open line reads `first_unit_read=Late` where the lowest unread unit is one that this deadline left
   unread with no failed read of it alone. Every unit of such a window holds at a tenure with no capture policy. A
   device behind a kernel driver reports no such status, so its units hold.
+- A data unit whose bytes fail their check alike on both reads holds no start by itself. The tenure serves its other
+  restored entries and holds every fill, past the open of its suffix log, until its Publish names another slot: a FILL is refused
+  meanwhile, with the status that a FILL below `Live` takes, the entry reads a publication due, and the row
+  `publication-stuck` fires where that Publish stays away. The Publish follows a pass that walks every slot of the pool
+  at the capture policy's pace, so that hold lasts one whole capture pass at the least. A tenure whose capture start is
+  refused for every later turn, or for want of a free checkpoint slot, while that Publish is owed and no roll or
+  accepted restart runs ends with a rerun (the duties' capture start), and no rule of this tree bounds the count of
+  such reruns in a row. Each such tenure reserves a suffix in the record's chain, which only a Publish shortens: once
+  the chain holds `MAX_CHAIN` (4) suffixes, the next tenure's suffix reservation is refused, its log stays closed, and
+  it refuses every INVALIDATE as well as every FILL until a Publish commits (the row `chain-at-cap` of
+  [RB-route-recovery](RB-route-recovery.md), whose row `retention-damage` names the escalation for two such tenures in
+  a row). A start that is refused for memory or for the entry bound is tried again each view period and ends no tenure.
 - A start in which a slot command failed clears no checkpoint: where each unit of the command then read alone, no
   unit counts as unread, and a later refusal of that start with the cause `Saved` or `Limit` still holds, with the
   verdict `Hold(Unread)` (`failed_reads` below).
@@ -2107,14 +2130,20 @@ Which unread unit or block holds (`Fold::apply` in `storage/recovery/delta_repla
   holds for the starts of a build with this rule; [RB-rollback](RB-rollback.md) stops a rollback on a build that is
   not shown to carry it.
 
-What tells a person of the hold, and what he can do. The rows `load-refused` and `retention-damage` raise a ticket at
-the first held start, `shard-blocked` raises one where the shard stays so, and `shard-unserved` pages once the shard
-stands unserved past its bound. A unit that reads at a later start shows itself: that start opens warm with every row
-of the unit, and nobody has to act. No reading proves that a unit never will. What speaks for it is the count of held
+What tells a person of the hold, and what he can do. Each alarm wants an entry that a sealed report carried.
+`load-refused` raises one ticket at the onset of a refusal on the series of host, shard and volume: it raises none
+again while the series' reports go on carrying a refusal, over however many held starts, and another behind a report
+whose entry carries none. `retention-damage` raises one ticket for each tenure that is held so. `shard-blocked` raises
+one where the shard stays so, and `shard-unserved` pages once the shard
+stands unserved past its bound. A unit that reads at a later start shows itself: that start goes on as an ordinary warm
+load over every unit, and nobody has to act. No reading proves that a unit never will. What speaks for it is the count of held
 starts in a row, by which the shard record's `attempts` rises, with the same `first_unread_unit` and the same answer
 of the device at each ([step K1](#step-k1-read-the-hold-and-escalate) says how two lines compare). Waiting costs the shard's hits and
 fills for as long as the hold lasts, and no object but one whose own deadline passes meanwhile. One more start, of the owner or of the standby behind a takeover,
-costs nothing and reads the same volume, so it meets the same unit. No act of an operator gives up one checkpoint: this
+reads the same volume, so it meets the same unit, and each start that the records admit spends one of the shard record's attempts.
+A generation has 2^31 - 2 of them (`ATTEMPTS_MAX` in `failover/records.rs`). Behind the last one a start refuses ahead of its first read of the slot, also
+where the unit would read again. On a volume of shared reach the owner's restart then asks for the volume's retirement: that is the road of
+[RB-retirement](RB-retirement.md) under its checks and approvals, and shows nothing of the unit. No act of an operator gives up one checkpoint: this
 tree has no command for it, and no step of this runbook rewrites the shard record. What ends the hold of a unit that never reads is
 the replacement of the whole volume, which gives up every object of the shard, and the reconciler makes it on the
 control plane's evidence that the volume is lost and on no count of held starts. Escalate to `{escalation_owner}` with

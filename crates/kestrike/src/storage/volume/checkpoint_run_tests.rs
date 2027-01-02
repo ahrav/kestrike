@@ -589,7 +589,7 @@ fn read_slot(
     named: crate::failover::records::NamedCheckpoint,
     entries: usize,
     unreadable: Option<u32>,
-) -> super::super::checkpoint::SlotLoad {
+) -> (super::super::checkpoint::SlotLoad, Vec<usize>) {
     let layout = test_layout();
     let mut reader = SlotReader::with_read_len(
         (Crc32c::detect(), write),
@@ -604,6 +604,7 @@ fn read_slot(
     .unwrap()
     .reading_units(u64::MAX);
     let at = |unit: u32| slot_start(named.slot) + u64::from(unit) * UNIT_LEN as u64;
+    let mut returned = vec![0; named.units as usize];
     while let Some(range) = reader.next_read().or_else(|| {
         while let Some(job) = reader.resume() {
             settle(reader.decode(), Some(job));
@@ -613,10 +614,17 @@ fn read_slot(
         let start = range.start() as usize;
         match unreadable.is_some_and(|unit| (range.start()..range.end()).contains(&at(unit))) {
             true => reader.unread(range),
-            false => reader.complete(range, &prefix[start..start + range.byte_len() as usize]),
+            false => {
+                for unit in (0..named.units)
+                    .filter(|unit| (range.start()..range.end()).contains(&at(*unit)))
+                {
+                    returned[unit as usize] += 1;
+                }
+                reader.complete(range, &prefix[start..start + range.byte_len() as usize]);
+            }
         }
     }
-    reader.load()
+    (reader.load(), returned)
 }
 
 /// Returns the units of capture 2 whose device bytes differ from its retained bytes.
@@ -783,7 +791,7 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
         [(run.start as u64, JOIN)],
         "{write:?} {landing:?}: the run's write is the one write the device accepted in the prefix"
     );
-    let load = read_slot(write, &prefix, named, entries.len(), None);
+    let (load, _) = read_slot(write, &prefix, named, entries.len(), None);
     assert_eq!(load.damage, None, "{write:?} {landing:?}: the named slot");
     assert_eq!(load.load(), GuardedLoad::Warm(entries.clone()));
     let start = slot_start(exposed) as usize;
@@ -793,23 +801,34 @@ fn torn_run(write: BlockWrite, landing: Option<u64>) -> Vec<u32> {
             prefix[at..at + UNIT_LEN] != retained[unit as usize][..]
         })
         .collect();
+    let places = |returned: &[usize], damaged: &[u32]| {
+        let at = |unit: &u32| returned[*unit as usize];
+        let failed: Vec<u32> = damaged
+            .iter()
+            .copied()
+            .filter(|unit| at(unit) > 1)
+            .collect();
+        let once = |unit: &u32| at(unit) == 0 || damaged.contains(unit) && at(unit) == 1;
+        (failed, (0..RUN).filter(once).collect::<Vec<u32>>())
+    };
     for unit in 1..RUN {
-        let load = read_slot(write, &prefix, named, entries.len(), Some(unit));
-        let unread = &load.damage.as_ref().expect("the unread unit").unread;
-        assert!(
-            unread.contains(&unit) && !load.installable(),
-            "{write:?}: a unit of the joined run that no read returns holds the load: {unread:?}"
-        );
-
-        let what = format!("{write:?} {landing:?}: unit {unit} of the torn run");
-        let load = read_slot(write, &prefix, torn, entries.len(), Some(unit));
-        let unread = &load.damage.as_ref().expect("the unread unit").unread;
-        assert!(
-            unread.contains(&unit) && !load.installable(),
-            "{what}: {unread:?}"
-        );
+        for (slot, damaged) in [(named, &[][..]), (torn, &damaged[..])] {
+            let what = format!("{write:?} {landing:?}: unit {unit} of slot {}", slot.slot);
+            let (load, returned) = read_slot(write, &prefix, slot, entries.len(), Some(unit));
+            assert_eq!(
+                returned[unit as usize], 0,
+                "{what}: no read returns the unit"
+            );
+            let damage = load.damage.as_ref().expect("the unread unit");
+            assert_eq!(
+                (damage.failed.clone(), damage.unread.clone()),
+                places(&returned, damaged),
+                "{what}: the reads returned each unit {returned:?} times"
+            );
+            assert!(!load.installable(), "{what}");
+        }
     }
-    let load = read_slot(write, &prefix, torn, entries.len(), None);
+    let (load, _) = read_slot(write, &prefix, torn, entries.len(), None);
     let failed = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.failed.clone());
     let unread = (load.damage.as_ref()).map_or(Vec::new(), |damage| damage.unread.clone());
     assert_eq!(

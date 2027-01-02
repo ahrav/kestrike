@@ -34,6 +34,7 @@ struct Attached {
     writes: usize,
     warm: WarmReport,
     reads: Vec<(u64, u32)>,
+    unreturned: Vec<u32>,
 }
 
 impl Attached {
@@ -91,14 +92,16 @@ fn attached_with(
         reads.collect::<Vec<_>>()
     };
     let (mut out, mut asked) = (Vec::with_capacity(16), 0);
+    let mut returned = std::collections::BTreeSet::new();
     for _ in 0..2048 {
         if !volume.readiness().initializing() {
             break;
         }
         let reads = slot_reads(&control);
         for &(token, start, len) in reads.iter().skip(asked) {
-            if let Some(fault) = plant(start, len) {
-                control.fault(token, fault);
+            match plant(start, len) {
+                Some(fault) => control.fault(token, fault),
+                None => returned.extend((start..start + u64::from(len)).step_by(IO_UNIT)),
             }
         }
         asked = reads.len();
@@ -109,6 +112,9 @@ fn attached_with(
             released.extend(ran.drain(..));
         }
     }
+    let slot = slot_start(named, &layout);
+    let unreturned =
+        (0..named.units).filter(|unit| !returned.contains(&(slot + u64::from(*unit) * UNIT)));
     let report = volume.recovery_report();
     let ended = Attached {
         outcome: volume.metadata_outcome(),
@@ -119,6 +125,7 @@ fn attached_with(
         reads: (slot_reads(&control).into_iter())
             .map(|(_, start, len)| (start, len))
             .collect(),
+        unreturned: unreturned.collect(),
     };
     body(&storage, &mut volume, &control);
     PARK.with(|park| park.set(false));
@@ -200,7 +207,16 @@ fn held(ended: &Attached, what: &str) {
         "{what}"
     );
     assert_eq!(ended.writes, 0, "{what}");
-    assert!(ended.warm.unread_units >= 1, "{what}: {:?}", ended.warm);
+    assert_eq!(
+        (
+            ended.warm.unread_units as usize,
+            ended.warm.first_unread_unit
+        ),
+        (ended.unreturned.len(), ended.unreturned.first().copied()),
+        "{what}: the units that no read returned are {:?}: {:?}",
+        ended.unreturned,
+        ended.warm
+    );
 }
 
 #[test]
@@ -269,16 +285,22 @@ fn a_load_holds_for_one_unit_the_device_cannot_read_as_for_many() {
                 untouched,
             );
             held(&ended, &what);
-            let lowest = ended.warm.first_unread_unit.map(u64::from);
-            assert!(
-                lowest.is_some_and(|lowest| lowest <= units[0]),
-                "{what}: {lowest:?}"
-            );
+            if buffer_len == UNIT as u32 {
+                assert_eq!(
+                    (
+                        ended.warm.unread_units as usize,
+                        ended.warm.first_unread_unit.map(u64::from)
+                    ),
+                    (units.len(), Some(units[0])),
+                    "{what}: each read of one unit names its own unit alone"
+                );
+            }
             for &unit in &at {
                 let alone = |read: &&(u64, u32)| **read == (unit, UNIT as u32);
                 let alone = ended.reads.iter().filter(alone).count();
+                let least = usize::from(buffer_len == UNIT as u32 || unit == at[0]);
                 assert!(
-                    alone <= 1,
+                    (least..=1).contains(&alone),
                     "{what}: {alone} reads of the unit at {unit} alone"
                 );
             }
@@ -364,7 +386,17 @@ fn an_unread_unit_beside_an_unread_suffix_block_holds_the_load() {
         untouched,
     );
     held(&beside, "a suffix block that no read returned");
-    assert_eq!(beside.warm.suffix_unread, 1);
+    let warm = beside.warm;
+    assert_eq!(
+        (
+            warm.unread_units,
+            warm.first_unread_unit,
+            warm.suffix_unread,
+            warm.suffix_missed
+        ),
+        (1, Some(3), 1, 1),
+        "each read of one unit or of one block names its own alone: {warm:?}"
+    );
 }
 
 #[test]
@@ -396,6 +428,70 @@ fn a_refused_load_with_a_failed_slot_read_is_not_droppable_where_each_of_its_uni
         );
         assert_eq!(droppable, Some(!failing), "a failed slot read {failing}");
     }
+}
+
+#[test]
+fn a_unit_0_that_contradicts_the_named_count_beside_an_unread_unit_refuses_stale_and_clears_nothing()
+ {
+    let (store, _, named, layout) = wide_checkpoint();
+    let before = store.borrow().clone();
+    let at = slot_start(named, &layout) + 3 * UNIT;
+    let fewer = NamedCheckpoint {
+        units: named.units - 1,
+        ..named
+    };
+    for (what, times, fault) in [
+        ("each unit read", 0, UNREADABLE),
+        ("a unit that no read returns", usize::MAX, UNREADABLE),
+        ("a unit whose two reads differ", 1, Fault::CorruptSuccess),
+    ] {
+        let (unread, disputed) = (times > 0, u32::from(times == 1));
+        let mut left = times;
+        let mut droppable = None;
+        let ended = attached(
+            wide(|_| {}),
+            (&store, fewer, layout),
+            (4096, true, &[]),
+            |start, len| {
+                let fault = covering(at, fault)(start, len).filter(|_| left > 0)?;
+                left -= 1;
+                Some(fault)
+            },
+            |_, volume, _| droppable = Some(volume.recovery.warm_droppable()),
+        );
+        assert_eq!(
+            (ended.outcome, ended.readiness, ended.resident, ended.writes),
+            (
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+                State::Withheld,
+                0,
+                0
+            ),
+            "{what}: the slot's verdict comes ahead of the unread unit"
+        );
+        let warm = ended.warm;
+        assert_eq!(
+            (
+                warm.cause,
+                warm.unread_units,
+                warm.first_unread_unit,
+                warm.disputed_units
+            ),
+            (
+                Some(LoadCause::Saved),
+                u32::from(unread),
+                unread.then_some(3),
+                disputed
+            ),
+            "{what}"
+        );
+        assert_eq!(
+            droppable,
+            Some(!unread),
+            "{what}: the refusal clears the checkpoint only where each read returned"
+        );
+    }
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
 
 fn each_of(units: &[u64], fault: Fault) -> impl FnMut(u64, u32) -> Option<Fault> {
@@ -703,26 +799,16 @@ fn unit_0_read_alone_behind_its_failed_window_states_the_index_s_pair_and_a_unit
 }
 
 /// A load that no read left a unit unread in and whose clock is untrusted names the clock, with the failed command
-/// beside it; an unread unit outranks the clock.
+/// beside it; an unread unit outranks the clock. Each line is held whole.
 #[test]
 fn an_unread_unit_outranks_an_untrusted_clock_and_a_clock_s_line_prints_the_failed_reads() {
     let (store, _, named, layout) = wide_checkpoint();
     let before = store.borrow().clone();
-    let at = slot_start(named, &layout) + 3 * UNIT;
-    for (unread, refusal, starts, ends) in [
-        (
-            true,
-            LoadRefusal::Unreadable,
-            "LoadRefusal::Unreadable unread_units=1 first_unread_unit=3 ",
-            " first_unit_read=Nvme(1282) first_lsn_read=-",
-        ),
-        (
-            false,
-            LoadRefusal::Unrestorable,
-            "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot unread_units=0 \
-             first_unread_unit=- ",
-            " first_unit_read=- first_lsn_read=- failed_reads=1 failed_read_units=",
-        ),
+    let slot = slot_start(named, &layout);
+    let at = slot + 3 * UNIT;
+    for (unread, refusal) in [
+        (true, LoadRefusal::Unreadable),
+        (false, LoadRefusal::Unrestorable),
     ] {
         let mut line = String::new();
         let buffer_len = if unread { 4096 } else { 16_384 };
@@ -746,7 +832,24 @@ fn an_unread_unit_outranks_an_untrusted_clock_and_a_clock_s_line_prints_the_fail
             (ended.outcome, ended.readiness, ended.resident, ended.writes),
             (MetadataOutcome::Unloadable(refusal), State::Withheld, 0, 0)
         );
-        assert!(line.starts_with(starts) && line.contains(ends), "{line}");
+        let none =
+            "unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0";
+        let several = ended.reads.iter().find(|(start, len)| {
+            *len > UNIT as u32 && (*start..*start + u64::from(*len)).contains(&at)
+        });
+        let expected = match several {
+            None => format!(
+                "LoadRefusal::Unreadable unread_units=1 first_unread_unit=3 {none} first_unit_read=Nvme(1282) \
+                 first_lsn_read=-"
+            ),
+            Some((start, _)) => format!(
+                "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot unread_units=0 \
+                 first_unread_unit=- {none} first_unit_read=- first_lsn_read=- failed_reads=1 \
+                 failed_read_units={}",
+                start.saturating_sub(slot) / UNIT
+            ),
+        };
+        assert_eq!(line, expected);
     }
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }

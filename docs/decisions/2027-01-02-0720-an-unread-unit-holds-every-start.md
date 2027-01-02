@@ -4,8 +4,17 @@ A data unit of the checkpoint that no read returns is unread, and not lost.
 The start installs and serves nothing, takes no fill, writes nothing to the
 device and leaves the record's checkpoint, cut and ancestry as they are. The
 next start reads the unit again. No time, no number of starts and no number of
-tries ends that. The code is `SlotReader` in
+tries gives the unit up. The code is `SlotReader` in
 `crates/kestrike/src/storage/checkpoint.rs`.
+
+**Who does not keep it yet.** A start whose memory does not hold the warm plan
+can still drop the checkpoint: it refuses ahead of its first read of the slot,
+so nothing that it has read keeps the cold fallback from the clear, whatever an
+earlier start left unread there. The guarantees mark it so, and the change that
+keeps the checkpoint behind such a refusal takes the mark off. An owner of an
+earlier build, a standby or a rollback of it among them, does not keep it
+either: it can open without such a data unit and publish another slot, and the
+record holds no mark that keeps it out.
 
 **Reason.** A start gave such a unit up once one read of it alone and each of
 `metadata_retries` further ones had ended in the NVMe status Unrecovered Read
@@ -30,17 +39,25 @@ long command failed for one bad unit and each unit reads alone. The guarantees
 say that a failed read is not issued again in the same start, and this read is
 their one exception, with these bounds written beside it. The bounds hold down
 the reads that one start adds behind failed commands, and both numbers are
-assumed. So a slot with a fifth such window, and one whose reads alone do not
-fit in the deadline, hold at each start, also where each unit would read alone.
+assumed. So a start over a fifth such window, and one whose reads alone do not
+fit in the deadline, hold, also where each unit would read alone. That is a hold
+of that start, by the length of its commands, their failures and their time, and
+a later start opens over the same slot only where its reads return every unit.
 Damage that two reads agree on keeps its rule, and so do the second read behind
 a failed check and the rule that a start in which a slot command failed clears
 no checkpoint. Behind a data unit with such damage the load holds every fill
 until its first Publish and serves its restored entries, as before.
 
 **What it costs.** A unit that never reads holds its shard at every start, and
-the shard serves no hit and takes no fill meanwhile. The alarm rows
-`load-refused` and `retention-damage` tell a person at the first held start, and
-`shard-unserved` pages once the shard stands unserved past its bound. No act of
+the shard serves no hit and takes no fill meanwhile. Each
+start that the records admit spends one attempt of the shard record. Behind the
+last of a generation a start refuses ahead of its read of the slot, also where
+the unit would read again. On a volume of shared reach the owner's restart then
+asks for the volume's retirement, which has its own checks and approvals and
+shows nothing of the unit. `load-refused` tells a
+person at the onset of the refusal, `retention-damage` once for each tenure that
+is held so, and `shard-unserved` pages once the shard stands unserved past its
+bound, each from an entry that a sealed report carried. No act of
 an operator ends such a hold, save the loss of the volume: the fallback clears a
 checkpoint for the causes `Saved` and `Limit` alone and with no failed read, and
 the reconciler replaces a volume on the control plane's evidence of its loss
@@ -70,14 +87,15 @@ no program takes one by itself.
   the few that a load "may count as lost". It stands for a unit that failed its
   check.
 - The one of 2026-12-28 on the alarm row `replacement-refused` stands, with
-  another reason: the row pages a tenure that opened cold and can start no pass,
-  start behind start, as
+  another reason: the row pages a tenure that opened cold and, with each slot
+  spent, can start no further pass, start behind start, as
   `three_starts_in_a_row_that_can_start_no_pass_each_page_once_behind_reports_that_read_served`
   shows.
 - The one of 2026-12-26 on the progress status of a read that ends in
   Unrecovered Read Error stands: several units whose reads fail can together
   pass the restart grace.
 
-**Reports of earlier builds.** An owner of an earlier build can seal an entry
-whose load went on without a unit. The report's codec and the alarm rows take
-such an entry as before.
+**Reports of earlier builds.** An owner of an earlier build can seal an `open`
+entry whose load went on without a data unit. The report's codec and the alarm
+rows take such an entry as before, and the recovery guide keeps its escalation
+for it.

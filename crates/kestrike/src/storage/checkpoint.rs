@@ -1847,8 +1847,9 @@ fn planted_unknown() -> bool {
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
 /// The windows whose units one load reads alone behind their failed commands, at the most. It holds down the reads that
-/// a start adds behind failed commands. A slot with more such windows holds at each start, also where each of its units
-/// would read alone. The number is assumed: no reading of a failing device stands behind it.
+/// a start adds behind failed commands. A start over more such windows holds, also where each of their units would read
+/// alone; a later one whose commands are of another length can open over the same slot. The number is assumed: no
+/// reading of a failing device stands behind it.
 pub(in crate::storage) const SPLIT_WINDOWS: usize = 4;
 
 #[derive(Debug)]

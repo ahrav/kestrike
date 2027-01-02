@@ -88,8 +88,8 @@ pub struct RecoveryReport {
 pub struct WarmReport {
     /// Slot units that failed their identity, crc or content check; the entries with a row on them are lost.
     pub failed_units: u32,
-    /// Slot units the device could not read.
-    /// `unread_units` also counts a slot unit whose second read differs from its first (`Window::held`).
+    /// Slot units that count as unread: no read of this load returned the unit whole, also where a command over several
+    /// units failed and the unit was never read by itself, or its second read differs from its first (`Window::held`).
     pub unread_units: u32,
     pub failed_reads: FailedReads,
     pub first_damage: Option<UnitDamage>,

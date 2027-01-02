@@ -22,7 +22,7 @@ fn named_slot(record: &ShardRecord) -> Option<[u64; 3]> {
     Some([first, first + 1, first + 2])
 }
 
-fn wide(seed: u64, grow: Plan) -> (World, Ever) {
+fn wide(seed: u64, grow: Plan) -> (World, Ever, bool) {
     let mut world = World::seeded(seed);
     let mut ever = Ever::new();
     for _ in 0..8 {
@@ -32,7 +32,7 @@ fn wide(seed: u64, grow: Plan) -> (World, Ever) {
         ever.extend(ran.ever.iter().cloned());
         let (head, durable) = ran.log.expect("the building tenure's log");
         if named_slot(&built.after).is_some() && head == durable {
-            return (world, ever);
+            return (world, ever, ran.turns);
         }
     }
     panic!("no building tenure of seed {seed} left a slot of two data units");
@@ -42,6 +42,7 @@ struct Roomy {
     world: World,
     ever: Ever,
     slot: [u64; 3],
+    turned: bool,
 }
 
 fn roomy(seed: u64) -> Roomy {
@@ -49,7 +50,7 @@ fn roomy(seed: u64) -> Roomy {
 }
 
 fn roomy_by(seed: u64, grow: Plan) -> Roomy {
-    let (mut world, mut ever) = wide(seed, grow);
+    let (mut world, mut ever, turned) = wide(seed, grow);
     let held = world.held.clone();
     let prep = world.incarnate(Identity::owner(), READ, None);
     let ran = prep.ran();
@@ -65,7 +66,12 @@ fn roomy_by(seed: u64, grow: Plan) -> Roomy {
     );
     ever.extend(ran.ever.iter().cloned());
     let slot = named_slot(&prep.after).expect("a slot of two data units");
-    Roomy { world, ever, slot }
+    Roomy {
+        world,
+        ever,
+        slot,
+        turned,
+    }
 }
 
 struct Lengths(u32, usize, u32);
@@ -477,6 +483,26 @@ fn a_data_unit_no_read_returns_behind_tenures_that_turned_holds_each_start_and_n
     a_data_unit_no_read_returns_holds_each_start(true);
 }
 
+fn told_of_held_starts(starts: &[Vec<VolumeEntry>], clear: VolumeEntry, case: &str) {
+    let held: Vec<VolumeEntry> = (starts.iter())
+        .map(|entries| *entries.last().expect("a start's entry"))
+        .collect();
+    assert_eq!(
+        firing(&held),
+        [("load-refused", 1), ("retention-damage", held.len())],
+        "{case}: one evaluation over the whole hold, whose reports carry the refusal without a break"
+    );
+    let broken: Vec<VolumeEntry> = held.iter().flat_map(|entry| [*entry, clear]).collect();
+    assert_eq!(
+        firing(&broken),
+        [
+            ("load-refused", held.len()),
+            ("retention-damage", held.len())
+        ],
+        "{case}: one evaluation over the same starts with an entry of no refusal behind each"
+    );
+}
+
 fn a_data_unit_no_read_returns_holds_each_start(turned: bool) {
     let _capturing = Capturing::set();
     let fills = Plan {
@@ -484,6 +510,10 @@ fn a_data_unit_no_read_returns_holds_each_start(turned: bool) {
         ..GROW
     };
     let base = roomy_by(1, fills);
+    assert_eq!(
+        base.turned, turned,
+        "premise: the log of the tenure that built the ledger turned where the plan asks it to"
+    );
     let held = base.world.held.clone();
     for at in [1_u32, 2] {
         let unit = base.slot[at as usize];
@@ -500,6 +530,7 @@ fn a_data_unit_no_read_returns_holds_each_start(turned: bool) {
                 world.take_over();
             }
             let named = shard_record(&world.volume.0).checkpoint;
+            let mut sealed = Vec::new();
             for start in 1..=3 {
                 let what = format!("{case}, start {start}");
                 let first =
@@ -523,14 +554,20 @@ fn a_data_unit_no_read_returns_holds_each_start(turned: bool) {
                 let (_, alone) = slot_reads(&first, base.slot);
                 let of_unit = alone.iter().filter(|read| **read == (unit, 1)).count();
                 assert_eq!(of_unit, 1, "{what}: one read of the unit alone a start");
+                sealed.push(first.end().entries.clone());
             }
-            let next = world.incarnate(identity, READ, None);
+            let next = with_reads(units, || world.incarnate(identity, READ, None));
             assert_eq!(
                 tally(next.ran(), &held, &base.ever),
                 whole(&held),
                 "{case}: the unit reads, and each key has its newest bytes"
             );
             assert_eq!(firing(&next.ran().entries), NONE, "{case}");
+            told_of_held_starts(
+                &sealed,
+                *next.ran().entries.last().expect("an entry"),
+                &case,
+            );
         }
     }
 }
@@ -566,12 +603,73 @@ fn a_data_unit_no_read_returns_holds_beside_stable_damage_which_alone_costs_its_
                     "{what}: a load that holds confirms no failed check by a read alone"
                 );
             }
-            let next = world.incarnate(identity, READ, None);
+            let next = with_reads(units, || world.incarnate(identity, READ, None));
             let cost = match damaged == data {
                 true => damaged_at_rest(&base, data),
                 false => whole(&held),
             };
             assert_eq!(tally(next.ran(), &held, &base.ever), cost, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_data_unit_no_read_returns_holds_beside_a_neighbor_whose_two_reads_differ_and_both_are_unread()
+{
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let [_, lower, upper] = base.slot;
+    for (unread, neighbor) in [(lower, upper), (upper, lower)] {
+        for standby in [false, true] {
+            let what = format!("unread unit {unread}, neighbor {neighbor}, standby {standby}");
+            let mut world = base.world.fork();
+            let identity = match standby {
+                true => Identity::standby(),
+                false => Identity::owner(),
+            };
+            if standby {
+                world.take_over();
+            }
+            let lying = Defect {
+                unit: neighbor,
+                span: 1,
+                reads: true,
+                writes: false,
+                times: 1,
+                bad: Bad::Lying,
+                least: 1,
+            };
+            let faults = (unreadable(unread), Some(lying));
+            let start = with_reads(1, || world.incarnate_over(identity, GROW, faults));
+            held_and_nothing_written(&start, &what);
+            let warm = refusal_of(&start).warm;
+            assert_eq!(
+                (
+                    warm.failed_units,
+                    warm.unread_units,
+                    warm.disputed_units,
+                    warm.first_unread_unit
+                ),
+                (0, 2, 1, Some(1)),
+                "{what}: both data units of the slot are unread, and one of them by two reads that differ"
+            );
+            assert_eq!(
+                (issues(&start, unread), issues(&start, neighbor)),
+                (1, 2),
+                "{what}"
+            );
+            let reason = start.end().reason.as_deref().expect("the open's reason");
+            let first = if unread == lower { "Nvme(1282)" } else { "-" };
+            assert!(
+                reason.contains(&format!(" first_unit_read={first} ")),
+                "{what}: {reason}"
+            );
+            let next = with_reads(1, || world.incarnate(identity, READ, None));
+            assert_eq!(
+                tally(next.ran(), &base.world.held, &base.ever),
+                whole(&base.world.held),
+                "{what}: both units read"
+            );
         }
     }
 }

@@ -1638,7 +1638,7 @@
     "entries.retention.expired": "entries the warm load's conversion skipped because their own deadline had finally passed under a clock reading the recovery trusts, counted once its last piece landed; a load that ended before then reads 0; 4,294,967,294 reads that many or more; null is an unknown count, never 0, as unavailable.counts states",
     "entries.retention.held_units": "units the warm bootstrap's allocator holds restored",
     "entries.retention.failed_units": "slot units that failed their identity, crc or content check; the entries with a row on them are lost",
-    "entries.retention.unread_units": "slot units the device could not read",
+    "entries.retention.unread_units": "slot units that count as unread: no read of this load returned the unit whole, also where a command over several units failed and the unit was never read by itself, or its two reads returned other bytes; the load then installs nothing, and a later start reads the slot again",
     "entries.retention.disputed_units": "slot units whose two completed reads returned other bytes, each one of the units entries.retention.unread_units counts; 65,534 reads that many or more; null is an unknown count, as unavailable.counts states",
     "entries.retention.disputed_blocks": "suffix blocks whose two completed reads returned other bytes, each one of the markers entries.retention.suffix_unread counts; 65,534 reads that many or more; null is an unknown count, as unavailable.counts states",
     "entries.retention.suffix_damage": "suffixes whose first hole is damage",

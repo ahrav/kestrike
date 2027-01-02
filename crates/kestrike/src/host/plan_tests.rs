@@ -10893,6 +10893,7 @@ struct WarmOpen {
     outcome: MetadataOutcome,
     held: (usize, u32),
     reads: u64,
+    sent: Vec<(u64, u64, bool)>,
     installed: u64,
     unread: (u32, Option<u32>),
     micros: u64,
@@ -11024,6 +11025,7 @@ fn warm_open_failing(
         );
         let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
         let (mut now, mut reads, mut held) = (0_u64, 0_u64, 0_usize);
+        let mut sent = Vec::new();
         let (mut holds, mut out, mut read_end) = (Vec::new(), Vec::with_capacity(16), 0_u64);
         while volume.readiness().initializing() {
             assert!(now < 60_000_000, "the load never ended");
@@ -11053,7 +11055,13 @@ fn warm_open_failing(
                 };
                 reads += 1;
                 let several = device.byte_len() >= least * IO_UNIT as u32;
-                if several && device.start() < unreadable.end && unreadable.start < device.end() {
+                let fails =
+                    several && device.start() < unreadable.end && unreadable.start < device.end();
+                let of_slot = |at: u64| (at - byte(0)) / IO_UNIT as u64;
+                if device.start() >= byte(0) {
+                    sent.push((of_slot(device.start()), of_slot(device.end()), fails));
+                }
+                if fails {
                     control.fault(token, Fault::Status(UNRECOVERED_READ));
                 }
                 if hold_us > 0 {
@@ -11069,6 +11077,7 @@ fn warm_open_failing(
             outcome: volume.metadata_outcome(),
             held: (held, report.warm_reads_peak),
             reads,
+            sent,
             installed: report.warm.installed,
             unread: (report.warm.unread_units, report.warm.first_unread_unit),
             micros: read_end,
@@ -11161,22 +11170,44 @@ fn a_unit_the_device_cannot_read_holds_a_load_of_64_units_a_command_behind_one_r
     };
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 8_200);
-    for unreadable in [100..101, 100..104, 100..105, 55..119] {
-        for arena in [arena_of(&plan), one_maintenance_buffer(&plan)] {
+    for unreadable in [100_u32..101, 100..104, 100..105, 55..119] {
+        for one_buffer in [false, true] {
+            let arena = match one_buffer {
+                true => one_maintenance_buffer(&plan),
+                false => arena_of(&plan),
+            };
             let held = warm_open(&plan, &arena, sized, (1_000, unreadable.clone()));
             assert_eq!(held.held.0 as u32, held.held.1, "{held:?}");
+            assert_eq!(held.held.0 == 1, one_buffer, "one read at a time: {held:?}");
+            let units = held
+                .sent
+                .iter()
+                .map(|(_, end, _)| *end)
+                .max()
+                .expect("a read of the slot");
+            let returned = |unit: &u64| {
+                let covers = |(start, end, _): &&(u64, u64, bool)| (*start..*end).contains(unit);
+                (held.sent.iter().filter(covers)).any(|(_, _, failed)| !failed)
+            };
+            let unread: Vec<u64> = (0..units).filter(|unit| !returned(unit)).collect();
+            let alone = |unit: u64| {
+                held.sent
+                    .iter()
+                    .filter(|(start, end, _)| (*start, *end) == (unit, unit + 1))
+                    .count()
+            };
             assert_eq!(
-                (held.outcome, held.installed, held.unread.1),
+                (held.outcome, held.installed, held.unread),
                 (
                     MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
                     0,
-                    Some(unreadable.start)
+                    (unread.len() as u32, Some(unreadable.start))
                 ),
                 "units {unreadable:?}: {held:?}"
             );
             assert!(
-                held.reads <= 2 + 4 + 2 * 64,
-                "units {unreadable:?}: each unit of a failed command is read alone once at the most: {held:?}"
+                alone(u64::from(unreadable.start)) == 1 && (0..units).all(|unit| alone(unit) <= 1),
+                "units {unreadable:?}: the lowest unit the device cannot read is read alone once, and no unit twice: {held:?}"
             );
             assert!(
                 held.line.contains(" first_unit_read=Nvme(1282) "),
