@@ -246,11 +246,26 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
 
 /// The planted release names a volume and compares none, as a caller that
 /// drops the name does: under the held device lock it answers for the lock,
-/// and the case's first assertion fails.
+/// and the case's first assertion fails. The premise inside the planted call
+/// holds the plant to that answer, with words of its own: a planted call
+/// that ended in any other way fails there, ahead of the comparison, and the
+/// case fails with it, since those words are not the ones the case expects.
 #[test]
 #[should_panic(expected = "a release that names another volume than its record's")]
 fn negative_control_a_release_that_compares_no_volume_meets_the_held_device_lock() {
-    another_volume_refuses_ahead_of_the_device_locks(|binder, _| binder.release_kept(&[]).0);
+    another_volume_refuses_ahead_of_the_device_locks(|binder, _| {
+        let planted = binder.release_kept(&[]).0;
+        let locked = matches!(
+            &planted,
+            Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock
+        );
+        assert!(
+            locked,
+            "premise of the control: the planted release ends at the held device lock, and it ended \
+             as {planted:?}"
+        );
+        planted
+    });
 }
 
 /// A record of an ENI alone names no volume, so a release that names one
