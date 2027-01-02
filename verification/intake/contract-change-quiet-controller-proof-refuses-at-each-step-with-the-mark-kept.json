@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+  "kind": "contract-change",
+  "changed": "In the invariant of quiet-controller-proof-refuses-at-each-step-with-the-mark-kept, the clause on a function whose shape the proof cannot read. It read: \"a capability list that does not read to its end is refused at the shape with the device file unopened;\" It reads: \"a function that shows no PCI Express capability, by a status word that lists no capabilities, by a list that ends without one or by a list that does not read to its end, is refused at the shape with the device file unopened;\" The transition gained a config that reads all zeroes and so lists no capabilities, a capability list that ends with no PCI Express capability, a first capability pointer that points into the header, and a first entry that reads all ones ahead of a pointer to a PCI Express capability. The tests gained a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape and a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the_shape. The rest of the invariant, the control and the reference stood. The change landed on 2026-12-26 with the cures of the proof's review in the cell's start path. This row comes behind that landing and changes no invariant.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "quiet-controller-proof-refuses-at-each-step-with-the-mark-kept",
+    "reason": "A function that shows no PCI Express capability has not shown its function-level-reset bit clear, so the proof refuses it at the shape, ahead of the open of its device file, as it refuses a list that does not read to its end."
+  }
+}
