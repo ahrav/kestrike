@@ -2719,16 +2719,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance that the awaited standby's live entry binds ([`standby_awaited`]). `awaited` names `record`'s standby
     /// or is `None` if the caller observed that host as lost. When the write can complete the fence,
     /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
-    /// is the awaited standby. On a volume whose record names another shard that names it active, the write can
-    /// also be the last one of that shard's fence, so the call makes that shard's wait beside the one above:
-    /// while no live attach of that shard's owner stands on the volume and the host is unfenced, a listing that
-    /// omits the instance of that shard's standby, as `Reconciler::entry_exits` read the two, or of any other
-    /// host whose live entry holds its enrolled pair ([`takers`]), refuses `Stale` as well, and no reading of the
-    /// caller's ends that wait. A designation names no host without that pair, so a standby that the named
-    /// shard's record takes behind the read of `Reconciler::entry_exits` is one of those hosts, and an
-    /// enrollment behind the volume read fails this write's version condition. The read of the stored record of
-    /// `record`'s shard, with its refusals `Conflict` and `SingleReach` and the error of a failed read, stands on
-    /// such a volume as on every other, ahead of the last listing.
+    /// is the awaited standby. While that fence waits, a listing that omits the instance of any other host whose
+    /// live entry holds its enrolled pair ([`takers`]) refuses `Stale` as well, except for a host of `lost`, the
+    /// hosts that the caller observed as lost. A designation names no host without that pair, so a standby that
+    /// a shard record takes behind the call's read of it is one of those hosts, and an enrollment behind the
+    /// volume read fails this write's version condition. On a volume whose record names another shard that
+    /// names it active, the write can also be the last one of that shard's fence, so the call makes that shard's
+    /// wait beside the ones above: while no live attach of that shard's owner stands on the volume and the host
+    /// is unfenced, a listing that omits the instance of that shard's standby, as `Reconciler::entry_exits` read
+    /// the two, or of any of those other hosts refuses `Stale`, and no reading of the caller's, `lost` included,
+    /// ends that wait. A live entry that binds no instance has no row, and none of these waits asks for one.
+    /// The read of the stored record of `record`'s shard, with its refusals `Conflict` and `SingleReach` and the
+    /// error of a failed read, stands on such a volume as on every other, ahead of the last listing.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2745,6 +2747,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         record: &ShardRecord,
         awaited: Option<Host>,
+        lost: &[Host],
         witness: &Detachable,
         listings: &[Listing<'_>],
         timing: Settle,
@@ -2820,10 +2823,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             let newest = listed_last(held, peers, stated, instance, newest)?;
             let unlisted = |standby: Host| standby_awaited(held, standby, &newest);
             let own = standby.filter(|_| waits);
-            let theirs = named
-                .iter()
-                .flat_map(|named| (named.standby.into_iter()).chain(takers(held, witness.host)));
-            if own.into_iter().chain(theirs).any(unlisted) {
+            let theirs = named.iter().filter_map(|named| named.standby);
+            // While a fence waits that this write can complete, the asking shard's or the named shard's, the
+            // newest listing shows each host that a designation can name at this version of the volume's
+            // record. A host that the caller reads lost is left out while the asking shard's fence alone
+            // waits; under the named shard's fence no reading of the caller's ends a wait.
+            let spared = |host: &Host| named.is_none() && lost.contains(host);
+            let fence = waits || named.is_some();
+            let takers = takers(held, witness.host).filter(|host| fence && !spared(host));
+            if own.into_iter().chain(theirs).chain(takers).any(unlisted) {
                 return Err(ReconcileError::Stale);
             }
         }

@@ -13254,6 +13254,7 @@ fn detach_and_release(store: &Shared, h: u64) {
             &gate,
             &shard_held(store),
             shard_held(store).standby,
+            &[],
             &witness,
             &listings,
             SETTLE,
@@ -14566,6 +14567,7 @@ fn an_ended_entry_that_names_no_instance_takes_no_witness_no_gone_mark_and_no_in
         &gate,
         &shard_held(&store),
         shard_held(&store).standby,
+        &[],
         &forged,
         &two,
         timing,
@@ -15121,6 +15123,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &early,
             &settled,
             SETTLE,
@@ -15154,6 +15157,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &early,
             &settled,
             SETTLE,
@@ -15260,6 +15264,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
                 &gate,
                 &shard_held(&store),
                 shard_held(&store).standby,
+                &[],
                 &witness,
                 &listings,
                 settle,
@@ -15278,6 +15283,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &witness,
             &listings,
             SETTLE,
@@ -15292,6 +15298,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &witness,
             &listings,
             SETTLE,
@@ -15313,6 +15320,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &other,
             &listings,
             SETTLE,
@@ -15385,6 +15393,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &witness,
             &listings,
             SETTLE,
@@ -15419,6 +15428,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &mismatched,
             &listings,
             SETTLE,
@@ -15439,6 +15449,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &fresh,
             &late,
             after,
@@ -15453,6 +15464,7 @@ fn an_ended_entry_is_detached_after_its_pair_drops_and_gone_after_two_clean_list
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &witness,
             &late,
             after,
@@ -15506,6 +15518,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &gate,
                 &shard_held(&store),
                 shard_held(&store).standby,
+                &[],
                 &witness,
                 &listings,
                 SETTLE,
@@ -15531,6 +15544,7 @@ fn an_unknown_gone_write_leaves_one_gone_entry() {
                 &gate,
                 &shard_held(&store),
                 shard_held(&store).standby,
+                &[],
                 &witness,
                 &listings,
                 SETTLE,
@@ -15625,6 +15639,7 @@ fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
             &gate,
             &record,
             record.standby,
+            &[],
             &witness,
             &listings,
             SETTLE,
@@ -15984,6 +15999,7 @@ fn a_failed_attach_ends_and_goes_only_after_clean_listings() {
             &gate,
             &shard_held(&store),
             shard_held(&store).standby,
+            &[],
             &witness,
             &[
                 Listing {
@@ -16332,6 +16348,7 @@ fn a_failed_attach_that_lands_after_its_detach_request_blocks_the_gone_mark() {
                 &gate,
                 &shard_held(&store),
                 shard_held(&store).standby,
+                &[],
                 &witness,
                 &listings,
                 SETTLE,
@@ -16769,6 +16786,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
             gate,
             &shard_held(&ended),
             shard_held(&ended).standby,
+            &[],
             &witness,
             &settled,
             SETTLE,
@@ -16810,6 +16828,7 @@ fn the_steps_on_an_attach_entry_refuse_a_volume_whose_record_names_another_shard
                 gate,
                 &shard_held(&gone),
                 shard_held(&gone).standby,
+                &[],
                 &witness,
                 &settled,
                 SETTLE,
@@ -17229,6 +17248,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
                 gate,
                 &held,
                 held.standby,
+                &[],
                 &witness,
                 &settled,
                 SETTLE,
@@ -17277,6 +17297,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
             gate,
             &held,
             held.standby,
+            &[],
             &witness,
             &settled,
             SETTLE,
@@ -17370,6 +17391,7 @@ fn a_volume_write_behind_the_exit_s_reads_refuses_the_end_and_the_gone_mark_on_t
         gate,
         &shard_held(&ended),
         shard_held(&ended).standby,
+        &[],
         &witness,
         &settled,
         SETTLE,
@@ -17454,6 +17476,7 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
             gate,
             &held,
             held.standby,
+            &[],
             &witness,
             &timed,
             SETTLE,
@@ -17552,6 +17575,7 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
             gate,
             &surveyed,
             surveyed.standby,
+            &[],
             &witness,
             &timed,
             SETTLE,
@@ -17583,6 +17607,12 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
 /// a live entry with its enrolled pair and its instance. The other shard's record names `SPARE + 1` owner and
 /// no standby; that owner stands marked as well with `marked`, and keeps its live, enrolled attach without.
 fn crossed_exit(gate: &StandbyGate, marked: bool) -> Shared {
+    exit_beside(gate, marked, &[SPARE + 2], &[])
+}
+
+/// The scene of [`crossed_exit`] with each host of `enrolled` holding a live entry with its enrolled pair and its
+/// instance, and each host of `bound` a live entry with its instance and no pair.
+fn exit_beside(gate: &StandbyGate, marked: bool, enrolled: &[u64], bound: &[u64]) -> Shared {
     let active = record().active;
     let deposed = |store: &Shared, h: u64| {
         edit_volume(store, active, |held| {
@@ -17597,15 +17627,18 @@ fn crossed_exit(gate: &StandbyGate, marked: bool) -> Shared {
     if marked {
         deposed(&store, SPARE + 1);
     }
-    let third = host(SPARE + 2);
-    let binding = crate::failover::sim::binding(third);
-    reconciler(&store)
-        .record_standby(gate, sid(), active, third, ERA, &wide(), &binding)
-        .unwrap();
-    edit_volume(&store, active, |held| {
-        let pair = attach_pair(held, SPARE + 2);
-        held.enroll(third, pair, &wide()).unwrap().unwrap()
-    });
+    for &h in enrolled.iter().chain(bound) {
+        let binding = crate::failover::sim::binding(host(h));
+        reconciler(&store)
+            .record_standby(gate, sid(), active, host(h), ERA, &wide(), &binding)
+            .unwrap();
+    }
+    for &h in enrolled {
+        edit_volume(&store, active, |held| {
+            let pair = attach_pair(held, h);
+            held.enroll(host(h), pair, &wide()).unwrap().unwrap()
+        });
+    }
     deposed(&store, OWNER);
     let own = entry_of(&store, SPARE).unwrap();
     let census = crate::failover::standbys::tests::listing(ZONE, sid(), own);
@@ -17702,6 +17735,7 @@ fn a_gone_write_under_another_shard_s_fence_waits_for_each_enrolled_host_of_the_
             gate,
             &held,
             held.standby,
+            &[],
             &witness,
             &timed,
             SETTLE,
@@ -17768,6 +17802,7 @@ fn a_gone_write_under_another_shard_s_name_waits_for_the_asking_shard_s_own_stan
             gate,
             &asking,
             asking.standby,
+            &[],
             &witness,
             &timed,
             SETTLE,
@@ -17778,6 +17813,183 @@ fn a_gone_write_under_another_shard_s_name_waits_for_the_asking_shard_s_own_stan
         let wrote = commits(&store, Key::Volume(active)) - before;
         assert_eq!((released, wrote), expected, "{row}");
     }
+}
+
+/// Whose name the volume's record holds in a row of the case below, and whether the named shard's fence waits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Named {
+    /// The record names shard 7, the asking shard.
+    Asking,
+    /// The record names the shard after shard 7, whose owner `SPARE + 1` keeps its live, enrolled attach, so that
+    /// shard's fence waits for no host.
+    OtherIdle,
+    /// The record names the shard after shard 7, whose owner stands marked, so that shard's fence waits.
+    OtherWaiting,
+}
+
+/// The takers of a gone mark under the asking shard's own fence. Shard 7's owner stands marked, its
+/// candidate's entry is ended with no pair and is the last one that the fence waits for, and `SPARE + 2` holds a
+/// live entry with its enrolled pair and its instance: a host that a designation can name. The mark waits for
+/// that host's row whether or not the shard's record names the host. On a volume whose record names shard 7,
+/// under a last listing that omits the instance the call refuses `Stale` with no write, also where
+/// `Reconciler::designate_over` names the host standby under its census slot inside the callback that gives
+/// that listing, behind the call's read of the shard's record and ahead of its write, and where that
+/// designation takes the place of a standby that stands fenced already. A host that the caller reads lost is
+/// left out, and that host alone: with one such host and no other the mark is written under an empty listing,
+/// and with a second enrolled host beside it the mark waits for the second one's row.
+///
+/// The same holds on a volume whose record names another shard while that shard's fence waits for nobody: its
+/// owner keeps its live, enrolled attach and is the second host there. While that shard's fence waits, no
+/// reading of the caller's ends the wait, and the lost host's row is awaited.
+///
+/// A wait that asks the stored record's standby alone writes in each row that refuses here, and the fence
+/// reads complete beside a host whose row no listing was asked for; a wait that one lost host ends for every
+/// host writes in the rows of the second host; and a wait that a lost host ends under the other shard's
+/// waiting fence writes in the last row.
+#[test]
+fn a_gone_write_under_the_shard_s_own_fence_waits_for_each_enrolled_host_that_its_caller_does_not_read_lost()
+ {
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let (third, beside) = (host(SPARE), host(SPARE + 1));
+    let (taker, second) = (host(SPARE + 2), host(SPARE + 3));
+    let row_of = |host: Host| instance_of_host(host).as_str().to_owned();
+    let stale = || Err(ReconcileError::Stale);
+    let (one, two): (&[u64], &[u64]) = (&[SPARE + 2], &[SPARE + 2, SPARE + 3]);
+    let rows = [
+        (
+            "a designation inside the last listing, which omits the host",
+            (Named::Asking, false, true, one),
+            (vec![], vec![]),
+            (stale(), 0, false),
+        ),
+        (
+            "a designation inside the last listing, which shows the host",
+            (Named::Asking, false, true, one),
+            (vec![], vec![row_of(taker)]),
+            (Ok(()), 1, true),
+        ),
+        (
+            "a designation in the place of a fenced standby inside the last listing, which omits the host",
+            (Named::Asking, true, true, one),
+            (vec![], vec![]),
+            (stale(), 0, false),
+        ),
+        (
+            "a host that no record names, omitted last",
+            (Named::Asking, false, false, one),
+            (vec![], vec![]),
+            (stale(), 0, false),
+        ),
+        (
+            "one host that the caller reads lost, omitted last, and no other",
+            (Named::Asking, false, false, one),
+            (vec![taker], vec![]),
+            (Ok(()), 1, true),
+        ),
+        (
+            "one host that the caller reads lost and a second one, both omitted last",
+            (Named::Asking, false, false, two),
+            (vec![taker], vec![]),
+            (stale(), 0, false),
+        ),
+        (
+            "one host that the caller reads lost, omitted last, and a second one, listed last",
+            (Named::Asking, false, false, two),
+            (vec![taker], vec![row_of(second)]),
+            (Ok(()), 1, false),
+        ),
+        (
+            "under another shard's name, a host that no record names, omitted last",
+            (Named::OtherIdle, false, false, one),
+            (vec![], vec![row_of(beside)]),
+            (stale(), 0, false),
+        ),
+        (
+            "under another shard's name, one host that the caller reads lost, omitted last",
+            (Named::OtherIdle, false, false, one),
+            (vec![taker], vec![row_of(beside)]),
+            (Ok(()), 1, false),
+        ),
+        (
+            "under another shard's name, one host that the caller reads lost and that shard's owner, both omitted",
+            (Named::OtherIdle, false, false, one),
+            (vec![taker], vec![]),
+            (stale(), 0, false),
+        ),
+        (
+            "under another shard's waiting fence, one host that the caller reads lost, omitted last",
+            (Named::OtherWaiting, false, false, one),
+            (vec![taker], vec![]),
+            (stale(), 0, false),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, (named, names_fenced, designates, enrolled), (lost, last), expected) in rows {
+        let marked = named != Named::OtherIdle;
+        let store = exit_beside(gate, marked, enrolled, &[]);
+        if named == Named::Asking {
+            name_the_active_volume(&store, Some(sid()));
+        }
+        if names_fenced {
+            let read = client(&store)
+                .read::<ShardRecord>(Key::Shard(sid()))
+                .unwrap();
+            let naming = ShardRecord {
+                standby: Some(beside),
+                ..*read.value()
+            };
+            crate::storage::store_tests::overwrite(&store, &read, &naming);
+        }
+        let held = stored_volume(&store, active);
+        assert_eq!(held.fenced(beside), marked, "{row}");
+        assert!(held.enrolled(taker).is_some(), "{row}");
+        let slot = designates.then(|| slot_for(&store, SPARE + 2));
+        let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let live = (!marked).then_some(SPARE + 1);
+        let live = live.iter().chain(enrolled);
+        let shown: Vec<String> = live.map(|&h| row_of(host(h))).collect();
+        let timed = [400, 700].map(|at| Listing {
+            at,
+            instances: &shown,
+        });
+        let before = commits(&store, Key::Volume(active));
+        let newest = || {
+            if let Some(slot) = &slot {
+                let named = reconciler(&store).designate_over(gate, slot, active, None);
+                assert_eq!(named.unwrap().value().standby, Some(taker), "{row}");
+            }
+            Ok(last)
+        };
+        let asking = shard_held(&store);
+        let released = reconciler(&store).release_attach(
+            gate,
+            &asking,
+            asking.standby,
+            &lost,
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            newest,
+        );
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        let complete = stored_volume(&store, active).fenced_beside(taker).is_ok();
+        let standby = match (designates, names_fenced) {
+            (true, _) => Some(taker),
+            (false, true) => Some(beside),
+            (false, false) => None,
+        };
+        let stored = stored_shard(&store, sid()).standby;
+        assert_eq!(stored, standby, "{row}: the shard's standby");
+        if (released, wrote, complete) != expected {
+            wrong.push((row, released, wrote, complete));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

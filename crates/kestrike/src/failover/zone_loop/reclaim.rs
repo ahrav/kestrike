@@ -1382,16 +1382,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unlisted = |standby: Host| standby_awaited(held, standby, survey);
         // On a volume whose record names another shard that names it active, this gone mark can also be the last
         // write of that shard's fence. While that fence waits, by that shard's owner, the row of its standby is
-        // awaited whatever that host reads, with the row of each other host whose live entry holds its enrolled
-        // pair (`takers`), beside the wait of this shard's own fence, as `Reconciler::release_attach` decides on
-        // its own reads of the records.
+        // awaited whatever that host reads, beside the wait of this shard's own fence, as
+        // `Reconciler::release_attach` decides on its own reads of the records.
         let read = |named| super::actuate::records(tick.view, named);
         let named = held.shard.and_then(read).map(|named| named.record);
         let fence = named.filter(|named| named.shard != shard && named.active == volume);
         let fence = fence.filter(|to| fence_waits(held, to.owner, host));
-        let own = sought.filter(|_| fenced || fence_waits(held, record.owner, host));
-        let theirs = (fence.iter()).flat_map(|to| to.standby.into_iter().chain(takers(held, host)));
-        if own.into_iter().chain(theirs).any(unlisted) {
+        let waits = fence_waits(held, record.owner, host);
+        let own = sought.filter(|_| fenced || waits);
+        let theirs = fence.iter().filter_map(|to| to.standby);
+        // While a fence waits that the gone mark can complete, this shard's or the named shard's, the row of
+        // each host that a designation can name (`takers`) is awaited as well. A host that reads lost is left
+        // out while this shard's fence alone waits, and the call is told which hosts those are.
+        let absent: Vec<Host> = (takers(held, host))
+            .filter(|&taker| lost(tick.view, taker))
+            .collect();
+        let spared = |taker: &Host| fence.is_none() && absent.contains(taker);
+        let asked = fence.is_some() || (!fenced && waits);
+        let takers = takers(held, host).filter(|taker| asked && !spared(taker));
+        if own.into_iter().chain(theirs).chain(takers).any(unlisted) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {
@@ -1432,7 +1441,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read = None;
         let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
         let released = (self.reconciler).release_attach(
-            gate, &record, sought, &witness, &listings, timing, &peers, &stated, newest,
+            gate, &record, sought, &absent, &witness, &listings, timing, &peers, &stated, newest,
         );
         if released == Err(ReconcileError::RowMismatch) {
             budget.return_write();
