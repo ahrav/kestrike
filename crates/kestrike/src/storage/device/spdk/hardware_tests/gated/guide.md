@@ -254,7 +254,10 @@ the cache's own owner.
   `acts`, the count of the pattern's acts it wrote, and `session`, the session of the tenure that answered
   them, and exits 0. A fill that ends with another status prints no such line. Under a state it prints
   `INSTANT` and the state's name once the hold stands, as
-  [The hold and the trip record](#the-hold-and-the-trip-record) states, and no `FILLED`.
+  [The hold and the trip record](#the-hold-and-the-trip-record) states, and no `FILLED`. The start and
+  the fill of a cycle take one workload file, which the cell holds by its digest. A cell starts this
+  case behind the exit 0 of the cycle's first `start`, and interrupts the host behind `INSTANT` alone:
+  the `HELD` of a held start is that start's line of progress and gives no leave to interrupt.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -1395,94 +1398,155 @@ by it. The arming is void as well
 behind a write's submit that unwound in the driver ahead of the hold's write: the driver may hold that
 write, which the hold's count of the writes ahead of its own then lacks, so the first write the hold would
 take passes on behind an `unheld` line that says so. The two segment states hold
-the tenure's first payload write, so they need the record of the pattern's first fill, header included, to
-be longer than the shape's buffer, 16,384 bytes by default: a first fill of one write command would have
-its header's write held as a later segment. The two header states need a fill of more than one write
-command, so one fill of the pattern whose record is longer than that buffer. A gated `start` under one of
-these four states holds its workload to that rule ahead of its bind and exits 2 where the workload falls
-short, in both starts of a cycle, since both take the same words: the line of such a hold would name a
-write that was not the one held. The rule reads the record's length as the sizing's storage lays it out
-and the shape's buffer; it does not read what a volume that joins its writes makes of two records. Under
-`verification/measurement/targets/workload-ebs.json` three classes of four give a record that fits one
-buffer (8,192, 15,743 and 8,076 object bytes), so a cycle of a segment state needs a pattern whose first
-fill is of the fourth class, of 241,011 object bytes, and a cycle of a header state one fill of it.
+the tenure's first payload write, so they need every class of the workload to give a record longer than the
+shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
+held as a later segment. The two header states need a fill of more than one write command. A gated `start`
+exits 2 ahead of its bind under a segment state where one class of its workload gives a record no longer
+than that buffer, and under a header state where no fill of its pattern gives a longer one, in both starts
+of a cycle, since both take the same words: the line of such a hold would name a write that was not the
+one held. The rule decides on what the start's owner gets: the acts, the shape and the record's layout
+that the start's sizing forms for the tenure, the shape of a standing cut among them, from bytes of the
+digest of the start's first read of the workload. A workload that changed behind that read is refused:
+the workload is opened once more, under the digest of the first read.
+The rule reads the record's length as the sizing's storage lays it out; it does not read what a volume
+that joins its writes makes of two records. `verification/measurement/targets/workload-ebs.json` is
+turned away at a segment state: of its four classes the third, of 241,011 object bytes, gives a record
+longer than one buffer, and the three others (8,192, 15,743 and 8,076 object bytes) give one that fits it.
+A cycle of a segment state takes a workload of its own, each class of which gives a record longer than the
+buffer. A cycle of a header state takes that file where its pattern holds a fill of the third class.
+
+**One exercise.** A state of the write path arms the exercise of a held write and no other. A `start`
+whose word names such a state exits 2 ahead of its launch beside a form of a takeover and beside a point.
+The `fill` under a state exits 2 ahead of any record and of any act where a start of the cycle was given a
+form of a takeover or where the cycle holds a record of a crash exercise, a start's `cell-armed` among
+them, as the `check` does. A start and the fill that follows it take one workload file, which the cell
+holds by its digest: the start's owner sizes its layout by that workload, and the fill sizes nothing a
+second time.
 
 **The held start.** `activation-write` and `root-slot-write` name a write that the open issues, so their
 hold stands in the cycle's first `start`, ahead of the owner's open record. That start is a held start. Its
 launch takes the steps of the cell's launch up to the unit's submit; the cell hands those steps to no
 caller, so the gated module states them again in `instant.rs`, and a case of `instant_tests.rs` holds the
-two texts equal. The unit is submitted by the cell's own function. Beside the cell's wait for an open
-record the held start then looks for the hold of its own start and state: the confirmed `cell-trip`
-beside the two records that the cycle's next start holds a trip record to, the `cell-writes` whose header
-states that tenure and the start's tenure record. It takes each listing of the units behind that look, and
-where the records stand and the listing names the start's own unit it syncs the state directory, prints
-`HELD` and the state's name on a line of its own, exits 0 and leaves its unit at the hold: it stops no
-unit, hands no device back and leaves no open record. `HELD` is said of a live unit alone. An owner that
-published its `cell-trip` and ended is in no listing: its start is one whose unit ended with no open
-record, prints no line and is unwound. A row of the listing that names no unit is no proof of the start's
-own unit: the cell's wait goes on, and the start ends at its limit with "the open record did not stand
-inside the limit", which then tells of a listing the start could not read and of no dead unit. The cell's
-usage text says that
-`start` exits 1 for a unit that ended with no open record, and that line stands for every start whose
-unit ended. A held start's unit has not ended: it stays parked at the hold until the interruption or a
-`stop` ends it, its binding stands for `stop`, and the exit 0 tells the cell that the cycle's state is
-reached. A start is held only where the unit it launches is handed such a state and no `cell-writes`
-stands. Every other start runs the cell's launch unchanged, the cycle's second start among them, which is
-handed the same two words and arms nothing. Where the unit of a start at such a state opens with no hold,
-the start prints `OPEN` and exits 0 as every start does, and the cycle's `fill` fails it. Where the unit
-ends with neither record or leaves none inside the limit, where a `cell-trip` of another run, cycle,
-start or state stands, where one stands beside no `cell-writes` of its tenure or no tenure record of its
-start, and where the directory's sync fails, the start prints no line and ends as the cell's start does
-for a unit with no open record: it stops the unit, asks for the device back and exits 1, whatever came of
-those two steps, each of which tells its own failure.
+two texts equal. The unit is submitted by the cell's own function. The network-disk start and the
+local-disk start run through one composition, and the held launch is chosen behind it, where every gated
+start passes: a start is held only where the unit it launches is handed such a state and no `cell-writes`
+stands, and every other start runs the launch it was handed, the cycle's second start among them, which
+is handed the same two words and arms nothing. Beside the cell's wait for an open record the held start
+looks for the hold of its own start and state, by the look that a fill's line stands behind as well
+(**The last look**, below). It takes each listing of the units behind that look. Where the records
+stand and a live owner is shown, it syncs the state directory, reads its clock, prints `HELD` and the
+state's name on a line of its own, exits 0 and leaves its unit at the hold: it stops no unit, hands no
+device back and leaves no open record. A live owner is a unit that the service manager lists as `active`
+under the start's own name, in a row of the unit listing, and that the cell's read of the unit's
+environment holds for this state directory, this ordinal and this launch. A queued job, a row with no
+state and a unit that another start launched under the same name are no such unit. The start's wait
+leaves out of the cell's listing that one row alone: a row that names no unit stays in it, the cell's
+wait goes on, and the start ends at its limit with "the open record did not stand inside the limit",
+which then tells of a listing the start could not read and of no dead unit. An owner that published its
+`cell-trip` and ended is in no listing: its start is one whose unit ended with no open record, prints no
+line and is unwound.
+
+`HELD` is the start's own line of progress. It says that the start's wait ended at the hold and that the
+start left its unit there. It gives no leave to interrupt the host: a cell starts the `fill` behind the
+start's exit with 0, and cuts behind `INSTANT` alone. The cell's usage text says that `start` exits 1 for
+a unit that ended with no open record, and that line stands for every start whose unit ended. A held
+start's unit has not ended: it stays parked at the hold until the interruption or a `stop` ends it, and
+its binding stands for `stop`. Where the unit of a start at such a state opens with no hold, the start
+prints `OPEN` and ends as every start does, with 0 behind an accepted open and with 1 behind one that was
+turned down, and the cycle's `fill` fails it. Where the unit ends with neither record or leaves none
+inside the limit, where a `cell-trip` of another run, cycle, start or state stands, where the look
+refuses a record, and where the directory's sync fails or the clock gives no reading, the start prints no
+line and ends as the cell's start does for a unit with no open record: it stops the unit, asks for the
+device back and exits 1. A stop that fails, an owner that cannot be told to be the start's own and a
+listing that does not read end the start ahead of the hand-back: it then releases nothing while the unit
+may run, and tells that failure.
 
 **The fill.** The case `fill` reads the two words once each and exits 2 for a word that its reader
 refuses: under the event arm one outside the nine names and the crash's instants, and `root-slot-landed`.
-Under `control` it reads no instant's word, so a word that `start` refuses there, by the crash's reader,
-ends no fill. With no state, which the control arm, an unset or empty
+Under `control` it looks both words up and judges neither, so a word that `start` refuses there, by the
+crash's reader, ends no fill. With no state, which the control arm, an unset or empty
 word and a word of a crash's instant give, it is the cell's `fill` and prints no line of a hold. A cycle
 under `KESTRIKE_CELL_POINT` runs the crash exercise's `fill`, and this case reads no point. With a state it
 prints `INSTANT` and the state's name on a line of its own, once, through the writer of the cell's `fill`,
-whose write waits at most `KESTRIKE_CELL_LIMIT_S` for standard output to take it. A cell acts on that line,
-so the fill prints it only where the cycle behind it can still end in a judgment. One last look stands
-ahead of the line, for both kinds of state, in this order. The records stand and fit: the confirmed
-`cell-trip` of the state directory's last start and of that state, beside the `cell-writes` whose header
-states that tenure, the start's tenure record, and the cycle's `cell-pattern`. A listing of the cycle's
-units, taken behind those reads as a start takes it, names the unit of that start: `INSTANT` is said of a
-live unit alone, as `HELD` is, since an owner that published its `cell-trip` and ended holds no state,
-and a row of the listing that names no unit is no proof of that unit. The state directory is
-synced behind those reads: the owner takes `cell-trip-pending` away and syncs the directory only then,
-and a line ahead of that sync could stand over a mark that a power loss returns. The clock, read behind
-the sync, stands inside the end of the fill's wait. It prints the line behind no other record: one of
-another run, cycle, start or state fails the fill, so does one beside no `cell-writes` of its tenure or
-no tenure record, and one beside `cell-trip-pending` is no record of a hold that stands. A unit that is in
-no listing, a listing that does not read, a sync that
-fails, and a clock that gives no reading, give no line and fail the fill.
+whose write waits at most `KESTRIKE_CELL_LIMIT_S` for standard output to take it. A cell interrupts the
+host behind that line, so the fill prints it only behind the last look.
+
+**The last look.** One function prints `INSTANT`, and the `HELD` of a held
+start, and it holds no rule of its own on a record. It asks the records of the state directory the fill
+holds what the cycle's next `start` and its `check` will ask of them, by their own functions, in this
+order. A look is a look: nothing read ahead of an interruption promises that the next start, the disk or
+the network will answer.
+
+- No start of the cycle was given a form of a takeover and no record of a crash exercise stands, as the
+  check's witness reads the cycle it judges.
+- The line's start is the last start of the history, no record that only an owner writes stands above it,
+  and its start record reads as this run's and cycle's.
+- `cell-writes` replays for the start that the directory numbers next, under `KESTRIKE_CELL_BYTES`, states
+  the state that the words name, was armed by no point, and its writer left its start record, by the
+  digest the header states, and its tenure record: the check's own admission of the record it judges a
+  reading by.
+- The confirmed `cell-trip`, beside no `cell-trip-pending`, is of that record's tenure and states the hold
+  of the record's last line, and for a landed hold the digests of the write whose completion the record
+  lacks: the reading's own rule.
+- For a fill's line, `cell-pattern` stands as the exact text that the fill's exercise and workload make,
+  which the `check` demands of an open it accepts, and the ledger is read again, read-only and with no
+  lock of its own, by the reader that the ledger's open runs: its header is this cycle's, and bytes
+  behind its last line feed, which an append in flight leaves, are dropped. At a state of the open the
+  ledger holds no act, and the look reads it under the lifecycle lock, which the fill holds from the
+  pattern record's publish to its line. At a state of a fill its rows are the acts that this fill wrote
+  so far, each under the fill's session, and the open, ready and gated records of the fill's start read
+  as the cell's `fill` and `check` read them.
+
+Beside the records stands what only the moment shows. For a fill's line a live owner of the line's start
+is shown, as a held start's wait shows it: the unit is listed as `active` under its own name, and the
+cell's read of its environment holds it for this start, by the launch that the open record states. A held
+start leaves no record of its launch, so a fill at a state of the open reads that the unit's environment
+states the state directory the fill holds, by its device and inode; a unit of the same name over the same
+directory from another launch is not told apart by that look, and the start record's digest, which
+`cell-writes` states, binds the records and not the unit. The state directory is synced behind those
+reads: the owner takes `cell-trip-pending` away and syncs the directory only then, and a line ahead of
+that sync could stand over a mark that a power loss returns. The clock, read behind the sync, gives a
+reading, and that reading stands inside the end of the fill's wait, once that wait began. A record that
+one of these refuses, a unit that is in no listing or is not shown as the start's, a listing that does
+not read, a sync that fails and a clock that gives no reading give no line and fail the fill.
 
 For `activation-write` and `root-slot-write` the fill sends no act, since the held start left no open
-record to fill under. It takes the steps of the cell's `fill` that read no open record: the room of the
+record to fill under. It takes the end of its wait at its entry, one limit, ahead of its workload and of
+the ledger. It takes the steps of the cell's `fill` that read no open record: the room of the
 state directory, no unfinished replacement, the workload with its shape and pattern, a ledger that holds
 no act, and a `cell-pattern` that does not stand, and exits 2 where one refuses. Where the hold stands it
-lays `cell-pattern`, under the lifecycle lock and the reserve of the cell's `fill`, and then looks and
-prints, inside one limit from its entry. It takes that lock without waiting, as a start and a check do, and
+holds its seed and its key count to the held start's, as `cell-gated.<ordinal>` of that start states them,
+and exits 2 where they differ or where that record does not stand or read. No record of a held start
+states its workload's digest, so the fill holds its workload to nothing of that start: a fill over
+another workload than the start's lays the pattern record of its own, the `check` holds the second
+start's ready record to that record, and such a cycle gives no pass and costs one interruption. It then
+lays `cell-pattern`, under the lifecycle lock and the reserve of the cell's `fill`, and looks and
+prints under that lock. It takes that lock without waiting, as a start and a check do, and
 exits 2 where another command holds it; the held start gave the lock up with its exit, and the held
-owner takes none. The cycle's second `start` opens with no fill ahead of it, and the cell's `check`
+owner takes none, so no command of the cycle waits for that lock while the fill writes its line. The
+cycle's second `start` opens with no fill ahead of it, and the cell's `check`
 refuses an open that it accepts beside no `cell-pattern`, with 2 and no `RESULT`: the record this fill
 lays is the one that check reads. Over a `cell-pattern` that stands, a second fill exits 2 and prints no
 second line.
 
 For a state of a fill it sends the pattern's acts as the
 cell's `fill` does, each ledger row behind its acknowledgment, while a second thread looks for the hold
-every 20 ms. The owner parks at its hold and answers nothing behind it, so the line is printed while the
-act in flight waits. Where every act was acknowledged first, as a suffix block's hold behind the last
-acknowledgment allows, the fill waits one limit for the line, and a `cell-trip` that is read at or behind
-the end of that wait prints none. Behind the line it exits 0 once its acts
+every 20 ms. Where the system gives that thread no start, the fill sends no act and exits 1 with that
+reason. The owner parks at its hold and answers nothing behind it, so the line is printed while the
+act in flight waits. The fill's wait has one end, one limit behind the end of its acts, and a `cell-trip`
+that is read at or behind that end prints no line. Where every act was acknowledged first, as a suffix
+block's hold behind the last acknowledgment allows, the fill waits to that end for the line. Where the
+act in flight ended with no reply or at its limit, the one failure of an act that a hold explains, the
+fill looks once more, at once, and waits for no further record: the fill ends with that look, inside the
+same end. Behind the line it exits 0 once its acts
 ended: with the last acknowledgment, with the end of the owner's channel at the interruption, or at the
-limit of the call in flight. A hold explains that one failure of an act, a call that ended with no reply
-or at its limit. Every other failure fails the fill, whether or not a line stood ahead of it, and no line
-follows it: an act that the owner refused, a reply under another session, and an acknowledged act whose
-row the ledger did not take. It prints no `FILLED`. Where no such hold stands it prints no line and
-exits 1, behind the error of the act that failed where one did: the state was not reached.
+limit of the call in flight. Every other failure of an act fails the fill, and it and the line exclude
+each other: an act that the owner refused, a reply under another session, and an acknowledged act whose
+row the ledger did not take close the fill's word ahead of the line, which is then not written, or are
+told behind a line that is whole. Where a look and an act both failed, the fill tells both reasons. It
+prints no `FILLED`. Where no look of the fill read a confirmed record it prints no line and exits 1,
+behind the error of the act that failed where one did, and says that no confirmed record was seen: it
+tells what the fill saw, and nothing of what the owner reached.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
