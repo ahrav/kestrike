@@ -48,12 +48,7 @@ fn each_end_of_the_loop_names_its_way_and_a_cycle_or_an_unproven_stop_takes_its_
             match Finished::of(ended(over, false), cycle) {
                 Finished::Unproven { reset, line } => {
                     assert_eq!(reset, cycle, "{over:?}: {line}");
-                    let named = line.contains("; an owner's store cycle ended; ");
-                    assert_eq!(named, cycle, "{line}");
-                    assert!(
-                        !line.contains(told),
-                        "the act of the process's end holds the sentence, so the reason leaves it out: {line}"
-                    );
+                    assert_eq!(line.contains(told), cycle, "{line}");
                     assert!(
                         line.ends_with("; a device is left in reach of memory"),
                         "{line}"

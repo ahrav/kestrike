@@ -12,11 +12,10 @@ use kestrike::host::BuiltHere;
 use kestrike::host::config::Config;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::link::StatusCell;
-use kestrike::host::owners::Over;
 use kestrike::host::range_process::{Finished, Way};
 use kestrike::host::several::{Road, road};
 use kestrike::host::time_namespace::Source;
-use kestrike::native::{DmaObserved, ReleaseReport, SeveralEnded};
+use kestrike::native::DmaObserved;
 use kestrike::storage::CpuSet;
 
 use super::super::exits::End;
@@ -103,8 +102,6 @@ fn held() {
     let finished = match row.as_str() {
         "unshown" => unshown(false),
         "reset" => unshown(true),
-        "cycle-short" => cycle_left("the pool is read-only".to_owned()),
-        "cycle-long" => cycle_left("the pool is read-only ".repeat(400)),
         "unwound" => contained(&unproven, || {
             std::panic::resume_unwind(Box::new("the loop's panic"))
         }),
@@ -114,32 +111,6 @@ fn held() {
     std::process::exit(end.status().into());
 }
 
-/// The end of two owners whose store cycle ended and whose release left a device in reach, as the loop's
-/// caller makes it: a stop was asked, and the start's directories stay in the pool for `why`.
-fn cycle_left(why: String) -> Finished {
-    let ended = SeveralEnded::<Over, &'static str> {
-        body: Ok(Over::Requested),
-        release: Ok(ReleaseReport::default()),
-        stopped: false,
-        unlifted: None,
-        unreturned: Some(io::Error::other(why)),
-    };
-    Finished::of(ended, true)
-}
-
-/// What the line of an end by status 9 tells its operator, once, and the instruction it stands ahead of.
-const RESET_WORDS: &str = "no start follows until an operator has made the reset";
-const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner's next start proves the devices \
-                          quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on \
-                          where it finds none";
-
-/// A process whose devices are not shown stopped ends by its hold: with the status of its end, its line
-/// behind the library's, and no exit handler run. An end whose store cycle ended leaves with 9, and its
-/// line holds the reset's sentence once and whole, ahead of its instruction: for a reason that the caller
-/// made by hand, for a short reason of the loop's own end, and for one that fills the line's room.
-///
-/// The case rejects an end that leaves the reset's sentence in the part of its line which a long reason
-/// cuts away, and a line that states the sentence twice.
 #[test]
 fn a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_runs_no_exit_handler()
 {
@@ -147,7 +118,6 @@ fn a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_run
         return held();
     }
     let unwound = "the start of the owners, their loop or its release unwound, and no whole release is proven";
-    let mut wrong = Vec::new();
     for (row, status, why) in [
         (
             "unshown",
@@ -158,16 +128,6 @@ fn a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_run
             "reset",
             9,
             Some("owners [1] ended with a device not proven stopped"),
-        ),
-        (
-            "cycle-short",
-            9,
-            Some("the start's directories in the pool stay: the pool is read-only; "),
-        ),
-        (
-            "cycle-long",
-            9,
-            Some("the start's directories in the pool stay: the pool is read-only the pool"),
         ),
         ("unwound", 13, Some(unwound)),
         ("control", 3, None),
@@ -200,37 +160,11 @@ fn a_process_whose_devices_are_not_shown_stopped_ends_by_the_held_status_and_run
                 .position(|line| line.contains("owner 0: the library's line"));
             let last = stderr.iter().position(|line| line.contains(why));
             assert!(at.is_some() && at < last, "{row}: {stderr:#?}");
-            let line = last.map_or("", |last| stderr[last].as_str());
-            // An end by status 9 sets the reset ahead of what the next start does, once and whole, whatever
-            // the length of the reason ahead of it. The line keeps inside its bound of 4,096 bytes with its
-            // line feed, which a long reason fills.
-            let resets = line.ends_with(&format!("; {RESET_WORDS}; {LEFT_WORDS}"));
-            let said = line.matches(RESET_WORDS).count();
-            let whole = line.len() + 1;
-            let held = resets == (status == 9)
-                && said == usize::from(status == 9)
-                && line.ends_with(LEFT_WORDS)
-                && whole <= 4096
-                && (whole == 4096) == (row == "cycle-long");
-            if !held {
-                let (head, tail) = (
-                    &line[..line.len().min(60)],
-                    &line[line.len().max(330) - 330..],
-                );
-                wrong.push(format!(
-                    "{row}: the sentence stands {said} times in a line of {whole} bytes, {head} ... {tail}"
-                ));
-            }
         }
         for dir in [files, state] {
             std::fs::remove_dir_all(dir).expect("the directory's removal");
         }
     }
-    assert!(
-        wrong.is_empty(),
-        "an end by status 9 holds the reset's sentence once, whole and ahead of its instruction, and no \
-         other end holds it: {wrong:#?}"
-    );
 }
 
 /// A host with the memory and the pages of two owners, and a drive's root with two owners' records below it.

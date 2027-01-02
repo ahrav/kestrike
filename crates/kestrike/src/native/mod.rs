@@ -262,7 +262,6 @@ mod handoff;
 pub mod hosted;
 #[cfg(test)]
 mod hosted_tests;
-mod last_line;
 mod log;
 #[cfg(test)]
 mod log_tests;
@@ -351,7 +350,6 @@ pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
-pub use last_line::last_line;
 pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]

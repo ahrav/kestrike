@@ -327,11 +327,10 @@ pub(super) fn unfinished(stream: *mut libc::FILE) -> bool {
 /// How long a process's last lines may take to reach its error stream ahead of an end: the longest [`written`] waits for the native libraries' lines behind a refused start and behind a finish, and the time the client program gives its own last lines behind its end record. One value serves both, so a start whose error stream does not drain pays one known time at each.
 pub(super) const LAST_LINES: Duration = Duration::from_secs(2);
 
-/// How long [`written`] waits between two reads of the queue's counts: the shortest wait of
-/// [`crate::bind::idle`].
-const LOOK: Duration = Duration::from_millis(1);
+/// How long [`written`] sleeps between two reads of the queue's counts.
+const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look, under the stream's lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once. Between two looks it waits in [`crate::bind::idle`], which hands the answer of its system call back: a wait that the host turns down ends the call there, ahead of its bound, so a process that leaves behind it ([`leave`]) still leaves, with the lines the queue then holds lost.
+/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look, under the stream's lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
 pub(super) fn written() {
     let Some(Ok(destination)) = DESTINATION.get() else {
         return;
@@ -347,9 +346,10 @@ pub(super) fn written() {
         let counted = queue.dropped.load(Ordering::Acquire) == 0;
         let tally = queue.lines.tally();
         let settled = counted && tally.written + tally.failed >= tally.taken;
-        if settled || began.elapsed() >= LAST_LINES || crate::bind::idle(LOOK).is_err() {
+        if settled || began.elapsed() >= LAST_LINES {
             return;
         }
+        std::thread::sleep(LOOK);
     }
 }
 
