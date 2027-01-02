@@ -462,15 +462,31 @@ pub(crate) const PROBES_FAILED: &str = "healthy work made no progress after the 
 
 /// What a run names where a collected GET's terminal reads an ending that
 /// its driver alone gives and the ending's cause does not stand: an
-/// `OwnerUnavailable` with an admission time or an endpoint, a `Cancelled`
-/// that the GET's issuer did not ask for, an `Expired` ahead of the
+/// `OwnerUnavailable` with an admission time or an endpoint, or taken at
+/// or behind the GET's deadline, a `Cancelled`
+/// that the GET's issuer did not ask for, that names an endpoint or that
+/// was taken at or behind the deadline, an `Expired` that names an
+/// endpoint or was taken ahead of the
 /// deadline the GET was submitted with, or an integrity failure of an
 /// object an engine completed whose manifest named another allocation
 /// than zero. The terminal contradicts the driver's own record or the
 /// issuer, which is evidence the checker cannot judge a rule on: the run
 /// is unsuccessful, the text names no rule of the cache, and no control's
-/// plant produces it.
+/// plant produces it. Where the bytes of such a GET break a rule of the
+/// cache, the run fails for that rule and not under this text.
 pub(crate) const UNCAUSED: &str = "a GET's terminal names an ending whose cause does not stand";
+
+/// What a run names where a collected put's or invalidate's terminal
+/// reads an ending that its own record does not show: `Published` under a
+/// status, which a failed put's terminal alone carries, or with no
+/// admission; `Acknowledged` with no admission, which is the turn in which
+/// a transport took its INVALIDATE; or, for an invalidate, an ending that
+/// a driver writes for a get or a put alone. Such a terminal earns no
+/// publication, raises no floor and earns no count. As under
+/// [`UNCAUSED`], the run is unsuccessful, the text names no rule of the
+/// cache, and no control's plant produces it.
+pub(crate) const UNSHOWN: &str =
+    "a put's or an invalidate's terminal names an ending that its record does not show";
 
 /// The rule a run names once a healed owner kept finished work's resources.
 pub(crate) const KEPT_RESOURCES: &str = "a healed owner kept the resources of finished work";
@@ -2240,16 +2256,23 @@ fn laid_out(terminal: &Terminal, ended: Ended, exposed: bool) -> Fetched {
 
 /// The outcome an upload's terminal reports, as the engine names it: a put
 /// its deadline ended may be published, and one no endpoint of its slot
-/// admitted left nothing.
-fn uploaded(terminal: &Terminal) -> UploadOutcome {
-    match (terminal.outcome, terminal.status) {
-        (Outcome::Published, _) => UploadOutcome::Published,
+/// admitted left nothing. `None` for a terminal that reads `Published`
+/// and is none that a driver writes for a publication: a driver ends a put
+/// `Published` on the reply of the owner that an engine's admission sent
+/// it to, so that terminal holds its admission and carries no status,
+/// which a failed put's alone does. The endpoint it names is held to the
+/// routing contract where the publication is judged.
+fn uploaded(terminal: &Terminal) -> Option<UploadOutcome> {
+    let admitted = terminal.admitted_us.is_some();
+    Some(match (terminal.outcome, terminal.status) {
+        (Outcome::Published, None) if admitted => UploadOutcome::Published,
+        (Outcome::Published, _) => return None,
         (Outcome::Failed, Some(status)) => UploadOutcome::Failed(status),
         (Outcome::NotStarted | Outcome::OwnerUnavailable, _) => UploadOutcome::NotStarted,
         (Outcome::Unknown | Outcome::Expired, _) => UploadOutcome::Unknown,
         // A driver ends a put in no other way: the rest are a get's and an invalidate's endings, the stop's, and a failed put, which carries the owner's status.
         (outcome, status) => unreachable!("a put ended {outcome:?} with status {status:?}"),
-    }
+    })
 }
 
 thread_local! {
@@ -2669,6 +2692,10 @@ impl<'s, 'm> Part<'s, 'm> {
     /// Collects the terminal of each tracked invalidate that has one, and
     /// reports each acknowledged one to `checker` under the owner whose
     /// INVALIDATED decided it, the endpoint its terminal names. An
+    /// acknowledgment counts only under a terminal that holds its
+    /// admission, the turn in which a transport took the INVALIDATE: one
+    /// with none, and an ending that a driver writes for no invalidate,
+    /// earn nothing and end the run unsuccessful under [`UNSHOWN`]. An
     /// acknowledgment by another owner than the routing contract names for
     /// the key, or one whose terminal names no owner of the run, fails the
     /// routing rule there and ends the report. For the
@@ -2678,9 +2705,11 @@ impl<'s, 'm> Part<'s, 'm> {
     /// named while the checker carries its upload; an index read that
     /// fails is the run's failure. Under the unremoved plant it also
     /// records each one for the plant's own judgment. An invalidate that
-    /// ended in any other way is dropped: one its endpoint refused unsent,
+    /// ended in any other way that a driver ends one is dropped: one its
+    /// endpoint refused unsent,
     /// as an endpoint with no session or no route at the offer does, one
-    /// its deadline ended, and a sent one that its endpoint's next session
+    /// its deadline ended, one its caller cancelled, and a sent one that
+    /// its endpoint's next session
     /// ended or whose endpoint's session a withdrawn route withheld. It
     /// raises no floor and covers nothing. The key
     /// and version reported are the ones the invalidate was submitted
@@ -2700,8 +2729,24 @@ impl<'s, 'm> Part<'s, 'm> {
             };
             let sent = self.invalidating.remove(at);
             self.retiring[0].push(id);
-            if terminal.outcome != Outcome::Acknowledged {
-                continue;
+            match terminal.outcome {
+                // A driver ends an invalidate acknowledged behind the turn
+                // in which a transport took its INVALIDATE.
+                Outcome::Acknowledged if terminal.admitted_us.is_some() => {}
+                // An invalidate that ended unsent, at its deadline, with
+                // its session or by a cancel earns nothing and fails
+                // nothing.
+                Outcome::OwnerUnavailable
+                | Outcome::Expired
+                | Outcome::Failed
+                | Outcome::Cancelled => continue,
+                // An acknowledgment of an invalidate that no transport
+                // took, and an ending that a driver writes for no
+                // invalidate, earn nothing, and the run cannot pass.
+                _ => {
+                    checker.first.record(Failure::Unsuccessful(UNSHOWN));
+                    continue;
+                }
             }
             // The wrong-owner plant's mark is its own, made ahead of the
             // judgment and apart from it.
@@ -3053,7 +3098,10 @@ impl<'s, 'm> Part<'s, 'm> {
     /// routing contract names for the key, one that another owner than the
     /// contract's decided, or one whose terminal names
     /// no owner of the run, fails the routing rule here, raises no floor,
-    /// earns no count and is judged against no index.
+    /// earns no count and is judged against no index. A terminal that
+    /// reads `Published` under a status or with no admission earns no
+    /// publication either, is judged as an upload of which nothing is
+    /// known, and ends the run unsuccessful under [`UNSHOWN`].
     /// Under the armed leak plant the collection also plants
     /// the leak at client 0's engine of this owner.
     fn collect_put(&mut self, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
@@ -3063,7 +3111,13 @@ impl<'s, 'm> Part<'s, 'm> {
         let Some(Decided { terminal, .. }) = self.clients.borrow_mut().collect(0, put.id) else {
             return REFUSED;
         };
-        let outcome = uploaded(&terminal);
+        // A terminal that reads `Published` and is none that a driver
+        // writes for a publication earns none, and the run cannot pass:
+        // nothing is known of what the upload left.
+        let outcome = uploaded(&terminal).unwrap_or_else(|| {
+            checker.first.record(Failure::Unsuccessful(UNSHOWN));
+            UploadOutcome::Unknown
+        });
         // The turn's record names the endpoint as the terminal gives it, at
         // the record's width. Where the terminal names none, a publication
         // has no owner to name, and any other ending, which no reply
