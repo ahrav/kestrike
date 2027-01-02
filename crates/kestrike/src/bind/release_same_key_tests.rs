@@ -1011,11 +1011,12 @@ fn a_recorded_route_that_stands_under_a_host_s_name_of_its_protocol_gets_no_comm
 /// files, behind `proto`, `scope`, `tos`, `realm` or `realms`, whether a
 /// strict read takes that line or not. A word there that a capture
 /// writes for a value, a number in its form or a name `ip` holds built
-/// in, is no host's name: such a line prints alike by numbers, and the
-/// listing is not asked. Neither is it for a name on a route to another
-/// destination, for the recorded words themselves, or where no other
-/// route holds the key. A release that asked wherever the recorded words
-/// are missing would start a program more on a host that names no value.
+/// in, is no host's name: the printed listing holds such a route in a
+/// record's words, and the listing is not asked. Neither is it for a name
+/// on a route to another destination, for the recorded words themselves,
+/// or where no other route holds the key. A release that asked wherever
+/// the recorded words are missing would start a program more on a host
+/// that names no value.
 #[test]
 fn the_listing_by_numbers_is_asked_only_for_a_host_s_name_of_a_recorded_value() {
     let other = "10.9.0.0/16 via 10.0.1.1 dev ens7 \n";

@@ -3186,9 +3186,10 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// message's whole number. The tool prints three values otherwise than
 /// the kernel holds them: `rtt` as an eighth and `rttvar` as a fourth of
 /// the kernel's number, and the features that hold another bit with a
-/// member of the whole number. A route of the device with one of those
-/// gives no words here, and the typed route refuses each of them for
-/// what a release would replay.
+/// member of the whole number. Each is held to the message as every
+/// other member is, so a route of the device with one of those gives no
+/// words here, but for an `rtt` or an `rttvar` of 0, and the typed route
+/// refuses each of them for what a release would replay.
 ///
 /// These are the words a capture records for a route of the device, and
 /// [`RouteWords::captured`] judges them as it judges a listed line. On a
@@ -5124,8 +5125,9 @@ impl<'o> HostRoutes<'o> {
     /// strict read takes, as the ENI's own listing is read, with a
     /// protocol's and a scope's number under the name `ip` holds built in
     /// for it ([`names::protocol`], [`names::scope`]), which is how a
-    /// capture writes them. The tool prints every other value of a route
-    /// under `-N` as a capture writes it.
+    /// capture writes them. The tool prints every other value of a
+    /// main-table route under `-N` as a capture writes it, and a record
+    /// holds no route of another table.
     ///
     /// # Errors
     ///
@@ -5328,8 +5330,8 @@ impl<'o> HostRoutes<'o> {
 /// name of the host's names files: a word behind `proto`, `scope`, `tos`,
 /// `realm` or `realms` that is none a capture writes for a value
 /// ([`written`]), no number in the capture's form and no name `ip` holds
-/// built in. A route that holds none prints under `-N` as it prints
-/// without.
+/// built in. A route that holds none stands in the printed listing in the
+/// words a record holds for it.
 fn names_a_value(listed: &[&str]) -> bool {
     let number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
     let named = |attribute: &str, word: &str| match attribute {

@@ -11,10 +11,9 @@
 //! of its process, so the listing is a strict one, as a capture's route
 //! listing is. A capture asks for the dump only where a route of the
 //! device holds the member `metrics`, and takes of it the lock of that
-//! route. The dump is another process than the listing, so the message
-//! holds each metric's value as well, which the capture holds the
-//! listing's value against: a lock is recorded only beside the value it
-//! stood with.
+//! route. The dump is another process than the listing, so the capture
+//! also holds the listing's value of each metric against the message's:
+//! a lock is recorded only beside the value it stood with.
 //!
 //! The dump is read in two steps. [`lines`] holds the stream to its form
 //! and gives its messages as text, one a line, which a settled listing
@@ -80,10 +79,11 @@ pub(super) struct Saved {
     /// The mask of the locked metrics: the bit at a metric's own number
     /// is set where the metric is locked. Zero for a route with no lock.
     pub(super) locks: u32,
-    /// Each metric the message holds, as its number and its payload, in
-    /// the message's order: four bytes of a number in the host's byte
-    /// order for every metric but the congestion control, whose payload
-    /// is its name. The lock mask is none of them.
+    /// Each metric the message holds, as its number and its payload as
+    /// it stands, in the message's order. The kernel writes four bytes of
+    /// a number in the host's byte order for every metric but the
+    /// congestion control, whose payload is its name; the read holds no
+    /// payload to that. The lock mask is none of them.
     pub(super) metrics: Vec<(u16, Vec<u8>)>,
 }
 
