@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::authority_tests::{private, states};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
-use super::super::held_directory::PINNED;
+use super::super::held_directory::{HeldDirectory, PINNED};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
@@ -127,7 +127,8 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// writes its incarnation to `locked` where it holds the lock. An act
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
-/// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
+/// writes the start line, `w=<name>` waits for the file of that name, `c=<words>` prints a custody line with the
+/// words behind its tag, `x=<code>` exits, `i` idles until a
 /// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
 /// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
 /// the case stops opens with `t`, so the stop finds the trap.
@@ -166,6 +167,7 @@ case $act in
         f=*) frame "${step#f=}" ;;
         b) began ;;
         w=*) await "${step#w=}" ;;
+        c=*) echo "custody ${step#c=}kestrike-owner: run: a stop stayed unproven" ;;
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
@@ -1406,6 +1408,69 @@ fn starts_that_make_no_child_behind_a_planned_end_double_their_backoff() {
                 assert!(*wait >= least * BACKOFF_US, "{waits_us:?}");
             }
             assert_eq!(waits_us.len(), 4);
+        },
+    );
+}
+
+/// LAST-END for a child that keeps its process. The child prints a custody line, and a kill, or an exit of its
+/// own, ends it. Where the line states the code that the table reads as the last end, no child starts behind that
+/// end, whatever it was, and none at the next supervision over the same record, until a reset has emptied it.
+/// A line that states another code or none, and one that an earlier child stated, leave the next start as it was.
+#[test]
+fn a_last_end_stated_on_a_custody_line_starts_no_child_until_a_reset_empties_the_record() {
+    exact_child::run(
+        "bind::supervise::tests::a_last_end_stated_on_a_custody_line_starts_no_child_until_a_reset_empties_the_record",
+        CHILD_DEADLINE,
+        || {
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let rows = [
+                ("c=status=9 ,b,i", " signal=9 label=none", true),
+                ("b,c=status=9 ,x=4", " exit=4 label=held", true),
+                ("c=status=4 ,b,i", " signal=9 label=none", false),
+                ("c=,b,i", " signal=9 label=none", false),
+            ];
+            for (act, end, last) in rows {
+                let stage = Stage::new("supervise-stated");
+                let (ended, said) = supervised(&stage, &[act, "serve"], |stage| {
+                    let began = until("the first start", || stage.starts().first().cloned());
+                    if act.ends_with('i') {
+                        kill(began.pid);
+                    }
+                    until("a next start, or the supervision's own return", || {
+                        let free = Record::open(&stage.state, volume).ok().flatten();
+                        (free.is_some() || stage.starts().len() > 1).then_some(())
+                    });
+                });
+                let read = (matches!(ended, Ok(Stopped::Last(9))), stage.starts().len());
+                assert_eq!(read, (last, if last { 1 } else { 2 }), "{act}: {ended:?}");
+                assert_eq!(said, "", "{act}");
+                let record = stage.record();
+                let first = record.iter().find(|line| line.starts_with("end "));
+                assert!(first.is_some_and(|line| line.ends_with(end)), "{record:#?}");
+                if !last {
+                    continue;
+                }
+                let (ended, said) = supervised(&stage, &["serve"], |_| ());
+                let read = (matches!(ended, Ok(Stopped::Last(9))), stage.starts().len());
+                assert_eq!(read, (true, 1), "{act}, started again: {ended:?}");
+                let told = "kestrike-owner: supervise: the record's last child kept its process behind \
+                            status 9, and no reset emptied the record since\n";
+                assert_eq!(said, told);
+                let state = HeldDirectory::open(&stage.state).unwrap();
+                emptied_in_place(reset_files(&state, &[]).unwrap()).unwrap();
+                for (earlier, starts) in [("", 2), ("an earlier child's line", 3)] {
+                    if !earlier.is_empty() {
+                        let line =
+                            "line volume=vol-0a incarnation=1 at_us=1 text=custody status=9 ";
+                        let record = format!("{line}\n{}\n", stage.record().join("\n"));
+                        fs::write(stage.state.join(RECORD_NAME), record).unwrap();
+                    }
+                    let (ended, _) = supervised(&stage, &["serve"], |stage| {
+                        until("the next start", || stage.starts().get(starts - 1).cloned());
+                    });
+                    assert!(matches!(ended, Ok(Stopped::Requested)), "{act}: {ended:?}");
+                }
+            }
         },
     );
 }

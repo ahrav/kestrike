@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::newest;
 use kestrike::bind::supervise::page::{Edge, Request};
 use kestrike::bind::{
     Custody, DeviceKind, HeldStart, Host, Mappings, Metadata, NvmeBinding, OwnerBudgets, OwnerLock,
@@ -73,7 +74,7 @@ use kestrike::storage::{
 
 use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
-use super::hold::{Parked, Unproven, in_reach};
+use super::hold::{Parked, Unproven, begun, in_reach};
 use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
     tell_passes,
@@ -88,6 +89,7 @@ use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
     verified,
 };
+use crate::supervise::Supervise;
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
@@ -4246,6 +4248,163 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         drop(lock);
         removed([files, state]);
     }
+}
+
+/// The tenure of `LOST_ROW`: the host's posture, what its store client met, and the stop that is not proven.
+pub(crate) fn losing(row: &str) {
+    one_case_child();
+    let words: Vec<&str> = row.split(' ').collect();
+    let [posture, met, stop] = words[..] else {
+        panic!("three words: {row}");
+    };
+    let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
+    let (state, pool) = (path("LOST_STATE"), path("LOST_POOL"));
+    // The test harness leaves its own line open ahead of a case.
+    io::stdout()
+        .write_all(b"\n")
+        .expect("the supervisor's pipe");
+    let err = io::stderr().as_fd().try_clone_to_owned();
+    let err = std::fs::File::from(err.expect("standard error"));
+    let lines = Lines::over(io::sink(), err, 1).expect("the handoffs");
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let ended = held_under(
+        &mut lock,
+        Some(BOOT),
+        posture == "listed",
+        &pool,
+        |_, files| {
+            let unproven = Unproven::of(files.is_some(), &lines.err);
+            let mut client = Client::open(Unreachable, Marks).expect("a client");
+            begun(client.tally(), panic_note::mark(0));
+            let volume = VolumeId::new("vol-0123456789abcdef0").expect("a volume");
+            let page = Key::Page(Shard::new(7).expect("a shard"), 0);
+            match met {
+                "unknown" => assert!(client.create(page, CoveragePage::default()).is_err()),
+                "unavailable" => assert!(client.read_volume(volume).is_err()),
+                "panicked" => assert!(std::panic::catch_unwind(|| panic!("a store job")).is_err()),
+                _ => assert_eq!(met, "whole"),
+            }
+            let cycle = CycleEnd::of(&client.outcomes()).map_or(Cycle::Whole, Cycle::Ended);
+            let held = || Ended {
+                body: Ok(Outcome::Ended {
+                    exit: Exit::Stopped,
+                    left: None,
+                    cycle,
+                    install: None,
+                    late: None,
+                }),
+                release: Err(Held {
+                    stage: ReleaseStage::PortStop,
+                    cause: Cause::Unproven,
+                    ran: vec![ReleaseStage::CallerStop],
+                }),
+            };
+            match stop {
+                "halt" => unproven.hold("the controller's stop stayed unproven"),
+                "port" => unproven.hold("the port's stop stayed unproven"),
+                "watchdog" => {
+                    std::thread::spawn(move || Parked(unproven).contain());
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                "unread" => {
+                    let (unread, full) = io::pipe().expect("a pipe");
+                    filled(&full);
+                    std::mem::forget((unread, swapped(full.as_fd(), io::stderr().as_fd())));
+                    unproven.hold("the port's stop stayed unproven")
+                }
+                "release" => left(files.is_some(), held),
+                _ => left(files.is_some(), || panic!("the stop unwound")),
+            }
+        },
+    );
+    std::process::exit(over(settled(ended, lock), lines).into())
+}
+
+/// The supervisor of each row's tenure: the status it ends with, the children it started and the boot's mark. The
+/// children run `case`, which hands a row to [`losing`]. So ends a tenure whose halt, whose port's stop or whose
+/// release is not proven, one that the watchdog ends, one whose stop unwound and one that kept a panic; on a host
+/// that contains the devices each keeps its process and says the status ahead of its park, also where nobody reads
+/// its standard error, and a kill ends it. A tenure that lost no cycle has the next child behind it. No case runs
+/// the tenure's body, so its code alone shows that it keeps its client's tally.
+pub(crate) fn outlived(case: &str) {
+    one_case_child();
+    let tenure = tokens(include_str!("tenure.rs"));
+    let keeps = "let panics = panic_note::mark(panic_note::owner().unwrap_or(0)); \
+                 begun(client.tally(), panics);";
+    assert_eq!(stands(&tenure, keeps), 1);
+    let posture = |posture: &'static str| move |rest: &&str| format!("{posture} {rest}");
+    let lost = [
+        "unknown halt",
+        "unknown port",
+        "unknown watchdog",
+        "unknown release",
+        "unknown unwound",
+        "unavailable halt",
+        "unavailable watchdog",
+        "panicked halt",
+    ];
+    let whole = ["whole halt", "whole watchdog"];
+    let rows = (lost.iter().map(posture("listed"))).chain(lost.iter().map(posture("contained")));
+    let rows = rows.chain(["contained unknown unread".to_owned()]);
+    let rows = rows.map(|row| (row, true));
+    let whole = (whole.iter().map(posture("listed"))).chain(whole.iter().map(posture("contained")));
+    let mut wrong = Vec::new();
+    for (row, last) in rows.chain(whole.map(|row| (row, false))) {
+        let (files, state, config) = lab_host("run-lost", None);
+        let program = files.join("owner");
+        let script = format!(
+            "#!/bin/sh\necho start >> \"$0.starts\"\n[ \"$(wc -l < \"$0.starts\")\" = 1 ] || exit 2\n\
+             export LOST_ROW='{row}' LOST_STATE='{}' LOST_POOL='{}'\n\
+             exec '{}' --exact --nocapture --test-threads=1 {case}\n",
+            state.display(),
+            files.display(),
+            std::env::current_exe().expect("this executable").display(),
+        );
+        std::fs::write(&program, script).expect("the owner's script");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&program, mode).expect("the script's mode");
+        let loaded = Config::load(&config).expect("the configuration");
+        let supervised = || {
+            let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+            let word = Supervise {
+                program: &program,
+                stop: &stop,
+                err: &mut err,
+            };
+            let status = word.run(&config, &loaded);
+            let starts = std::fs::read_to_string(files.join("owner.starts"));
+            (status, starts.map_or(0, |starts| starts.lines().count()))
+        };
+        // An owner that keeps its custody ends by this kill, which goes behind its line in the record.
+        let ended = std::thread::scope(|scope| {
+            if row.starts_with("contained") {
+                scope.spawn(|| {
+                    let until = Instant::now() + WAIT;
+                    let kept = || newest(&state).ok().filter(|reading| reading.custody);
+                    while kept().is_none() && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    let owner = newest(&state).ok().and_then(|reading| reading.start);
+                    let pid = owner.expect("the owner's start").pid.cast_signed();
+                    // SAFETY: the supervisor holds its one child unreaped until this signal ends it.
+                    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+                });
+            }
+            supervised()
+        });
+        if ended != if last { (9, 1) } else { (2, 2) } {
+            wrong.push((row.clone(), ended));
+        } else if last && row.starts_with("contained") {
+            assert_eq!(supervised(), (9, 1), "{row}: a supervisor started again");
+        }
+        let mark = std::fs::read_to_string(state.join(MARK)).ok();
+        let marked = row.starts_with("listed").then_some(BOOT);
+        assert_eq!(mark.as_deref(), marked, "{row}: the mark");
+        removed([files, state]);
+    }
+    assert!(wrong.is_empty(), "(status, children): {wrong:?}");
 }
 
 const HANDLER_CASE: &str = "run::tests::no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end";

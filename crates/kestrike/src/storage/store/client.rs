@@ -30,7 +30,8 @@
 //!   whatever the call that issued it returns: a page create that [`Client::create_shard`] finds refused on an empty
 //!   page counts as refused though the call continues. The client keeps the first cause that withdrew it as an
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
-//!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
+//!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. A thread that
+//!   holds no client reads the same tally through [`Client::tally`]. Admission
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`).
@@ -57,6 +58,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
@@ -242,6 +244,21 @@ impl Tally {
     fn add(&mut self, key: &Key, outcome: Tallied) {
         let count = &mut self.0[RecordClass::of(key) as usize][outcome as usize];
         *count = count.saturating_add(1);
+    }
+}
+
+/// A client's one tally, as every thread that holds this handle reads it while the client counts (MONITORS-OBSERVE).
+#[derive(Debug, Clone, Default)]
+pub struct SharedTally(Arc<Mutex<Tally>>);
+
+impl SharedTally {
+    pub fn read(&self) -> Tally {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, key: &Key, outcome: Tallied) {
+        let mut tally = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tally.add(key, outcome);
     }
 }
 
@@ -973,7 +990,7 @@ pub struct Client<S, L> {
     mark: Watermark,
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
-    tally: Tally,
+    tally: SharedTally,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
     watch: Option<Watch>,
@@ -1024,7 +1041,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             log,
             mark,
             alarm: Alarm::Clear,
-            tally: Tally::default(),
+            tally: SharedTally::default(),
             volumes: VolumeMemo::default(),
             watch: None,
             beside: None,
@@ -1062,7 +1079,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// The outcomes the client tallied since it opened (MONITORS-OBSERVE).
     pub fn outcomes(&self) -> Tally {
-        self.tally
+        self.tally.read()
+    }
+
+    /// The tally of [`outcomes`](Self::outcomes) for a reader that does not hold the client.
+    pub fn tally(&self) -> SharedTally {
+        self.tally.clone()
     }
 
     /// The first cause that withdrew the client, [`Alarm::Clear`] while it is admitted (MONITORS-OBSERVE).

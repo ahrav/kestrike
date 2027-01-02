@@ -1,10 +1,13 @@
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
-use kestrike::bind::supervise::CUSTODY;
+use kestrike::bind::supervise::custody_head;
+use kestrike::host::cycle::CycleEnd;
+use kestrike::host::panic_note::Mark;
 use kestrike::native::{
     Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor, leave,
 };
+use kestrike::storage::store::SharedTally;
 
 use super::exits::End;
 use super::lines::{DRAIN, kept_panic};
@@ -39,6 +42,28 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     !ahead && !proven
 }
 
+/// The store cycle of the process's one tenure: the tally its store client keeps and the mark of the panics
+/// that stood ahead of it. A process of several owners sets none.
+static CYCLE: OnceLock<(SharedTally, Mark)> = OnceLock::new();
+
+/// Keeps what [`cycle_lost`] reads, from the tenure's first act on.
+pub(crate) fn begun(tally: SharedTally, panics: Mark) {
+    let _ = CYCLE.set((tally, panics));
+}
+
+/// Whether the tenure's store cycle ended, or the process kept a panic since the tenure began, behind which no
+/// proof stands that it did not. It reads the client's whole tally at the call, on whichever thread and wherever
+/// the client stands, so a request that no serving turn read counts. A request that is still out does not.
+pub(crate) fn cycle_lost() -> bool {
+    let lost = |(tally, panics): &(SharedTally, Mark)| {
+        CycleEnd::of(&tally.read()).is_some() || panics.struck()
+    };
+    CYCLE.get().is_some_and(lost)
+}
+
+/// The act that a lost cycle asks for, in the line of an end that leaves a device.
+pub(crate) const RESET: &str = "no start follows until an operator has made the reset";
+
 /// What a run does behind a stop that is not proven.
 #[derive(Clone)]
 pub(crate) enum Unproven {
@@ -54,20 +79,29 @@ impl Unproven {
         }
     }
 
+    /// Ends or parks the process behind `why`, as the cycle's end where the tenure lost its store cycle: an end of
+    /// [`End::Left`] has the next child behind it, whose proofs of a quiet device say nothing of the store.
     pub(crate) fn hold(&self, why: &str) -> ! {
-        self.hold_as(End::Left, why)
+        match cycle_lost() {
+            true => self.hold_as(End::Cycle, &format!("{why}; {RESET}")),
+            false => self.hold_as(End::Left, why),
+        }
     }
 
+    /// Ends the process with the status of `end`, or parks it. A process that parks has no status, so for a cycle's
+    /// end its custody line states that one for its supervisor, ahead of the line on standard error, whose reader
+    /// can hold the write.
     pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
         let Self::Ends(lines) = self else {
             let line = format!("{head}; {KEPT}");
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            let stated = (end == End::Cycle).then_some(end.status());
             let _ = std::io::stdout()
                 .lock()
-                .write_all(format!("{CUSTODY}{line}\n").as_bytes());
+                .write_all(format!("{}{line}\n", custody_head(stated)).as_bytes());
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
             loop {
                 std::thread::park();
             }

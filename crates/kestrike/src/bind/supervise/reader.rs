@@ -77,6 +77,43 @@ pub const KEPT_LINES: usize = 16;
 /// `start` line. Behind the `end` line of the newest start, [`read`] takes a custody line of that start
 /// again, and [`runs`] gives a child no line behind its end.
 pub const CUSTODY: &str = "custody ";
+/// The word of a custody line behind its tag, by which a process that keeps its custody states the status it
+/// would have ended with: the child's supervisor reads it as the child's exit code, whatever then ends the
+/// process (LAST-END of `shell`). A reader that does not know the word reads the line as every custody line.
+const STATES: &str = "status=";
+
+/// The head of a custody line: the tag, and behind it the status the line states, where it states one.
+pub fn custody_head(status: Option<u8>) -> String {
+    match status {
+        Some(status) => format!("{CUSTODY}{STATES}{status} "),
+        None => CUSTODY.to_owned(),
+    }
+}
+
+/// The status that `text`, a line of a child's standard output, states behind the custody tag.
+pub(super) fn stated(text: &[u8]) -> Option<i32> {
+    let mut words = text
+        .strip_prefix(CUSTODY.as_bytes())?
+        .split(|byte| *byte == b' ');
+    value(&mut words, STATES)?.parse().ok()
+}
+
+/// The status that the last child of `record` stated on a custody line, which that child's end leaves standing.
+/// A reset empties the record, so no reset stands behind such a line. The read takes the record's last
+/// [`TAIL_BYTES`] at the most.
+///
+/// # Errors
+///
+/// The error of the read.
+pub(super) fn last_stated(record: File) -> io::Result<Option<i32>> {
+    let tail = last(record, TAIL_BYTES)?;
+    let lines = whole(&tail);
+    Ok(lines.fold(None, |kept, (kind, _, own)| match kind {
+        b"start" => None,
+        b"line" => own.strip_prefix(b"text=").and_then(stated).or(kept),
+        _ => kept,
+    }))
+}
 
 /// A `start` line: the child the shell started as `incarnation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -41,7 +41,13 @@
 //! - LAST-END: where the caller's table reads a child's exit code as the volume's last end under this
 //!   supervisor, the shell gives the core that end as every other and then asks it to stop, once no
 //!   hand-over is pending, so no child starts behind it. A last end wins over a stop: where a stop was
-//!   asked and the child it reached exits with such a code, the supervision ends as by that last end.
+//!   asked and the child it reached exits with such a code, the supervision ends as by that last end. A child
+//!   that keeps its process has no exit code, so it states one on its custody line (`custody_head` of
+//!   `reader`). Where the table reads that code as the last end, the child's end is the volume's last one,
+//!   however it comes, and the supervision ends with the stated code; the record's `end` line and the core
+//!   read the end as the wait returned it. The line stands in the record until a reset empties it, so a
+//!   supervision that finds such a line of the record's last child starts none and ends the same way. A code
+//!   that the table reads otherwise changes nothing.
 //! - STATUSES-OF-THE-RUNNING-CHILD: a frame of the child's status pipe counts where it reads as a status
 //!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
@@ -168,6 +174,7 @@ use super::super::walk::leader_start_tick;
 use super::agent::Sealer;
 use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::keyed;
+use super::reader::stated;
 use super::record::{Record, Waited};
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
@@ -308,7 +315,8 @@ pub enum Stopped {
     /// A stop request ended it.
     Requested,
     /// A child's exit with this code, which the caller's table reads as the volume's last end under this
-    /// supervisor, ended it (LAST-END). A supervision whose stop was asked, and whose child then exited
+    /// supervisor, ended it (LAST-END), or a child that kept its process stated the code on its custody line.
+    /// A supervision whose stop was asked, and whose child then exited
     /// with such a code, ends so as well: the last end is what its caller must not lose.
     Last(i32),
 }
@@ -471,6 +479,13 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
         Ok(sealer) => shell.sealer = Some(sealer),
         Err(refused) => shell.say(format_args!("agent none: {refused}")),
+    }
+    let stated = shell.record.stated().map_err(Failed::Record)?;
+    if let Some(code) = stated.filter(|code| (shell.program.exited)(*code, None).last) {
+        shell.say(format_args!(
+            "the record's last child kept its process behind status {code}, and no reset emptied the record since"
+        ));
+        return Ok(Stopped::Last(code));
     }
     shell.run(stop)
 }
@@ -897,7 +912,9 @@ impl Shell<'_> {
     /// with the stream still open.
     fn heard(&mut self, child: &mut Child, reads: usize) -> bool {
         let incarnation = child.incarnation;
-        child.lines(reads, |line| {
+        let mut kept = None;
+        let cut = child.lines(reads, |line| {
+            kept = stated(line).or(kept);
             if line.starts_with(OPEN.as_bytes()) {
                 // The error may be that of the sync behind the rename, with the new line already in place.
                 if let Err(error) = self.record.opened(line) {
@@ -910,7 +927,9 @@ impl Shell<'_> {
                 let written = self.record.line(incarnation, at_us, line);
                 self.noted(written, "line");
             }
-        })
+        });
+        child.stated = kept.or(child.stated);
+        cut
     }
 
     /// Reads the end `status` of `child`, which the wait through its descriptor returned at `now_us`, writes
@@ -943,6 +962,12 @@ impl Shell<'_> {
                 (Waited::Signal(signal), (None, false), None)
             }
         };
+        // LAST-END: what the child stated ahead of its park stands for an end that names no last one.
+        let stated = (child.stated).filter(|code| (self.program.exited)(*code, child.carried).last);
+        if self.last.is_none() && stated.is_some() {
+            self.last = stated;
+            self.volumes.starts_rest();
+        }
         let at_us = self.now_us();
         for (shard, late) in self.volumes.late() {
             let written = (self.record).counts(child.incarnation, at_us, late, shard);

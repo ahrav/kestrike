@@ -86,7 +86,9 @@
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
 //! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
-//! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
+//! at its open, to tell a line that was cut (`unterminated`), the status that its last child stated on a
+//! custody line, once and ahead of the first start, which that status can keep from being made
+//! ([`Record::stated`]), and the file's length, there and ahead of
 //! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
@@ -106,6 +108,7 @@ use std::path::Path;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
+use super::reader::last_stated;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
@@ -246,6 +249,16 @@ impl Record {
             self.end = read.len();
         }
         cut
+    }
+
+    /// The status that the record's last child stated on its custody line and that no reset took from the
+    /// record (`last_stated` of `reader`).
+    ///
+    /// # Errors
+    ///
+    /// The error of the descriptor's duplicate or of the read.
+    pub(super) fn stated(&self) -> io::Result<Option<i32>> {
+        last_stated(self.file.try_clone()?)
     }
 
     /// Appends one line of `kind` for `incarnation` at `at_us`, with `fields` behind the three every line

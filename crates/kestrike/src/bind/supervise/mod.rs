@@ -39,7 +39,8 @@
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
 //! nothing but the two record files and the report file, beside what that acquisition does, and reads none
 //! of the three back into a start (`record`, `report`): of its record it reads the last byte at its
-//! open and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
+//! open, the status its last child stated on a custody line, once and ahead of its first start (LAST-END of
+//! `shell`), and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!
 //! What the calling process owes the shell, and what it does behind an error that leaves a child, which is
@@ -70,8 +71,8 @@ mod volumes_tests;
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
-    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
-    recorded, runs,
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, custody_head,
+    newest, read, recorded, runs,
 };
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};

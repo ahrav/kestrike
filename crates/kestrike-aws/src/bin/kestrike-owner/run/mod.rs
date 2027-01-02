@@ -82,7 +82,10 @@
 //!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
-//!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//!   lane's thread among them. A panic that stood in no store call ends its run the same way. Where the stop of
+//!   a device is not proven the run ends there, by the same rule and with the same status; a run that keeps its
+//!   process in that place states the status on its custody line, and the supervisor takes it as the process's
+//!   own, whatever then ends it (`hold`).
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

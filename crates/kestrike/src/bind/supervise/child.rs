@@ -100,6 +100,8 @@ pub(super) struct Child {
     /// status the cell took is in the cell, and an earlier one is not kept behind a later one.
     pub(super) unpublished: Option<Box<Status>>,
     pub(super) versioned: bool,
+    /// The status the child stated on its custody line (LAST-END of `shell`).
+    pub(super) stated: Option<i32>,
     /// The part of a line of standard output read so far.
     line: Lines,
 }
@@ -179,6 +181,7 @@ pub(super) fn launch(
             words,
             unpublished: None,
             versioned: false,
+            stated: None,
             line: Lines::default(),
         }),
         Err(error) => Launch::Partial { pid, error },

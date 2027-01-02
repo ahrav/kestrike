@@ -43,7 +43,9 @@
 //!   store job's on the lane's thread among them, behind each of which a store call may stand that no
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
-//!   client knows, and its run ends by its exit.
+//!   client knows, and its run ends by its exit. A stop that is not proven ends or parks the process ahead
+//!   of the third reading, so the process then reads the client's tally and its kept panics at that end, for
+//!   the watchdog's thread as for this one (`hold::cycle_lost`).
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -161,7 +163,7 @@ use kestrike::storage::{
 };
 
 use super::clock::Clocks;
-use super::hold::Unproven;
+use super::hold::{Unproven, begun};
 use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
 use super::stage::Stage;
 
@@ -735,6 +737,7 @@ where
         unproven,
     } = parts;
     let panics = panic_note::mark(panic_note::owner().unwrap_or(0));
+    begun(client.tally(), panics);
     let arena = dataplane.arena;
     let volume = inputs.holder().volume;
     let link = Link::default();

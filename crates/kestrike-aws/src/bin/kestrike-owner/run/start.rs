@@ -117,7 +117,7 @@ use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
-use super::hold::{Parked, Unproven, in_reach};
+use super::hold::{Parked, RESET, Unproven, cycle_lost, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
@@ -440,6 +440,9 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
             return match ends {
+                true if cycle_lost() => {
+                    Custody::Left(((End::Cycle, format!("{why}; {RESET}; {LEFT}")), true))
+                }
                 true => Custody::Left(((End::Left, format!("{why}; {LEFT}")), true)),
                 false => Custody::Kept(why.to_owned()),
             };

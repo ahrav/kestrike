@@ -35,7 +35,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use kept_threads::child;
+use kept_threads::child::{self, ExactChild};
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
@@ -50,8 +50,8 @@ use kestrike::net::ownership::Shard;
 use crate::exercise::{self, Exercise};
 use crate::lab_tests::{lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
-    removed, swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, losing,
+    one_case_child, outlived, removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
@@ -567,11 +567,29 @@ fn tabled() {
 /// start. A word that handed the shell a table that names no label and no last end would start a third
 /// child behind the refusal and run into the child's deadline, which runs from its start; one whose words
 /// left the label out would start the second child with `none`.
+///
+/// The end of a store cycle is such an end also where a device's stop is then not proven. A second child of the
+/// case supervises tenures that lost their cycle and could not stop a device, over the stand-ins of `run`
+/// ([`outlived`]), each as a third process of this case ([`losing`]): the word ends with status 9 behind each,
+/// and starts the next child behind a tenure that lost none.
 #[test]
 fn the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end()
 {
+    if let Ok(row) = std::env::var("LOST_ROW") {
+        return losing(&row);
+    }
+    if std::env::var_os("LOST_ROWS").is_some() {
+        child::report(&child::entered(TABLE_CASE));
+        return outlived(TABLE_CASE);
+    }
     let deadline = Duration::from_secs(60);
     child::run_through(alone, TABLE_CASE, deadline, tabled);
+    if !child::is_child(TABLE_CASE) {
+        let rows = [("LOST_ROWS", OsStr::new("each"))];
+        let started = ExactChild::spawn_through(alone, TABLE_CASE, &rows).expect("the child");
+        let outcome = started.finish(Instant::now() + Duration::from_secs(240));
+        assert!(child::credited(TABLE_CASE, &outcome), "{outcome:?}");
+    }
 }
 
 /// Sends this process its stop request once the record at `record` holds `bytes` bytes: the part of its
