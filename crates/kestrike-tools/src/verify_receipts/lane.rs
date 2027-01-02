@@ -548,6 +548,11 @@ static GATE_CFG: LazyLock<Regex> =
 #[cfg(target_os = "linux")]
 static GATE_CLOSE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\){SPACE}*\]\z")));
 
+/// The crate whose attributes keep or remove an item by the version of the compiler: the
+/// first word of the path of each, as `#[rustversion::nightly]` writes it.
+#[cfg(target_os = "linux")]
+const VERSIONED: &str = "rustversion";
+
 /// The `cfg` that the build script of a package sets for a build under address sanitizer,
 /// by the package's directory: each flag is its own package's, and the build of another
 /// package declares none of it.
@@ -616,13 +621,15 @@ impl Build {
     /// of one, as a `cfg_attr` that applies a `cfg`, is undecided, since the reader expands
     /// none. Every other attribute gates nothing. A run with one attribute that does not hold
     /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the
-    /// run undecided, which is no answer of `true`. A run that names `cfg` and holds U+200E
+    /// run undecided, which is no answer of `true`. A direct attribute whose path opens with
+    /// [`VERSIONED`] is undecided too: it keeps or removes its item by the compiler's
+    /// version, which no table holds. A run that names `cfg` and holds U+200E
     /// or U+200F in its masked code is undecided whole: the lexer reads each as white space,
     /// and one between the tokens of a `cfg` hides it from the patterns. `profiled` is what
     /// [`super::rooting::assertions_written`] says of the checkout: where it holds, a
     /// predicate that `debug_assertions` decides is undecided.
     pub(super) fn compiles(self, krate: &str, attributes: &str, profiled: bool) -> Option<bool> {
-        if !attributes.contains("cfg") {
+        if !attributes.contains("cfg") && !attributes.contains(VERSIONED) {
             return Some(true);
         }
         let masked = crate::rust_text::code(attributes);
@@ -638,7 +645,8 @@ impl Build {
             outside.push_str(&masked[at..direct.start()]);
             at = direct.end();
             let Some(opened) = GATE_CFG.find(direct.as_str()) else {
-                undecided |= captures_bounded(&APPLIED_CFG, direct.as_str(), 0).is_some();
+                undecided |= head(direct.as_str()) == VERSIONED
+                    || captures_bounded(&APPLIED_CFG, direct.as_str(), 0).is_some();
                 continue;
             };
             let inside = &direct.as_str()[opened.end()..];

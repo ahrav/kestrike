@@ -5983,3 +5983,60 @@ fn a_profile_that_writes_debug_assertions_leaves_the_option_undecided_for_every_
     });
     assert_eq!(named.err(), Some(true), "{found:?}");
 }
+
+/// The inventory of [`VERSIONED_SOURCES`]: the integration target `versioned` of the crate
+/// `far`.
+const VERSIONED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"versioned": {"tests": ["gated", "plain", "pathed", "within::t"]}},
+          "ignored": {}}}}"#;
+
+/// An integration target with a test behind an attribute of `rustversion`, a plain test, a
+/// test behind such an attribute whose path opens at the root, and a test in a module
+/// behind one.
+const VERSIONED_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/versioned.rs",
+        concat!(
+            "#[rustversion::nightly]\n#[test]\nfn gated() {}\n\n",
+            "#[test]\nfn plain() {}\n\n",
+            "#[::rustversion::since(1.90)]\n#[test]\nfn pathed() {}\n\n",
+            "#[rustversion::stable]\nmod within {\n    #[test]\n    fn t() {}\n}\n",
+        ),
+    ),
+];
+
+/// An attribute of `rustversion` keeps or removes its item by the compiler's version, which
+/// the tables of no build hold. A run of attributes with a direct attribute whose path
+/// opens with `rustversion` is undecided: a function behind it is refused as one that no
+/// build is shown to hold, and a module on the way behind it ends the judgment. A plain
+/// `#[test]` beside them counts.
+#[test]
+fn a_test_behind_an_attribute_of_rustversion_is_undecided_and_a_plain_test_counts() {
+    let inventory = json::parse(VERSIONED).unwrap();
+    let records = [cites("a", &["m::t", "plain"], &[])];
+    let found = judged_in(&VERSIONED_SOURCES, &inventory, &records);
+    assert_eq!(of_record(&found, "a"), []);
+    // A function behind an undecided run is one that no build is shown to hold.
+    for test in ["gated", "pathed"] {
+        let records = [cites("a", &[test], &[])];
+        let found = judged_in(&VERSIONED_SOURCES, &inventory, &records);
+        let place = "is no #[test] fn under its module path in the target versioned of the \
+                     far sources";
+        let untested = ("nonexistent-test".to_owned(), format!("{test} {place}"));
+        assert_eq!(of_record(&found, "a"), [untested], "{test}");
+    }
+    // A module on the way behind one ends the judgment with the file and the run.
+    let records = [cites("a", &["within::t"], &[])];
+    let fault = judging(&VERSIONED_SOURCES, &inventory, &records).unwrap_err();
+    let words = fault.to_string();
+    assert!(words.contains("crates/far/tests/versioned.rs"), "{words}");
+    let undecided = "a condition the reader cannot weigh: #[rustversion::stable]";
+    assert!(words.contains(undecided), "{words}");
+}
