@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
 };
+use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{
     Admitted, Device, Kind, Left, Reads, Standing, Steps, Untenured, admit, approved, clock_us,
@@ -24,6 +25,7 @@ use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::cell_form::planned_in_flight;
+use super::judged_tests::{WHOLE, checked, holding, judge, run};
 use super::measure::{
     Admission, AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN,
     IDENTITY_ELSEWHERE, Judging, Metered, TARGETS_BYTES, Unsynced, admitted_held, class_admitted,
@@ -64,6 +66,12 @@ pub(super) const CAPTURE_LINES: [&str; 6] = [
     r#"MEASURE {"target": "made.hit-throughput", "value": 8388608, "low": 0, "high": 9437184}"#,
     r#"MEASURE {"target": "made.first-recovered-hit", "value": 3.000000, "low": 3.000000, "high": 3.000000}"#,
 ];
+
+/// The name of a run's completion receipt in the state directory, as the measure case and the checker spell it.
+pub(super) const RECEIPT: &str = "cell-receipt";
+
+/// The attempt that a run of these cases states.
+pub(super) const ATTEMPT: &str = "01234567-89ab-cdef-0123-456789abcdef.7.11";
 
 fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
@@ -1034,7 +1042,7 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     assert!(open.samples.text() == text && !named.exists());
 }
 
-/// An input at or below the capture samples' name in the state directory is reserved: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it, and where the input's path leads through a link whose own target passes that entry, though the path as given and the file it leads to both stand outside the state directory. A path of links with no end is held as reserved. A path at another name, or at that name in another directory, is not.
+/// An input at or below the capture samples' name in the state directory is reserved, and so is one at the receipt's: as given, under the suffix `.tmp`, through a link to it, through a link to the state directory, where the entry at the name is itself a link that leads out of the state directory, to a file or to a directory with the input below it, and where the input's path leads through a link whose own target passes that entry, though the path as given and the file it leads to both stand outside the state directory. A path of links with no end is held as reserved. A path at another name, or at that name in another directory, is not.
 #[test]
 fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
     let (state, other) = (Dir::new(), Dir::new());
@@ -1051,6 +1059,8 @@ fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
         named.join("below"),
         link,
         through.join(CAPTURE_SAMPLES),
+        through.join(RECEIPT),
+        state.path().join(format!("{RECEIPT}.tmp")),
     ];
     for path in &held {
         assert!(reserved(state.path(), path), "{path:?}");
@@ -1061,6 +1071,7 @@ fn an_input_at_the_capture_samples_name_in_the_state_directory_is_reserved() {
         state.path().join("targets.json"),
         state.path().join("inputs").join(CAPTURE_SAMPLES),
         other.path().join(CAPTURE_SAMPLES),
+        other.path().join(RECEIPT),
         state.path().to_owned(),
     ];
     for path in &free {
@@ -1308,7 +1319,7 @@ fn the_hold_by_path_names_the_state_it_cannot_resolve_and_the_input_it_cannot_lo
     }
 }
 
-/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples' and the capture samples', each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. The two reads of an input's level are told apart by a link: an input that is a link to the entry at such a name is refused by the read that follows it, and an input whose own entry, a link, also stands at the name by the read that does not. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
+/// The checks of an input by its path compare spellings, and the retirement acts on the directory's entries. So ahead of the retirement each input is held by its device and inode numbers against the entries at the names the run retires or stages in the admitted directory: the record's, the samples', the capture samples' and the receipt's, each also with the suffix of its staging file. An input that is a hard link of the entry at such a name, which both checks by path pass since it is spelled outside the state directory, is refused by its variable's name, each of the six variables by its own, and the entry stays as it stands. The two reads of an input's level are told apart by a link: an input that is a link to the entry at such a name is refused by the read that follows it, and an input whose own entry, a link, also stands at the name by the read that does not. An input that is another file is admitted, with an earlier run's file at each of those names and with none, and so is an input with nothing at its path. A name that cannot be read refuses the run by the state's variable.
 #[test]
 fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_its_variable() {
     use super::super::cell::record::{RECORD, SAMPLES};
@@ -1347,7 +1358,7 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
         ("KESTRIKE_CELL_TARGETS", &targets),
         ("KESTRIKE_CELL_SHAPE", given.shape.as_deref().unwrap()),
     ];
-    let names = [RECORD, SAMPLES, CAPTURE_SAMPLES];
+    let names = [RECORD, SAMPLES, CAPTURE_SAMPLES, RECEIPT];
     let staged = names.map(|name| format!("{name}.tmp"));
     let mut refusals = 0;
     for (at, name) in names
@@ -1363,7 +1374,7 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
             "another file: {name}"
         );
         std::fs::remove_file(&entry).unwrap();
-        let (variable, input) = rows[at];
+        let (variable, input) = rows[at % rows.len()];
         std::fs::hard_link(input, &entry).unwrap();
         let before = entries(held);
         assert_eq!(by_path(), None, "premise: both checks by path pass: {name}");
@@ -1372,7 +1383,7 @@ fn an_input_that_is_the_entry_at_a_name_the_run_retires_or_stages_is_refused_by_
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 6, "each name, and each variable by its own");
+    assert_eq!(refusals, 8, "each name, and each variable by its own");
 
     // A hard link has the entry's numbers by either read of its level. A link tells the two apart: an input that is a link to the record has the record's numbers only where the link is followed, and an input whose own entry, a link, also stands at the record's name has them only where it is not.
     let record = held.join(RECORD);
@@ -2273,23 +2284,23 @@ fn the_input_checks_behind_the_admission_leave_a_run_cut_as_identity_unsynced_to
 fn an_earlier_run_s_capture_samples_are_removed_and_another_entry_at_the_name_refuses() {
     let (state, elsewhere) = (Dir::new(), Dir::new());
     let named = state.path().join(CAPTURE_SAMPLES);
-    assert_eq!(stale(state.path()), Ok(()), "no entry");
+    assert_eq!(stale(state.path(), CAPTURE_SAMPLES), Ok(()), "no entry");
     std::fs::write(&named, "an earlier run's\n").unwrap();
-    assert_eq!(stale(state.path()), Ok(()));
+    assert_eq!(stale(state.path(), CAPTURE_SAMPLES), Ok(()));
     assert!(!named.exists());
     let refused = Err(format!("{CAPTURE_SAMPLES}: no regular file"));
     let file = elsewhere.path().join("workload.json");
     std::fs::write(&file, "{}\n").unwrap();
     std::os::unix::fs::symlink(&file, &named).unwrap();
-    assert_eq!(stale(state.path()), refused);
+    assert_eq!(stale(state.path(), CAPTURE_SAMPLES), refused);
     assert!(named.is_symlink() && file.exists(), "the link stays");
     std::fs::remove_file(&named).unwrap();
     std::fs::create_dir(&named).unwrap();
-    assert_eq!(stale(state.path()), refused);
+    assert_eq!(stale(state.path(), CAPTURE_SAMPLES), refused);
     assert!(named.is_dir());
 }
 
-/// The retirement of an earlier run's files takes the capture samples only behind the cell's own retirement, and refuses an entry at their name that is no regular file ahead of every removal. An earlier run's record, samples and capture samples all go. Where the cell refuses its retirement, for an entry at its samples' name that is no regular file, the capture samples stay with the record. Where a directory stands at the capture samples' name, the run is refused by that name with the record and the samples in place. An identity record that the admission left unsynced refuses the run behind a retirement that removed all three, and stands ahead of the retirement's own refusal where there is one.
+/// The retirement of an earlier run's files takes the capture samples only behind the cell's own retirement, and refuses an entry at their name that is no regular file ahead of every removal but the receipt's. An earlier run's record, samples and capture samples all go. Where the cell refuses its retirement, for an entry at its samples' name that is no regular file, the capture samples stay with the record. Where a directory stands at the capture samples' name, the run is refused by that name with the record and the samples in place. An identity record that the admission left unsynced refuses the run behind a retirement that removed all three, and stands ahead of the retirement's own refusal where there is one.
 #[test]
 fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
     use super::super::cell::record::{RECORD, SAMPLES};
@@ -2363,7 +2374,7 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
         let sealed_in = sealing_inputs(&inputs(state.path(), false), Some(&lock));
         let before = entries(state.path());
         let mut out = Vec::new();
-        let exit = finished_sealed(&sealed_in, failed.clone(), true, &mut out, || ());
+        let exit = finished_sealed(&sealed_in, (failed.clone(), ATTEMPT), true, &mut out, || ());
         let kept = entries(state.path()) == before;
         (exit, String::from_utf8(out).unwrap(), kept)
     };
@@ -2392,9 +2403,9 @@ fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refus
     let named = state.path().join(RECORD);
     std::fs::write(&named, "an earlier run's\n").unwrap();
     let (exit, printed, kept) = sealed(&state);
-    // The run's end states the member of a delivered output beside what it was handed.
+    // The run's end states its attempt beside what it was handed.
     let mut sealed_record = failed.record.clone();
-    sealed_record["undelivered"] = Value::Null;
+    sealed_record["attempt"] = ATTEMPT.into();
     let line = format!("{sealed_record}\n");
     assert_eq!(std::fs::read_to_string(&named).unwrap(), line);
     assert!(
@@ -2515,7 +2526,7 @@ fn resealed_once_free(state: &Path, admitted: &AdmittedDir) -> Option<OwnerLock>
     resealed_free(state, admitted, true)
 }
 
-/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`. The three names are pinned at this call, and not at an admission as the driver pins them: a case that holds the pin against a later write calls [`resealed_pinned`] with a pin of its own.
+/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`. The four names are pinned at this call, and not at an admission as the driver pins them: a case that holds the pin against a later write calls [`resealed_pinned`] with a pin of its own.
 fn resealed_free(state: &Path, admitted: &AdmittedDir, retired: bool) -> Option<OwnerLock> {
     let outputs = pinned_now(admitted);
     resealed_pinned(state, admitted, (retired, outputs.as_ref()))
@@ -2735,7 +2746,13 @@ fn sealed_behind(inputs: &Inputs, swept: &Swept, custody: Option<&OwnerLock>) ->
     };
     let sealed_in = sealing_inputs(inputs, custody);
     let mut out = Vec::new();
-    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    let exit = finished_sealed(
+        &sealed_in,
+        (ended, ATTEMPT),
+        publishing.is_some(),
+        &mut out,
+        || (),
+    );
     (publishing.is_some(), exit)
 }
 
@@ -2816,7 +2833,7 @@ fn an_entry_that_changed_at_a_pinned_name_and_an_unread_pin_give_no_lock() {
     let admitted = AdmittedDir::at(state.path()).unwrap();
     let sealed =
         |outputs: Option<&Outputs>| resealed_taken(state.path(), &admitted, (false, outputs));
-    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES, RECEIPT] {
         let named = state.path().join(name);
         let absent = pinned_now(&admitted);
         let lock = sealed(absent.as_ref()).expect("premise: the name still absent");
@@ -2893,7 +2910,7 @@ fn a_pin_keeps_its_entry_open_and_a_file_made_at_the_removed_name_gives_no_lock(
 }
 
 #[test]
-fn the_driver_pins_its_three_names_behind_the_retirement_and_holds_each_final_lock_to_them() {
+fn the_driver_pins_its_output_names_behind_the_retirement_and_holds_each_final_lock_to_them() {
     let source = include_str!("measure.rs");
     let driver = source.split("\nfn measured(").nth(1).expect("the driver");
     let driver = driver.split("\n}\n").next().unwrap();
@@ -3294,7 +3311,7 @@ fn the_driver_holds_the_lifecycle_lock_from_ahead_of_its_admission_to_its_releas
     assert!(steps.is_sorted(), "{steps:?}");
 }
 
-/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a reseal of a run whose retirement was refused, with the three names pinned behind the other's write as the case's helper pins them at its call, is held to the entries as pinned and not to the names' absence, and takes the lock at once. In the driver such a run's pin is the one of its admission, so an entry written since refuses its seal as well, which the cases of the pin hold. The clean directory seals as before.
+/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples', the capture samples' or the receipt's name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a reseal of a run whose retirement was refused, with the three names pinned behind the other's write as the case's helper pins them at its call, is held to the entries as pinned and not to the names' absence, and takes the lock at once. In the driver such a run's pin is the one of its admission, so an entry written since refuses its seal as well, which the cases of the pin hold. The clean directory seals as before.
 #[test]
 fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_again() {
     use super::super::cell::binding::mappings_path;
@@ -3308,7 +3325,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     drop(clean);
     let absent = pinned_now(&admitted);
     assert!(absent.is_some(), "premise: the pin of a clean directory");
-    let named = [RECORD, SAMPLES, CAPTURE_SAMPLES].map(|name| state.path().join(name));
+    let named = [RECORD, SAMPLES, CAPTURE_SAMPLES, RECEIPT].map(|name| state.path().join(name));
     let written = named.into_iter().chain([mappings_path(state.path())]);
     let mut refusals = 0;
     for entry in written {
@@ -3323,7 +3340,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
         std::fs::remove_file(&entry).unwrap();
         refusals += 1;
     }
-    assert_eq!(refusals, 4, "each of the four entries");
+    assert_eq!(refusals, 5, "each of the five entries");
     let again = resealed_once_free(state.path(), &admitted);
     assert!(again.is_some(), "the directory, clean again");
 }
@@ -3923,7 +3940,7 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let state = Dir::new();
     let inputs = inputs(state.path(), false);
     let (base, user) = (inputs.base(), owner(state.path()));
-    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES, RECEIPT] {
         std::fs::write(state.path().join(name), "an earlier run's\n").unwrap();
     }
     std::fs::create_dir(state.path().join("cell-identity.tmp")).unwrap();
@@ -3999,7 +4016,13 @@ fn an_unsynced_admission_with_no_identity_record_of_the_run_ends_with_exit_1_and
     let ended = end.judged(Err(cut.clone()), None, released, provenance());
     let sealed_in = sealing_inputs(&inputs, custody.as_ref());
     let mut out = Vec::new();
-    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    let exit = finished_sealed(
+        &sealed_in,
+        (ended, ATTEMPT),
+        publishing.is_some(),
+        &mut out,
+        || (),
+    );
     drop(custody);
     let printed = String::from_utf8(out).unwrap();
     let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
@@ -4112,7 +4135,7 @@ fn a_failed_identity_read_at_the_admission_keeps_the_run_from_publishing_and_rel
     let ended = end.judged(Err(why.clone()), None, released.clone(), provenance());
     let sealed_in = sealing_inputs(&inputs, custody.as_ref());
     let mut out = Vec::new();
-    let exit = finished_sealed(&sealed_in, ended, locked, &mut out, || ());
+    let exit = finished_sealed(&sealed_in, (ended, ATTEMPT), locked, &mut out, || ());
     drop(custody);
     let printed = String::from_utf8(out).unwrap();
     let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
@@ -4440,332 +4463,388 @@ fn a_run_reads_as_retired_where_the_sweep_ran_whole_whatever_refused_it_behind()
     assert_eq!(left(&state), [true; 3]);
 }
 
-/// A standard output that takes a run's lines up to the line of the number `refused`, counted from 0, and refuses that one with a broken pipe, behind a call of `at_refusal`. The run's end writes each line and `RECORD` in one write.
-struct RefusingFrom<F: FnMut()> {
-    lines: usize,
-    refused: usize,
-    at_refusal: F,
+/// A standard output of a run's end in the state directory `state`. At its first write, which follows the seal, it keeps in `sealed` the entry that the seal left at the record's name. It refuses the act `refused`, counted from 0, with a broken pipe, behind a call of `at_refusal`. The run's end writes each line and `RECORD` in one write and flushes behind it, so each of them is two acts.
+struct RefusingFrom<'s> {
+    state: &'s Path,
+    sealed: Option<Option<Entry>>,
+    acts: usize,
+    refused: Option<usize>,
+    at_refusal: &'s dyn Fn(),
 }
 
-impl<F: FnMut()> std::io::Write for RefusingFrom<F> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.lines >= self.refused {
+impl RefusingFrom<'_> {
+    fn act<T>(&mut self, done: T) -> std::io::Result<T> {
+        if self.refused == Some(self.acts) {
             (self.at_refusal)();
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        self.lines += 1;
-        Ok(bytes.len())
+        self.acts += 1;
+        Ok(done)
+    }
+}
+
+impl std::io::Write for RefusingFrom<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let stands = || named_in(self.state, super::super::cell::record::RECORD);
+        self.sealed.get_or_insert_with(stands);
+        self.act(bytes.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.act(())
     }
 }
 
-/// A run publishes its record ahead of its lines' delivery, so a run whose standard output refuses a line, or `RECORD` alone behind every line, publishes the record once more: the command's status is 1, and the record at the name states exit 1, no measure counted, no verdict and, under `undelivered`, the kind of the error, with every other member as the run's end stated it. The second publication stands ahead of the hold of the run's end. A run whose output was delivered publishes its record once, with `undelivered` as null.
-#[test]
-fn a_run_whose_output_is_refused_publishes_its_record_again_with_exit_1_and_undelivered() {
-    use super::super::cell::record::RECORD;
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    assert_eq!((ended.exit, ended.measures.len()), (0, 5), "both arms");
-    let name = run.state.path().join(RECORD);
-    let published = || -> Value {
-        let text = std::fs::read_to_string(&name).expect("a record at the name");
-        serde_json::from_str(&text).unwrap()
-    };
+/// The entry at `name` in `dir`, or `None` where nothing stands there.
+fn named_in(dir: &Path, name: &str) -> Option<Entry> {
+    let mut found = entries(dir).into_iter();
+    found.find(|entry| entry.0 == Path::new(name))
+}
 
-    let mut out = Vec::new();
-    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
-    let mut delivered = ended.record.clone();
-    delivered["undelivered"] = Value::Null;
-    assert_eq!((exit, published()), (0, delivered.clone()), "the control");
-    assert_eq!(delivered["exit"], 0);
-    let printed = String::from_utf8(out).unwrap();
-    assert!(printed.ends_with(&format!("\nRECORD {delivered}\n")));
+/// The exit that the record in `entry` states.
+fn exit_of(entry: &Option<Entry>) -> Option<i64> {
+    let bytes = entry.as_ref()?.3.as_deref()?;
+    serde_json::from_slice::<Value>(bytes).ok()?["exit"].as_i64()
+}
 
-    let mut amended = delivered;
-    amended["exit"] = 1.into();
-    amended["measures"] = 0.into();
-    amended["verdict"] = Value::Null;
-    amended["undelivered"] = "BrokenPipe".into();
-    for (what, refused) in [("the first line", 0), ("RECORD alone", 5)] {
-        std::fs::remove_file(&name).unwrap();
-        let at_refusal = Cell::new(None);
+/// What the end of a run left in its state directory, and what the checker then answered over it.
+#[derive(Debug)]
+struct EndLeft {
+    exit: i32,
+    sealed: Option<Entry>,
+    record: Option<Entry>,
+    receipt: Option<Entry>,
+    checked: (i32, Option<Value>),
+}
+
+impl EndLeft {
+    /// The real end of `ended` in `state`, over an output that refuses the act `refused`, and the checker behind it.
+    fn behind(state: &Path, ended: Ended, refused: Option<usize>, at_refusal: &dyn Fn()) -> Self {
         let mut out = RefusingFrom {
-            lines: 0,
+            state,
+            sealed: None,
+            acts: 0,
             refused,
-            at_refusal: || at_refusal.set(Some(published()["exit"].clone())),
-        };
-        let at_hold = Cell::new(None);
-        let hold = || at_hold.set(Some(published()["exit"].clone()));
-        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, hold);
-        assert_eq!((exit, out.lines), (1, refused), "{what}");
-        assert_eq!(
-            at_refusal.take(),
-            Some(json!(0)),
-            "{what}: the record is published ahead of the lines"
-        );
-        assert_eq!(
-            at_hold.take(),
-            Some(json!(1)),
-            "{what}: amended ahead of the hold"
-        );
-        assert_eq!(published(), amended, "{what}");
-    }
-}
-
-/// If the install of the amended record fails after the removal of the published record, the record's name is vacant and the command exits with status 1. The install's link fails here with `EIO`.
-#[test]
-fn a_second_publication_that_fails_leaves_no_entry_at_the_record_s_name() {
-    use super::super::cell::record::RECORD;
-    use super::super::cell::state::REFUSED;
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let stood = Cell::new(false);
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || {
-            stood.set(name.is_file());
-            REFUSED.set(Some(libc::EIO));
-        },
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
-    assert!(
-        stood.get(),
-        "premise: the first publication stood at the refusal"
-    );
-    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
-    assert_eq!(exit, 1);
-    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
-    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
-}
-
-/// If another writer puts a file at the record's name between the removal's check and its rename, or between the install's file sync and its link, the command exits with status 1 and that file keeps its inode and bytes.
-#[test]
-fn a_second_publication_that_fails_leaves_another_writer_s_entry_at_the_record_s_name() {
-    use std::os::unix::fs::MetadataExt;
-    use std::rc::Rc;
-
-    use super::super::cell::record::RECORD;
-    use super::super::cell::state::{PLACING, TAKING};
-    const OTHER: &str = "another writer's record\n";
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let other = run.state.path().join(format!("{RECORD}.another"));
-    let entry = |path: &Path| {
-        let entry = std::fs::symlink_metadata(path).map_err(|error| error.kind())?;
-        let bytes = std::fs::read_to_string(path).map_err(|error| error.kind())?;
-        Ok::<_, std::io::ErrorKind>((entry.dev(), entry.ino(), bytes))
-    };
-
-    let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (what, hook, stands) in [
-        ("ahead of the removal's rename", &TAKING, true),
-        ("ahead of the install's link", &PLACING, false),
-    ] {
-        let _ = std::fs::remove_file(&name);
-        std::fs::write(&other, OTHER).unwrap();
-        let written = entry(&other).expect("the other writer's file");
-        let stood = Rc::new(Cell::new(None));
-        let put: Box<dyn FnOnce()> = {
-            let (name, other, stood) = (name.clone(), other.clone(), stood.clone());
-            Box::new(move || {
-                stood.set(Some(name.is_file()));
-                std::fs::rename(&other, &name).unwrap();
-            })
-        };
-        let armed = Cell::new(Some(put));
-        let mut out = RefusingFrom {
-            lines: 0,
-            refused: 0,
-            at_refusal: || hook.set(armed.take()),
-        };
-        let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
-        let ran = hook.take().is_none();
-        found.push((what, ran, stood.take(), exit, entry(&name)));
-        expected.push((what, true, Some(stands), 1, Ok(written)));
-    }
-    assert_eq!(found, expected);
-}
-
-/// An undisturbed repair reaches `RecordStep::Unlink` and leaves the amended record with `exit` set to 1 at the record's name. Every step it reaches is an unlink, a directory open or a directory sync.
-#[test]
-fn an_undisturbed_repair_leaves_the_amended_record_and_renames_no_file_over_the_name() {
-    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
-    use super::super::cell::record::RECORD;
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let mut amended = ended.record.clone();
-    amended["exit"] = 1.into();
-    amended["measures"] = 0.into();
-    amended["verdict"] = Value::Null;
-    amended["undelivered"] = "BrokenPipe".into();
-    let script = Cell::new(Some(Script {
-        outcomes: Vec::new(),
-        reached: Vec::new(),
-        observe: Box::new(|_| ()),
-    }));
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || SCRIPT.set(script.take()),
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
-    let script = SCRIPT.take().expect("premise: the output was refused");
-    let name = run.state.path().join(RECORD);
-    let text = std::fs::read_to_string(name).expect("a record at the name");
-    let stands: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!((exit, stands), (1, amended));
-    let steps: Vec<RecordStep> = script.reached.iter().map(|(step, _)| *step).collect();
-    assert!(steps.contains(&RecordStep::Unlink), "premise: {steps:?}");
-    let own = [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ];
-    assert!(steps.iter().all(|step| own.contains(step)), "{steps:?}");
-}
-
-#[test]
-fn an_entry_of_other_bytes_and_a_link_at_the_record_s_name_stay() {
-    use super::super::cell::record::RECORD;
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let refused = |at_refusal: &dyn Fn()| {
-        let mut out = RefusingFrom {
-            lines: 0,
-            refused: 0,
             at_refusal,
         };
-        finished_sealed(&inputs, ended.clone(), true, &mut out, || ())
-    };
+        let exit = finished_sealed(
+            &inputs(state, false),
+            (ended, ATTEMPT),
+            true,
+            &mut out,
+            || (),
+        );
+        Self {
+            exit,
+            sealed: out.sealed.expect("premise: the end wrote a line"),
+            record: named_in(state, super::super::cell::record::RECORD),
+            receipt: named_in(state, RECEIPT),
+            checked: checked(state),
+        }
+    }
 
-    let changed = Cell::new(Vec::new());
-    let exit = refused(&|| {
-        let mut bytes = std::fs::read(&name).expect("premise: the published record");
-        bytes.push(0xff);
-        std::fs::write(&name, &bytes).unwrap();
-        changed.set(bytes);
-    });
-    let kept = std::fs::read(&name).ok();
-    let other = Some(changed.take());
-    assert_eq!((exit, kept), (1, other), "other bytes stay");
-
-    let exit = refused(&|| {
-        std::fs::remove_file(&name).unwrap();
-        std::os::unix::fs::symlink("another-writer-s", &name).unwrap();
-    });
-    let kept = std::fs::read_link(&name).ok();
-    let link = Some(Path::new("another-writer-s"));
-    assert_eq!((exit, kept.as_deref()), (1, link), "a link stays");
+    /// What of this end contradicts a run that gives no pass: an exit of 1, no receipt, the entry at the record's name as the seal left it, and a checker that exits 1 with no `RESULT`.
+    fn passes(&self, what: &str) -> Vec<String> {
+        let held = [
+            ("the end's exit", self.exit == 1),
+            ("no receipt", self.receipt.is_none()),
+            ("the entry the seal left", self.record == self.sealed),
+            ("the checker's refusal", self.checked == (1, None)),
+        ];
+        let broken = held.into_iter().filter(|(_, held)| !held);
+        broken.map(|(rule, _)| format!("{what}: {rule}")).collect()
+    }
 }
 
-/// An in-place rewrite after the first read preserves the record's inode. After moving the entry aside, `cell_form::removed_as_read` rereads it through the open descriptor. The changed bytes trigger restoration of the rewritten record, and the command exits with status 1.
+/// The end of a whole run of two arms, whose record of exit 0 the checker takes beside its receipt.
+fn passing() -> Ended {
+    let run = run();
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 10), "both arms");
+    ended
+}
+
+/// A script of the record writer's steps with `outcomes`, which calls `observe` ahead of each step.
+fn scripted(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    observe: impl FnMut(RecordStep) + 'static,
+) -> Script {
+    Script {
+        outcomes,
+        reached: Vec::new(),
+        observe: Box::new(observe),
+    }
+}
+
+/// Puts a directory at the name that a removal by identity takes the record at `name` aside to, so that such a removal fails ahead of its rename.
+fn aside_taken(name: &Path) {
+    let mut aside = name.as_os_str().to_owned();
+    aside.push(format!(".{}.aside", std::process::id()));
+    std::fs::create_dir(aside).unwrap();
+}
+
+/// From this call on, no step of the cell writes, links, renames or removes the record at `name` or an entry beside it: each step of the record writer fails, and so do an install's link and a removal's move aside.
+fn unavailable(name: &Path) {
+    aside_taken(name);
+    super::super::cell::state::REFUSED.set(Some(libc::EIO));
+    let steps = [
+        RecordStep::Create,
+        RecordStep::Rename,
+        RecordStep::DirectoryOpen,
+        RecordStep::DirectorySync,
+        RecordStep::Unlink,
+    ];
+    let failed = steps.map(|step| [(step, Scripted::Errno(libc::EIO)); 4]);
+    SCRIPT.set(Some(scripted(failed.concat(), |_| ())));
+}
+
+/// A run whose output failed gives no pass: the seal left a record of exit 0 ahead of the first line, and behind a line that is refused, with the storage unavailable from then on, behind a refused write of `RECORD` and behind a refused flush of it, that record stands as the seal left it, no receipt stands beside it, and the checker refuses it.
 #[test]
-fn a_record_rewritten_in_place_ahead_of_its_move_aside_stays_with_its_new_bytes() {
-    use std::os::unix::fs::MetadataExt;
+fn a_run_whose_output_failed_leaves_a_record_with_no_receipt_that_the_checker_refuses() {
+    use super::super::cell::state::REFUSED;
+    let ended = passing();
+    let acts = 2 * (ended.measures.len() + 1);
+    let mut passed = Vec::new();
+    for (what, refused, lost) in [
+        ("a refused line, with the storage unavailable", 0, true),
+        ("a refused last write", acts - 2, false),
+        ("a refused last flush", acts - 1, false),
+    ] {
+        let state = Dir::new();
+        let at_refusal = || {
+            if lost {
+                unavailable(&state.path().join(super::super::cell::record::RECORD));
+            }
+        };
+        let left = EndLeft::behind(state.path(), ended.clone(), Some(refused), &at_refusal);
+        SCRIPT.take();
+        REFUSED.take();
+        assert_eq!(exit_of(&left.sealed), Some(0), "premise: {what}");
+        passed.extend(left.passes(what));
+    }
+    assert_eq!(passed, Vec::<String>::new());
+}
+
+/// Another writer renames a file of the record's bytes onto the record's name behind the seal's rename, and the run's output then refuses its first line. The seal reports the replacement, and the run's end removes nothing by a comparison of bytes: the other writer's file keeps its inode and each of its bytes, and no receipt stands. The start commit's seal removes the entry by its name itself, so over that cell the name is vacant.
+#[test]
+fn a_file_of_the_record_s_bytes_that_replaced_the_record_keeps_its_inode_and_gets_no_receipt() {
     use std::rc::Rc;
 
     use super::super::cell::record::RECORD;
-    use super::super::cell::state::TAKING;
-    fn numbers(path: &Path) -> Option<(u64, u64)> {
-        let entry = std::fs::symlink_metadata(path).ok()?;
-        Some((entry.dev(), entry.ino()))
-    }
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let rewritten = Rc::new(Cell::new(None));
-    let rewrite: Box<dyn FnOnce()> = {
-        let (name, rewritten) = (name.clone(), rewritten.clone());
-        Box::new(move || {
-            let published = numbers(&name);
-            let mut bytes = std::fs::read(&name).expect("premise: the published record");
-            bytes.push(0xff);
-            std::fs::write(&name, &bytes).unwrap();
-            rewritten.set(Some((published, bytes)));
-        })
+    let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
+    let state = Dir::new();
+    let dir = state.path().to_owned();
+    let (mut renamed, put) = (false, Rc::new(Cell::new(None)));
+    let placed = put.clone();
+    let observe = move |step| match step {
+        RecordStep::Rename => renamed = true,
+        RecordStep::DirectoryOpen if std::mem::take(&mut renamed) => {
+            std::fs::copy(dir.join(RECORD), dir.join("another")).unwrap();
+            std::fs::rename(dir.join("another"), dir.join(RECORD)).unwrap();
+            placed.set(named_in(&dir, RECORD));
+        }
+        _ => {}
     };
-    let armed = Cell::new(Some(rewrite));
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || TAKING.set(armed.take()),
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
-    assert!(TAKING.take().is_none(), "premise: the removal ran");
-    let (published, bytes) = rewritten.take().expect("premise: the rewrite ran");
-    assert!(published.is_some(), "premise: the record stood");
-    let left = (numbers(&name), std::fs::read(&name).ok());
-    assert_eq!((exit, left), (1, (published, Some(bytes))));
-    let aside = (run.state.path()).join(format!("{RECORD}.{}.aside", std::process::id()));
-    assert_eq!(numbers(&aside), None, "no entry stays at the aside name");
+    let ended = passing();
+    SCRIPT.set(Some(scripted(Vec::new(), observe)));
+    let left = EndLeft::behind(state.path(), ended, Some(0), &|| ());
+    SCRIPT.take();
+    let put = put.take();
+    assert_eq!(exit_of(&put), Some(0), "premise: the other writer's file");
+    assert_eq!(left.passes("a replaced record"), Vec::<String>::new());
+    let stands = if start_form { None } else { put };
+    assert_eq!(left.record, stands, "the entry at the record's name");
 }
 
-/// When standard output refuses the first line, `unrepaired` creates a directory at the record's aside name, which fails the removal's rename. It returns the command's status.
-pub(super) fn unrepaired(inputs: &Inputs, ended: Ended) -> i32 {
-    use super::super::cell::record::RECORD;
-    let aside = (inputs.state).join(format!("{RECORD}.{}.aside", std::process::id()));
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || std::fs::create_dir(&aside).unwrap(),
-    };
-    finished_sealed(inputs, ended, true, &mut out, || ())
-}
-
-/// If the second publication and the removal both fail, the exit-0 record remains at `cell-record`. The command exits with status 1 and writes one line to its error stream that says `cell-record` can still state exit 0. The case uses a child process to capture that line.
+/// On each road on which the seal leaves a record of exit 0 at the name beside an end of exit 1, a run that delivered its output gives no pass: no receipt stands beside that record and the checker refuses it. The roads: a first publication whose directory sync fails, and a retirement whose removal fails; a look that held no file, since a record of exit 0 took the name behind it; and a first publication whose rename was made and then returned an error, so that it handed back no file. On each the amended publication fails ahead of its rename. The start commit's seal removes by the record's name, and that removal fails here as well, so the record stands over both cells.
 #[test]
-fn a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so() {
+fn a_record_of_exit_0_that_the_seal_left_beside_an_end_of_exit_1_has_no_receipt() {
     use super::super::cell::record::RECORD;
+    const LOST: Scripted = Scripted::Errno(libc::EIO);
+    /// A road: its name, the step that fails on it, what happens ahead of that step, and the outcomes of the two creates.
+    type Road = (
+        &'static str,
+        RecordStep,
+        fn(&Path),
+        [(RecordStep, Scripted); 2],
+    );
+    let create = |outcome| (RecordStep::Create, outcome);
+    let amended = [create(Scripted::Pass), create(LOST)];
+    let rows: [Road; 3] = [
+        (
+            "a retirement whose removal fails",
+            RecordStep::DirectorySync,
+            aside_taken,
+            amended,
+        ),
+        (
+            "a look that held no file",
+            RecordStep::Create,
+            |name| std::fs::write(name, &*WHOLE).unwrap(),
+            [create(LOST); 2],
+        ),
+        (
+            "a rename that was made and returned an error",
+            RecordStep::Rename,
+            |name| std::fs::rename(name.with_extension("tmp"), name).unwrap(),
+            amended,
+        ),
+    ];
+    let ended = passing();
+    let mut passed = Vec::new();
+    for (what, at, act, creates) in rows {
+        let state = Dir::new();
+        let (name, mut act) = (state.path().join(RECORD), Some(act));
+        let mut outcomes = creates.to_vec();
+        outcomes.push((RecordStep::Unlink, LOST));
+        if at != RecordStep::Create {
+            outcomes.push((at, LOST));
+        }
+        let observe = move |step| {
+            if step == at
+                && let Some(act) = act.take()
+            {
+                act(&name);
+            }
+        };
+        SCRIPT.set(Some(scripted(outcomes, observe)));
+        let left = EndLeft::behind(state.path(), ended.clone(), None, &|| ());
+        SCRIPT.take();
+        assert_eq!(exit_of(&left.sealed), Some(0), "premise: {what}");
+        passed.extend(left.passes(what));
+    }
+    assert_eq!(passed, Vec::<String>::new());
+}
+
+/// The control: the run sealed a record of exit 0 and delivered every line, so the end returns 0 behind a receipt that states the record's attempt and the digest of its bytes, and the checker prints a `RESULT` that reads ok.
+#[test]
+fn a_delivered_run_of_exit_0_leaves_a_receipt_of_its_attempt_and_its_record() {
+    let state = Dir::new();
+    let left = EndLeft::behind(state.path(), passing(), None, &|| ());
+    let (record, receipt) = (left.record.clone(), left.receipt.clone());
+    let record = record.and_then(|entry| entry.3).expect("the record");
+    let receipt = receipt.and_then(|entry| entry.3).expect("the receipt");
+    let stated: Value = serde_json::from_slice(&record).unwrap();
+    let digest = sha256_of(&record);
+    let owed = format!(
+        "{{\"attempt\":{},\"record_sha256\":\"{digest}\"}}\n",
+        stated["attempt"]
+    );
+    assert_eq!(String::from_utf8(receipt).unwrap(), owed);
+    assert!(stated["attempt"].is_string(), "{}", stated["attempt"]);
+    assert_eq!((left.exit, left.record == left.sealed), (0, true));
+    let (exit, result) = left.checked;
+    assert_eq!(
+        (exit, result.map(|result| result["ok"].clone())),
+        (0, Some(json!(true)))
+    );
+}
+
+/// A receipt that the run's end does not install, or does not know to be on the disk, ends the command with exit 1 and one line on its error stream with the receipt's name and the cause. Behind an error ahead of its link no receipt stands, and an entry that stood at its name stays as it stood: the checker refuses the record. Behind a failed sync of the directory, which follows the link, the receipt stands, and it is true, so the checker reads the record. The case reads the lines of a child of its own.
+#[test]
+fn a_receipt_that_is_not_lodged_ends_with_exit_1_and_one_line_heard_from_a_child() {
+    use super::super::cell::state::REFUSED;
     use crate::exact_child;
     let id = concat!(
         module_path!(),
-        "::a_repair_that_neither_amends_nor_removes_leaves_the_record_and_says_so",
+        "::a_receipt_that_is_not_lodged_ends_with_exit_1_and_one_line_heard_from_a_child",
     );
     let id = id.split_once("::").expect("a module").1;
     let child = exact_child::is_child(id);
     if child {
         exact_child::report(&exact_child::entered(id));
     }
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let mut published = ended.record.clone();
-    published["undelivered"] = Value::Null;
-    assert_eq!(published["exit"], 0, "premise");
-    let exit = unrepaired(&inputs, ended);
-    let name = run.state.path().join(RECORD);
-    let text = std::fs::read_to_string(name).expect("a record at the name");
-    let left: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
+    let ended = passing();
+
+    let state = Dir::new();
+    REFUSED.set(Some(libc::ENOSPC));
+    let left = EndLeft::behind(state.path(), ended.clone(), None, &|| ());
+    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
+    assert_eq!(left.passes("ahead of the link"), Vec::<String>::new());
+    assert_eq!(exit_of(&left.record), Some(0), "the record stays");
+
+    let state = Dir::new();
+    std::fs::write(state.path().join(RECEIPT), "another writer's\n").unwrap();
+    let stood = named_in(state.path(), RECEIPT);
+    let left = EndLeft::behind(state.path(), ended.clone(), None, &|| ());
+    assert_eq!(
+        (left.exit, &left.receipt),
+        (1, &stood),
+        "an entry at the name"
+    );
+    assert_eq!(left.record, left.sealed);
+    assert_eq!(left.checked, (1, None), "an entry at the name");
+
+    let state = Dir::new();
+    let sync = |outcome| (RecordStep::DirectorySync, outcome);
+    let outcomes = vec![sync(Scripted::Pass), sync(Scripted::Errno(libc::EROFS))];
+    SCRIPT.set(Some(scripted(outcomes, |_| ())));
+    let left = EndLeft::behind(state.path(), ended, None, &|| ());
+    let script = SCRIPT.take().expect("the script");
+    assert_eq!(script.outcomes, [], "premise: the directory's sync failed");
+    assert_eq!((left.exit, left.record == left.sealed), (1, true));
+    assert!(left.receipt.is_some(), "behind the link the receipt stands");
+    assert_eq!(left.checked.0, 0, "and it is the record's");
     if child {
         return;
     }
     let said = said_by_a_child(id);
-    let line = format!(
-        "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, AlreadyExists: a record of exit 0 can stand at that name"
-    );
-    let told = said.iter().filter(|said| **said == line).count();
-    assert_eq!(told, 1, "{said:?}");
+    for why in [
+        "StorageFull: the receipt may stand at that name and is not known to be on the disk",
+        "an entry stands at that name",
+        "ReadOnlyFilesystem: the receipt may stand at that name and is not known to be on the disk",
+    ] {
+        let line = format!("measure: {RECEIPT}: {why}");
+        let told = said.iter().filter(|said| **said == line).count();
+        assert_eq!(told, 1, "{why}: {said:?}");
+    }
+}
+
+/// A run retires an earlier receipt first. A receipt that cannot be removed, by a failed unlink or for a directory at its name, refuses the run ahead of the bind with every entry as it stood, and a removal that is not known to be on the disk refuses it as well. Where the retirement is refused for another name behind the receipt's, the earlier record stays and gives no pass.
+#[test]
+fn an_earlier_receipt_is_retired_ahead_of_every_other_name_and_refuses_a_run_that_keeps_it() {
+    use super::super::cell::record::SAMPLES;
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    for (failed, directory, stays) in [
+        (Some(RecordStep::Unlink), None, true),
+        (Some(RecordStep::DirectorySync), None, false),
+        (None, Some(RECEIPT), true),
+        (None, Some(SAMPLES), false),
+        (None, Some(CAPTURE_SAMPLES), false),
+    ] {
+        let what = format!("{failed:?}, {directory:?}");
+        let dir = holding();
+        let state = dir.path();
+        assert_eq!(
+            checked(state).0,
+            0,
+            "premise: {what}: the earlier run passes"
+        );
+        for name in [SAMPLES, CAPTURE_SAMPLES] {
+            std::fs::write(state.join(name), "an earlier run's\n").unwrap();
+        }
+        if let Some(name) = directory {
+            std::fs::remove_file(state.join(name)).unwrap();
+            std::fs::create_dir(state.join(name)).unwrap();
+        }
+        let mut owed = entries(state);
+        owed.retain(|entry| stays || entry.0 != Path::new(RECEIPT));
+        let failed = failed.map(|step| (step, Scripted::Errno(libc::EROFS)));
+        SCRIPT.set(Some(scripted(failed.into_iter().collect(), |_| ())));
+        let swept = retired_earlier(state, BOOT, Unsynced::Nothing, Standing::Stale);
+        SCRIPT.take();
+        let why = match directory {
+            Some(name) => format!("{name}: no regular file"),
+            None => "cell-receipt: ReadOnlyFilesystem".to_owned(),
+        };
+        assert_eq!(swept, (false, Err((why, Standing::Stale))), "{what}");
+        assert_eq!(entries(state), owed, "{what}");
+        if !stays {
+            assert_eq!(checked(state), (1, None), "{what}: the earlier record");
+        }
+    }
 }
 
 /// Callers count diagnostic lines from the child run. `said_by_a_child` returns those lines only if `exact_child::credited` accepts the child's end for `id`.
@@ -4777,234 +4856,6 @@ fn said_by_a_child(id: &str) -> Vec<String> {
     let (ended, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
     assert!(exact_child::credited(id, &ended), "{ended:?}");
     said
-}
-
-/// If the removal's unlink succeeds, its directory sync returns `EIO` and the install's link returns `ENOSPC`, the record's name stays vacant. The command exits with status 1 and reports the removal and the failed install exactly once on its error stream.
-#[test]
-fn a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so() {
-    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
-    use super::super::cell::record::RECORD;
-    use super::super::cell::state::REFUSED;
-    use crate::exact_child;
-    let id = concat!(
-        module_path!(),
-        "::a_removal_unsynced_behind_its_unlink_and_a_refused_install_leave_no_entry_and_say_so",
-    );
-    let id = id.split_once("::").expect("a module").1;
-    let child = exact_child::is_child(id);
-    if child {
-        exact_child::report(&exact_child::entered(id));
-    }
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-    let script = Cell::new(Some(Script {
-        outcomes: vec![unsynced],
-        reached: Vec::new(),
-        observe: Box::new(|_| ()),
-    }));
-    let stood = Cell::new(false);
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || {
-            stood.set(name.is_file());
-            SCRIPT.set(script.take());
-            REFUSED.set(Some(libc::ENOSPC));
-        },
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
-    let script = SCRIPT.take().expect("premise: the output was refused");
-    assert!(
-        stood.get(),
-        "premise: the first publication stood at the refusal"
-    );
-    let removal = [
-        (RecordStep::Unlink, None),
-        (RecordStep::DirectoryOpen, None),
-        (unsynced.0, Some(unsynced.1)),
-    ];
-    assert_eq!(script.reached, removal, "premise: the removal's steps");
-    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
-    assert_eq!(exit, 1);
-    let gone = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
-    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound));
-    if child {
-        return;
-    }
-    let said = said_by_a_child(id);
-    let line = format!(
-        "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, StorageFull"
-    );
-    let told = said.iter().filter(|said| **said == line).count();
-    assert_eq!(told, 1, "{said:?}");
-}
-
-/// If the removal succeeds and the install's link returns `ENOSPC`, the record's name stays vacant. If another writer puts a file at the name between the removal and the install's link, that file keeps its bytes. In both runs the command exits with status 1 and reports the removal and the failed install exactly once on its error stream, with the link's error kind or with the entry at the name.
-#[test]
-fn a_removed_record_whose_amended_record_is_not_installed_says_why() {
-    use std::rc::Rc;
-
-    use super::super::cell::record::RECORD;
-    use super::super::cell::state::{PLACING, REFUSED};
-    use crate::exact_child;
-    const OTHER: &str = "another writer's record\n";
-    let id = concat!(
-        module_path!(),
-        "::a_removed_record_whose_amended_record_is_not_installed_says_why",
-    );
-    let id = id.split_once("::").expect("a module").1;
-    let child = exact_child::is_child(id);
-    if child {
-        exact_child::report(&exact_child::entered(id));
-    }
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let name = run.state.path().join(RECORD);
-    let left = || std::fs::read_to_string(&name).map_err(|error| error.kind());
-
-    let stood = Cell::new(false);
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || {
-            stood.set(name.is_file());
-            REFUSED.set(Some(libc::ENOSPC));
-        },
-    };
-    let exit = finished_sealed(&inputs, ended.clone(), true, &mut out, || ());
-    assert!(
-        stood.get(),
-        "premise: the first publication stood at the refusal"
-    );
-    assert_eq!(REFUSED.take(), None, "premise: the link was refused");
-    let vacant = Err(std::io::ErrorKind::NotFound);
-    assert_eq!((exit, left()), (1, vacant), "a refused link");
-
-    let removed = Rc::new(Cell::new(None));
-    let put: Box<dyn FnOnce()> = {
-        let (name, removed) = (name.clone(), removed.clone());
-        Box::new(move || {
-            let entry = std::fs::symlink_metadata(&name).map_err(|error| error.kind());
-            removed.set(Some(entry.err() == Some(std::io::ErrorKind::NotFound)));
-            std::fs::write(&name, OTHER).unwrap();
-        })
-    };
-    let armed = Cell::new(Some(put));
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || PLACING.set(armed.take()),
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
-    assert!(PLACING.take().is_none(), "premise: the install ran");
-    assert_eq!(removed.take(), Some(true), "premise: the removal ran");
-    let other = Ok(OTHER.to_owned());
-    assert_eq!((exit, left()), (1, other), "another writer's entry");
-    if child {
-        return;
-    }
-    let said = said_by_a_child(id);
-    for why in ["StorageFull", "an entry stands at that name"] {
-        let line = format!(
-            "measure: {RECORD}: the record of a run whose lines were not delivered was removed and its amended record was not installed, {why}"
-        );
-        let told = said.iter().filter(|said| **said == line).count();
-        assert_eq!(told, 1, "{why}: {said:?}");
-    }
-}
-
-/// The test runs in a child process because lowering the process-wide `RLIMIT_NOFILE` soft limit to 0 would affect other tests in the same process.
-#[test]
-fn a_regular_record_whose_open_fails_stays_and_the_command_says_so() {
-    use super::super::cell::record::RECORD;
-    use crate::exact_child;
-    /// `PutBack` restores the soft descriptor limit on drop, including during a panic's unwind.
-    struct PutBack(libc::rlimit);
-    impl Drop for PutBack {
-        fn drop(&mut self) {
-            // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `self.0` lives until the call returns.
-            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const self.0) };
-        }
-    }
-    let id = concat!(
-        module_path!(),
-        "::a_regular_record_whose_open_fails_stays_and_the_command_says_so",
-    );
-    let id = id.split_once("::").expect("a module").1;
-    let limit = || {
-        let mut open = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: `getrlimit` writes one `rlimit` through the pointer, and `open` is a live `rlimit` of this frame.
-        let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut open) };
-        assert_eq!(read, 0, "premise: the descriptor limit is read");
-        open
-    };
-    if !exact_child::is_child(id) {
-        let before = limit().rlim_cur;
-        let said = said_by_a_child(id);
-        let kind = std::io::Error::from_raw_os_error(libc::EMFILE).kind();
-        let line = format!(
-            "measure: {RECORD}: the record of a run whose lines were not delivered was neither amended nor removed, {kind:?}: a record of exit 0 can stand at that name"
-        );
-        let told = said.iter().filter(|said| **said == line).count();
-        assert_eq!(told, 1, "{said:?}");
-        let behind = limit().rlim_cur;
-        assert!(before > 0, "premise: the parent may open descriptors");
-        assert_eq!(behind, before, "the parent's soft limit stays");
-        return;
-    }
-    exact_child::report(&exact_child::entered(id));
-    let run = Run::new(None);
-    let inputs = inputs(run.state.path(), false);
-    stand_in(&inputs, &CAPTURE_LINES, 0);
-    let ended = run.ended(&inputs, Ok(&run.none), true);
-    let mut published = ended.record.clone();
-    published["undelivered"] = Value::Null;
-    assert_eq!(published["exit"], 0, "premise");
-    let name = run.state.path().join(RECORD);
-    let open = limit();
-    let limited = |to: libc::rlimit| {
-        // SAFETY: `setrlimit` reads one `rlimit` through the pointer, and `to` lives until the call returns.
-        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const to) };
-        assert_eq!(set, 0, "premise: the descriptor limit is set");
-    };
-    let closed = libc::rlimit {
-        rlim_cur: 0,
-        ..open
-    };
-    let (unopened, lowered) = (Cell::new(None), Cell::new(None));
-    let mut out = RefusingFrom {
-        lines: 0,
-        refused: 0,
-        at_refusal: || {
-            let put_back = lowered.take().unwrap_or_else(|| PutBack(open));
-            limited(closed);
-            lowered.set(Some(put_back));
-        },
-    };
-    let hold = || {
-        let regular = name.symlink_metadata().is_ok_and(|entry| entry.is_file());
-        let refused = std::fs::File::open(&name).map_err(|error| error.raw_os_error());
-        unopened.set(Some((regular, refused.err())));
-        drop(lowered.take());
-    };
-    let exit = finished_sealed(&inputs, ended, true, &mut out, hold);
-    let restored = limit().rlim_cur;
-    assert_eq!(restored, open.rlim_cur, "premise: the limit is put back");
-    let unopened = unopened.take();
-    let regular_and_refused = Some((true, Some(Some(libc::EMFILE))));
-    assert_eq!(unopened, regular_and_refused, "premise: the open failed");
-    let text = std::fs::read_to_string(name).expect("a record at the name");
-    let left: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!((exit, left), (1, published), "the record of exit 0 stays");
 }
 
 /// The final seal runs as locked only where the record's name is read as a regular file or as free. A name that cannot be read counts as standing, as in every other check of the run's names: where the state path leads to an entry that is no directory, so the lookup of the record's name fails with another error than a missing entry, the seal runs as one that holds no lock, and the printed record states the end as unsynced in that seal's word.
@@ -5025,7 +4876,7 @@ fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
         record: json!({"cut": "a run that ended early", "exit": 1}),
     };
     let mut out = Vec::new();
-    let exit = finished_sealed(&unread, failed, true, &mut out, || ());
+    let exit = finished_sealed(&unread, (failed, ATTEMPT), true, &mut out, || ());
     let printed = String::from_utf8(out).unwrap();
     assert_eq!(exit, 1);
     assert!(printed.contains("\"unsynced\":\"WouldBlock\""), "{printed}");
@@ -5068,7 +4919,7 @@ fn the_final_seal_leaves_a_link_at_a_record_name_it_cannot_read() {
         record: json!({"cut": "a run that ended early", "exit": 1}),
     };
     let mut out = Vec::new();
-    let exit = finished_sealed(&unread, failed, true, &mut out, || ());
+    let exit = finished_sealed(&unread, (failed, ATTEMPT), true, &mut out, || ());
     let printed = String::from_utf8(out).unwrap();
     let kept = std::fs::read_link(&link).ok();
     assert_eq!(
@@ -5093,7 +4944,9 @@ fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
         "let copy = match (&ran, publishing) {\n        (Ok(ran), Some(lock)) => {\n            published_sealed(Some(lock), SAMPLES, ran.samples.text(), &Pinned::of)\n        }\n        _ => None,\n    };",
         "shed_capture(publishing, captured, &Pinned::of)",
         "let locked = publishing.is_some();",
-        "finished_sealed(&sealed_in, ended, locked, &mut Printed, hold)",
+        "finished_sealed(&sealed_in, (ended, &attempt), locked, &mut Printed, hold)",
+        "let (pid, begun_us) = (std::process::id(), clock_us().unwrap_or_default());\n    let attempt = format!(\"{}.{pid}.{begun_us}\", device.boot);",
+        "parted(sealing, unstopped);",
     ];
     for text in once {
         assert_eq!(driver.matches(text).count(), 1, "{text}");
@@ -5104,9 +4957,17 @@ fn the_driver_publishes_and_seals_under_the_lock_of_publishing_alone() {
     for other in ["published_as(", "published_capture(", "finished_held("] {
         assert_eq!(driver.matches(other).count(), 0, "{other}");
     }
-    // The identity claim is read under the admission's lock, which the retirement's road consumes.
+    // The identity claim is read under the admission's lock, which the retirement's road consumes. The attempt is made ahead of that retirement, and the run's end, which lodges its receipt, stands ahead of the lock's parting.
     let at = |text: &str| driver.find(text).expect("counted above");
-    assert!(at(once[0]) < at("= retired_earlier(&held, "));
+    let steps = [
+        once[0],
+        once[6],
+        "= retired_earlier(&held, ",
+        once[5],
+        once[7],
+    ]
+    .map(at);
+    assert!(steps.is_sorted(), "{steps:?}");
 }
 
 /// A writer that holds the owner lock alone publishes in the gap. The cell's own measure takes the owner lock by the state directory's name and never the run's guard, so it can publish a record and samples in the admitted directory while a run of this entry holds no owner lock. A run that retired those names at its admission then takes no lock to seal under and writes nothing: neither its samples nor its capture samples are published, its final seal writes and removes nothing, and the writer's record and samples stand byte for byte, the samples with the digest the writer's record states.
@@ -5143,7 +5004,13 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
         record: json!({"exit": 1}),
     };
     let mut out = Vec::new();
-    let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
+    let exit = finished_sealed(
+        &sealed_in,
+        (ended, ATTEMPT),
+        publishing.is_some(),
+        &mut out,
+        || (),
+    );
     assert!(custody.is_none(), "no lock to seal under");
     assert!(stored.is_none() && captured.is_none(), "nothing published");
     assert_eq!(exit, 1);
@@ -5331,7 +5198,7 @@ fn a_claim_keeps_the_entries_it_read_open_while_it_lives() {
     assert!(!claim.stands(&lock), "a record and a mark made since");
 }
 
-/// A run whose pin of its three output names was not read is cut ahead of the bind. Every seal of a run is held to that pin, so a run with none could publish nothing behind its arms. A pin that was not read, as below a level that is no directory, cuts the run by the state's variable with the standing that its step leaves ahead of the bind, for each step a mappings file asks of the bind. The run's end over that cut prints the `RECORD` alone, with exit 1 and the cut's words, and for a run with no bind on record the hand-back asks no release. No device-free case can run the driver, so its order is held by its source: the retirement, the pin, this hold, then the limit's check and the bind in one chain, whose refusal goes to the hand-back, so no bind is made and no arm runs.
+/// A run whose pin of its output names was not read is cut ahead of the bind. Every seal of a run is held to that pin, so a run with none could publish nothing behind its arms. A pin that was not read, as below a level that is no directory, cuts the run by the state's variable with the standing that its step leaves ahead of the bind, for each step a mappings file asks of the bind. The run's end over that cut prints the `RECORD` alone, with exit 1 and the cut's words, and for a run with no bind on record the hand-back asks no release. No device-free case can run the driver, so its order is held by its source: the retirement, the pin, this hold, then the limit's check and the bind in one chain, whose refusal goes to the hand-back, so no bind is made and no arm runs.
 #[test]
 fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     use super::super::cell::record::RECORD;
@@ -5382,7 +5249,7 @@ fn a_run_whose_pin_of_its_output_names_was_not_read_is_cut_ahead_of_the_bind() {
     };
     let ended = end.judged(Err(why.clone()), None, released, provenance());
     let mut out = Vec::new();
-    let exit = finished_sealed(&inputs, ended, false, &mut out, || ());
+    let exit = finished_sealed(&inputs, (ended, ATTEMPT), false, &mut out, || ());
     let printed = String::from_utf8(out).unwrap();
     let record = printed.strip_prefix("\nRECORD ").expect("the record alone");
     let record: Value = serde_json::from_str(record).unwrap();
@@ -5430,7 +5297,7 @@ fn the_cut_of_an_unread_pin_names_the_kind_of_the_read_s_error() {
     assert_eq!(pin_read(absent.as_ref(), Binding::Bind), Ok(()));
 }
 
-/// A pin of the three output names that was read lets the run go on to its bind. A directory with no entry at any of the three names reads as a pin of three absent names, and so does one with an earlier run's file at each: the hold returns no cut for either, for each step a mappings file asks of the bind. A missing entry is no unread pin.
+/// A pin of the output names that was read lets the run go on to its bind. A directory with no entry at any of the names reads as a pin of absent names, and so does one with an earlier run's file at each: the hold returns no cut for either, for each step a mappings file asks of the bind. A missing entry is no unread pin.
 #[test]
 fn a_pin_of_the_output_names_that_was_read_lets_the_run_go_on_to_its_bind() {
     use super::super::cell::record::{RECORD, SAMPLES};
@@ -5507,7 +5374,7 @@ fn a_claim_that_cannot_be_read_refuses_the_run_ahead_of_the_retirement_and_the_b
     assert!(places.is_sorted(), "{places:?}");
 }
 
-/// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples' or the capture samples' name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.
+/// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples', the capture samples' or the receipt's name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.
 #[test]
 fn a_run_publishes_under_no_lock_where_a_name_it_retired_stands() {
     use super::super::cell::binding::mappings_path;
@@ -5517,7 +5384,7 @@ fn a_run_publishes_under_no_lock_where_a_name_it_retired_stands() {
     let lock = OwnerLock::acquire(state.path()).unwrap();
     assert!(publishing(Some(&lock), true).is_some(), "a clean directory");
     assert!(publishing(None, true).is_none() && publishing(None, false).is_none());
-    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES, RECEIPT] {
         let named = state.path().join(name);
         std::fs::write(&named, "another run's\n").unwrap();
         let before = entries(state.path());
@@ -6465,9 +6332,10 @@ fn the_published_record_states_the_shape_record_a_run_was_given_or_null() {
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let published = |shape: Option<Value>| {
+        stale(&inputs.state, RECEIPT).expect("premise: an earlier receipt is retired");
         let ended = run.ended_shaped(&inputs, Ok(&run.none), true, shape);
         let mut out = Vec::new();
-        let exit = finished_sealed(&inputs, ended, true, &mut out, || ());
+        let exit = finished_sealed(&inputs, (ended, ATTEMPT), true, &mut out, || ());
         let text = std::fs::read_to_string(run.state.path().join(RECORD)).unwrap();
         let record: Value = serde_json::from_str(&text).unwrap();
         let printed = String::from_utf8(out).unwrap();

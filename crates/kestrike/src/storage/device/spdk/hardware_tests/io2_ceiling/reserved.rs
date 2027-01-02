@@ -1,6 +1,6 @@
 //! The shared inputs held apart from the entries a run reserves in its state directory and in the cell's device directory.
 //!
-//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples under, by the spelling of its path, or through an entry of [`reserved_numbers`] or of [`acquired_numbers`], by the device and inode of each level it leads through. The second are compared ahead of the owner lock's acquisition, which can remove or move such an entry. An entry that takes one of their names between the comparison and the acquisition is not compared. A level that cannot be read, otherwise than as a missing entry, is held as taken. A reserved name whose entry neither set reads is held by its spelling alone, so a hard link of it passes: among them are the tools' outputs `cell-tape` and `cell-measures` and, in this tree's cell alone, the aside names of the record and the samples. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
+//! - NO-INPUT-RESERVED: at the check, no input that these checks pass leads to or through a name that the cell reserves in the state directory or the kind's measure case publishes its capture samples or its receipt under, by the spelling of its path, or through an entry of [`reserved_numbers`] or of [`acquired_numbers`], by the device and inode of each level it leads through. The second are compared ahead of the owner lock's acquisition, which can remove or move such an entry. An entry that takes one of their names between the comparison and the acquisition is not compared. A level that cannot be read, otherwise than as a missing entry, is held as taken. A reserved name whose entry neither set reads is held by its spelling alone, so a hard link of it passes: among them are the tools' outputs `cell-tape` and `cell-measures` and, in this tree's cell alone, the aside names of the record and the samples. The names that a characterization's own `fio-run` writes, its job, its output and its receipt with the receipt's `.part` form, are held by no check here.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,9 @@ use super::cell_form::{refused, swept};
 
 /// The name the kind's measure case publishes its capture samples under. That case's next run removes the entry as an earlier run's output.
 const CAPTURE_SAMPLES: &str = "cell-samples-capture";
+
+/// The name the kind's measure case lodges its completion receipt under. That case's next run removes the entry as an earlier run's.
+const COMPLETION_RECEIPT: &str = "cell-receipt";
 
 /// Whether `error` reads a missing entry: nothing at the name, or a level above it that is no directory.
 fn missing(error: &std::io::Error) -> bool {
@@ -58,7 +61,7 @@ fn walked(path: &Path, links: usize, own: &dyn Fn(&Path) -> bool) -> bool {
     })
 }
 
-/// Whether `path` stands at or below [`CAPTURE_SAMPLES`] in `state`, or that name with `.tmp` behind it, by its spelling and through its links. A path that [`walked`] counts as held stands there too, and so does each path where `state` or the path does not resolve for another reason than a missing entry. The cell's own check reserves the names its run writes, and this name is none of them.
+/// Whether `path` stands at or below [`CAPTURE_SAMPLES`] or [`COMPLETION_RECEIPT`] in `state`, or one of the two with `.tmp` behind it, by its spelling and through its links. A path that [`walked`] counts as held stands there too, and so does each path where `state` or the path does not resolve for another reason than a missing entry. The cell's own check reserves the names its run writes, and these two are none of them.
 pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let Some(state) = resolved(state) else {
         return true;
@@ -66,7 +69,8 @@ pub(super) fn reserved(state: &Path, path: &Path) -> bool {
     let own = |entry: &Path| {
         let first = (entry.strip_prefix(&state).ok()).and_then(|below| below.components().next());
         (first.and_then(|first| first.as_os_str().to_str()))
-            .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
+            .map(|name| name.strip_suffix(".tmp").unwrap_or(name))
+            .is_some_and(|name| [CAPTURE_SAMPLES, COMPLETION_RECEIPT].contains(&name))
     };
     resolved(path).is_none_or(|path| own(&path)) || walked(path, 40, &own)
 }
@@ -162,6 +166,7 @@ fn reserved_numbers_by(
         record::RECORD,
         SAMPLES,
         CAPTURE_SAMPLES,
+        COMPLETION_RECEIPT,
         record::IDENTITY,
         crate::bind::MAPPINGS_NAME,
         "cell-unstopped",

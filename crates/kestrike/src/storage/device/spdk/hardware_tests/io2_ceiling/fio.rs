@@ -1,4 +1,4 @@
-//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's own check reserves in the state directory and the two of the kind's capture samples. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
+//! fio's program: the form of its path, its digest, and its place apart from the names that the cell's own check reserves in the state directory and those of the kind's capture samples and receipt. Its refusals stand ahead of a start of `fio-run`, whose own refusal reads as a writer that may still run.
 //!
 //! - SUPPLIED-AT-THE-READ: the owner, the mode and the digest of the program are those of the file that the admission read, and each directory on its path was root's or the command's user's alone to change then. No descriptor of it is kept, and a run is handed the path, which `fio-run` resolves again. So they say nothing of a file that one of the two puts at the name behind that read. The operator keeps the path and the file's bytes unchanged until the run's writers have ended.
 
@@ -51,7 +51,7 @@ pub(super) fn fio_of(
     }
 }
 
-/// Holds `path` clear of each name that the cell's own check reserves in the state directory `state` and of the two of the kind's capture samples there. Another path inside that directory passes. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
+/// Holds `path` clear of each name that the cell's own check reserves in the state directory `state` and of those of the kind's capture samples and receipt there. Another path inside that directory passes. A path that the check cannot walk is refused as one that is not clear, and a state directory that does not resolve is refused by its own variable.
 pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
     let named =
         std::fs::canonicalize(state).map_err(|error| cell_form::misplaced(state, error.kind()))?;
@@ -65,7 +65,7 @@ pub(super) fn fio_placed(state: &Path, path: &Path) -> Result<(), String> {
             error.kind()
         )),
         Ok(false) if reserved(state, path) => refused(
-            "a path at or below neither name of the measure case's capture samples in the state directory",
+            "a path at or below no name of the measure case's capture samples or receipt in the state directory",
         ),
         Ok(false) => Ok(()),
     }

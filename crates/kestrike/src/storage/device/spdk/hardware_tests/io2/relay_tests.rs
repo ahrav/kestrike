@@ -796,18 +796,11 @@ fn checked(ended: &Ended) -> Value {
     // The fixture's run was given no targets file: its class is no candidate's and its targets digest is null.
     record["class"] = "baseline".into();
     record["targets_sha256"] = Value::Null;
-    let marks = [
-        "cut",
-        "teardown",
-        "unstopped",
-        "release",
-        "judge",
-        "limit",
-        "undelivered",
-    ];
+    let marks = ["cut", "teardown", "unstopped", "release", "judge", "limit"];
     for mark in marks {
         record[mark] = Value::Null;
     }
+    record["attempt"] = "an attempt".into();
     record["kernel_read"] = "read".into();
     record["samples_sha256"] = "5a".repeat(32).into();
     let clean = json!({"hit": 0});
