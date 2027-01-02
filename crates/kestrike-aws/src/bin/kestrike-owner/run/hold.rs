@@ -42,9 +42,15 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
 }
 
 /// What a run does behind a stop that is not proven. A run that ends keeps, beside the lines it drains,
-/// whether its incarnation read its store cycle as ended or as not proven ([`Unproven::cycle_read`]), which
+/// whether its store cycle was read as ended or as not proven ([`Unproven::cycle_read`]), which
 /// every copy of the value shares: the body holds one and the supervisor of the port and of the teardown
-/// watchdog another.
+/// watchdog another, and a start of several owners builds the value over the flag that a range sets
+/// ([`Unproven::over`]).
+///
+/// A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: the value is set in the turn that reads the cycle's end,
+/// ahead of every stop behind that turn, and each hold and each caught unwind asks it ([`Unproven::hold`],
+/// [`Unproven::resets`]). A cycle that nobody has read yet is not known, and a hold ahead of its reading
+/// ends as a hold behind a whole cycle does.
 #[derive(Clone)]
 pub(crate) enum Unproven {
     Parks,
@@ -57,16 +63,31 @@ const RESET: &str = "no start follows until an operator has made the reset";
 
 impl Unproven {
     pub(crate) fn of(files: bool, err: &Handoff) -> Self {
+        Self::over(files, err, Arc::default())
+    }
+
+    /// [`of`](Self::of) over `reset`, a flag that another reader of the store cycle sets where it reads the
+    /// cycle as ended or as not proven: the flag of the several ranges, which a range sets where it sets
+    /// its own, so each hold of the process asks the value the range set.
+    pub(crate) fn over(files: bool, err: &Handoff, reset: Arc<AtomicBool>) -> Self {
         match files {
-            true => Self::Ends(err.drained(), Arc::default()),
+            true => Self::Ends(err.drained(), reset),
             false => Self::Parks,
         }
     }
 
-    /// Makes `cycle`, the incarnation's reading of its store cycle, known to each hold behind it. The body
-    /// calls this where it has its end and ahead of its return, so ahead of the release: the port and the
-    /// teardown watchdog ask their supervisor inside the release, ahead of the place where the returned end
-    /// takes its status.
+    /// Whether the store cycle was read as ended or as not proven, by any copy of this value: what a
+    /// caught unwind asks, as a hold does. `false` for a run that parks, which ends with no status.
+    pub(crate) fn resets(&self) -> bool {
+        matches!(self, Self::Ends(_, reset) if reset.load(Ordering::Acquire))
+    }
+
+    /// Makes `cycle`, a reading of the store cycle, known to each hold and each caught unwind behind it.
+    /// The turn that reads the cycle's end calls this in the act that keeps the end, and the body calls it
+    /// once more where it has its end, for a cycle that no turn read and that its whole reading finds
+    /// ended or not proven, ahead of its return and so ahead of the release: the port and the teardown
+    /// watchdog ask their supervisor inside the release, ahead of the place where the returned end takes
+    /// its status.
     pub(crate) fn cycle_read(&self, cycle: Cycle) {
         if let Self::Ends(_, reset) = self
             && cycle != Cycle::Whole

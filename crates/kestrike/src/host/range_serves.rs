@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::fmt::Display;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -76,19 +77,25 @@ pub struct Given<'p, P, C> {
 
 pub struct RangeServes<'p, P, C> {
     given: Given<'p, P, C>,
-    cycle: AtomicBool,
+    /// Whether a range read its store cycle as ended or as not proven. Shared ([`cycle`](Self::cycle)): a range sets it where it has that reading, and a caller that ends its process at a stop that is not proven reads it there, ahead of the ranges' return.
+    cycle: Arc<AtomicBool>,
 }
 
 impl<'p, P, C> RangeServes<'p, P, C> {
     pub fn new(given: Given<'p, P, C>) -> Self {
         Self {
             given,
-            cycle: AtomicBool::new(false),
+            cycle: Arc::default(),
         }
     }
 
     pub fn cycle_ended(&self) -> bool {
         self.cycle.load(Ordering::Acquire)
+    }
+
+    /// The flag that [`cycle_ended`](Self::cycle_ended) reads, for a caller that shares it.
+    pub fn cycle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cycle)
     }
 }
 

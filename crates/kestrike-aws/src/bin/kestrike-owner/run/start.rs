@@ -431,7 +431,14 @@ pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unh
     }
 }
 
-pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> Laid {
+/// What the last line of a run that ends with the status of a store cycle's end says of that status, ahead of the words of a device that was left.
+const RESET: &str = "no start follows until an operator has made the reset; ";
+
+/// What `up`, the start's steps under the mark and the bring-up with its release, leaves: the custody its end shows, with the run's end and last line. A run under `unproven` that ends, as on a listed host, leaves its files and the mark behind an end that shows a device in reach; one that parks keeps its custody.
+///
+/// An unwind of `up` is caught here and hands no end over. THE CYCLE'S STATUS WINS there as at a hold: the run asks `unproven` whether its store cycle was read as ended or as not proven, which the turn that read it made known, and ends with [`End::Cycle`] and the instruction of that status where it was, and with [`End::Left`] where it was not.
+pub(crate) fn left(unproven: &Unproven, up: impl FnOnce() -> Ended<Outcome, String>) -> Laid {
+    let ends = matches!(unproven, Unproven::Ends(..));
     let ended = match catch_unwind(AssertUnwindSafe(up)) {
         Ok(ended) => ended,
         Err(unwound) => {
@@ -439,8 +446,12 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
             std::mem::forget(unwound);
             let why = "the dataplane's start, the incarnation behind it or its release unwound, and no whole \
                        release is proven; a device may be left in reach of memory";
+            let (end, reset) = match unproven.resets() {
+                true => (End::Cycle, RESET),
+                false => (End::Left, ""),
+            };
             return match ends {
-                true => Custody::Left(((End::Left, format!("{why}; {LEFT}")), true)),
+                true => Custody::Left(((end, format!("{why}; {reset}{LEFT}")), true)),
                 false => Custody::Kept(why.to_owned()),
             };
         }
@@ -464,7 +475,7 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
     let reset = match end {
-        End::Cycle => "no start follows until an operator has made the reset; ",
+        End::Cycle => RESET,
         _ => "",
     };
     match (reach, ends) {
@@ -1111,7 +1122,7 @@ impl Start<'_> {
             let starved = OnceCell::new();
             let ran = Cell::new(false);
             let unproven = Unproven::of(files.is_some(), &lines.err);
-            let custody = left(files.is_some(), || {
+            let custody = left(&unproven, || {
                 keys.with_view(|keys| {
                     let parts = Parts {
                         gate: &gate,

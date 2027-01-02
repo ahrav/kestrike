@@ -362,9 +362,15 @@ pub(crate) struct Now<'n> {
     statuses: &'n [Vec<Status>; 2],
     said: &'n [String],
     words: &'n [AtomicBool],
+    /// The flag the ranges' serves share with their caller ([`RangeServes::cycle`]), as it reads now.
+    known: &'n AtomicBool,
 }
 
 impl Now<'_> {
+    /// Whether a sharer of the serves' flag reads a store cycle as ended or as not proven, now.
+    pub(crate) fn cycle_known(&self) -> bool {
+        self.known.load(Ordering::Acquire)
+    }
     pub(crate) fn says(&self, opening: &str) -> bool {
         self.said.iter().any(|line| line.starts_with(opening))
     }
@@ -515,12 +521,14 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
             seen.extend(std::iter::from_fn(|| cell.take()).take(2));
         }
     };
+    let known = serves.inner.cycle();
     let mut park = || {
         took();
         let asked = asks(&Now {
             statuses: &statuses.borrow(),
             said: &lines.lock().unwrap(),
             words: &words,
+            known: &known,
         });
         stop.fetch_or(asked, Ordering::AcqRel);
         std::thread::sleep(Duration::from_micros(200));
@@ -748,16 +756,28 @@ fn an_owner_whose_store_cycle_is_not_whole_starts_no_more_and_its_neighbour_serv
         let world = World::new(4);
         let shut = Cell::new(false);
         let beside = Cell::new(None);
+        // What a sharer of the serves' flag reads where the case first sees the owner's end said, with its neighbour still serving, and what it read at every look ahead of that.
+        let (early, known) = (Cell::new(false), Cell::new(None));
         let seen = run(&world, |now| {
             if now.served(0) > 0 && now.served(1) > 0 && !shut.replace(true) {
                 unreadable(&world.record(1));
             }
             let ended = |line: &String| line.starts_with("owner 1: ended ");
-            if now.said.iter().any(ended) && beside.get().is_none() {
+            let said = now.said.iter().any(ended);
+            if !shut.get() && now.cycle_known() {
+                early.set(true);
+            }
+            if said && beside.get().is_none() {
                 beside.set(Some(now.served(0)));
+                known.set(Some(now.cycle_known()));
             }
             beside.get().is_some_and(|at| now.served(0) >= at + 3)
         });
+        assert_eq!(
+            (early.get(), known.get()),
+            (false, Some(true)),
+            "A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: a sharer of the flag reads nothing ahead of the lost read, and reads the range's own reading where its end is said, with its neighbour still serving and the ranges not returned"
+        );
         assert_eq!(
             (seen.over, &seen.held[..], seen.proven()),
             (Over::Requested, &[][..], Some(Way::Reset)),

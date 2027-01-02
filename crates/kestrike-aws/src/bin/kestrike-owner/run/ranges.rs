@@ -163,7 +163,6 @@ impl Composed<'_> {
             last
         };
         let dataplane = first.plan.dataplane();
-        let unproven = Unproven::of(ready.held().is_some(), err);
         let (time, pages) = (Source::host(), NodePages::read(host));
         Ok(self.keys.with_view(|keys| {
             let serves = RangeServes::new(Given {
@@ -181,6 +180,8 @@ impl Composed<'_> {
                 said: &told,
                 pause: &std::thread::sleep,
             });
+            // A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: the value that each hold of this process asks is the flag that a range sets where it reads its store cycle as ended or as not proven, so a stop that is not proven behind that reading, inside the ranges' serving or in the release behind it, ends the run with the cycle's status.
+            let unproven = Unproven::over(ready.held().is_some(), err, serves.cycle());
             let units = first.plan.layout().units;
             let mut stage = LabHeldDrive::of(host, ready, first.plan.spdk(), count, units);
             let mut budget = EngineBudget::new(first.plan.allowance());

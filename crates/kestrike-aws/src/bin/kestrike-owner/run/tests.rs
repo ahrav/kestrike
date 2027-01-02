@@ -83,7 +83,7 @@ use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
     left, mapped, on, over, permits_format, settled,
 };
-use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{Cycle, Outcome, Paging, Parking, Seen, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
     verified,
@@ -1848,11 +1848,13 @@ fn a_pin_refused_with_no_device_probed_is_released_and_the_same_boot_starts_agai
     let at = |step, code| PinError { step, code };
     // The custody of a start that ended refused with `refused` behind a release that ran `stages`, what
     // stood at the mark's name at the bring-up, and what stands there behind the rule.
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+    let ends = Unproven::of(true, &lines.err);
     let mut ruled = |refused: StartError<String>, stages: &[ReleaseStage]| {
         let mut at_bring_up = None;
         let up = |_: &mut OwnerLock| {
             at_bring_up = Some(read());
-            left(true, || Ended {
+            left(&ends, || Ended {
                 body: Err(refused),
                 release: Ok(ReleaseReport {
                     stages: stages.to_vec(),
@@ -2240,7 +2242,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
     // The custody of a bring-up that returns `ended`, or that unwinds where there is none.
     let read = |ended: Option<Ended<Outcome, String>>| {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
-        match left(false, || ended.unwrap_or_else(unwinds)) {
+        match left(&Unproven::Parks, || ended.unwrap_or_else(unwinds)) {
             Custody::Kept(why) => format!("kept: {why}"),
             Custody::Left(((end, line), held)) => format!("left {end:?}, held {held}: {line}"),
             Custody::Released(((end, line), false)) => format!("released {end:?}: {line}"),
@@ -2782,13 +2784,22 @@ impl WatermarkLog for Marks {
 /// reads the duties' gain alone, which begins behind the lane's start, lets the tenure serve behind that
 /// request and fails the case; so does one that refuses an unavailable read and starts behind an unknown
 /// write, behind which the store may hold a value nobody acknowledged.
+///
+/// A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: the act that keeps the end makes it known to the run's
+/// holds. A copy of the run's value that was made ahead of the reading, as the supervisor's is, reads
+/// nothing behind a clean client and reads the end behind each of the two others. A keeping that makes
+/// nothing known until the body's end fails the case.
 #[test]
 fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
-    let cycle = Cell::new(None);
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
+    let unproven = Unproven::of(true, &lines.err);
+    let supervisors = unproven.clone();
+    let cycle = Seen::new(&unproven);
     let opened = || Client::open(Unreachable, Marks).expect("a client");
     let mut clean = Some(opened());
     let started = lane_behind(&cycle, &mut clean, |client| Ok(client.take().is_some()));
     assert_eq!((started.ok(), cycle.get()), (Some(true), None));
+    assert!(!supervisors.resets(), "a clean client: nothing is known");
 
     let unstarted = |_: &mut Option<Client<Unreachable, Marks>>| -> io::Result<bool> {
         panic!("no lane starts behind a cycle's end")
@@ -2813,11 +2824,17 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
         ),
     ];
     for (client, end, words) in rows {
-        let (cycle, mut failed) = (Cell::new(None), Some(client));
+        let unproven = Unproven::of(true, &lines.err);
+        let supervisors = unproven.clone();
+        let (cycle, mut failed) = (Seen::new(&unproven), Some(client));
         let refused = lane_behind(&cycle, &mut failed, unstarted);
         let refused = refused.map_err(|error| (error.kind(), error.to_string()));
         assert_eq!(refused, Err((io::ErrorKind::Other, words.to_owned())));
         assert_eq!(cycle.get(), Some(end));
+        assert!(
+            supervisors.resets(),
+            "{words}: the end is known to each copy"
+        );
         assert!(failed.is_some(), "the client stays in its place");
     }
 }
@@ -3961,7 +3978,7 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
                           on where it finds none";
 
-/// Each end with no proven stop of a device, on a listed host.
+/// Each end with no proven stop of a device, on a listed host. An unwind hands no end over: it ends with the status of a device that was left, and, A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN, with the cycle's status and the instruction of that status where a turn read the cycle's end ahead of the unwind, through the act by which the tenure's turn keeps that end. The row rejects a caught unwind that names the status of a device that was left whatever was read, which permits a next start where the cycle's end forbids one.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
     use ReleaseStage::{CallerStop, PayloadPool, PortStop, Undo};
@@ -3987,6 +4004,11 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
     let state = || Cause::Port(PortError::State);
     let rows = [
         ("unwound", None, End::Left),
+        (
+            "unwound behind a turn that read the cycle's end",
+            None,
+            End::Cycle,
+        ),
         (
             "the controller's stop",
             ended(refused(), CallerStop, words(), &[]),
@@ -4029,9 +4051,21 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
         ),
     ];
     let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
+    // An unwind's line says what it can of the device, and the instruction stands behind it.
+    let unwound = "a device may be left in reach of memory; no start follows until an operator has made the reset; ";
+    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
-        match left(true, || bring_up.unwrap_or_else(unwinds)) {
+        let unproven = Unproven::of(true, &lines.err);
+        let reset = match (&bring_up, end) {
+            (None, End::Cycle) => {
+                // The turn that reads the cycle's end keeps it and makes it known, ahead of the unwind.
+                Seen::new(&unproven).read(CycleEnd::Unknown);
+                unwound
+            }
+            _ => reset,
+        };
+        match left(&unproven, || bring_up.unwrap_or_else(unwinds)) {
             Custody::Left(((ended, line), _)) => {
                 assert_eq!(ended, end, "{what}: {line}");
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
@@ -4041,7 +4075,6 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             _ => panic!("{what}: no end that leaves its files"),
         }
     }
-    let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {
         let supervisor = Parked(Unproven::of(files, &lines.err));
         assert_eq!(
@@ -4104,13 +4137,34 @@ fn leaving() {
             }
             "controller" => unproven.hold("the controller's stop stayed unproven"),
             "cycle" => {
-                // The body read its cycle as not proven and made that known ahead of its return. The teardown watchdog then finds its deadline passed inside the release, and its worker asks the supervisor from its own thread while this one stands in the release.
-                unproven.cycle_read(Cycle::Unproven);
-                let supervisor = Arc::new(Parked(unproven));
+                // The supervisor's copy is made ahead of the body, as the start makes it. The body then reads its cycle whole at its end, through the tenure's own reading: no store client came back, so the cycle's end is not proven, and that reading makes it known. The teardown watchdog then finds its deadline passed inside the release, and its worker asks the supervisor from its own thread while this one stands in the release.
+                let supervisor = Arc::new(Parked(unproven.clone()));
+                let read = Seen::new(&unproven).whole(None, &Exit::Stopped, None, false);
+                assert_eq!(read, Cycle::Unproven, "the premise: no client came back");
                 let _watchdog = Watchdog::arm(Duration::ZERO, supervisor).expect("the worker");
                 loop {
                     std::thread::park();
                 }
+            }
+            "turn-halt" => {
+                // A serving turn reads the cycle's end, and the incarnation's stop behind that turn holds: the controller's halt fails.
+                let _supervisor = Parked(unproven.clone());
+                Seen::new(&unproven).read(CycleEnd::Unknown);
+                unproven.hold("the controller's stop stayed unproven")
+            }
+            "turn-card" => {
+                // A serving turn reads the cycle's end, and the card asks its supervisor inside the incarnation's stop, through the copy that was made ahead of the body.
+                let supervisor = Parked(unproven.clone());
+                Seen::new(&unproven).read(CycleEnd::Unavailable);
+                supervisor.contain();
+            }
+            "range" => {
+                // One range of two: the process's value stands over the flag that the ranges share, and a range sets that flag where it reads its own cycle as lost. The card of its neighbour then asks the supervisor.
+                let flag = Arc::new(AtomicBool::new(false));
+                let ranges = Unproven::over(true, &lines.err, Arc::clone(&flag));
+                let supervisor = Parked(ranges.clone());
+                flag.store(true, Ordering::Release);
+                supervisor.contain();
             }
             "twice" => {
                 let second = unproven.clone();
@@ -4133,7 +4187,9 @@ fn leaving() {
     }
 }
 
-/// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host. Each row ends its process with status 13 but the last, whose body read its cycle as not proven ahead of its return and whose teardown watchdog then asks the supervisor from its own thread, inside the release: that process ends with status 9, and its line names the reset. The row rejects a supervisor that ends every unproven stop with status 13, which permits a next start where the cycle's end forbids one.
+/// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host. A stop that is not proven ends its process with status 13 where nobody has read the store cycle as lost: the rows `late`, `card`, `twice`, `controller` and `unread`. A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: each other row ends with status 9, and its line names the reset. In `cycle` the supervisor's copy of the run's value is made first, the body then reads its cycle as not proven at its end, through the tenure's own reading of the whole, and the teardown watchdog asks the supervisor from its own thread, inside the release. In `turn-halt` a serving turn reads the cycle's end, through the act by which the tenure's turn keeps it, and the incarnation's stop then holds at the controller's halt. In `turn-card` the card asks its supervisor behind such a turn, through the copy made ahead of it. In `range` the run's value stands over the flag of the several ranges, one range sets it, and the card asks.
+///
+/// The rows reject a supervisor that ends every unproven stop with status 13, which permits a next start where the cycle's end forbids one; a reading of the whole that makes nothing known, under which `cycle` ends with 13; a turn that keeps the end and makes it known only at the body's end, under which `turn-halt` and `turn-card` end with 13; and a value of the several ranges that is a copy of their flag and not the flag, under which `range` ends with 13.
 #[test]
 fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host() {
     if child::is_child(LEFT_CASE) {
@@ -4141,6 +4197,7 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
     }
     let card = "a stop of the dataplane stayed unproven or passed its deadline";
     let reset = format!("{card}; no start follows until an operator has made the reset");
+    let halted = "the controller's stop stayed unproven; no start follows until an operator has made the reset";
     let rows = [
         ("late", Some(card), None, 13),
         ("card", Some(card), Some(BOOT), 13),
@@ -4153,6 +4210,9 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         ),
         ("unread", None, Some(BOOT), 13),
         ("cycle", Some(reset.as_str()), Some(BOOT), 9),
+        ("turn-halt", Some(halted), Some(BOOT), 9),
+        ("turn-card", Some(reset.as_str()), Some(BOOT), 9),
+        ("range", Some(reset.as_str()), Some(BOOT), 9),
     ];
     for (row, why, marked, ends) in rows {
         let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
@@ -4209,29 +4269,40 @@ fn handled() {
     assert_eq!(unsafe { libc::atexit(says) }, 0);
     let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
     let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
-    let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
+    let row = std::env::var("LEFT_ROW").expect("the case's row");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), 1).expect("the handoffs");
+    let unproven = Unproven::of(true, &lines.err);
     let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
-        match leaves {
-            true => left(true, || {
-                std::panic::resume_unwind(Box::new("a stage's panic"))
-            }),
-            false => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
+        let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
+        match row.as_str() {
+            "left" => left(&unproven, unwinds),
+            "lost" => {
+                // A serving turn reads the cycle's end, and the bring-up then unwinds: the caught unwind asks what that turn made known.
+                Seen::new(&unproven).read(CycleEnd::Unknown);
+                left(&unproven, unwinds)
+            }
+            _ => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
         }
     });
     std::process::exit(over(settled(ended, lock), lines).into())
 }
 
-/// An exit handler of the native library's could close the device that the end left, or give its memory back.
+/// An exit handler of the native library's could close the device that the end left, or give its memory back. The row `lost` is an unwind behind a serving turn that read the cycle's end: its process ends with status 9, its line names the reset ahead of the words of a device that was left, no exit handler runs and the mark stays. It rejects a caught unwind that ends with the status of a device that was left whatever a turn read, which the supervisor follows with a next start.
 #[test]
 fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
     if child::is_child(HANDLER_CASE) {
         return handled();
     }
-    for (row, status, words) in [("left", 13, LEFT_WORDS), ("proven", 4, "run: a proven end")] {
+    let lost = format!("no start follows until an operator has made the reset; {LEFT_WORDS}");
+    let rows = [
+        ("left", 13, LEFT_WORDS),
+        ("lost", 9, lost.as_str()),
+        ("proven", 4, "run: a proven end"),
+    ];
+    for (row, status, words) in rows {
         let (files, state, _) = lab_host(&format!("run-handler-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -4253,7 +4324,7 @@ fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_pro
         assert!(said, "{row}: the run's line: {stderr:#?}");
         let ran = stderr.iter().any(|line| line == HANDLER_RAN);
         assert_eq!(ran, row == "proven", "{row}: {stderr:#?}");
-        assert_eq!(state.join(MARK).exists(), row == "left", "{row}");
+        assert_eq!(state.join(MARK).exists(), row != "proven", "{row}");
         removed([files, state]);
     }
 }

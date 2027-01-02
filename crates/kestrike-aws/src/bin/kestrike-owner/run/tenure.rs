@@ -43,7 +43,10 @@
 //!   store job's on the lane's thread among them, behind each of which a store call may stand that no
 //!   tally counted, hold no proof that the cycle named no end, and the run ends as behind an end of the
 //!   cycle. The client's alarm behind a failed watermark write follows a request whose own outcome the
-//!   client knows, and its run ends by its exit.
+//!   client knows, and its run ends by its exit. An end that the lane's start or a serving turn reads is
+//!   made known in the act that keeps it ([`Seen`]), so a stop of a device that is not proven behind that
+//!   reading, and an unwind that is caught behind it, end the run with the cycle's status and not with
+//!   the status of a device that was left; a hold ahead of the reading ends with that status still.
 //! - TURNS-GO-ON: the turn clock is boot time in microseconds and never stands still ([`Turns`]). A suspend
 //!   the boot clock detects is acknowledged at the reading that meets it, so the clock goes on with the
 //!   suspended time counted. A clock that gives no reading behind that is failed for the incarnation's
@@ -359,18 +362,67 @@ impl Turns {
     }
 }
 
+/// The end of the store cycle as the lane's start or a serving turn read it, kept for the incarnation's
+/// end. A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: the act that keeps an end makes it known to the run's
+/// [`Unproven`] as well, whose every copy shares it, so a stop that is held between the turn that read the
+/// end and the body's end, by the incarnation's own stop, by the port or by the teardown watchdog, and an
+/// unwind that is caught behind that turn, end the run with the cycle's status.
+pub(crate) struct Seen<'u> {
+    end: Cell<Option<CycleEnd>>,
+    unproven: &'u Unproven,
+}
+
+impl<'u> Seen<'u> {
+    pub(crate) fn new(unproven: &'u Unproven) -> Self {
+        Self {
+            end: Cell::new(None),
+            unproven,
+        }
+    }
+
+    /// Keeps `end` and makes it known, in this order and with no call between the two.
+    pub(crate) fn read(&self, end: CycleEnd) {
+        self.end.set(Some(end));
+        self.unproven.cycle_read(Cycle::Ended(end));
+    }
+
+    /// The end that was read, where one was.
+    pub(crate) fn get(&self) -> Option<CycleEnd> {
+        self.end.get()
+    }
+
+    /// The reading of the whole at the incarnation's end ([`Cycle::read`]), over the end that was kept,
+    /// made known in this act where it finds the cycle ended or not proven. THE CYCLE'S STATUS WINS: an
+    /// end that a turn or the lane's start read is known since that reading; this reading can find the
+    /// cycle ended or not proven where no turn did, and it stands ahead of the body's return, since the
+    /// release behind that return can end the process from the port's or the watchdog's asking before
+    /// the returned end takes its status.
+    pub(crate) fn whole(
+        &self,
+        tallied: Option<Option<CycleEnd>>,
+        exit: &Exit,
+        left: Option<&Exit>,
+        panicked: bool,
+    ) -> Cycle {
+        let cycle = Cycle::read(self.get(), tallied, exit, left, panicked);
+        self.unproven.cycle_read(cycle);
+        cycle
+    }
+}
+
 /// Starts the store lane through `start` behind a client whose own tally names no end of the cycle, and
-/// starts none behind one that does (CYCLE-ENDS-THE-RUN): the end is kept in `cycle`, the client stays in
+/// starts none behind one that does (CYCLE-ENDS-THE-RUN): the end is kept in `cycle` and made known there,
+/// the client stays in
 /// its place for the incarnation's end, and the error holds the end's words.
 pub(crate) fn lane_behind<S: Store, L: WatermarkLog, T>(
-    cycle: &Cell<Option<CycleEnd>>,
+    cycle: &Seen<'_>,
     client: &mut Option<Client<S, L>>,
     start: impl FnOnce(&mut Option<Client<S, L>>) -> io::Result<T>,
 ) -> io::Result<T> {
     let tallied = client.as_ref().map(Client::outcomes);
     match tallied.as_ref().and_then(CycleEnd::of) {
         Some(end) => {
-            cycle.set(Some(end));
+            cycle.read(end);
             Err(io::Error::other(end.to_string()))
         }
         None => start(client),
@@ -862,7 +914,7 @@ where
     };
     // The port the stop took out of the transport and stopped, for the release.
     let stopped_port = Cell::new(None::<EnaPort<'e>>);
-    let cycle = Cell::new(None::<CycleEnd>);
+    let cycle = Seen::new(unproven);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
     let mut held = None::<(&'static str, Option<String>)>;
@@ -987,7 +1039,8 @@ where
                     );
                 }
                 let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
-                cycle.set(Some(end));
+                // A LOST CYCLE IS KNOWN WHERE IT IS FIRST SEEN: the turn that reads the end makes it known, ahead of the incarnation's stop, which can hold, and of the release behind it.
+                cycle.read(end);
                 Some(end.exit())
             },
             |held: Held<'_, '_, '_, LinuxPlatform, _, Burst<'b, EnaPort<'e>>>| {
@@ -1075,9 +1128,7 @@ where
         (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
         (Parking::Standby, _) => Outcome::Standby,
         (Parking::Unstopped | Parking::Stopped, _) => {
-            let cycle = Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck());
-            // THE CYCLE'S STATUS WINS: the reading is made known here, ahead of the return, since the release behind it can end the process from the port's or the watchdog's asking before the returned end takes its status.
-            unproven.cycle_read(cycle);
+            let cycle = cycle.whole(tallied, &exit, left.as_ref(), panics.struck());
             Outcome::Ended {
                 cycle,
                 exit,
