@@ -3224,6 +3224,27 @@ fn the_last_free_descriptor_alone() {
     );
 }
 
+/// The look's open of a case's readiness file holds the rule of an open of a run's file that
+/// does not wait: beside a FIFO with no other end it returns and holds no file, a directory
+/// gives no file, and a regular file is held. The case reaches the module's private `Search`.
+#[test]
+fn the_readiness_file_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the readiness search's look", |path| {
+        let environ = Environ::new();
+        let start = Start {
+            argv: &[],
+            environ: &environ,
+            cwd: None,
+            stdout: path,
+            stderr: path,
+            ready: path,
+        };
+        let mut search = super::Search::of(&start);
+        search.looked();
+        search.file.is_some()
+    });
+}
+
 /// A relative path of the case's readiness file is refused ahead of the start. The case would
 /// resolve it in its own working directory and the lane in the lane's, so a case that made
 /// its file would be read from its transcripts. The refusal names the case, carries the code
