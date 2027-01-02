@@ -95,9 +95,7 @@ pub enum StoreError {
     Throttled,
     /// The store holds no record under the key, and the watermark holds no mark for it.
     Absent,
-    /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key. A typed read
-    /// of a host report's key returns `Codec(CodecError::Field)` ahead of any request: no record of the client
-    /// names such a key (REPORT-OPAQUE of [`super::contract`]).
+    /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
@@ -1116,6 +1114,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// version, or for a key without a mark, return [`StoreError::Codec`].
     /// [`StoreError::Namespace`] withdraws it for a shard record of another store instance, after the read and before
     /// the watermark observes the value.
+    /// A host report's key returns [`StoreError::Codec`] with `CodecError::Field` ahead of any request, here and in
+    /// every other typed read: no record of the client names such a key (REPORT-OPAQUE of [`super::contract`]).
     pub fn read<R: Tracked>(&mut self, key: Key) -> Result<Read<R>, StoreError> {
         let read = self.read_one(key);
         self.settle_one(read)
