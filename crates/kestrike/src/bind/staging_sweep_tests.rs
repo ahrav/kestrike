@@ -806,9 +806,11 @@ fn the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_s
             Err(unread) => panic!("{case}: {unread}"),
         };
         let stands = listed(&dir);
+        let staging = fs::read(dir.join("mappings.tmp")).ok();
+        let staging = staging.map(|bytes| &bytes == staged);
         drop(lock);
         fs::remove_dir_all(&dir).unwrap();
-        seen.push((case, report, record, stands));
+        seen.push((case, report, record, stands, staging));
         let (line, left) = match gone {
             true => (
                 removed("mappings.tmp", user, staged.len()),
@@ -819,11 +821,12 @@ fn the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_s
                 names(&["bind.lock", "mappings", "mappings.tmp"]),
             ),
         };
-        expected.push((case, vec![line], Some(true), left));
+        expected.push((case, vec![line], Some(true), left, (!gone).then_some(true)));
     }
     assert_eq!(
         seen, expected,
-        "(the case, the sweep's report, whether `mappings` holds the record, the directory's names)"
+        "(the case, the sweep's report, whether `mappings` holds the record, the directory's names, whether \
+         `mappings.tmp` holds the bytes that were staged)"
     );
 }
 
@@ -1598,9 +1601,14 @@ fn a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_a
         let dir = scratch("record-name-beside-removing");
         let held = HeldDirectory::open(&dir).unwrap();
         let wrote = Mappings::write_bytes_in(&held, OsStr::new(name), b"written");
+        let wrote = wrote.map(|()| fs::read(dir.join(name)).ok());
         written.push((name, wrote.map_err(|error| error.kind())));
         fs::remove_dir_all(&dir).unwrap();
     }
-    let records = ["backup.removin", "backup.removing.bak", "removing"].map(|name| (name, Ok(())));
-    assert_eq!(written, records, "a name short of the suffix is written");
+    let records = ["backup.removin", "backup.removing.bak", "removing"]
+        .map(|name| (name, Ok(Some(b"written".to_vec()))));
+    assert_eq!(
+        written, records,
+        "a name short of the suffix is written, with the bytes that were given"
+    );
 }

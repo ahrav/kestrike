@@ -48,11 +48,14 @@ fn entries(directory: &Path) -> Vec<(String, u64, Option<Vec<u8>>)> {
     listed
 }
 
-/// The text of the file at `path`, or `None` where the path names no entry. Every other failure of the read
-/// fails the case, so `None` is an absence and nothing else.
+/// The text of the file at `path`, or `None` where the path names no entry. The absence is read from the entry
+/// itself, with no link followed, so a link that leads nowhere is an entry and fails the case. Every other
+/// failure of the look or of the read fails the case, so `None` is an absence and nothing else.
 fn text_at(path: &Path) -> Option<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => Some(text),
+    match fs::symlink_metadata(path) {
+        Ok(_) => Some(fs::read_to_string(path).unwrap_or_else(|unread| {
+            panic!("{}: {unread}", path.display());
+        })),
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
         Err(unread) => panic!("{}: {unread}", path.display()),
     }
@@ -171,9 +174,16 @@ fn a_removal_that_unlinks_another_file_than_the_one_read_refuses_and_says_so() {
                 "the same bytes {same}: a release whose removal unlinked another file than it read: {other:?}"
             ),
         };
+        let said = [
+            "\"mappings.removing\"",
+            "the removal unlinked an entry at its own name",
+            "does not show",
+            "this release restored each recorded device ahead of the removal",
+        ];
         assert!(
-            told.contains("\"mappings.removing\"") && told.contains("does not show"),
-            "the same bytes {same}: {told}"
+            said.iter().all(|words| told.contains(words)),
+            "the same bytes {same}: the name, that an unlink ran, what the count shows and what the \
+             release did to the devices: {told}"
         );
         assert_eq!(
             (fs::metadata(&kept).unwrap().ino(), text_at(&kept)),
@@ -277,10 +287,11 @@ fn an_entry_at_a_record_s_displaced_name_is_no_record_of_its_directory() {
             matches!(&read, Err(MappingsError::Io(error)) if absent(error)),
             "a lock file {lock_file}: a read with no lock: {read:?}"
         );
-        let bound = bind_eni(&binder, None, &FakeMetadata::new());
-        assert!(
-            !matches!(bound, Ok(_) | Err(BindError::AlreadyBound { .. })),
-            "a lock file {lock_file}: premise: the bind ends at its device, which the entry's bind moved: {bound:?}"
+        let bound = bind_eni(&binder, None, &FakeMetadata::new()).map(drop);
+        assert_eq!(
+            format!("{bound:?}"),
+            "Err(Eni(NotEna))",
+            "a lock file {lock_file}: premise: the bind ends at its device, which the entry's bind moved"
         );
         let kept: Vec<_> = entries(&fixture.state_dir())
             .into_iter()
