@@ -87,7 +87,7 @@ impl std::fmt::Debug for PrincipalKeys {
 }
 
 /// The key of 64 hexadecimal digits.
-fn key(digits: &[u8]) -> Option<[u8; KEY_LEN]> {
+pub(crate) fn key(digits: &[u8]) -> Option<[u8; KEY_LEN]> {
     if digits.len() != 2 * KEY_LEN {
         return None;
     }

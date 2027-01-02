@@ -134,6 +134,25 @@ pub(super) fn read(
     read
 }
 
+/// [`read`] for a caller that keeps the owner lock behind it: the key and the verified assignment, read by
+/// the same steps (ONE-READ, HELD-DIRECTORY, AS-INTENDED), beside the lock they were read under, which the
+/// caller holds for as long as it speaks for the state directory's host. The word that runs a host's agent
+/// alone takes its read so (`alone`): GUARD-ENDS-AHEAD is the shell's, which starts children that take the
+/// lock themselves, and that word starts none.
+///
+/// # Errors
+///
+/// As [`read`], with the lock released.
+pub(super) fn read_kept(
+    held: &HeldDirectory,
+    state: &Path,
+    (instance, volume): (InstanceId, VolumeId),
+) -> Result<(OwnerLock, [u8; 32], AuthenticatedAssignment), Refused> {
+    let lock = OwnerLock::acquire_held(held, state).map_err(|_| Refused::Lock)?;
+    let (key, assignment) = intended(&lock, instance, volume)?;
+    Ok((lock, key, assignment))
+}
+
 /// The read under `lock`: the key and the verified assignment, where the assignment names `instance`, the
 /// volume the locked directory's mappings record binds, and `volume` (AS-INTENDED).
 fn intended(

@@ -139,7 +139,7 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// ([`Stage::owned`]), which then takes its two ends as an owner's process does and acts as `<act>` says
 /// ([`owned_child`]); `u=<act>` does so with the word of the inbox pipe taken out of the environment, as a
 /// supervisor of a build that made no inbox pipe starts its child.
-const STUB: &str = r#"
+pub(super) const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
 [ -r "$dir/holder" ] && read -r held < "$dir/holder"
@@ -358,7 +358,7 @@ pub(super) fn until<T>(what: &str, mut reached: impl FnMut() -> Option<T>) -> T 
 }
 
 /// The cases' policy: a 10 ms backoff that doubles to 80 ms.
-fn policy() -> Policy {
+pub(super) fn policy() -> Policy {
     let terms = Terms {
         backoff_us: BACKOFF_US,
         cap_us: 8 * BACKOFF_US,
@@ -371,7 +371,7 @@ fn policy() -> Policy {
 
 /// The cases' table of exit codes: 0 a stop, 3 a rerun, 4 a hold, 5 a deposed end, 6 a fault, 9 the volume's
 /// last end, as a fault, 11 a planned rerun, 1 the label the start carried, and no label for any other code.
-fn exited(code: i32, carried: Option<Ended>) -> Exited {
+pub(super) fn exited(code: i32, carried: Option<Ended>) -> Exited {
     let label = match code {
         0 => Some(Ended::Stopped),
         1 => carried,
@@ -604,6 +604,7 @@ fn ran(
             },
             policy: staging.policy,
             time: &Source::INITIAL,
+            zone: None,
             cell: staging.cell,
             ranges: staging.ranges,
             stop: &stop,
@@ -1277,6 +1278,7 @@ fn unstarted_over(
         },
         policy: policy(),
         time: &Source::INITIAL,
+        zone: None,
         cell: &cell,
         ranges: &[],
         stop: &stop,
@@ -1520,6 +1522,7 @@ fn asked_of(
         },
         policy: policy(),
         time: &Source::INITIAL,
+        zone: None,
         cell: &StatusCell::default(),
         ranges,
         stop: &stop,
@@ -1814,6 +1817,7 @@ fn a_second_supervisor_of_one_state_directory_is_refused_ahead_of_its_first_chil
                     },
                     policy: policy(),
                     time: &Source::INITIAL,
+                    zone: None,
                     cell: &cell,
                     ranges: &[],
                     stop: &stop,
@@ -1855,6 +1859,7 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
         },
         policy: policy(),
         time: &Source::reading(4_026_531_835),
+        zone: None,
         cell: &StatusCell::default(),
         ranges: &[],
         stop: &stop,
@@ -3163,6 +3168,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                     },
                     policy: policy(),
                     time: &Source::INITIAL,
+                    zone: None,
                     cell: &later,
                     ranges: &[],
                     stop: &stop,
@@ -4631,7 +4637,7 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
 /// status at a time, at turns whose times it sets.
 pub(super) fn sealer_over(stage: &Stage) -> (super::agent::Sealer, Record, StatusCell) {
     let (key, assignment) = fixture_pair();
-    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
+    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL, None);
     (
         sealer.expect("an agent over the stage's key and assignment"),
         record_of(stage, stage.volume()),
@@ -6625,6 +6631,7 @@ fn started_once(
             },
             policy: policy(),
             time: &Source::INITIAL,
+            zone: None,
             cell: &StatusCell::default(),
             ranges: &[],
             stop: &stop,
@@ -7578,7 +7585,8 @@ fn held_line(witness: &Revalidated, road: &str) -> String {
 /// whether it has an inlet, publishes one status of its run through a link and the relay of `frames`, and
 /// then acts as its act says until a signal ends it. Under `standby` the status stands by, and the process
 /// prints what its inbox held: the nomination its first take gave, with the road the take said, or that
-/// the inbox stayed empty for [`INBOX_WAIT`]. Under `serving` the status serves a tenure. Returns `false`
+/// the inbox stayed empty for [`INBOX_WAIT`]. Under `serving` the status serves a tenure, and under `hears`
+/// it serves one and the process prints what its inbox held as under `standby`. Returns `false`
 /// in a process that no stub started so, which is the case's own.
 fn owned_child() -> bool {
     use super::frames::{Ends, INBOX_NAME, finish, relay};
@@ -7613,11 +7621,14 @@ fn owned_child() -> bool {
     let (publishing, published) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| relay(&link, &ends, published));
-        let first = if act == "serving" { serving } else { standing };
+        let first = match act.as_str() {
+            "serving" | "hears" => serving,
+            _ => standing,
+        };
         until("the first status", || {
             link.status.publish(first).then_some(())
         });
-        if act == "standby" {
+        if act == "standby" || act == "hears" {
             let bound = Instant::now() + INBOX_WAIT;
             let taken = loop {
                 match link.inbox.nomination() {
@@ -7751,6 +7762,63 @@ fn a_child_that_ended_takes_its_nomination_with_it_and_its_successor_s_inbox_sta
             super::agent::GIVES.take().is_empty(),
             "the agent gave the nomination, for the first child"
         );
+        let printed = stage.printed();
+        let own: Vec<&String> = (printed.iter())
+            .filter(|line| line.starts_with("ends ") || line.starts_with("inbox "))
+            .collect();
+        assert_eq!(own, ["ends inlet=true", "inbox empty"]);
+    });
+}
+
+/// A nomination is the incarnation's whose status it rests on (MESSAGES-TO-THE-RUNNING-CHILD). The first
+/// child ends at once, and the second, this test executable, serves and prints what its inbox held. Behind
+/// the second child's start the cell hands the agent a status of the first child that stands by, as a cell
+/// does whose hand-over a restart overtook. The case's agent gives its one nomination back by that status,
+/// and the shell, whose child is the second, drops it and says so: the second child's inbox stays empty. A
+/// shell that gave a volume's nomination to whichever child runs would hand the successor a nomination that
+/// rests on a wait the successor never showed.
+#[test]
+fn a_nomination_that_rests_on_an_ended_child_s_status_is_dropped_and_its_successor_s_inbox_stays_empty()
+ {
+    const ID: &str = "bind::supervise::tests::a_nomination_that_rests_on_an_ended_child_s_status_is_dropped_and_its_successor_s_inbox_stays_empty";
+    if owned_child() {
+        return;
+    }
+    exact_child::run(ID, CHILD_DEADLINE, || {
+        let stage = Stage::keyed("supervise-inbox-row");
+        stage.owned(ID);
+        let witness = nominated(boot_us() + 600_000_000);
+        super::agent::GIVES.set(vec![Inbound::Nominate(witness)]);
+        let cell = StatusCell::default();
+        let acts = ["b,x=0", "b,e=hears"];
+        let (ended, said) = staged(&stage, &acts, &cell, &|_, _| Vec::new(), |stage| {
+            // The second child's one status is taken first: a status published ahead of it would be replaced
+            // in the cell by it.
+            stage.recorded("status ", " phase=Serving");
+            let first = Incarnation::new(stage.starts()[0].incarnation).unwrap();
+            let standing = Status::idle(
+                Shard::new(1).unwrap(),
+                stage.volume(),
+                (1, first),
+                Phase::Standby,
+            );
+            until("the cell's take of the first child's status", || {
+                cell.publish(standing).then_some(())
+            });
+            stage.recorded("line ", " text=inbox empty");
+        });
+        assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+        assert!(
+            super::agent::GIVES.take().is_empty(),
+            "the agent gave the nomination, by the first child's status"
+        );
+        let starts = stage.starts();
+        let dropped = format!(
+            "kestrike-owner: supervise: a nomination for incarnation {} is dropped: it rests on that \
+             incarnation's status, and the child that runs is incarnation {}\n",
+            starts[0].incarnation, starts[1].incarnation
+        );
+        assert_eq!(said, dropped);
         let printed = stage.printed();
         let own: Vec<&String> = (printed.iter())
             .filter(|line| line.starts_with("ends ") || line.starts_with("inbox "))

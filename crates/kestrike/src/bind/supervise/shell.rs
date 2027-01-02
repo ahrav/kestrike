@@ -122,9 +122,13 @@
 //!   (OWED-TO-THE-RUNNING-CHILD of `child`). A message that a turn gave with no child running, in the
 //!   loop's rest and ahead of a start, or in the turn that reaps the child, is dropped: the agent addressed
 //!   it to the process whose status it held, and the successor is another process with a pipe of its own.
+//!   A nomination comes with the incarnation of the status the agent addressed it by (`Sealer::given` of
+//!   `agent`), and is that incarnation's alone: where the child that runs is another, as behind a restart
+//!   whose predecessor's status the agent still holds fresh, the shell drops the nomination and says so in
+//!   one line, so no child is nominated that has not itself shown the agent a status that stands by.
 //!   What is owed to a child is dropped with it, and its pipe closes there with what it holds. A process
 //!   of several ranges runs no standby's wait, so the shell writes no nomination to such a child's pipe. A
-//!   nomination for a range, a message
+//!   nomination for a range, a nomination for another incarnation than the running child's, a message
 //!   for a volume the supervision does not supervise, a message beyond the owed ones and a write the pipe
 //!   refused for another reason than want of room are each said in one line on the error stream; behind
 //!   such a write the child's pipe is closed and nothing more is written to that child. The delivery is the
@@ -180,10 +184,11 @@ use kept_threads::Workers;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
-use super::agent::Sealer;
+use super::agent::{BELOW, Sealer, Unlinked};
 use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::keyed;
 use super::record::{Record, Waited};
+use super::syncs::ZoneRecords;
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
@@ -196,6 +201,8 @@ use crate::host::supervise::{
     Unpublished,
 };
 use crate::host::time_namespace::{Refused, Source};
+use crate::host::zone_link::{TURN_US, ZoneLink};
+use crate::storage::portable::PhysicalClock;
 use crate::storage::{BootClock, ServingClock};
 
 /// The shell's policy sets a 42 s bound on `Terms::run_behind_us`.
@@ -229,6 +236,8 @@ pub const POLICY: Policy = {
 /// The timeout of one `poll` of the loop. A turn reads the stop flag once, so the flag is read again behind
 /// a turn's `poll` and what the turn then reads and writes: this bounds the sleep, and no write of a turn.
 const TURN: Duration = Duration::from_millis(50);
+// A zone link's rule on its jitter counts in this turn (`LinkRule::LinkTurn` of `host::zone_link`).
+const _: () = assert!(TURN.as_micros() == TURN_US as u128);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
 /// The bound on a start's wait for the digest of its child's image: 1 s on the monotonic clock from the
@@ -316,6 +325,21 @@ pub struct Supervision<'s> {
     /// time. A write that blocks holds the loop from its stop flag and from its child for as long, so the
     /// caller hands a stream that does not.
     pub err: &'s mut dyn Write,
+    /// The zone link the owner's configuration states, and `None` for one that states none: the supervision's
+    /// agent then hears no other host (LOCAL-ALONE of `agent`).
+    pub zone: Option<Linked<'s>>,
+}
+
+/// The zone link of one supervision (LINKED of `agent`).
+pub struct Linked<'s> {
+    /// The setting as the configuration's loader admitted it.
+    pub link: &'s ZoneLink,
+    /// The clock provider whose reading in each turn of the agent says whether the agent trusts its clock,
+    /// and `None` where the host shows no such clock: the agent then never trusts (CLOCK-SHOWN of `agent`).
+    pub clock: Option<Box<dyn PhysicalClock>>,
+    /// The reader of the zone's shard records, which the syncs' worker calls each sync period
+    /// (ONE-READER-OF-RECORDS of `syncs`).
+    pub records: Box<dyn ZoneRecords>,
 }
 
 /// How a supervision ended with every child reaped.
@@ -344,6 +368,9 @@ pub enum Failed {
     Poll(io::Error),
     /// The wait through a child's descriptor was refused, so the shell cannot read its end.
     Wait(io::Error),
+    /// The supervision states a zone link that was not kept, ahead of its first child
+    /// (LINK-KEPT-OR-NO-START of `agent`).
+    Unlinked(Unlinked),
 }
 
 impl fmt::Display for Failed {
@@ -361,6 +388,7 @@ impl fmt::Display for Failed {
             ),
             Self::Poll(error) => write!(f, "the poll of the child: {error}"),
             Self::Wait(error) => write!(f, "the wait for the child's end: {error}"),
+            Self::Unlinked(unlinked) => write!(f, "refused: {unlinked}"),
         }
     }
 }
@@ -448,6 +476,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         ranges,
         stop,
         err,
+        zone,
     } = supervision;
     let core = Core::new(policy, None, time).map_err(Failed::TimeNamespace)?;
     // IMAGE-OFF-LOOP: the reader's one thread starts here, ahead of the record's open and of the first
@@ -488,9 +517,31 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
         _ => read,
     };
-    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
-        Ok(sealer) => shell.sealer = Some(sealer),
-        Err(refused) => shell.say(format_args!("agent none: {refused}")),
+    let link = zone.as_ref().map(|zone| zone.link);
+    let built = read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time, link));
+    match (built, zone) {
+        (Ok(sealer), None) => shell.sealer = Some(sealer),
+        (Err(refused), None) => shell.say(format_args!("agent none: {refused}")),
+        // LINK-KEPT-OR-NO-START: a stated link that is not kept ends the supervision ahead of its first
+        // child, and the return releases the supervisor's lock.
+        (Ok(sealer), Some(zone)) => {
+            let Linked {
+                link,
+                clock,
+                records,
+            } = zone;
+            let shown = clock.is_some();
+            let linked = sealer.linked(link, shell.record.state(), clock, records);
+            let sealer = linked.map_err(Failed::Unlinked)?;
+            shell.say(sealer.in_force(link, shown));
+            if sealer.below() {
+                shell.say(BELOW);
+            }
+            shell.sealer = Some(sealer);
+        }
+        (Err(refused), Some(_)) => {
+            return Err(Failed::Unlinked(Unlinked::Agent(refused.to_string())));
+        }
     }
     shell.run(stop)
 }
@@ -635,11 +686,14 @@ impl Shell<'_> {
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
         }
+        for line in (self.sealer.as_mut()).map_or_else(Vec::new, Sealer::said) {
+            self.say(line);
+        }
         let Some(child) = child else {
             return;
         };
         let several = self.volumes.several();
-        for (volume, message) in given {
+        for (volume, row, message) in given {
             if !self.volumes.names().any(|supervised| supervised == volume) {
                 self.say(format_args!(
                     "a message for volume {} is dropped: the supervision does not supervise it",
@@ -649,6 +703,13 @@ impl Shell<'_> {
                 self.say(format_args!(
                     "a nomination for range {} is dropped: a process of several ranges runs no standby's wait",
                     volume.as_str()
+                ));
+            } else if let Some(row) = row.filter(|row| *row != child.incarnation) {
+                self.say(format_args!(
+                    "a nomination for incarnation {} is dropped: it rests on that incarnation's status, and \
+                     the child that runs is incarnation {}",
+                    row.get(),
+                    child.incarnation.get()
                 ));
             } else if !child.outbox.owe(message) {
                 self.say(format_args!(

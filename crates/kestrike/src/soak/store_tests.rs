@@ -743,6 +743,42 @@ fn a_watermark_linked_behind_a_client_s_open_fails_the_bump_s_raise_and_withdraw
     remove(&state);
 }
 
+/// The reader of a store directory's shard records that takes no lock (`shard_records`) returns what the
+/// store's own writes left, beside a store value that holds the directory. Behind each of two runs over
+/// one state directory the store's own read gives the record of shard 1, owned by host 1 on the run's
+/// volume, and the reader returns that record and no other; the second run's write raised the record's
+/// attempt, and the reader returns the raised one. A bound of no record refuses the directory, and a
+/// directory that does not stand is the listing's own error.
+#[test]
+fn the_shard_records_of_a_store_directory_read_with_no_lock_as_the_store_s_writes_left_them() {
+    let state = state("records-unlocked");
+    let mut lock = lock(&state);
+    let dir = state.join("soak-store");
+    let mut attempts = Vec::new();
+    for _ in 0..2 {
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let (held, owner) = store_dir(&lock).unwrap();
+        let mut store = LocalStore::over(held, owner).unwrap();
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        let item = store.read(&key).unwrap().unwrap();
+        let own = ShardRecord::decode(&item.value).unwrap();
+        assert_eq!(
+            (own.shard.get(), own.owner.get(), own.active.as_str()),
+            (1, 1, "vol-0a")
+        );
+        assert_eq!(shard_records(&dir, 1).unwrap(), [own]);
+        attempts.push(own.attempts);
+        drop(store);
+    }
+    assert!(attempts[0] < attempts[1], "{attempts:?}");
+    let refused = shard_records(&dir, 0).map_err(|error| error.kind());
+    assert_eq!(refused, Err(std::io::ErrorKind::InvalidData));
+    let absent = shard_records(&state.join("no-store"), 1).map_err(|error| error.kind());
+    assert_eq!(absent, Err(std::io::ErrorKind::NotFound));
+    drop(lock);
+    remove(&state);
+}
+
 /// With the shard record absent, a watermark holding the shard's mark and a watermark that fails its digest each
 /// refuse before any write: the watermark keeps its bytes and no shard record appears.
 #[test]

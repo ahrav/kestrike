@@ -7,7 +7,8 @@
 //! - ONE-AGENT: [`Sealer::new`] is called once in a supervision, with the host key and the verified
 //!   assignment of the shell's one read. The heartbeat key, the probe key and the report writer's key derive
 //!   from that host key and from no second read of it. The agent's host is the fleet host number of the
-//!   store's one holder (`soak::store::HOST`), read with no store opened; its boot nonce and the writer's
+//!   store's one holder (`soak::store::HOST`), read with no store opened, and under a zone link the host
+//!   number of that setting (LINKED); its boot nonce and the writer's
 //!   are drawn fresh; its start is stamped with the wall clock; its build identity is the running
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
 //!   read once here, and none where the host shows none. The gate the agent's constructor takes is made by
@@ -16,7 +17,8 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
+//! - LOCAL-ALONE: under a supervision that states no zone link, the agent receives the value the shell took
+//!   from the volume's cell (COUNT-ONCE), the cell's
 //!   answer to `StatusCell::unstarted`, the shell's
 //!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
 //!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
@@ -30,6 +32,38 @@
 //!   the agent writes no ownership, durability or fencing state. An agent that hears no other host keeps
 //!   no nomination and no peer read time, so its turns give back no message of its own: the shell's
 //!   delivery carries what an agent with a sync gives.
+//! - LINKED: under a supervision that states a zone link (`host::zone_link`), the agent is the host of that
+//!   setting's number and takes part in its zone. Its detector runs under the setting's bounds. Each call of
+//!   [`Sealer::turn`] takes what the agent's one port holds (`port`) and the newest reading of the syncs'
+//!   worker (`syncs`), as it takes the cell's statuses, and hands the agent the heartbeats, the probe
+//!   messages and, where the reading is one, the sync: the zone's shard records and the directory of the
+//!   peers file (`peers`). It sends each heartbeat and each probe message the turn gave back to the address
+//!   the listing of the last accepted sync states for its host, the start's own reading ahead of the first,
+//!   and to no host that listing lacks. A reading that is no sync and a sync the agent refused hand the
+//!   agent nothing and are said in one line, once until a sync is accepted: the agent goes on by its last
+//!   sync for as long as its own rule on a sync gap allows (`Gaps` of `host::agent`). The port and the
+//!   worker never hold the turn: a take of either returns what stands. Nothing the agent hears or misses
+//!   ends a process: the shell starts and ends its child by the child's own ends, and a host that hears no
+//!   peer and reads no store serves on for as long as its child does.
+//! - CLOCK-SHOWN: a linked agent's turn states its clock trusted only where the supervision handed a clock
+//!   provider and that provider's reading of the turn says trusted (`PhysicalClock::read`); the sample is
+//!   dated at the turn. With no provider, and at each reading that says untrusted, the turn states the clock
+//!   untrusted, under which the agent casts no DEAD vote and nominates nobody (`Watch::trusts` of
+//!   `failover::detect::host`). An agent with no link states it untrusted at every turn.
+//! - LINK-KEPT-OR-NO-START: a supervision that states a zone link starts its first child only behind the
+//!   agent's construction under the link, the peers file's admission for the setting's host, a listing that
+//!   states for that host an address of the setting's port, the bind of that address and the start of the
+//!   syncs' worker ([`Sealer::linked`]). Where one of them fails the supervision ends with the [`Unlinked`]
+//!   of that step and no child was started: a host that states a link runs under it or not at all, so no
+//!   reader takes a host that stands alone for one that takes part.
+//! - LOSS-LEARNED: at the turn in which the agent first sends a nomination to its local standby, the sealer
+//!   leaves one line for the shell to say (`learned_line`): the owner's host, the shard, the generation, the
+//!   owner and the attempt of the tenure the nomination targets, each DEAD vote the detector counted with its
+//!   prober and that prober's partition, the age of the owner's last admitted heartbeat or `none`, the time
+//!   of the turn whose tick published the nomination, the turn's time on the boot clock and on the wall
+//!   clock, and `concluded=lost-by-votes`. The line is said once for a nomination, by its first send: the
+//!   sends of later windows add none, and a nomination a case's plant gives says none. It states what this
+//!   agent concluded from its own silence count and the votes, and no fact about the owner's host.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
 //!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
 //!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a
@@ -46,12 +80,14 @@
 //!   (`Outputs::deadline` of `host::agent`), or where that turn named no time. Every other call returns
 //!   behind its first take: the agent has nothing to read and nothing due. So a status is given to the agent
 //!   in the call that took it and waits for no later turn, and the shell's turns between two of the agent's
-//!   cost one take, one test of the notice and one comparison. The agent dates a status's publication from
+//!   cost one take, one test of the notice and one comparison; under a zone link each such turn also takes
+//!   the port and the syncs' place, and a datagram or a reading gives the agent a turn as a status does. The
+//!   agent dates a status's publication from
 //!   its own previous turn,
 //!   which this rule aims to keep within a status period and which a stalled turn of the shell can put
 //!   further back. For a status its child published behind that turn, the ages a heartbeat would carry read
 //!   older than they are, the safe side. A frame that stood in the pipe across that turn, as behind a turn
-//!   that took its bounded reads, reads younger. No heartbeat leaves this agent (LOCAL-ALONE).
+//!   that took its bounded reads, reads younger. An agent with no link sends no heartbeat (LOCAL-ALONE).
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
 //!   directory the supervisor's record holds (`report::install`). The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
@@ -73,7 +109,7 @@
 //!   erased (`Agent::erased`), or until it is older than the restart grace from that turn, whichever comes
 //!   first. A later status of the volume that names a tenure leaves it in place, and so does a later
 //!   final status, whose own entry waits for the report behind the one that carries the kept last status.
-//!   This agent is given no sync, so its latch keeps every final
+//!   An agent with no link is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not
 //!   read emptied (ERASED-ON-RESET), and for up to the
@@ -139,27 +175,35 @@
 
 use std::fmt;
 use std::io;
+use std::net::SocketAddrV4;
 use std::num::NonZeroU64;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::super::held_directory::HeldDirectory;
 use super::keyed::Refused;
+use super::peers::{Peers, Unadmitted};
+use super::port::Port;
 use super::record::Record;
 use super::report::install;
+use super::syncs::{Sync, Syncs, ZoneRecords};
 use crate::entropy::{nonce_from, os_entropy};
-use crate::failover::arbiter::{ArbiterBounds, QUORUM_MIN};
+use crate::failover::arbiter::{ArbiterBounds, Clock, QUORUM_MIN};
 use crate::failover::assignment::AuthenticatedAssignment;
 use crate::failover::detect::DetectBounds;
 use crate::failover::detect::host::WatchBounds;
+use crate::failover::detect::{Failure, Liveness};
 use crate::failover::records::{Host, VolumeId};
 #[cfg(test)]
 use crate::failover::report::Phase;
 use crate::failover::report::{BuildIdentity, SealError, Writer, shown_instance};
-use crate::host::agent::{Agent, Inputs, Keys, SELF_SUSPECT, Unbuilt};
+use crate::host::agent::{Agent, Inputs, Keys, Learned, SELF_SUSPECT, Synced, Unbuilt};
 use crate::host::duties::STATUS_US;
 use crate::host::link::{Inbound, Incarnation, Status, StatusCell};
 use crate::host::time_namespace::Source;
+use crate::host::zone_link::ZoneLink;
 use crate::net::ownership::Shard;
 use crate::soak::store::HOST;
+use crate::storage::portable::{PhysicalClock, Trust};
 
 /// The report period of the supervisor's agent: the status period (LATEST-INSTALLED).
 const PERIOD: NonZeroU64 = NonZeroU64::new(STATUS_US).unwrap();
@@ -278,7 +322,109 @@ pub(super) struct Sealer {
     unread: Vec<(VolumeId, Incarnation)>,
     /// The messages the agent's turns gave back for its local processes, each with its volume, until the
     /// shell takes them ([`Sealer::given`]).
-    given: Vec<(VolumeId, Inbound)>,
+    given: Vec<(VolumeId, Option<Incarnation>, Inbound)>,
+    /// The agent's part in its zone, where the supervision states a zone link (LINKED).
+    zone: Option<Zone>,
+    /// The lines the agent's turns left for the shell to say, until it takes them ([`Sealer::said`]).
+    said: Vec<String>,
+    /// Where the sealer is the agent of a host with no owner (`alone`): what it last said of each tracked
+    /// host's reading (HEARD-SAID of `alone`). Such a sealer installs no report.
+    alone: Option<Vec<(Host, String)>>,
+}
+
+/// What a linked agent holds beside the agent itself (LINKED).
+struct Zone {
+    /// This host's number in the zone's directory.
+    own: Host,
+    port: Port,
+    syncs: Syncs,
+    /// The clock provider the supervision handed, and `None` where it handed none (CLOCK-SHOWN).
+    clock: Option<Box<dyn PhysicalClock>>,
+    /// The listing of the last sync the agent accepted, from which a turn takes each host's address; the
+    /// start's own reading ahead of the first.
+    peers: Peers,
+    /// What the shell last said of a reading that was no sync or of a sync the agent refused, until a sync is
+    /// accepted: the same text is said once.
+    failing: Option<String>,
+}
+
+/// Why a supervision that states a zone link starts no child (LINK-KEPT-OR-NO-START).
+#[derive(Debug)]
+pub enum Unlinked {
+    /// The shell's one read or the agent's construction refused, by the class's word (CLASS-NAMED of
+    /// `keyed`).
+    Agent(String),
+    /// The peers file of the state directory is refused, the partition rule among its refusals.
+    Peers(Unadmitted),
+    /// The peers file lists no host of the setting's number.
+    Absent(Host),
+    /// The port at the address the peers file states for this host did not bind.
+    Port(SocketAddrV4, io::Error),
+    /// The peers file states this address for this host, whose port is another than the setting's.
+    Listed(SocketAddrV4),
+    /// The state directory's descriptor for the syncs' worker, or that worker's thread, was not made.
+    Syncs(io::Error),
+    /// The zone's records did not read at the start of a host's agent alone.
+    Records(io::ErrorKind),
+    /// The record of this shard names the host of an agent alone as its owner or its standby.
+    Named(Shard),
+}
+
+impl fmt::Display for Unlinked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the zone link is not kept: ")?;
+        match self {
+            Self::Agent(class) => write!(f, "agent none: {class}"),
+            Self::Peers(refused) => write!(f, "the peers file is refused: {refused:?}"),
+            Self::Absent(host) => write!(f, "the peers file lists no host {}", host.get()),
+            Self::Port(address, error) => write!(f, "the port at {address} did not bind: {error}"),
+            Self::Listed(address) => write!(
+                f,
+                "the peers file states {address} for this host, and the setting states another port"
+            ),
+            Self::Syncs(error) => write!(f, "the syncs' thread did not start: {error}"),
+            Self::Records(kind) => write!(f, "the zone's records did not read: {kind}"),
+            Self::Named(shard) => write!(
+                f,
+                "the record of shard {} names this host as owner or standby, and a host that runs its \
+                 agent alone is neither",
+                shard.get()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unlinked {}
+
+/// The line a linked supervision says of a listing that stands below the partitions a zone needs
+/// (BELOW-SAID of `peers`), at its start and behind each sync that brings such a listing of another version.
+pub(super) const BELOW: &str = "PARTITIONS: the peers file stands below the partitions a zone needs (four \
+    with two hosts or more in each, or three with three or more): the loss of one host more can leave a \
+    standby without its quorum, and no run under this listing shows a zone that a user is given";
+
+/// The line of one nomination's first send (LOSS-LEARNED), without the shell's prefix.
+fn learned_line(learned: &Learned, now_us: u64, wall_us: u64) -> String {
+    let Learned {
+        shard,
+        target,
+        votes,
+        heartbeat_age_us,
+        published_at_us,
+    } = learned;
+    let votes: Vec<String> = (votes.iter())
+        .map(|(prober, partition)| format!("{}@{}", prober.get(), partition.0))
+        .collect();
+    let age = heartbeat_age_us.map_or("none".to_owned(), |age_us| age_us.to_string());
+    format!(
+        "loss-learned host={owner} shard={} generation={} owner={owner} attempts={} votes={} \
+         heartbeat_age_us={age} published_at_us={published_at_us} at_us={now_us} wall_us={wall_us} \
+         concluded=lost-by-votes",
+        shard.get(),
+        target.generation.get(),
+        target.attempts,
+        votes.join(","),
+        owner = target.owner.get(),
+    )
 }
 
 #[cfg(test)]
@@ -290,11 +436,46 @@ thread_local! {
     /// sync addresses a nomination to the process whose status shows it standing by.
     pub(super) static GIVES: std::cell::RefCell<Vec<Inbound>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The wrong agent a control has the sealers of the calling thread be, and `None` for none.
+    pub(super) static PLANTED: std::cell::Cell<Option<Planted>> = const { std::cell::Cell::new(None) };
+    /// The line of a loss learned that a sealer under [`Planted::SaysEachSend`] said last.
+    static LAST_LEARNED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A wrong agent that a control plants ([`PLANTED`]).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Planted {
+    /// The agent's turn is handed no heartbeat, no probe message and no sync, whatever the port and the
+    /// syncs hold, as the agent of a supervision with no link is.
+    HearsNothing,
+    /// The line of a loss learned is said at each send of its nomination, and not at the first alone.
+    SaysEachSend,
+}
+
+/// The lines of one turn under the control's plant [`Planted::SaysEachSend`]: `lines` where the turn
+/// stated a loss, which the plant keeps, and the kept line once more where the turn sent a nomination again
+/// (`resent`). Every other sealer's lines are `lines`.
+#[cfg(test)]
+fn each_send(lines: Vec<String>, resent: bool) -> Vec<String> {
+    if PLANTED.get() != Some(Planted::SaysEachSend) {
+        return lines;
+    }
+    LAST_LEARNED.with_borrow_mut(|last| match lines.last() {
+        Some(line) => {
+            *last = Some(line.clone());
+            lines
+        }
+        None if resent => last.clone().into_iter().collect(),
+        None => lines,
+    })
 }
 
 impl Sealer {
     /// The agent of a supervisor whose one read returned `key` beside `assignment`, in the process whose time
-    /// namespace `time` reads (ONE-AGENT).
+    /// namespace `time` reads (ONE-AGENT). Under `link`, a zone link, the agent is the host of that setting's
+    /// number and its detector runs under the setting's bounds (LINKED); [`Sealer::linked`] then gives it its
+    /// port, its syncs and its clock.
     ///
     /// # Errors
     ///
@@ -305,9 +486,11 @@ impl Sealer {
         key: &[u8; 32],
         assignment: &AuthenticatedAssignment,
         time: &Source<'_>,
+        link: Option<&ZoneLink>,
     ) -> Result<Self, Refused> {
         // The store's host number is a nonzero constant, which a case of the store holds.
-        let own = Host::new(HOST).expect("nonzero host");
+        let alone = (Host::new(HOST).expect("nonzero host"), WATCH);
+        let (own, watch) = link.map_or(alone, |link| (link.host(), link.watch()));
         let boot = nonce_from(os_entropy).map_err(|_| Refused::Nonce)?;
         let writer = Writer::new(own, key, PERIOD).map_err(|_| Refused::Nonce)?;
         let instance = shown_instance(&super::super::Host::system());
@@ -315,7 +498,7 @@ impl Sealer {
             assignment,
             time,
             (own, boot, wall_us()),
-            (WATCH, Keys::of(key)),
+            (watch, Keys::of(key)),
             (writer, BuildIdentity::running(), instance),
         );
         #[cfg(test)]
@@ -333,10 +516,149 @@ impl Sealer {
                 failed: false,
                 unread: Vec::new(),
                 given: Vec::new(),
+                zone: None,
+                said: Vec::new(),
+                alone: None,
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
         }
+    }
+
+    /// Gives an agent built under `link` its part in its zone (LINKED): the listing of the peers file of
+    /// `state`, read once here, the port at the address that listing states for the setting's host, the
+    /// syncs' worker over `state` and `records`, and `clock`, the provider the agent's turns read
+    /// (CLOCK-SHOWN).
+    ///
+    /// # Errors
+    ///
+    /// The [`Unlinked`] of the step that failed (LINK-KEPT-OR-NO-START). Nothing of the agent was sent or
+    /// received by then.
+    pub(super) fn linked(
+        mut self,
+        link: &ZoneLink,
+        state: &HeldDirectory,
+        clock: Option<Box<dyn PhysicalClock>>,
+        records: Box<dyn ZoneRecords>,
+    ) -> Result<Self, Unlinked> {
+        let own = link.host();
+        let peers = Peers::read(state, own).map_err(Unlinked::Peers)?;
+        let address = peers.address(own).ok_or(Unlinked::Absent(own))?;
+        if address.port() != link.port() {
+            return Err(Unlinked::Listed(address));
+        }
+        let port = Port::bind(address).map_err(|error| Unlinked::Port(address, error))?;
+        let held = state.try_clone().map_err(Unlinked::Syncs)?;
+        let period = Duration::from_micros(link.sync_us());
+        let syncs = Syncs::start(held, own, records, period).map_err(Unlinked::Syncs)?;
+        self.zone = Some(Zone {
+            own,
+            port,
+            syncs,
+            clock,
+            peers,
+            failing: None,
+        });
+        Ok(self)
+    }
+
+    /// Takes the lines the agent's turns left for the shell to say since the last call, in their order:
+    /// each reading that was no sync and each sync the agent refused, once until a sync is accepted
+    /// (LINKED), and the line of each nomination's first send (LOSS-LEARNED).
+    pub(super) fn said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Whether the listing a linked agent holds stands below the partitions a zone needs (BELOW-SAID of
+    /// `peers`).
+    pub(super) fn below(&self) -> bool {
+        self.zone.as_ref().is_some_and(|zone| zone.peers.below())
+    }
+
+    /// Makes the sealer the agent of a host with no owner: its turns install no report and leave one line
+    /// for each change of what the detector reads of a host it tracks (`alone`).
+    pub(super) fn alone(mut self) -> Self {
+        self.alone = Some(Vec::new());
+        self
+    }
+
+    /// The partition the listing a linked agent holds states for its own host.
+    pub(super) fn partition(&self) -> Option<u32> {
+        let zone = self.zone.as_ref()?;
+        let mut hosts = zone.peers.directory().zone_hosts();
+        let own = hosts.find(|entry| entry.host == zone.own)?;
+        Some(own.placement.partition.0)
+    }
+
+    /// Leaves one line for each host the detector tracks whose reading at `now_us` differs from the one
+    /// last said of it: its liveness at its last window close, and whether a healthy heartbeat of the
+    /// last window and jitter stands behind it.
+    fn heard(&mut self, now_us: u64) {
+        let Some(last) = &mut self.alone else {
+            return;
+        };
+        let watch = self.agent.watch();
+        for &(host, _) in watch.placement() {
+            let Some(liveness) = watch.liveness(host) else {
+                continue;
+            };
+            let reading = match liveness {
+                Liveness::Alive => "alive",
+                Liveness::Unknown => "unknown",
+                Liveness::Dead(suspicion) => match suspicion.failure {
+                    Failure::Silent => "dead-silent",
+                    Failure::Gray => "dead-gray",
+                    Failure::Declared => "dead-declared",
+                },
+            };
+            let reading = format!("reading={reading} heard={}", watch.hears(host, now_us));
+            match last.iter_mut().find(|(said, _)| *said == host) {
+                Some((_, said)) if *said == reading => continue,
+                Some((_, said)) => said.clone_from(&reading),
+                None => last.push((host, reading.clone())),
+            }
+            self.said
+                .push(format!("hears host={} {reading}", host.get()));
+        }
+    }
+
+    /// The line a linked supervision says at its start: the values its agent runs under, each as the
+    /// detector holds it, the listing it read and whether the supervision handed a clock provider.
+    pub(super) fn in_force(&self, link: &ZoneLink, shown: bool) -> String {
+        let watch = link.watch();
+        let (detect, arbiter) = (&watch.detect, &watch.arbiter);
+        let zone = self.zone.as_ref();
+        let address = zone.and_then(|zone| zone.port.address().ok());
+        let address = address.map_or("none".to_owned(), |address| address.to_string());
+        let listed = zone.map_or(0, |zone| zone.peers.directory().zone_hosts().count());
+        let version = zone.map_or(0, |zone| zone.peers.directory().version());
+        let sync = watch
+            .sync
+            .unwrap_or(crate::failover::detect::host::SyncBounds { period: 0, late: 0 });
+        format!(
+            "zone link in force: host={} address={address} peers_version={version} hosts={listed} \
+             window_us={} jitter_us={} suspicion={} clock_error_us={} peer_grace_us={} exit_windows={} \
+             dwell_us={} holder_grace_us={} quorum={} rounds={} clock_age_us={} self_suspect={} \
+             self_suspect_dwell_us={} sync_us={} sync_late_us={} silent_us={} clock={}",
+            link.host().get(),
+            detect.h,
+            detect.jitter,
+            detect.d,
+            detect.tau,
+            detect.peer_grace,
+            detect.exit_windows,
+            detect.dwell,
+            arbiter.holder_grace,
+            arbiter.k,
+            arbiter.rounds,
+            arbiter.clock_age,
+            SELF_SUSPECT,
+            arbiter.dwell,
+            sync.period,
+            sync.late,
+            link.silent_us(),
+            if shown { "shown" } else { "none" },
+        )
     }
 
     /// Notes that the child that runs as `incarnation` of `volume` wrote a frame the shell refused for its link
@@ -347,8 +669,11 @@ impl Sealer {
     }
 
     /// Takes the messages the agent's turns gave back since the last call, each with the volume of the
-    /// local process the agent addressed it to, in the order it gave them (LOCAL-ALONE).
-    pub(super) fn given(&mut self) -> Vec<(VolumeId, Inbound)> {
+    /// local process the agent addressed it to, in the order it gave them (LOCAL-ALONE). A nomination stands
+    /// with the incarnation of the status the agent addressed it by (`Outputs::addressed` of `host::agent`):
+    /// it was made while that incarnation showed itself standing by, and the shell gives it to no other
+    /// (MESSAGES-TO-THE-RUNNING-CHILD of `shell`).
+    pub(super) fn given(&mut self) -> Vec<(VolumeId, Option<Incarnation>, Inbound)> {
         std::mem::take(&mut self.given)
     }
 
@@ -377,7 +702,14 @@ impl Sealer {
             [first, first.and_then(|_| cell.take())]
         };
         let takes: Vec<[Option<Status>; 2]> = cells.iter().map(twice).collect();
-        let idle = takes.iter().flatten().all(Option::is_none) && self.unread.is_empty();
+        // LINKED: what the port and the syncs hold is taken in every call, as the cell's statuses are.
+        let arrived = self.zone.as_mut().map(|zone| zone.port.take());
+        let arrived = arrived.unwrap_or_default();
+        let read = self.zone.as_ref().and_then(|zone| zone.syncs.take());
+        let idle = takes.iter().flatten().all(Option::is_none)
+            && self.unread.is_empty()
+            && arrived.is_empty()
+            && read.is_none();
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
         }
@@ -397,22 +729,86 @@ impl Sealer {
         let attempts: Vec<_> = self.attempts.iter().filter_map(Attempts::total).collect();
         let refused = cells.iter().map(|(_, cell)| cell.take_other_version());
         let unstarted = cells.iter().map(|(_, cell)| u64::from(cell.unstarted()));
+        let heartbeats: Vec<&[u8]> = arrived.heartbeats.iter().map(Vec::as_slice).collect();
+        let probes: Vec<&[u8]> = (arrived.probes.iter())
+            .map(|message| &message[..])
+            .collect();
+        let (sync, unsynced) = match read {
+            Some(Ok(sync)) => (Some(sync), None),
+            Some(Err(unsynced)) => (None, Some(unsynced.to_string())),
+            None => (None, None),
+        };
+        // A control plants an agent that is handed nothing of its zone.
+        #[cfg(test)]
+        let (heartbeats, probes, sync) = match PLANTED.get() {
+            Some(Planted::HearsNothing) => (Vec::new(), Vec::new(), None),
+            _ => (heartbeats, probes, sync),
+        };
+        let wall_us = wall_us();
         let inputs = Inputs {
             statuses: &taken,
-            wall_us: wall_us(),
+            wall_us,
             other_version_statuses: refused.fold(0, u64::saturating_add),
             unstarted_owners: Some(unstarted.sum()),
             unread: &unread,
             attempts: &attempts,
+            heartbeats: &heartbeats,
+            probes: &probes,
+            sync: sync.as_ref().map(|sync| Synced {
+                records: &sync.records,
+                directory: sync.peers.directory(),
+            }),
+            clock: (self.zone.as_mut()).map_or(Clock::Untrusted, |zone| zone.shown(now_us)),
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);
         self.due_us = turned.deadline;
-        self.given.extend(turned.messages);
+        #[cfg(test)]
+        let resent = turned.learned.is_empty()
+            && (turned.messages.iter()).any(|(_, message)| matches!(message, Inbound::Nominate(_)));
+        let mut addressed = turned.addressed.iter().copied();
+        let given = turned.messages.into_iter().map(|(volume, message)| {
+            let row = match message {
+                Inbound::Nominate(_) => addressed.next(),
+                _ => None,
+            };
+            (volume, row, message)
+        });
+        self.given.extend(given);
+        if let Some(zone) = &mut self.zone {
+            let refused = (turned.synced == Some(false)).then(|| {
+                let refusal = turned.refused.first();
+                format!("the agent refused a sync: {refusal:?}")
+            });
+            let said = zone.synced(
+                sync.filter(|_| turned.synced == Some(true)),
+                unsynced.or(refused),
+            );
+            self.said.extend(said);
+            for (host, bytes) in &turned.heartbeats {
+                zone.send(*host, bytes);
+            }
+            for (host, bytes) in &turned.probes {
+                zone.send(*host, bytes);
+            }
+            let lines =
+                (turned.learned.iter()).map(|learned| learned_line(learned, now_us, wall_us));
+            let lines: Vec<String> = lines.collect();
+            // A control plants a sealer that says the line at each send.
+            #[cfg(test)]
+            let lines = each_send(lines, resent);
+            self.said.extend(lines);
+        }
+        self.heard(now_us);
+        if self.alone.is_some() {
+            return Ok(());
+        }
         #[cfg(test)]
         if let Some(standing) = (taken.iter()).find(|status| status.phase == Phase::Standby) {
             let planted = GIVES.take().into_iter();
-            (self.given).extend(planted.map(|message| (standing.volume, message)));
+            (self.given).extend(
+                planted.map(|message| (standing.volume, Some(standing.incarnation), message)),
+            );
         }
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
@@ -421,5 +817,46 @@ impl Sealer {
         };
         let repeated = std::mem::replace(&mut self.failed, sealed.is_err());
         if repeated { Ok(()) } else { sealed }
+    }
+}
+
+impl Zone {
+    /// The clock trust of a turn at `now_us` (CLOCK-SHOWN): trusted, sampled at that turn, where the
+    /// supervision handed a provider and its reading of this turn says trusted, and untrusted otherwise.
+    fn shown(&mut self, now_us: u64) -> Clock {
+        let trust = self.clock.as_mut().map(|clock| clock.read().trust);
+        match trust {
+            Some(Trust::Trusted) => Clock::Trusted { sampled_at: now_us },
+            Some(Trust::Untrusted(_)) | None => Clock::Untrusted,
+        }
+    }
+
+    /// Keeps the listing of `accepted`, a sync the agent took, for the turns' addresses, and returns the
+    /// lines to say: of a listing of another version than the kept one that stands below the partitions a
+    /// zone needs ([`BELOW`]), and of `failed`, a reading that was no sync or a sync the agent refused, its
+    /// text where it differs from the one last said. An accepted sync ends the run of failures.
+    fn synced(&mut self, accepted: Option<Sync>, failed: Option<String>) -> Vec<String> {
+        let mut said = Vec::new();
+        if let Some(sync) = accepted {
+            let changed = sync.peers.directory().version() != self.peers.directory().version();
+            if changed && sync.peers.below() {
+                said.push(BELOW.to_owned());
+            }
+            self.peers = sync.peers;
+            self.failing = None;
+        }
+        if let Some(failed) = failed.filter(|text| self.failing.as_ref() != Some(text)) {
+            self.failing = Some(failed.clone());
+            said.push(failed);
+        }
+        said
+    }
+
+    /// Sends `bytes` to the agent of `host` at the address the kept listing states, and sends nothing for a
+    /// host it does not list or for this host.
+    fn send(&self, host: Host, bytes: &[u8]) {
+        if let Some(address) = self.peers.address(host).filter(|_| host != self.own) {
+            self.port.send(address, bytes);
+        }
     }
 }

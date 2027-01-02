@@ -47,6 +47,7 @@
 //! to end and to call no more, is the text of [`supervise`].
 
 mod agent;
+mod alone;
 mod child;
 mod exercise;
 pub mod frames;
@@ -54,6 +55,8 @@ mod keyed;
 #[cfg(test)]
 mod keyed_tests;
 pub mod page;
+pub mod peers;
+mod port;
 mod reader;
 #[cfg(test)]
 mod reader_tests;
@@ -62,12 +65,17 @@ mod report;
 #[cfg(test)]
 mod report_tests;
 mod shell;
+mod syncs;
 #[cfg(test)]
 mod tests;
 mod volumes;
 #[cfg(test)]
 mod volumes_tests;
+#[cfg(test)]
+mod zone_tests;
 
+pub use agent::Unlinked;
+pub use alone::{Alone, agent_alone};
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
@@ -78,6 +86,7 @@ pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_wor
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use report::REPORT_NAME;
 pub use shell::{
-    Exited, Failed, IMAGE_WAIT, POLICY, Program, RUN_BEHIND_US, START_US, Stopped, Supervision,
-    supervise,
+    Exited, Failed, IMAGE_WAIT, Linked, POLICY, Program, RUN_BEHIND_US, START_US, Stopped,
+    Supervision, supervise,
 };
+pub use syncs::{StoreDirectory, ZoneRecords};

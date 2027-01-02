@@ -47,7 +47,18 @@ pub const REPORT_NAME: &str = "report";
 /// caller owes, with what a caller that blocks it owes ahead of its unblock (`supervise` of `shell`); under
 /// the signal's default action the process ends in the write.
 pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
-    let name = OsStr::new(REPORT_NAME);
+    replaced(state, OsStr::new(REPORT_NAME), report)
+}
+
+/// Replaces the file `name` of `state` with `bytes` as REPORT-WHOLE states it of the report file: a new file
+/// at the name's staging name, created exclusively, of mode `0o600` on its descriptor, renamed over `name`.
+/// The peers file and a host's entry file are written by it as well (`peers`), each under a name that is no
+/// record's and no staging name (NAME-APART).
+///
+/// # Errors
+///
+/// As [`install`] states them, with `name` holding what it held.
+pub(super) fn replaced(state: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
     let mut staging = name.to_owned();
     staging.push(STAGING_SUFFIX);
     let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
@@ -60,7 +71,7 @@ pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
     };
     let installed = file
         .set_permissions(Permissions::from_mode(0o600))
-        .and_then(|()| file.write_all(report))
+        .and_then(|()| file.write_all(bytes))
         .and_then(|()| state.rename(&staging, name));
     if installed.is_err() {
         // A staging file whose removal fails as well stands until the next install, which removes it first.

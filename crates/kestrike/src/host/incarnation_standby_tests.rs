@@ -138,6 +138,19 @@ thread_local! {
 /// one status period, so each call of the signal is bounded by half of one, and the step that persists the
 /// local record answers `local` as the record it made durable.
 fn paced(
+    host: (Host, LocalRecord),
+    world: (&Shared, &Control),
+    link: &Link,
+    now: &Cell<u64>,
+    script: Paced<'_>,
+) -> Left {
+    paced_as((run(7), 100), host, world, link, now, script)
+}
+
+/// [`paced`] announced as `announced` in the place of run 7, over a wait that ends inside `most` calls of
+/// the period signal.
+fn paced_as(
+    (announced, most): (Run, u32),
     (host, local): (Host, LocalRecord),
     (records, registry): (&Shared, &Control),
     link: &Link,
@@ -179,7 +192,7 @@ fn paced(
         Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).expect("the inputs");
     let announce = Announce {
         link,
-        run: run(7),
+        run: announced,
         ended: None,
         unsettled: false,
         tries: NonZeroU32::MIN,
@@ -193,7 +206,7 @@ fn paced(
             assert_eq!(bound_us, STATUS_US / 2, "half the window the wait was told");
             periods.borrow_mut().push((issued(), standing_on(link)));
             let period = periods.borrow().len() as u32;
-            assert!(period < 100, "the wait never ended");
+            assert!(period < most, "the wait never ended");
             script(period, link, &stop)
         },
         now: || now.get(),
@@ -493,6 +506,104 @@ fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeo
         road: Road::SupervisorPipe,
     };
     assert_eq!(link.inbox.arrived(), Some(by_pipe));
+}
+
+/// The wait of C, the named standby, in a process that a supervisor's shell started as `incarnation` and
+/// gave the two ends `ends`. The relay of an owner's process runs for the wait's whole length over a link of
+/// its own, and a bridge joins that link to the wait's: each status the wait publishes goes to the supervisor
+/// as a frame, named for the shard `lab`, the one a lab supervisor admits, in the place of the fixtures'
+/// shard, and each nomination the supervisor writes for `lab` reaches the wait's inbox as one of the
+/// fixtures' shard, by the door of the road the relay's inbox said. `rest` is what the wait's view period
+/// sleeps. The wait goes on until it took a nomination and two periods passed behind the take, and the call
+/// returns what the volume's recovery status reads of that attempt, with the road the take said: over the
+/// fixtures' records, which name the owner's target and hold no fence mark of it, a takeover refused
+/// `unfenced`.
+pub(crate) fn waited_under_a_supervisor(
+    ends: &crate::bind::supervise::frames::Ends,
+    incarnation: Incarnation,
+    (rest, lab): (std::time::Duration, crate::net::ownership::Shard),
+) -> String {
+    use crate::bind::supervise::frames::relay;
+    use crate::host::link::Road;
+    let records = store(shard_record(), with_c());
+    let registry = own_holds();
+    let (link, wire, now) = (Link::default(), Link::default(), Cell::new(0));
+    let (publishing, published) = std::sync::mpsc::channel();
+    let bridged = AtomicBool::new(false);
+    let mut taken = None;
+    let left = std::thread::scope(|scope| {
+        let relaying = scope.spawn(|| relay(&wire, ends, published));
+        let bridging = scope.spawn(|| {
+            let mut owed: Option<Status> = None;
+            while !bridged.load(Ordering::Acquire) {
+                for _ in 0..2 {
+                    let Some(status) = owed.take().or_else(|| link.status.take()) else {
+                        break;
+                    };
+                    let entry = status.entry.map(|entry| VolumeEntry {
+                        shard: lab,
+                        ..entry
+                    });
+                    let named = Status {
+                        shard: lab,
+                        entry,
+                        ..status
+                    };
+                    if !wire.status.publish(named) {
+                        owed = Some(status);
+                        break;
+                    }
+                }
+                if let Some(witness) = wire.inbox.nomination() {
+                    let road = wire.inbox.arrived().map(|arrival| arrival.road);
+                    let message = Inbound::Nominate(Revalidated {
+                        shard: shard(),
+                        ..witness
+                    });
+                    let _ = match road {
+                        Some(Road::SupervisorPipe) => link.inbox.piped(message),
+                        _ => link.inbox.deliver(message),
+                    };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let left = paced_as(
+            ((std::process::id(), incarnation), u32::MAX),
+            (c_host(), c_record()),
+            (&records, &registry),
+            &link,
+            &now,
+            &mut |period, link, stop| {
+                std::thread::sleep(rest);
+                if taken.is_none() {
+                    taken = link.inbox.arrived().map(|arrival| (period, arrival));
+                }
+                if taken.is_some_and(|(at, _)| period >= at + 2) {
+                    stop.store(true, Ordering::Release);
+                }
+                true
+            },
+        );
+        bridged.store(true, Ordering::Release);
+        bridging.join().expect("the bridge");
+        drop(publishing);
+        relaying.join().expect("the relay");
+        left
+    });
+    let (_, arrival) = taken.expect("the wait ended behind a take");
+    let (part, target) = (left.recovery, arrival.witness.target);
+    format!(
+        "takeover kind={:?} outcome={:?} check={:?} road={} shard={} generation={} owner={} attempts={}",
+        part.kind,
+        part.outcome,
+        part.check,
+        arrival.road,
+        lab.get(),
+        target.generation.get(),
+        target.owner.get(),
+        target.attempts,
+    )
 }
 
 /// `entry_on` samples the standing entry and leaves the published status available to `take`.

@@ -200,6 +200,63 @@ pub(crate) fn store_record(name: &[u8]) -> bool {
     STORE_RECORDS.iter().any(|family| (family.names)(name)) || name == b"watermark"
 }
 
+/// The shard records of the store directory at `dir`, in shard order: each regular file under a shard
+/// record's name, read through both of its slots with the whole slot of the higher version taken, and
+/// decoded. The read takes no lock of the directory, syncs nothing and writes nothing, so it stands beside a
+/// store value that holds the directory (DIRECTORY-LOCK) and can return the record that a write of that value
+/// is replacing. What it returns is no settled read (SETTLED-READ): a caller rests no write and no decision of
+/// ownership on it.
+///
+/// # Errors
+///
+/// The error of the directory's listing or of a record's open or read, and `InvalidData` for a name that
+/// holds no regular file, for a record file whose slots hold no whole record or whose value does not decode
+/// as the shard record its name states, and for a directory that holds more than `most` shard records.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn shard_records(dir: &Path, most: usize) -> io::Result<Vec<ShardRecord>> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use crate::storage::store::Tracked;
+    fn decoded<R: Tracked>(key: &Key, value: &[u8]) -> Option<R> {
+        R::decode(value).ok().filter(|record| record.names(key))
+    }
+    let refused = || io::Error::from(io::ErrorKind::InvalidData);
+    let mut records = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let Some(key @ Key::Shard(_)) = key_of(name.as_encoded_bytes()) else {
+            continue;
+        };
+        if records.len() == most {
+            return Err(refused());
+        }
+        // A FIFO under a record's name would hold an open that waits for its writer.
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let mut open = std::fs::OpenOptions::new();
+        let file = open.read(true).custom_flags(flags).open(dir.join(&name))?;
+        if !file.metadata()?.is_file() {
+            return Err(refused());
+        }
+        let (_, item) = record_in(&file)?;
+        records.push(decoded::<ShardRecord>(&key, &item.value).ok_or_else(refused)?);
+    }
+    records.sort_unstable_by_key(|record| record.shard.get());
+    Ok(records)
+}
+
+/// Writes `record` as the file of its shard in the store directory `dir`, as a create leaves it: one slot at
+/// offset 0 that holds the first version. A case lays its zone's store out by it.
+#[cfg(test)]
+pub(crate) fn lay_shard_record(dir: &Path, record: &ShardRecord) {
+    use crate::storage::store::Tracked;
+    let key = Key::Shard(record.shard);
+    let item = Item {
+        version: Version::FIRST,
+        value: record.encoded(&key).expect("a shard record that encodes"),
+    };
+    std::fs::write(dir.join(name_of(&key)), slot(0, &item)).expect("the record's file");
+}
+
 /// For `Key::Page(..)`, `names_key` validates only that `value` decodes as a `CoveragePage`.
 fn names_key(key: &Key, value: &[u8]) -> bool {
     use crate::failover::records::{CoveragePage, VolumeRecord};

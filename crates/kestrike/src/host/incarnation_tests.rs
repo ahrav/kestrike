@@ -92,7 +92,7 @@ use crate::storage::{
 mod program_lock;
 
 #[path = "incarnation_standby_tests.rs"]
-mod standby;
+pub(crate) mod standby;
 
 #[path = "incarnation_envelope_tests.rs"]
 mod envelope;

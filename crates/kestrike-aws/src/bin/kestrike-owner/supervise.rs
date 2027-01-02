@@ -221,19 +221,23 @@ use std::time::Duration;
 
 use kestrike::bind::supervise::page::{Edge, Request, Unanswered, Withdrawn, asked};
 use kestrike::bind::supervise::{
-    Failed, POLICY, Program, Stopped, Supervision, file_sha256, newest, supervise,
+    Failed, Linked, POLICY, Program, Stopped, StoreDirectory, Supervision, file_sha256, newest,
+    supervise,
 };
 use kestrike::bind::{Host, Mappings, escaped_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::BuildIdentity;
-use kestrike::host::config::Config;
+use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::lab::{LabStop, lab_provision};
 use kestrike::host::link::StatusCell;
+use kestrike::host::plan;
 use kestrike::host::several::volumes;
 use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
+use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, PhysicalClock};
 use kestrike::storage::{BootClock, ServingClock};
 
+use crate::run::clock::clocks;
 use crate::run::{Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
@@ -425,6 +429,9 @@ impl Supervise<'_> {
         };
         let time = Source::host();
         let cell = StatusCell::default();
+        let word =
+            |line: std::fmt::Arguments<'_>| said(&mut *err, format_args!("supervise: {line}"));
+        let zone = linked(config, stop, word);
         let ended = supervise(Supervision {
             state: &config.state,
             volume,
@@ -440,6 +447,7 @@ impl Supervise<'_> {
             ranges: &ranges,
             stop,
             err: &mut *err,
+            zone,
         });
         let (status, line) = ended_as(&ended);
         if let Some(line) = line {
@@ -470,8 +478,48 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
             );
             (CYCLE, Some(line))
         }
+        // A zone link that was not kept is the configuration's to correct: the unit starts no supervisor
+        // again behind it.
+        Err(failed @ Failed::Unlinked(_)) => (REFUSED, Some(failed.to_string())),
         Err(failed) => (FAILED, Some(failed.to_string())),
     }
+}
+
+/// The zone link of `config` as the shell takes it, and `None` for a configuration that states none: the
+/// setting, the reader of the zone's records in the store directory it names, and the clock provider the
+/// agent judges its clock by. Under the key `clock=segment` that is a reader of the bounded-clock daemon's
+/// segment from the one function that builds an owner's start its readers (`clocks` of `run::clock`), over
+/// the same two paths and the plan's contract: the reader that function opens with no wait, while the wait
+/// of its other reader for a first trusted reading ends at that function's own bound or where `stop` reads
+/// set. Under `fixture`, and where the readers' construction is refused, which `said` says in one line, the
+/// shell is handed no provider: the fixture's reading is a constant of the lab and shows nothing of this
+/// host's clock, so an agent under it trusts no clock and nominates nobody.
+pub(crate) fn linked<'c>(
+    config: &'c Config,
+    stop: &AtomicBool,
+    mut said: impl FnMut(std::fmt::Arguments<'_>),
+) -> Option<Linked<'c>> {
+    let link = config.zone.as_ref()?;
+    let clock: Option<Box<dyn PhysicalClock>> = match config.clock {
+        ClockSource::Fixture => None,
+        ClockSource::Segment => {
+            let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+            match clocks(config.clock, paths, &plan::CLOCK, stop) {
+                Ok(readers) => Some(readers.restart),
+                Err(refused) => {
+                    said(format_args!(
+                        "the agent's clock reader is refused, and the agent trusts no clock: {refused:?}"
+                    ));
+                    None
+                }
+            }
+        }
+    };
+    Some(Linked {
+        link,
+        clock,
+        records: Box::new(StoreDirectory::of(link)),
+    })
 }
 
 /// The word `status`: from the record in the configuration's state directory, the newest start with its
