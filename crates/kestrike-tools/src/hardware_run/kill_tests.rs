@@ -1213,3 +1213,56 @@ fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
         }
     }
 }
+
+/// A kill point whose read of the core-dump flag fails sends no kill. The lane reads a built
+/// process table. The leader prints its readiness line on a first cue, and ahead of that cue
+/// a second thread puts a directory at the name of the leader's `status` in the table, so
+/// the read of the flag on the turn the kill falls due fails with an error that is no
+/// absence. The read decides nothing of a dump: the watch ends with that read's error, and
+/// the case does not reach its kill.
+///
+/// The case rejects a watch that takes a flag it could not read for no dump: it returns the
+/// kill point, and the lane sends SIGKILL to a leader whose core the kernel may be dumping.
+#[test]
+fn a_kill_point_whose_read_of_the_dump_flag_fails_sends_no_kill() {
+    let place = Place::new("kill-dump-unread");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = lane_in(&place, killing(), &interrupt, System);
+    let script = r#"read line < "$CUE"; echo READY; read line < "$CUE"; exit 0"#;
+    let case = the_case("20");
+    let mut entry = entry();
+    let (argv, environ) = (shell(script), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let marked = || {
+        let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
+        place.markers().iter().find_map(group)
+    };
+    let supervised = thread::scope(|scope| {
+        scope.spawn(|| {
+            until("the lane marks the case's group", || marked().is_some());
+            let leader = marked().expect("the group's marker stands");
+            let status = place.proc.join(leader.to_string()).join("status");
+            fs::create_dir_all(status).expect("a directory takes the status's name");
+            cue.give();
+        });
+        lane.supervise(&case, &mut entry, &start)
+    });
+    let supervised = supervised.unwrap_or_else(|error| panic!("the case starts: {error}"));
+    let _group = Group::new(supervised.pid());
+    let unread = place.proc.join(supervised.pid().to_string()).join("status");
+    match supervised.ended() {
+        Err(crate::hardware_run::Error::Processes(error)) => {
+            let named = error.to_string();
+            assert!(named.contains(unread.to_str().expect("UTF-8")), "{named}");
+        }
+        other => panic!("the watch ends with the error of the flag's read, not {other:?}"),
+    }
+    assert!(entry.get("killed").is_none(), "{entry:?}");
+}

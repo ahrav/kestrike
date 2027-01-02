@@ -358,7 +358,7 @@ fn marker_bytes(path: &Path) -> Option<Vec<u8>> {
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
 /// given; a failed close fails the read. The open is a plain one: the boot identity and the records
 /// of the process table are read through it, which a host's callers name under the kernel's `/proc`.
-fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     drained(File::open(path)?, close)
 }
 
@@ -670,7 +670,7 @@ pub(super) fn present_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyEr
 
 /// Whether `error` says that no entry stands at the path: `NotFound`, or `ESRCH`, which the read of
 /// a record gives once its process has been reaped. Every other error leaves open what stands there.
-fn absent(error: &io::Error) -> bool {
+pub(super) fn absent(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 

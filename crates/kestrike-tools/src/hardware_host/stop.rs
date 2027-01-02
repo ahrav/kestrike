@@ -23,8 +23,8 @@ use std::time::Duration;
 use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
-    CustodyError, group_census, is_pid_name, listed, member, number, pid, present_fields,
-    process_root, stat_fields, unread,
+    CustodyError, absent, group_census, is_pid_name, listed, member, number, pid, present_fields,
+    process_root, read_closed, stat_fields, unread,
 };
 use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
 use crate::fis_controller::SystemError;
@@ -180,15 +180,24 @@ pub fn group_running(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyErro
 
 /// `dumping` returns `None` for `pid` under `proc` unless a `status` line splits into exactly
 /// `CoreDumping:` and `1`; otherwise it returns the low seven bits of field 52 of the `stat`
-/// record, or `0` if field 52 is missing.
+/// record, or `0` if field 52 is missing. A `status` that is absent is a process that has gone,
+/// which the kernel does not dump. The signal's number is words for a line: a `stat` record
+/// that cannot be read gives `0`.
 ///
 /// # Errors
 ///
-/// `dumping` propagates [`stat_fields`] errors and returns [`CustodyError::Number`] if field 52 does
-/// not parse as a signed 64-bit integer.
+/// [`CustodyError::Unread`], with the path, for a `status` whose read fails with an error that
+/// is no absence: the read decides nothing of a dump, and a caller that sends a kill or proves
+/// a stop by its answer has none. `dumping` propagates [`stat_fields`] errors and returns
+/// [`CustodyError::Number`] if field 52 does not parse as a signed 64-bit integer.
 pub fn dumping(pid: u32, proc: &Path) -> Result<Option<i64>, CustodyError> {
     let entry = proc.join(pid.to_string());
-    let status = super::read(&entry.join("status")).unwrap_or_default();
+    let flag = entry.join("status");
+    let status = match read_closed(&flag) {
+        Ok(bytes) => Text::from(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(error) if absent(&error) => return Ok(None),
+        Err(error) => return Err(CustodyError::Unread(flag, error)),
+    };
     let marked = status
         .splitlines()
         .iter()
@@ -409,10 +418,6 @@ fn kept<T>(result: Result<T, CustodyError>, failure: &mut Option<CustodyError>) 
             failure.get_or_insert(error);
         })
         .ok()
-}
-
-fn absent(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 fn gone(state: &Text) -> bool {

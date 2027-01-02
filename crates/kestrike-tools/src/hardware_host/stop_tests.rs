@@ -2170,3 +2170,42 @@ fn a_failed_write_for_an_id_nested_to_the_reader_s_depth_names_the_case_by_its_d
         "an id within the depth is written whole"
     );
 }
+
+/// A `status` that cannot be read decides nothing of a core dump. A process with no entry
+/// in the table has gone, and [`dumping`] gives none for it. A `status` whose read fails
+/// with an error that is no absence, a directory at its name, is the error of that read,
+/// with its path: it is no reading of a process that the kernel does not dump. The two
+/// reads of one dump by a stop proof then cannot disagree in silence: a member whose flag
+/// read as set in the walk of the running members, which leaves a sleeping task of a
+/// dumped member out, and whose `status` does not read at the listing of the dumped members
+/// fails that listing.
+///
+/// The case rejects a reader that takes each `status` it cannot read for one with no flag:
+/// a watch then sends a kill to a leader that may be dumping, and a stop proof prints every
+/// member stopped beside a sleeping task that it left out for a dump it then does not name.
+#[test]
+fn a_status_that_cannot_be_read_decides_nothing_of_a_core_dump() {
+    let scratch = Scratch::new("stop-dump-unread");
+    let proc = scratch.0.join("proc");
+    fs::create_dir_all(&proc).expect("made");
+    assert_eq!(dumping(800, &proc).expect("read"), None, "no entry");
+    full(&proc, 800, "S", 800, START);
+    assert_eq!(dumping(800, &proc).expect("read"), None, "no status");
+    let status = proc.join("800/status");
+    fs::write(&status, "CoreDumping:\t1\n").expect("written");
+    assert_eq!(group_running(800, &proc).expect("read"), []);
+    fs::remove_file(&status).expect("removed");
+    fs::create_dir(&status).expect("a directory takes the status's name");
+    for unread in [
+        dumping(800, &proc).map(drop),
+        group_dumping(800, &proc).map(drop),
+    ] {
+        match unread {
+            Err(CustodyError::Unread(path, error)) => {
+                assert_eq!(path, status);
+                assert_eq!(error.raw_os_error(), Some(libc::EISDIR));
+            }
+            other => panic!("the read of the flag fails with its path, not {other:?}"),
+        }
+    }
+}
