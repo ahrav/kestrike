@@ -20,7 +20,13 @@ the parent of this change.
 
 This replaces, for this ledger alone, the first paragraph of [the decision that
 opened the rows](2026-12-31-2240-ledgers-open-again.md), and its sentence that
-names the landing of 4 January 2027. For this credit alone it also sets aside one
+names the landing of 4 January 2027. Together with [the credit of the other
+ledger](2027-01-02-0159-checkpoint-recovery-credited.md) it replaces the sentence
+of [Decisions](../DECISIONS.md) under "What is committed" which says that the
+receipts of both ledgers speak of `a131ec793089` alone and that the 50 rows are
+open again. The change that opens the rows once more writes that sentence anew.
+
+For this credit alone it also sets aside one
 condition of the entry of 2026-12-28 on the `freeze` line in
 [Decisions](../DECISIONS.md): that no change of a file under the `frozen_paths`
 is still due. The rest of that entry stands, for this ledger's later rounds too.
@@ -82,6 +88,32 @@ refuses with the cause Saved or Limit is outside the retention, and the next
 start opens cold. `i6-ebs-cold-behind-a-damaged-suffix` changed both ways: since
 25 December a run whose drop did not commit passes its history, where it failed
 before.
+
+The other nine, each with the way that its change's own file gives, or "not
+said":
+
+- `i5-nvme-served-where-written` and `i5-hdd-served-where-written`, 26 December:
+  **one open is allowed that was refused before.** Under a committed label, a
+  root of another name on the same device that is strictly lower is taken as
+  stale, and the label's root opens. What is served is still of the label's
+  device and generation.
+- `i4-nvme-mixed-sectors-refuse-on-identity` and
+  `i4-hdd-mixed-sectors-refuse-on-identity`, 22 to 28 December: **one exception
+  and one limit came.** A verdict on the counts of the final set yields to
+  Unreadable beside a block that did not read. A garbage landing that verifies as
+  a whole root of another version can not be told from a real one, and is refused.
+- `i2-ebs-model-invalidation-not-reinstated`, 13, 16 and 30 December:
+  **stricter.** A recovery loads no entry that its fenced coverage covers,
+  acknowledged or not.
+- `i4-ebs-checkpoint-chunk-damage-is-local`, 22, 25 and 26 December:
+  **stricter.** Three contradictions of a slot load cold that loaded warm before.
+- `i3-hdd-non-naming-read-withdraws`, 2 and 6 December: **stricter.** One clause
+  came, and a holder of another volume ends the incarnation with a cause of its
+  own.
+- `i5-ebs-state-of-an-earlier-generation-is-refused`, 22 December: **not said.**
+  The reads of a second form of the checkpoint's unit came.
+- `i3-ebs-deposed-page-write-withdraws`, 29 December: **not said.** The refused
+  frame is named by another event.
 
 One row more, `i3-hdd-ended-incarnation-mints-nothing`, names in its `bounds` a
 record that changed, `overlap-former-owner-window-bounds-admission-model`, and
