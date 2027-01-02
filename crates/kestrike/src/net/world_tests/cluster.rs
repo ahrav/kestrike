@@ -103,12 +103,15 @@
 //! against the uploads it recorded. A complete GET whose bytes are not
 //! exactly one upload of its key at its uploaded length, an incomplete GET
 //! whose exposed bytes are not a prefix of one such upload, a read of an
-//! upload its owner reported as not published, a complete read of a key
-//! served from an owner the contract does not name, or a version older
-//! than the newest
+//! upload its owner reported as not published, a key served from an owner
+//! the contract does not name, or a version older than the newest
 //! publication collected or read before the GET was issued, or one an
 //! invalidation completed before the GET was issued removed, is a
-//! violation. So are an incomplete GET that exposed no bytes; an owner
+//! violation. NOT KEPT for a read that did not end complete: the routing
+//! rule is raised at a complete read and at a probe's miss. A generated
+//! GET's miss that another owner's reply decided counts as a miss, and
+//! an incomplete GET whose bytes another owner handed it fails the rule
+//! on bytes of a version or owner it could not read. So are an incomplete GET that exposed no bytes; an owner
 //! whose index binds a version it reported as not published, one an
 //! invalidation removed, one its acknowledged INVALIDATE covers, one
 //! older than a publication of the key at that
@@ -679,9 +682,11 @@ const PRESSURE: Shape = Shape {
 ///
 /// Several owners' whole extents fall at one world time, 31 fragments
 /// sent and 31 read each, and a driver's turn moves as many of them as
-/// its transport takes. Under `GENERATOR` 6 and the supervisor's default
+/// its transport takes. Under `GENERATOR` 5 and the supervisor's default
 /// turn limits (`turns` 20,000, `same_time` 400, `no_progress` 5,000),
-/// each of the roots 1 to 500 ends done, and none fails.
+/// each of the roots 1 to 500 ends done, and none fails. NOT KEPT under
+/// `GENERATOR` 7: no run of those roots under those limits was made
+/// under it.
 const EXTENT: Shape = Shape {
     name: "cluster-extent",
     sizes: &[EXTENT_PAYLOAD as u32],

@@ -429,10 +429,13 @@ sweep.
 selects the cluster's shape before it drives the run: the owner and key
 counts, the object sizes, the hot key's weight, the GET concurrency, the
 number and length of the fault phases, the link fault rates, the device
-fault rates, whether a fault phase keeps its faults on until the outcomes
-of its GETs and uploads were collected, and whether invalidation,
-cancellation, delayed transmit returns, idle gaps and window compaction
-run. A fault phase holds its faults for no invalidate. The healthy phase
+fault rates, whether a fault phase keeps its faults on until its operations
+decided, and whether invalidation, cancellation, delayed transmit returns,
+idle gaps and window compaction run. NOT KEPT for an invalidate: a fault
+phase that keeps its faults on holds them until the outcomes of its GETs
+and uploads were collected, and for no invalidate, so such a phase can
+heal while an invalidate that a client's driver accepted has not ended.
+The healthy phase
 behind it turns the faults off and holds its probes until the outcome of
 every GET and upload was collected and every invalidate that a client's
 driver accepted has ended; an INVALIDATE that the links lost can end as
@@ -655,11 +658,11 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 6, run in process under the counts of the crate's
-sample manifest, which are not the supervisor's defaults, the plant acted
-in 41, 21 and 12 runs, and each of those runs was caught under the rule; at
+at generator version 5 and the default counts, the plant acted in 44, 22
+and 13 runs, and each of those runs was caught under the rule; at
 generator version 4 it acted in 14, 5 and 3 runs, and each of those was
-caught under the rule as well.
+caught under the rule as well. NOT KEPT at generator version 7: no probe
+of these roots at the default counts was run under it.
 
 One order of the cache code was observed in no run of this controller: a
 read of version 0 that completes before P. Earlier plants, whose premise
