@@ -2100,12 +2100,14 @@ fn revisions(text: &str) -> (usize, Vec<Option<String>>) {
 /// a spelling ([`revisions`]): the root declares one constant of that name, at its top level, under the lab
 /// cfg's attribute alone beside its doc comments, and from that attribute to the item's semicolon its text is
 /// the attribute and, directly below it, the one line that hands the `option_env!` of
-/// `KESTRIKE_SOURCE_REVISION` to the kernel crate's `version::revision`. A definition that reads `None` always
-/// fails here, and so does one that takes the variable's text with no call of `revision`, under which a build
-/// with a value outside the revision's form compiles; each fails also where a comment or a string beside it
-/// holds the right lines, which count nowhere. A second declaration of a constant of that name fails at any
-/// depth and in any layout, a raw identifier included, and so does the right item under a further attribute,
-/// which can take it out of the build.
+/// `KESTRIKE_SOURCE_REVISION` to the kernel crate's `version::revision`. What the case holds is the item's own
+/// text and its attributes: a definition whose text reads `None` fails here, and so does one whose text takes
+/// the variable's text with no call of `revision`, under which a build with a value outside the revision's
+/// form compiles; each fails also where a comment or a string beside it holds the right lines, which count
+/// nowhere. The case reads no macro of the name `option_env` that stands in scope, under which the same
+/// text can read `None`. A second declaration of a constant of that name fails at any depth and in any
+/// layout, a raw identifier included, and so does the right item under a further attribute, which can take
+/// it out of the build.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);

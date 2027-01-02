@@ -51,48 +51,100 @@ commit. The owner's existing digest and declared formats do not
 themselves name its source commit, so an older owner that declares the
 same formats can pass a formats-only comparison.
 
-The exception stands by the vote of three judges who wrote neither text.
+Each exception below holds only if three judges who wrote neither text
+approve it. Until then the older sentence holds alone.
 
 The older sentences of `docs/DECISIONS.md` that this entry meets stand
-whole, each in its entry:
+whole, each in its entry. Each quotation below is a paragraph of its own
+between two quotation marks, as that file has it, with a line break
+where that file has a blank.
 
-- The entry of 2026-12-26 that opens "`kestrike-bind`,
-  `kestrike-client`, `kestrike-soak`, `kestrike-reconciler` and, in a
-  lab build, `kestrike-owner` answer the word `format-set`" says: "a lab
-  build of `kestrike-owner`, which has no version word, refuses
-  `format-set -V` behind its lab line with status 2". The sole
-  `--version` and the sole `-V` of a lab build are an exception to it,
-  and to nothing else in it. The lab build still turns `format-set -V`
-  down at status 2.
-- The entry of 2026-12-25 that opens "Each of the six binaries that
-  answer `--version`" says: "`kestrike-owner` keeps the refusal that the
-  entry of 2026-12-24 above records." The sole `--version` and the sole
-  `-V` of a lab build are an exception to it, and to nothing else in it.
-- The entry of 2026-12-24 says: "`kestrike-owner` gives no version
-  answer while an answer would name the `kestrike` crate." The sole
-  `--version` and the sole `-V` of a lab build are an exception to it,
-  and to nothing else in it. Its ground is the default build's: naming
-  that crate would link the native libraries into a build that its
-  record holds to its refusal alone. A lab build links them already,
-  and its answer does name the crate.
-- The entry of 2026-12-17 that opens "A build of the kernel crate that
-  received the lab cfg `kestrike_lab` fails at the lab guard" says that a
-  lab build answers its words "and refuses every other invocation behind
-  the line at exit status 2". The sole `--version` and the sole `-V` of
-  a lab build are an exception to it, and to nothing else in it. Every
-  other command line that opens with none of the build's words keeps
-  status 2.
-- The same entry says, of what stays open: "an environment that carries
-  both the cfg and the marker compiles the lab owner". This entry adds
-  one condition to it, and changes nothing else in it: the environment's
-  `KESTRIKE_SOURCE_REVISION` is absent, empty or of the revision form
-  above.
-- The entry of 2026-12-23 that opens "The command line of
-  `kestrike-soak` takes the one word `format-set`" says that `--version`
-  "states the source revision and the formats a program itself reads or
-  writes". It was written for the words of `kestrike-soak`. Where it
-  binds each program that answers the option, the rowless answer of the
-  lab owner is an exception to it as well.
+The entry of 2026-12-26 on the word `format-set` opens with this
+sentence:
+
+"`kestrike-bind`, `kestrike-client`, `kestrike-soak`,
+`kestrike-reconciler` and, in a lab build, `kestrike-owner` answer the
+word `format-set` as `kestrike-inspect` does: each prints the set of
+the entry of 2026-12-25 above on DECLARED-SET under the SHA-256 of the
+file the kernel started and, once the program's startup is done, ends
+0, and ends 2 with no set where it cannot read that file, 2 where the
+set cannot be written, and 2 for a word behind it; `--version` or `-V`
+among the words answers the version in the four production programs, in
+the client ahead of `--` alone, and a lab build of `kestrike-owner`,
+which has no version word, refuses `format-set -V` behind its lab line
+with status 2; `kestrike-inspect formats listed` and `formats compare`
+read files of such sets."
+
+The sole `--version` and the sole `-V` of a lab build are an exception
+to its clause on a lab build of `kestrike-owner`, and to nothing else in
+it. The lab build still turns `format-set -V` down at status 2.
+
+The entry of 2026-12-25 that opens "Each of the six binaries that
+answer `--version`" says:
+
+"`kestrike-owner` keeps the refusal that the entry of 2026-12-24 above
+records."
+
+The sole `--version` and the sole `-V` of a lab build are an exception
+to it, and to nothing else in it.
+
+The entry of 2026-12-24 on `kestrike-owner` opens with this sentence:
+
+"`kestrike-owner` gives no version answer while an answer would name
+the `kestrike` crate."
+
+The sole `--version` and the sole `-V` of a lab build are an exception
+to it, and to nothing else in it. Its ground is the default build's:
+naming that crate would link the native libraries into a build that its
+record holds to its refusal alone. A lab build links them already, and
+its answer does name the crate.
+
+The entry of 2026-12-17 that opens "A build of the kernel crate that
+received the lab cfg `kestrike_lab` fails at the lab guard" says:
+
+"Since later changes the line goes on with ` patches=` and a pair of
+digests of the native patch set, a lab build collects its words and
+sets the three write signals ignored ahead of the line, which still
+stands ahead of any file, table, store or device, and it answers six
+words, `init`, `reset`, `run`, `supervise` and `status` and, since the
+entry of 2026-12-23 under "Device identity and attach" on the word
+`format-set`, that word, and refuses every other invocation behind the
+line at exit status 2, since a later change with a line of its own that
+names the first five."
+
+The sole `--version` and the sole `-V` of a lab build are an exception
+to its clause on every other invocation, and to nothing else in it.
+Every other command line that opens with none of the build's words
+keeps status 2.
+
+The same entry's sentence on what stays open runs over five clauses.
+Its first clause, whole, to its semicolon:
+
+"What stays open: an environment that carries both the cfg and the
+marker compiles the lab owner, since the guard authenticates no setter;"
+
+The four clauses behind that semicolon speak of flags that carry the
+marker themselves, of the one target on which the guard compiles, of
+the lab step's build directory and of the release, archive and publish
+commands, and this entry touches none of them. This entry adds one
+condition to the first clause, and changes nothing else in it: the
+environment's `KESTRIKE_SOURCE_REVISION` is absent, empty or of the
+revision form above. The condition on the build stands by itself: a
+nonempty value of `KESTRIKE_SOURCE_REVISION` of another form fails the
+lab build, whether or not anybody asks the program for its version.
+
+The entry of 2026-12-23 that opens "The command line of
+`kestrike-soak` takes the one word `format-set`" says:
+
+"Two words print format rows, and both stay: `--version` states the
+source revision and the formats a program itself reads or writes, for a
+person; `format-set` states the digest of the executable and the whole
+declared set in the exact lines the rollout's readers take, keyed by
+the file the kernel runs; neither replaces the other."
+
+It was written for the words of `kestrike-soak`. Where it binds each
+program that answers the option, the rowless answer of the lab owner is
+an exception to its clause on `--version`, and to nothing else in it.
 
 This entry edits no earlier entry.
 
@@ -105,9 +157,12 @@ of that record's digest with the file that is to run.
 
 What no case observes: the built program started with a version option.
 The lab cases call the program's entry inside a child of their test
-program. They hold its status and both streams with the full device and
-with a pipe whose reader has gone in standard output's place, and no
-case starts the program over either. A start with standard output
+program. They hold its status and both streams over pipes of the
+child's own, standard output as far as the standard library's buffer.
+With the full device and with a pipe whose reader has gone in standard
+output's place they hold what was read, the return and standard error,
+the one stream that could be read, and no case starts the program over
+either. A start with standard output
 closed is not observed for this program: by the standard library's
 code, the runtime opens the null device at a closed standard descriptor
 ahead of `main`, so the write succeeds there and a recorded revision
@@ -132,14 +187,14 @@ Five rows stay open behind this entry:
   rule.
 - `answer` names no stream in the line of a failed write, where
   `docs/agents/code-style.md` asks for one line that names the stream:
-  it writes the program's name, `the version text: ` and the system's
-  error for each of the eight programs that call it.
+  it tries one line of the program's name, `the version text: ` and the
+  system's error for each of the eight programs that call it.
 - The lab cases read the standard library's buffer of standard output
   behind an answer and not the C library's, so a byte that native code
   left in the C library's buffer of that stream is read by no case.
-- Four lab cases other than the version's remove their file at its size
-  limit at their end alone, so a failing run of one leaves that file
-  under the scratch root.
+- Five lab cases remove their file at its size limit at their end
+  alone, so a failing run of one leaves that file under the scratch
+  root.
 - Where the allocator gives no memory, the standard library ends the
   process ahead of every status of this entry, and no case holds that
   end.

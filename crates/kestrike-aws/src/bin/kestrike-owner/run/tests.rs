@@ -3302,8 +3302,7 @@ fn piped() {
 }
 
 /// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
-/// file's size: a write that would grow it is refused. Returns its path, the file, opened for appending and
-/// for reading, and that size.
+/// file's size: a write that would grow it is refused. Returns its path, the file and that size.
 pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     one_case_child();
     let stamp = std::time::SystemTime::now()
@@ -3312,7 +3311,6 @@ pub(crate) fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     let name = format!("kestrike-owner-{tag}-limit-{}-{stamp}", std::process::id());
     let path = std::env::temp_dir().join(name);
     let mut file = std::fs::OpenOptions::new()
-        .read(true)
         .append(true)
         .create_new(true)
         .open(&path)
@@ -3415,11 +3413,12 @@ fn unprotected() {
 /// and not `format-set`.
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
 
-/// What `act` returns, and what the process writes to standard output while `act` runs, whole: a pipe of the
-/// child's own stands in that stream's place. The process's buffer of standard output is written out ahead of
-/// the swap, so what stood in it leaves through the child's own stream, and once more behind `act`, while the
-/// descriptor still names the pipe. A byte that `act` left in that buffer, as a write with no line's end
-/// does, is read here; a reading of the descriptor alone would miss it and find an empty stream.
+/// What `act` returns, and what the process writes to standard output while `act` runs, as far as the
+/// standard library's buffer: a pipe of the child's own stands in that stream's place. That buffer is
+/// written out ahead of the swap, so what stood in it leaves through the child's own stream, and once more
+/// behind `act`, while the descriptor still names the pipe. A byte that `act` left in that buffer, as a write
+/// with no line's end does, is read here; a reading of the descriptor alone would miss it and find an empty
+/// stream. A byte that native code left in the C library's buffer of that stream is not read.
 fn printed_by<T>(act: impl FnOnce() -> T) -> (T, String) {
     let (printed, printing) = io::pipe().expect("a pipe");
     let emptied = io::stdout().flush();
@@ -3521,8 +3520,10 @@ fn full_device() -> std::fs::File {
 /// `--version` behind it, and `format-set` with
 /// `--version` or `-V` behind it, get that status and those two lines as well, and `run` with `--version`
 /// behind it gets that status and, behind the lab line, the usage of `run`: the entry answers a version
-/// option only as the command line's one word, so the option changes the answer of no command line that
-/// holds another word. An entry that took the option at any place among the words, as the kernel crate's
+/// option only as the command line's one word, and hands the words of every command line that holds
+/// another word on unchanged, to the module it chooses with no option among them. A program that the word
+/// `start` runs reads its own command line. An entry that
+/// took the option at any place among the words, as the kernel crate's
 /// `version::asked` reads it for the other programs, answers the version for each of the seven and fails
 /// here, and so does one that writes the version's line to standard output and then refuses the command
 /// line. For `reset` with no further word it is the same status and,
@@ -3662,9 +3663,7 @@ fn unanswered() {
 /// a regular file that its size limit lets grow by eight bytes ([`file_at_its_limit`], cut by eight), the
 /// answer of either build is status 1, the file holds the line's first eight bytes behind its own, and
 /// that line says that the file is too large: a write that takes a part of the line is no write of the
-/// line. The file's name is taken away ahead of that answer and its bytes are read through its handle, so
-/// the file leaves with the child at every end of the case. The lab line is put together as [`unanswered`]
-/// puts it together.
+/// line. The lab line is put together as [`unanswered`] puts it together.
 fn versioned() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
     let lab_line = format!("{}{pair}\n", crate::LAB);
@@ -3752,16 +3751,8 @@ fn versioned() {
         "`--version` with no descriptor left for the answer's own handle"
     );
     let (path, file, size) = file_at_its_limit("version");
-    std::fs::remove_file(&path).expect("the case's file loses its name");
     file.set_len(size - 8).expect("the file's cut");
-    let filed = || {
-        use std::os::unix::fs::FileExt;
-        let length = file.metadata().expect("the file's size").len();
-        let mut bytes = vec![0; usize::try_from(length).expect("a length")];
-        file.read_exact_at(&mut bytes, 0).expect("the file's bytes");
-        bytes
-    };
-    let mut held = filed();
+    let mut held = std::fs::read(&path).expect("the file's bytes");
     held.extend(&line.as_bytes()[..8]);
     let (said, saying) = io::pipe().expect("a pipe");
     let answer = {
@@ -3770,11 +3761,13 @@ fn versioned() {
         crate::answered(&words(&["--version"]))
     };
     drop(saying);
+    let filed = std::fs::read(&path).expect("the file's bytes");
     assert_eq!(
-        (answer, filed(), heard(said)),
+        (answer, filed, heard(said)),
         (Some(1), held, unwritten(libc::EFBIG)),
         "`--version` over a file whose size limit takes the line's first bytes"
     );
+    std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
 /// Starts a child of this target while no case holds an owner lock.
