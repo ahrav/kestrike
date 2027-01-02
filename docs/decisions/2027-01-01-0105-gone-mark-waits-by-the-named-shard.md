@@ -89,7 +89,12 @@ there is no third.
   hold in the release under another shard's name while that shard's
   fence waits: there no reading of the caller's ends a wait, and
   whether that fence waits is judged on the volume's record at the
-  version that the write replaces.
+  version that the write replaces. Behind a mark that the third of
+  those places let through, the named shard's owner can be deposed, and
+  that shard's fence then begins to wait with the lost host as its
+  standby; its last write is the mark of its owner, which keeps its own
+  rule on the standby's row whatever the standby reads
+  (`Reconciler::mark_deposed`).
 - A live entry that binds no instance. "A standby whose live entry
   binds no instance has no row to wait for and the gone mark is written
   as before". That sentence binds here, and this entry keeps it for
@@ -282,6 +287,9 @@ and
 `the_named_shard_s_own_gone_write_leaves_out_a_lost_host_and_waits_for_a_second_one`
 and
 `another_shard_s_gone_write_leaves_out_a_lost_host_while_the_named_shard_s_fence_waits_for_nobody`;
+`the_owner_s_mark_behind_a_gone_mark_that_left_a_lost_host_out_waits_for_that_host_s_row`
+(`reconcile_tests.rs`) for the owner's mark behind the third place of
+the end at a lost host;
 `a_gone_write_under_another_shard_s_name_takes_the_tick_s_point_answer_where_the_survey_lags`,
 which plays the whole plan with both releases; and
 `a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_own_release_lands`.
