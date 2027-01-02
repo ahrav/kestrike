@@ -1426,11 +1426,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// if the shard has one page and its `C_page` is smaller than an encoded empty page, the reconciler returns
     /// [`CodecError::Field`] before issuing any store request, since no tenure could open the shard
     /// ([`Fencing::page_bytes`]);
-    /// if the shard has one page and its `C_page` holds an empty page and fewer than [`FLOOR_ENTRIES`] entries, the
-    /// reconciler returns [`CodecError::PageFloor`] with `C_page` and the bytes of a page of that many entries, both
-    /// in bytes, before issuing any store request;
-    /// the three page checks stand ahead of the read of the shard record, so a repeat over a standing shard whose
-    /// pages they refuse returns the refusal and not the stored record;
+    /// if the record asks one page whose `C_page` holds an empty page and fewer than [`FLOOR_ENTRIES`] entries, 19 to
+    /// 3,090 bytes, the reconciler returns [`CodecError::PageFloor`] with the `C_page` that was asked and the bytes
+    /// of a page of that many entries, both in bytes, before issuing any store request of its call and behind the
+    /// checks that stand ahead of this one: a caller that ran [`Reconciler::provision_first`] first has written the
+    /// volume's record already;
+    /// the three page checks judge the record that the call is given and stand ahead of the read of the shard
+    /// record, so a repeat that asks pages which they refuse returns the refusal and not the stored record, and a
+    /// call that asks one page of 3,091 bytes over a stored record of 211 passes them and returns
+    /// [`ReconcileError::Conflict`] behind its read;
     /// the store client's errors; [`ReconcileError::Conflict`] for a shard record of another shard, generation,
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
@@ -1459,7 +1463,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
     }
 
-    /// Refuses, before any request, the page sizes that [`Reconciler::create_shard`] refuses, a shard of one page
+    /// Refuses, before any request and behind its checks of the record, the layout, the era, the instance and the
+    /// store client's own, the page sizes that [`Reconciler::create_shard`] refuses, a record that asks one page
     /// under [`FLOOR_ENTRIES`] entries with [`CodecError::PageFloor`] among them, as that function's errors state.
     pub fn create_first(
         &mut self,

@@ -1028,6 +1028,56 @@ fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_firs
     });
 }
 
+/// A drive whose first range stands with a shard of one page of 211 bytes, the page of four entries, as a build
+/// ahead of the least of a creation left it. The case takes away the shard records and the log that the first
+/// records made, and the store client's own creation, which asks no least, plants the first range's record with
+/// that page. No open asks the least: the start creates no first record over the standing one, both owners come to
+/// live, and the record keeps its page.
+#[test]
+fn two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_with_one_page_of_211_bytes()
+ {
+    let name = "two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_with_one_page_of_211_bytes";
+    in_a_child(name, || {
+        let world = World::stated(21, None, false);
+        let small = NonZeroU32::new(211).unwrap();
+        let stored = |plant: Option<ShardRecord>| {
+            let lock = OwnerLock::acquire(&world.setup.state).unwrap();
+            let store = RangesStore::open(&lock, OWNERS).unwrap();
+            let (mut client, (shard, ..)) = store.client(0).unwrap();
+            let read = match plant {
+                Some(record) => client.create_shard(record),
+                None => client.read::<ShardRecord>(crate::storage::store::Key::Shard(shard)),
+            };
+            *read.unwrap().value()
+        };
+        {
+            let lock = OwnerLock::acquire(&world.setup.state).unwrap();
+            let store = RangesStore::open(&lock, OWNERS).unwrap();
+            let made = store.first_records(&world.several.ranges(), &world.drive);
+            assert_eq!(made, Ok(()));
+        }
+        let made = stored(None);
+        let log = world.setup.state.join(STORE_DIR).join("watermark");
+        for file in [world.record(0), world.record(1), log] {
+            std::fs::remove_file(file).unwrap();
+        }
+        let planted = stored(Some(ShardRecord {
+            page_cap: small,
+            ..made
+        }));
+        assert_eq!((made.page_cap.get(), planted.page_cap), (3_091, small));
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert_eq!(
+            (seen.over, &seen.held[..], seen.proven()),
+            (Over::Requested, &[][..], Some(Way::Asked)),
+            "{:#?}",
+            seen.said
+        );
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+        assert_eq!(stored(None).page_cap, small, "the standing record's page");
+    });
+}
+
 #[test]
 fn an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour() {
     let name = "an_owner_whose_clocks_are_refused_starts_again_behind_its_backoff_beside_a_serving_neighbour";

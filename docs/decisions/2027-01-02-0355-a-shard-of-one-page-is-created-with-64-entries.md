@@ -1,16 +1,27 @@
 # 2027-01-02. A shard of one coverage page is created with room for 64 entries or more
 
-The act that creates a shard refuses a shard of one coverage page whose
-page size `C_page` is under 3,091 bytes: the 19 bytes of an empty page and
-48 bytes for each of 64 entries (`page_len(FLOOR_ENTRIES)` in
+The act that creates a shard refuses a call that asks one coverage page of
+19 to 3,090 bytes. The least is 3,091 bytes: the 19 bytes of an empty page
+and 48 bytes for each of 64 entries (`page_len(FLOOR_ENTRIES)` in
 `crates/kestrike/src/storage/cache/coverage.rs`). The act is
 `Reconciler::create_shard` and `Reconciler::create_first` of
-`crates/kestrike/src/failover/reconcile.rs`. The refusal is
-`CodecError::PageFloor { cap, least }`, which names the page size that was
-asked and the least, both in bytes. It comes ahead of every store request.
-A page under 19 bytes goes on ending `CodecError::Field`. The report counts
-the new refusal under the label that it gives the other size refusals of a
-creation.
+`crates/kestrike/src/failover/reconcile.rs`. The refusal comes ahead of
+every store request of its call and behind the checks that stand ahead of
+it in each of the two: a caller of `create_shard` that ran
+`provision_first` first has written the volume's record already. A page
+under 19 bytes goes on ending `CodecError::Field`.
+
+Three things are said of the refusal, each apart:
+
+- The typed error is `CodecError::PageFloor { cap, least }`. It holds two
+  numbers, the page size that was asked and the least, both in bytes.
+- Its debug form holds both numbers:
+  `Store(Codec(PageFloor { cap: 211, least: 3091 }))` for a page of 211
+  bytes. The exercise rig's own error drops them: it names
+  `StoreError::Codec` and no number.
+- The report's conversion of a codec error (`ReportError::from` in
+  `crates/kestrike/src/failover/report.rs`) maps it to `Field`, the label
+  of the other size refusals.
 
 Reason: a shard of one page holds every key on that page. A merge that
 would take the page past `C_page` is written saturated, and a saturated
@@ -39,34 +50,51 @@ fills at once. This entry narrows that sentence: a shard of one page is
 created with room for 64 entries or more. What that entry says of a shard
 of two pages or more stands: 426 entries a page, `CodecError::SmallPages`.
 
-What a repeat of the act answers. The checks of a creation stand ahead of
-the act's read of the shard record. A repeat of the act over a standing
-shard of one page under 3,091 bytes therefore ends `PageFloor` with no
-store request, where it returned the stored record before. The standing
-records keep their bytes.
+What a repeat of the act answers. The checks of a creation judge the
+record that the call is given and stand ahead of the act's read of the
+shard record. A repeat that asks one page of 19 to 3,090 bytes therefore
+ends `PageFloor` with no store request, where it returned the stored shard
+record over a finished creation and `VolumeRecorded` over a cut one. Both
+cannot be kept: the act cannot tell a repeat from a first call without a
+request to the store, and the refusal stands ahead of every request of its
+call. The
+standing records keep their bytes. A call that asks one page of 3,091
+bytes over a standing record of 211 passes the check, reads the record
+and ends `Conflict`. The older promise stands, with its notice NOT KEPT,
+in the entry of 2026-12-26 on the act in [DECISIONS.md](../DECISIONS.md),
+in the record `one-act-creates-a-shards-first-records-shard-record-last`
+of `verification/obligations.json` and in step 8 of RB-activation. The
+entry
+[A key's coverage page is a fixed hash of the whole key](2026-12-31-1201-coverage-page-of-a-key.md)
+already ends a repeat that this build does not admit with the check's own
+error and no store request.
 
 What does not change:
 
-- No open asks the least. A standing shard of one smaller page opens,
-  serves and is taken over as before, and no standing record is enlarged,
-  erased or made anew.
+- No open asks the least: no open that was admitted is refused now, and no
+  standing record is enlarged, erased or made anew.
 - The store client's own creation, `Client::create_shard`, asks no least.
   The soak of one owner, the failover simulation and the duties rig of the
-  `io2` lane create smaller pages through it.
+  `io2` lane create smaller pages through it. The soak of one owner, in a
+  default build, makes one page of 1 byte through it for its own session
+  (`crates/kestrike/src/soak/store.rs`).
 - The ceiling on a shard's entries and the store's limit on a page.
 
-Three creators reach the act outside the cases, and each asks the least in
-the same change: the soak of several owners, which the lab owner's run on
-one volume shares (`first_records` in `crates/kestrike/src/soak/store.rs`),
-the measuring cell's seed
+Three seed sites reach the act outside the single cases, and each asks the
+least in the same change: the soak of several owners, which the lab
+owner's run on one volume shares (`first_records` in
+`crates/kestrike/src/soak/store.rs`), the measuring cell's seed
 (`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped.rs`)
 and the exercise rig's seed (`records` in
 `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/owner.rs`).
 The first two asked a page of four entries and now ask 3,091 bytes. The
 rig's seed takes the page that its workload needs or 3,091 bytes, whichever
 is more, and the rig's start goes on holding a standing record to the
-workload's need alone. A store of theirs that stands with a smaller page
-goes on opening.
+workload's need alone. One road goes around the act, as before: a cut that
+`first_records` resumes over a matching volume's record with no shard
+record creates the shard through the store client's own creation, with the
+same 3,091 bytes. No open of a store of theirs that was admitted is refused
+now.
 
 Not taken:
 

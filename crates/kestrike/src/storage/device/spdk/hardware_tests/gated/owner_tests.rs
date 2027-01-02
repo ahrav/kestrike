@@ -664,10 +664,10 @@ fn seeded_with(
     }
 }
 
-/// A pattern of one key needs a page of four entries, 19 + 48 x 4 = 211 bytes, and the creation of a shard of one
-/// page asks the page of 64 entries, 19 + 48 x 64 = 3,091 bytes. The record that the seed builds takes the larger:
-/// 3,091 bytes over a need of 211, which the act creates, and the fixture's own 4,627 bytes, the page of 24 keys'
-/// 96 entries.
+/// A pattern of one key needs a page of four entries, 19 + 48 x 4 = 211 bytes, which the sizing of a shape of one key
+/// states, and the creation of a shard of one page asks the page of 64 entries, 19 + 48 x 64 = 3,091 bytes. The
+/// record that the seed builds takes the larger: 3,091 bytes over that sizing's 211, which the act creates, and the
+/// fixture's own 4,627 bytes, the page of 24 keys' 96 entries.
 #[test]
 fn the_seed_s_record_takes_the_least_page_of_a_creation_where_its_pattern_needs_less() {
     let setup = owner_setup();
@@ -680,11 +680,10 @@ fn the_seed_s_record_takes_the_least_page_of_a_creation_where_its_pattern_needs_
         host,
         instance: InstanceId::new(&binding.instance).unwrap(),
     };
+    let one_key = Shape { keys: 1, ..shape() };
+    let few = sizing::sized(&widened(&one_key), PATTERN, &BOUNDS).unwrap();
+    assert_eq!(few.page_cap.get(), 211);
     let sized = sizing::sized(&widened(&shape()), PATTERN, &BOUNDS).unwrap();
-    let few = sizing::Sized {
-        page_cap: std::num::NonZeroU32::new(211).unwrap(),
-        ..sized
-    };
     let (record, volume) = records((shard, &holder, namespace), &few);
     let (fixture, _) = records((shard, &holder, namespace), &sized);
     assert_eq!(
@@ -695,6 +694,38 @@ fn the_seed_s_record_takes_the_least_page_of_a_creation_where_its_pattern_needs_
     let mut act = crate::failover::reconcile::Reconciler::new(client);
     let created = act.create_first(record, volume.layout, era, None);
     assert_eq!(created.map(|read| *read.value()), Ok(record));
+}
+
+/// A store that the rig seeded for 8 keys ahead of the least of a creation stands with one page of the 32 entries
+/// that 8 keys take, 19 + 48 x 32 = 1,555 bytes, under the 3,091 that a creation asks. The start holds a standing
+/// record to its workload's need alone, which the sizing states, so the store opens fresh.
+#[test]
+fn a_standing_store_of_one_page_under_the_least_of_a_creation_opens_for_the_workload_it_was_sized_for()
+ {
+    let eight = Shape { keys: 8, ..shape() };
+    let sized = sizing::sized(&widened(&eight), PATTERN, &BOUNDS).unwrap();
+    assert_eq!(sized.page_cap.get(), 1_555);
+    let setup = owner_setup();
+    let standing = |record: &mut ShardRecord, volume: &mut VolumeRecord| {
+        record.page_cap = sized.page_cap;
+        volume.layout = sized.layout;
+    };
+    seeded_with(&setup, standing, (true, true));
+    let arena = eight.arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let run = Run {
+        shape: eight,
+        keys: 8,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "{tenured:?}"
+    );
+    assert_eq!((drivers.get(), rig.stops), (1, 1));
+    assert_eq!(shard_record(&setup).page_cap.get(), 1_555);
 }
 
 #[test]

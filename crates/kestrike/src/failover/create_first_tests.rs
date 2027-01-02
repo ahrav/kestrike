@@ -42,6 +42,13 @@ fn provisioner<S: Store>(store: S) -> Reconciler<AsProvisioner<S>, MemLog> {
     Reconciler::new(client)
 }
 
+/// A reconciler whose client meets `store` with no principal between them, so the store counts or records each
+/// request that leaves the client. The principal's filter refuses a read of a volume record above the store, which
+/// a count or a record under the filter never holds.
+fn unfiltered<S: Store>(store: S) -> Reconciler<S, MemLog> {
+    Reconciler::new(Client::open(store, MemLog::default()).unwrap())
+}
+
 fn owner_s(record: &ShardRecord) -> Option<InstanceId> {
     (record.reach != Reach::Shared).then(|| instance_of_host(record.owner))
 }
@@ -364,7 +371,9 @@ fn under_the_floor(cap: u64) -> ReconcileError {
 }
 
 /// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4. An
-/// entry encodes to 48 bytes, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091.
+/// entry encodes to 48 bytes, so a page of 64 entries encodes to 19 + 48 x 64 = 3,091. Each row's clients meet
+/// their stores with no principal between them, so a store that was asked nothing was asked for no volume record
+/// either; the principal's own creation of the least page closes the case.
 #[test]
 fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
     let field: ReconcileError = StoreError::Codec(CodecError::Field).into();
@@ -378,8 +387,9 @@ fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
     ];
     for (cap, expected) in rows {
         let stores = [Shared::new(), Shared::new()];
-        let first = act(&stores[0], one_page(cap));
-        let shard = provisioner(stores[1].clone()).create_shard_witnessed(one_page(cap));
+        let first = unfiltered(stores[0].clone()).create_first(one_page(cap), layout(), ERA, None);
+        let first = first.map(|read| *read.value());
+        let shard = unfiltered(stores[1].clone()).create_shard_witnessed(one_page(cap));
         let shard = shard.map(|read| *read.value());
         assert_eq!(
             (first, shard),
@@ -389,6 +399,8 @@ fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
         let asked = stores.map(|store| store.0.borrow().asked() > 0);
         assert_eq!(asked, [expected.is_ok(); 2], "one page of {cap} bytes");
     }
+    let least = one_page(3_091);
+    assert_eq!(act(&Shared::new(), least), Ok(least));
     assert_eq!(
         format!("{:?}", under_the_floor(211)),
         "Store(Codec(PageFloor { cap: 211, least: 3091 }))"
@@ -396,15 +408,16 @@ fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
 }
 
 /// The store client's own create asks no least of a page, so it plants the standing shard of one page of 211 bytes
-/// over which the act is repeated.
+/// over which the act is repeated. The recorder stands at the client's edge with no principal between them, so its
+/// empty record holds for a read of a volume record as for the read of the shard record.
 #[test]
 fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_its_read() {
     let store = Shared::new();
     let record = one_page(211);
     let planted = client(&store).create_shard(record);
     let (trace, stood) = (Recorder::new(&store), held(&store));
-    let first = provisioner(trace.clone()).create_first(record, layout(), ERA, None);
-    let shard = provisioner(trace.clone()).create_shard_witnessed(record);
+    let first = unfiltered(trace.clone()).create_first(record, layout(), ERA, None);
+    let shard = unfiltered(trace.clone()).create_shard_witnessed(record);
     assert_eq!(planted.map(|read| *read.value()), Ok(record));
     let refused = Err(under_the_floor(211));
     assert_eq!((first.map(drop), shard.map(drop)), (refused, refused));
