@@ -1393,7 +1393,10 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
                 hosted_start_observed(config, process_latch(), scripted, calls::observer)
             };
             let code = start_over(&valid.record, result.out(), start);
-            (code, result.written(), result.untouched(), error.held())
+            // Where the call wrote its result, its members alone are read: a whole record written there leaves the bytes between its members without a value. The sentinel's bytes are read only where nothing was written.
+            let written = result.written();
+            let untouched = written.is_none() && result.untouched();
+            (code, written, untouched, error.held())
         };
         // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
         let reader = error.drained_behind(UNREAD);
