@@ -511,9 +511,11 @@ the bind has its inputs, its refusals and its verdict in
   `{escalation_owner}` with each service, each volume's ID beside its block's lines, the agreements asked and
   those given.
   The service is started once. Behind a start that fails, or that has not
-  returned within `{bind_wait}` of its start on the operator's clock: make no second start, report to each
-  operator that agreed that the hand-back is given up, and escalate to `{escalation_owner}` with the start as
+  returned within `{bind_wait}` of its start on the operator's clock: make no second start, leave the service
+  as it is, keep the bar and the agreements in force, and escalate to `{escalation_owner}` with the start as
   made and what it printed.
+  The stop that the Entry conditions set for the service ends at that start: the rule hands the service back
+  by it, and the two prints below read a service that runs.
   The open is verified inside `{bind_wait}` of the service's start, on the operator's clock, for each volume the
   service opens, by two prints in that volume's shell. First, the volume's block, run again, prints what it
   printed ahead of the start: the same controller, the same names and the same device numbers. Second, step 2's
@@ -524,11 +526,20 @@ the bind has its inputs, its refusals and its verdict in
   block and each read's output are kept with the hand-back's evidence.
   Where a block, run again, prints otherwise, or where such a line names a process of the service on a device
   number that no block of this hand-back printed ahead of the start: stop the service again by its own
-  procedure at once, start nothing, and escalate to `{escalation_owner}` with both prints of each block and
-  the read's output. Behind that stop's return the hand-back is given up, and this operator reports it so to
-  each operator that agreed. Where no read inside the wait names a process of the service behind headings that
-  hold the block's device lines, the service stays as it is, the bar and the agreements stay in force, and the
-  operator escalates to `{escalation_owner}` with the same prints.
+  procedure at once, start nothing, keep the bar and the agreements in force, and escalate to
+  `{escalation_owner}` with both prints of each block, the read's output and the stop as made with what it
+  printed. That stop's return ends neither the bar nor an agreement. Where no read inside the wait names a
+  process of the service behind headings that hold the block's device lines, the service stays as it is, the
+  bar and the agreements stay in force, and the operator escalates to `{escalation_owner}` with the same
+  prints.
+  Behind the service's start nothing of this runbook shows that the service can open nothing more, which is
+  that no start of it is pending and no process of it runs. A start that failed can have left a process, a
+  start that has not returned can still bring the service up, and a stop that returned does not show that
+  the service ended; what is left opens a namespace by the name its own configuration holds, behind the read
+  of another owner's step 2 that showed it unheld. Step 2's read names the processes that hold a device of
+  the one namespace it looks for, at the moment of the read, and shows nothing of a process that holds none
+  or holds a device of another volume. So at each end behind the start but the verified open, this operator
+  ends neither the bar nor an agreement and reports no hand-back given up.
   The hold ends at the verified open: an open that the service makes later by a kernel name is under the
   service's own procedure.
   This rule changes no service's open, for either kind of service that it hands back. A service that opens a
@@ -2571,9 +2582,14 @@ What the read does not see:
   record through the release's return, with one exception: where the read of the record that the release rests
   on shows that the release writes nothing from the record to a device, the interval begins at that read. The
   exception holds for a read that printed one of these and for no other read: a last line
-  `record: of another boot: no read of a device`; or, for each address of the record, a `function:` line that
-  reads `another one than the bind moved`, or a `driver:` and an `override:` line that both hold `unread:` and
-  end in `No such file or directory`. The clear of an earlier boot's record restores no device, and the
+  `record: of another boot: no read of a device`; a line `record: none:`, behind which a release with neither
+  `--volume` nor `--record` restores nothing and syncs the directory; or, for each address of the record, a
+  `function:` line that reads `another one than the bind moved`, or a `driver:` and an `override:` line that
+  both hold `unread:` and end in `No such file or directory` beside a `function:` line that reads
+  `unread: the host shows no mark`. A record of format 4, whose `function:` lines read
+  `unstated: the record states no mark`, has no exception of this last kind: its interval begins at the
+  `bound` line, or the vouch is not given and the operator escalates. The clear of an earlier boot's record
+  restores no device, and the
   release writes nothing at an address whose function left or was taken; at every other address it writes
   what the record saved. Where the bind that wrote the record ended by its own rollback and printed no
   `bound` line, and the record is of this boot, the interval begins at that bind's line that opens
@@ -2587,7 +2603,12 @@ What the read does not see:
   of the device at the recorded address, with no restore and no maintenance of the directory or of its
   mappings file. An entry that an owner or a soak run makes in the directory is excepted where the vouch
   accounts for that owner or run, as for the `soak-store` that a first bound soak makes there ahead of its
-  attach. The release names the directory and acts on the record it then finds,
+  attach and for a copy or a restore of `soak-store` by the soak's own procedure, and only for the part of
+  the interval ahead of the read of the record that the release rests on. From that read through the
+  release's return the vouch stands whole, for every entry: the directory, its record and the device's
+  assignment stand unreplaced, with no restore and no maintenance of the directory or of its mappings file,
+  no other write of them, and no change of the device attached at the recorded address. The release names
+  the directory and acts on the record it then finds,
   which a restore can have put there with no bind and no release, ahead of the read of the record as well as
   behind it. Where the line that the interval begins at is not among the operator's evidence, the vouch is
   not given. Where that
@@ -2839,7 +2860,9 @@ What the read does not see:
   the vouch for the directory that step 3's Rollback sets ahead of every release, over that field's one
   interval, from the `bound` line of the bind that wrote the record through the release's return: the
   exception of that field holds for no release of this step, whose read of the record shows each device on
-  `vfio-pci`. Whoever can restore or maintain
+  `vfio-pci`. The read of the record that this release rests on is step 3's read of the record and its
+  devices, and from it through the release's return step 3's Rollback allows no other write of the directory
+  or of its mappings file, an entry of an owner or of a soak run among them. Whoever can restore or maintain
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
   returned or the step ended with none. Where it is not given inside that bound, the Deviation's clause on
