@@ -181,7 +181,7 @@ pub trait Kernel {
     /// [`list_within`](Self::list_within) and [`list_at`](Self::list_at)
     /// are built on it, so an implementation that judges a listing run, or
     /// answers one itself, does so here and in none of the three. The
-    /// three programs of a capture that list routes and rules, a
+    /// four programs of a capture that list routes and rules, a
     /// replay's route read and the proxy listing of a neighbor read start
     /// through
     /// [`start_settled_listing`](Self::start_settled_listing) instead. An
@@ -326,7 +326,8 @@ pub trait Kernel {
     /// flags no such listing as interrupted, so `ip` prints nothing on its
     /// standard error and a plain listing run reads the listing as whole. A
     /// read of routes or of rules is therefore a settled listing run: the
-    /// three programs of a capture that list routes and rules and a
+    /// four programs of a capture that list routes and rules, its route
+    /// dump ([`start_settled_dump`](Self::start_settled_dump)) and a
     /// replay's route read. The kernel answers a listing of proxy neighbor
     /// entries the same way, resumes it within a bucket by a count and
     /// flags none, so the proxy listing of a neighbor read is a settled
@@ -394,7 +395,7 @@ pub trait Kernel {
     /// shows nothing of them. The census counts the routes of the IPv6 tables
     /// and no link or rule, so it shows no lost link or rule; it still decides whether a
     /// run of the IPv6 program counts, with that program's listings of links and of rules.
-    /// The IPv4 program's listings are settled by the agreement alone.
+    /// The listings of a program of IPv4 routes or rules are settled by the agreement alone.
     ///
     /// The runs share the first run's deadline for their input, output and
     /// exit waits. Outside it lie the starts of the further runs, the last

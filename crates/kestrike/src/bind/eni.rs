@@ -27,15 +27,21 @@
 //! and metric, and none that shares those three with a host route, a
 //! main-table route of another device or of a device-less type
 //! (`blackhole`, `unreachable`, `prohibit`, `throw`, `nat`, `xresolve`).
-//! The capture reads the host's complete IPv4 route listing beside the IPv4
-//! listing by device, because `ip` before 6.10 leaves out of a listing by device
-//! each route that names its device only in a next hop or a nexthop object,
-//! or names none. A host route stays when the device leaves `ena`, and the
+//! The capture reads its IPv4 routes as members of the tool's JSON, in
+//! the binder's closed form (`listing`). Whose route a route is rests on
+//! the host's complete listing of every table: the `dev` of a route, and
+//! of each next hop, is the one link of that name in the link array of the
+//! program of the links and the IPv4 rules, and that link's interface
+//! index decides. `ip` before 6.10 leaves out of a listing by device each
+//! route that names its device only in a next hop or a nexthop object, or
+//! names none, so no listing by device is taken as the whole of a device's
+//! routes. The capture asks the listing by device in the same form as a
+//! check of the complete one, and refuses with `"routes"` where the two
+//! disagree on the device's routes (`agrees`). A host route stays when the device leaves `ena`, and the
 //! capture passes over it. It refuses with `"routes"` for a route the bind
 //! would remove: a main-table route of any device whose `src` is one of the
-//! device's addresses, and a route with an `encap` block and such a `src`
-//! in whatever table it lists, since a `seg6local` block prints a `table`
-//! of its own; a multipath route with a next hop on the device; a
+//! device's addresses, and a route with an encapsulation and such a `src`
+//! in whatever table it stands, as the read of printed words judged it; a multipath route with a next hop on the device; a
 //! device-less route through a nexthop object unless the listing names
 //! another device for it; and any other route that names no device, which
 //! is every route through a nexthop object on a host with
@@ -43,13 +49,15 @@
 //! program an `encap` block names, behind `in`, `out`, `xmit` or
 //! `endpoint`, as it stands, with its spaces and its newlines, so no word
 //! behind the program's name can be told from the route's own in a printed
-//! line. The capture reads none: it refuses with `"routes"` where an IPv4
-//! listing it reads holds a route the reader marks as holding a program's
-//! annotation, of any type and on any device, a device-less route among
-//! them. A host that holds an IPv4 route with a program therefore binds no
-//! ENI until that route is gone. In the IPv6 listing, which the capture
-//! reads as JSON, an annotation is one string inside the object `encap`
-//! and takes no member of its route. The tool prints that object from
+//! line, which a release still reads. In the tool's JSON, which the
+//! capture reads for both families, an annotation is one string inside
+//! the object `encap` and takes no member of its route. The capture
+//! refuses with `"routes"` where its IPv4 listing holds a route whose
+//! encapsulation, or a next hop's, names a program
+//! (`listing::Route::annotated`), of any type and on any device, a
+//! device-less route among them, and rests on no other member of such a
+//! route. A host that holds an IPv4 route with a program therefore binds no
+//! ENI until that route is gone. The tool prints that object from
 //! iproute2 6.3.0 on; under 6.2.0 it prints the string `encap` with the
 //! encapsulation's members among the route's own. The closed form takes
 //! each member name once in an object. The `dst` of an `mpls`, `ip` or
@@ -64,40 +72,37 @@
 //! policy rule reads before the main table, that the kernel's lookup of a
 //! recorded gateway returns, for a policy rule that ends that lookup before
 //! the main table, and for a rule listing in which no rule reads the main
-//! table for that gateway (see `Reach`). A route line of an IPv4 listing
-//! with whitespace outside ASCII refuses, since `ip` reads that whitespace
-//! as part of a word. The capture reads the device's IPv4 addresses and its
+//! table for that gateway (see `Reach`). A route of the IPv4 listing with
+//! a member that holds white space, ASCII or not, or no character refuses,
+//! on whatever device it stands, since a record would hold that member as
+//! another count of words (`written`). The capture reads the device's IPv4 addresses and its
 //! names from the JSON of the device's address listing, in the binder's
 //! closed form (`listing`), where a label and an alias are each one
 //! string. `ip` prints a rule's device name as it stands in the lines of
 //! a rule listing, and the words behind a newline in one print on a line of
-//! their own, which no route command printed. The IPv4 program of a
-//! capture, whose listings are printed lines, is therefore asked for its
-//! route listings first:
-//! a line of its output is read as a route only ahead of the first line an
-//! index leads, and a line behind that one that no index leads refuses
+//! their own. The program of a capture that prints lines lists the IPv4
+//! rules alone, and a line of its output that no index leads refuses
 //! with `"text"`. An alternative name of the device that holds a line feed
 //! refuses with `"text"` as well, since a rule that selects by it prints
 //! over two lines and an index can lead the second, and so does one that
-//! holds no word, since a rule that selects by it holds no word of it. The listing by device prints no route's device and the
-//! complete listing prints the device of each route that has one, so the
-//! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
+//! holds no word, since a rule that selects by it holds no word of it. The listing by device prints no route's device, and a route of it
+//! that names one is outside its form and refuses with `"routes"`. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
-//! whose names file gives a table that name it lists that one table, with
-//! no `table` word on any route. A listing of every table prints the
-//! `table` word on each route outside the main table, so the capture takes
-//! its IPv4 route listings as of every table only where one route of
-//! either, with no `encap` block, lists a `table`, as the local-table
-//! entries of an address do, and refuses with `"tables"` where none does,
-//! behind every refusal of what the listings hold. The IPv6 program looks
+//! whose names file gives a table that name it lists that one table.
+//! Under `-details` a listing of every table holds the member `table` on
+//! each route and a listing of one table on none: a route without the
+//! member refuses with `"tables"`, in either family and in either IPv4
+//! listing. For a listing that holds a route the member already shows
+//! that the listing is of every table. The witness of a route outside the
+//! main table is kept from the printed read all the same, in members: the
+//! capture takes its IPv4 route listings as of every table only where one
+//! route of either, with no encapsulation, stands outside the main table,
+//! as the local-table entries of an address do, and refuses with
+//! `"tables"` where none does, behind every refusal of what the listings
+//! hold. The IPv6 program looks
 //! the word up on its own, in names files it reads on its own, so the
-//! witness of the IPv4 listings says nothing of the IPv6 listing. That
-//! program prints JSON under `-details`, where a listing of every table
-//! holds the member `table` on each route and a listing of one table on
-//! none: a route without the member refuses with `"tables"`. For a listing
-//! that holds a route the member already shows that the listing is of
-//! every table. The witness of a route outside the main table is kept
-//! from the printed read all the same, in members, and it refuses a
+//! witness of the IPv4 listings says nothing of the IPv6 listing, whose
+//! witness refuses a
 //! namespace with an IPv6 address whose IPv6 routes all stand in the main
 //! table. Where
 //! the network namespace holds an IPv6 address, whose local-table entry a
@@ -107,7 +112,7 @@
 //! the same: a device that is up with IPv6 enabled can take one, and
 //! holds the kernel's `multicast ff00::/8` in the local table once its
 //! link is ready. On a host with
-//! IPv6 the capture therefore reads, behind the four programs' end, the
+//! IPv6 the capture therefore reads, behind its programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
 //! (see `settled_table`), which no table's name narrows and which rests
 //! on the state of no one device, on each capture that no refusal ahead
@@ -173,7 +178,7 @@
 //! where an address the table did not give refuses whatever its state. The
 //! capture reads the host's IPv4 rules twice, in two processes at two
 //! instants. The printed lines of its IPv4 program are read for their
-//! words: by the lookup of each recorded gateway (`Reach`), and against
+//! words: against
 //! the device's name, each word of each altname and each of its IPv4
 //! addresses, alone or ahead of a prefix length. A printed line shows
 //! neither a rule's name whole, since a name with white space prints as
@@ -183,7 +188,8 @@
 //! links in one process (`IP_RULES4`), on a host with IPv6 and on one
 //! without, and judges each rule of that listing as it judges an IPv6
 //! rule: by the name it selects by, whole, and by the links of its own
-//! process. No judgment rests on the agreement of the two listings: each
+//! process. The lookup of each recorded gateway (`Reach`) reads the rules
+//! of that listing, whose tables are numbers as the routes' are. No judgment rests on the agreement of the two listings: each
 //! reads one of them, and a rule that arrives between them is to each
 //! judgment a rule that came ahead of its listing or behind it. The
 //! kernel resolves the name a rule selects by to a device's index when
@@ -210,26 +216,32 @@
 //! no device or names this one, whatever its next hops, and stays where
 //! it names another. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, so the
-//! capture returns `"routes"`. The capture finishes its four `ip` programs
+//! capture returns `"routes"`. The capture finishes its five `ip` programs
 //! ahead of its first judgment of any listing, so each of its answers
-//! behind their feed waits for the four finishes, inside each program's
-//! bounds. A refusal ahead of the feed leaves the four programs to their
+//! behind their feed waits for the five finishes, inside each program's
+//! bounds. A refusal ahead of the feed leaves the five programs to their
 //! drops. The drop of the IPv6 program, that of the program of the links
 //! and the IPv4 rules and that of the address listing
 //! each kills a listing run of the system kernel, for each of the first
 //! two
 //! the first run of its settled listing run, and awaits its reap for up
-//! to the tool runner's cleanup bound; the IPv4 program, which takes one
-//! command a process, has started none by then, and no further run has
-//! started. Each of the three programs that list routes and rules
+//! to the tool runner's cleanup bound; the program of the printed IPv4
+//! rules and the program of the IPv4 routes, which take one
+//! command a process, have started none by then, and no further run has
+//! started. Where a route of the device holds metrics the capture runs a
+//! sixth program, the route dump (`IP_SAVE`), for the lock of those
+//! metrics, which the tool's JSON holds in no member: it starts that
+//! program where it feeds and finishes it, so no return leaves it to its
+//! drop. Each of the four programs that list routes and rules, and the
+//! dump,
 //! is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
-//! between two of its replies, so the capture runs each of the three again
+//! between two of its replies, so the capture runs each of them again
 //! until two runs that count agree, with no run that counts between them,
 //! and hold each line or element of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
-//! none do. Every run of the IPv4 program and of the program of the
+//! none do. Every run of the two IPv4 programs, of the dump and of the program of the
 //! links and the IPv4 rules counts, and a run of the IPv6
 //! program counts under the census below. Two runs that agree and lack a
 //! route that a run before them printed, which a route that leaves a
@@ -260,7 +272,7 @@
 //! a reading of the census that fails around those runs refuses with
 //! `"ip"`, behind the resolution's `"ipv6_route"` and the capture's
 //! `"addresses"`, which a host whose census cannot be read at all meets
-//! first. The fourth program,
+//! first. The fifth program,
 //! the address listing, lists no route and no
 //! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
@@ -301,7 +313,7 @@
 //! unless that address holds `noprefixroute` or the network lies in
 //! 0.0.0.0/8, the local table's entries, and the IPv6 link-local address
 //! with its routes. The
-//! capture admits each derived entry by its printed shape and admits a
+//! capture admits each derived entry by its shape (`derived_entry`) and admits a
 //! device that holds any subset of them. A link-local address assigned by
 //! hand, or a derived entry deleted before the bind, is replaced by the
 //! kernel's own on the returned device.
@@ -372,7 +384,7 @@ const RULES: &str = "rule show\n";
 /// of `ip IP_RULES4` ([`SHOWS4`]), another process of the same capture: a
 /// device that is renamed, that leaves or that arrives between the two
 /// moves the host's count of uevents, under which the capture returns no
-/// state ([`Host::net_state_from`]). The array has to itself the 1 MiB a
+/// state ([`Host::net_state_from`]). Each array has to itself the 1 MiB a
 /// tool's run may print: a route's object takes about 130 to 170 bytes
 /// of it, so about 6,000 to 8,000 IPv4 routes fit, and a host whose
 /// listing prints more refuses each bind with `ip`.
@@ -776,9 +788,9 @@ const READS: [Duration; 4] = [
     Duration::from_millis(1000),
 ];
 
-/// The `ip IP_SHOW`, `ip IP_SHOW6`, `ip IP_RULES4` and `ip IP_DEVICE`
-/// programs a network read feeds and finishes. The first three, which
-/// list routes and rules,
+/// The `ip IP_SHOW`, `ip IP_ROUTES4`, `ip IP_SHOW6`, `ip IP_RULES4` and
+/// `ip IP_DEVICE` programs a network read feeds and finishes. The first
+/// four, which list routes and rules,
 /// are each a settled listing run
 /// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
 /// to its standard error fails its run, a listing of which no two runs
@@ -787,7 +799,7 @@ const READS: [Duration; 4] = [
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
 /// rules whose table changed between two of its replies, so each of the
-/// three programs
+/// four programs
 /// is run again until two such runs agree and hold each line or element of the
 /// runs before them. Two runs that agree and lack a route that a run
 /// before them printed, as a route that leaves a table between two runs
@@ -796,7 +808,7 @@ const READS: [Duration; 4] = [
 /// route that left ahead of every run's listing of it stands in no run,
 /// so no later run has to hold it; the deletion of such an IPv6 route can
 /// still move the census and keep a run from counting. Every run of the
-/// IPv4 program counts. A run of the IPv6 program counts toward that agreement only under
+/// two IPv4 programs that take one command a process counts. A run of the IPv6 program counts toward that agreement only under
 /// a still census of the IPv6 route tables ([`Host::shown_census`]), which the
 /// read takes ahead of the first run and behind each run, as it takes
 /// one of all seven counts around each listing of the address table: two runs that each lost
@@ -805,11 +817,11 @@ const READS: [Duration; 4] = [
 /// of a run that does not count still bind the answer, and a reading of
 /// the census that fails fails the run. The census counts no link, no rule and no IPv4
 /// route, so it shows no lost link or rule; it still decides whether a run of the
-/// IPv6 program counts, with that program's listings of links and of rules. The IPv4
-/// program's listings and those of the program that lists the links and
+/// IPv6 program counts, with that program's listings of links and of rules. The
+/// listings of the two IPv4 programs and those of the program that lists the links and
 /// the IPv4 rules as JSON are
 /// settled by the agreement alone.
-/// The fourth program, the address listing, lists no route and no rule: it
+/// The fifth program, the address listing, lists no route and no rule: it
 /// is a plain listing run ([`Kernel::start_listing`]), read once, and a
 /// listing beside which `ip` wrote to its standard error fails its run.
 pub(crate) struct IpShows<'k> {
@@ -2012,8 +2024,10 @@ impl Host {
     }
 
     /// The device's network state, as [`net_state`](Self::net_state)
-    /// returns it, with the IPv4 routes and rules through `ip IP_SHOW`, the
-    /// IPv6 ones through `ip IP_SHOW6`, the host's links and its IPv4
+    /// returns it, with the printed IPv4 rules through `ip IP_SHOW`, the
+    /// IPv4 routes through `ip IP_ROUTES4` and, for the lock of a metric,
+    /// `ip IP_SAVE`, the
+    /// IPv6 routes and rules through `ip IP_SHOW6`, the host's links and its IPv4
     /// rules as JSON through `ip IP_RULES4`, and the device's IPv4 addresses and
     /// names through `ip IP_DEVICE`.
     ///
@@ -2023,7 +2037,7 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. The pass is made once, each of its three programs that
+    /// after the read. The pass is made once, each of its four programs that
     /// list routes and rules a settled listing run and its address listing a
     /// plain one, so a read the counter moved across
     /// refuses and is not repeated.
@@ -2550,7 +2564,7 @@ impl Host {
         // prints the siblings of a multipath route as one record and goes on behind the last of them, past
         // a route that stands between two of them, and every run lacks that route alike. The kernel's own
         // listing prints each route as a line of its own, so on a host with IPv6 it is read on each
-        // capture that reaches this place, behind the four programs' end and behind each refusal
+        // capture that reaches this place, behind its programs' end and behind each refusal
         // above: a line on the device has to be one of the kernel's own entries for it, as each route
         // of the device in the tool's listing has to be.
         if ipv6 {
@@ -4757,7 +4771,7 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   by their count, so a route of that destination removed between two
 ///   replies leaves a later one out of the listing. The read is therefore
 ///   a settled listing run ([`Kernel::start_settled_listing`]), as each
-///   of the three programs of a capture that list routes and rules is: `ip`
+///   of the four programs of a capture that list routes and rules is: `ip`
 ///   runs again until two runs in a row
 ///   agree and hold each line of the runs before them. No one change of
 ///   the table hides a route from both of those runs, and a route that

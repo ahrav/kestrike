@@ -1128,13 +1128,13 @@ fn unverifiable(what: &str) -> Option<String> {
              bind can pass"
         }
         "text" => {
-            "a line behind the routes of the IPv4 ip listing opens with no index, as the words \
+            "a line of the printed IPv4 rule listing opens with no index, as the words \
              behind a newline in the device name of an IPv4 rule print, or an alternative name \
              of the interface holds a line feed or no word"
         }
         "tables" => {
-            "the IPv4 route listings show no route with no encapsulation that lists a table, or \
-             the IPv6 route listing holds a route with no table, or, in a network namespace \
+            "the IPv4 route listings show no route with no encapsulation outside the main table, \
+             or a route listing of either family holds a route with no table, or, in a network namespace \
              that holds an IPv6 address, or that holds none while the kernel's own listing of \
              its IPv6 routes holds a route, no route outside the main table, as where the \
              host's table names file names a table all"
@@ -1195,8 +1195,9 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             &format!(
                 "a route of the interface of --eni {eni} lies outside what a release restores, \
                  a route of the host stands beside one of its routes or could leave with the \
-                 interface or its addresses, the IPv4 listing of every table holds a route \
-                 under the interface's name that the IPv4 listing by device does not, the \
+                 interface or its addresses, the IPv4 listing of every table and the IPv4 \
+                 listing by device do not hold the same routes of the interface, the route dump \
+                 holds no one message for a route of the interface with metrics, the \
                  kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a line on \
                  the interface that the IPv6 ip listing does not account for, or a route of a \
                  listing could not be read; kestrike-bind --help states the routes a bind admits"
@@ -7073,9 +7074,10 @@ mod tests {
                 "kestrike-bind: Eni(Unverifiable(\"routes\"))",
                 "a route of the interface of --eni eni-0123456789abcdef0 lies outside what a \
                  release restores, a route of the host stands beside one of its routes or could \
-                 leave with the interface or its addresses, the IPv4 listing of every table \
-                 holds a route under the interface's name that the IPv4 listing by device does \
-                 not, the kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
+                 leave with the interface or its addresses, the IPv4 listing of every table and \
+                 the IPv4 listing by device do not hold the same routes of the interface, the \
+                 route dump holds no one message for a route of the interface with metrics, the \
+                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
                  line on the interface that the IPv6 ip listing does not account for, or a route \
                  of a listing could not be read",
             ),
