@@ -414,8 +414,8 @@
 //! by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
 //! each other in every
 //! member, as the same readings behind two boots of one host would give them, are told apart
-//! by start events or acknowledgements that differ, by `end` events that differ within one
-//! log, or by a recorded event that a log does not hold.
+//! only by start events or acknowledgements that differ, by `end` events that differ within one
+//! log, or by a recorded event that a log does not hold or holds outside its case's run.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -901,8 +901,9 @@ impl Judgment {
     /// that receipt's cases, by the word of its run if otherwise admissible. Two runs whose
     /// recorded exit events equal
     /// each other in every member, as the same readings behind two boots of one host would give
-    /// them, are told apart by start events, acknowledgements or `end` events
-    /// that differ, or by a recorded event that a log does not hold.
+    /// them, are told apart only by start events, acknowledgements or `end` events
+    /// that differ, or by a recorded event that a log does not hold or holds outside its case's
+    /// run.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();
         let lone = whole.len() < 2;

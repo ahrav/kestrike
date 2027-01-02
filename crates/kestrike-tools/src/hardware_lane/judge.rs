@@ -374,8 +374,8 @@ const OPTIONS: [Opt; 5] = [
 /// it, by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
 /// each other in every
 /// member, as the same readings behind two boots of one host would give them, are told apart
-/// by start events or acknowledgements that differ, by `end` events that differ within one
-/// log, or by a recorded event that a log does not hold. A profile
+/// only by start events or acknowledgements that differ, by `end` events that differ within one
+/// log, or by a recorded event that a log does not hold or holds outside its case's run. A profile
 /// that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
