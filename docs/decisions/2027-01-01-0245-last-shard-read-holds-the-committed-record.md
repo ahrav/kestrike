@@ -26,15 +26,19 @@ given below `crates/kestrike/src/`; a bare file name stands under its
    that the read names. The exception is naming alone: a read that names no
    standby is judged with its own, so one that names none where the
    committed record names one breaks the tenure rule.
-   The judgment stands behind the tenure compare and behind `completable`,
-   so each refusal those two give today keeps its check.
-2. A break of the rule turns the sequence down by the mapping of the
-   single-reach reread: the tenure rule reads `Superseded`, and every other
-   rule reads as the failed read it is, with `StoreError::Successor` of the
-   rule. Both hold with the own tenure and no flip. The takeover's turn-down
-   over a rule that no first read of a restart judges names no restart as
-   its next step: it ends the incarnation held. Section 3 gives the rules
-   and what the hold does not hold.
+   The judgment stands behind the tenure compare and ahead of `completable`,
+   whose refusal still names a record that fails there, so each refusal
+   those two give today keeps its check.
+2. A break of the rule turns the sequence down as the failed read it is,
+   with `StoreError::Successor` of the rule, the tenure's rule at an
+   unchanged `(g, owner, E)` and active volume among them. `Superseded`
+   names a record of another `(g, owner, E)` or another active volume and
+   nothing else. The turn-down holds with the own tenure and no flip and
+   names no restart: it ends the incarnation held. The sequence keeps the
+   record its own write committed, and the next start of its host is held
+   by that record until the store's record is a successor of it again or
+   stands at a tenure above it. Section 3 gives what a turn-down is, what the hold
+   holds and what it does not.
 3. The page count stands, outside the shard record, in the shard's own page
    keys: behind its last page write `Fencing::fenced` reads the key one
    past the record's count and withdraws where the store holds a record
@@ -142,28 +146,33 @@ Each writer below was read in the tree. "Passes" and "breaks" are
 bumped record and maps the break (`single_reach.rs:776`): the tenure rule
 to `Superseded`, ancestry over a named suffix to `SuffixOnly`, every other
 rule to its failed reread, `Reread(StoreError::Successor(rule))`, with
-`Named` ahead of the rule. The takeover and the arm take the first and the
-last of these. The tenure rule reads `Check::Superseded` in the takeover
-and `Lineage::Superseded` in the arm: the generation, the volume, the
-owner and `E` were compared ahead of it, a standby that the read names
+`Named` ahead of the rule. The takeover and the arm take the last of
+these for every rule: `Check::Records` in the takeover and
+`Lineage::Reread` in the arm, each of `StoreError::Successor(rule)`. The
+read returned a record, and the record is none the sequence can stand on.
+The tenure rule reads so as well. The generation, the volume, the
+owner and `E` were compared ahead of it, and a standby that the read names
 is set aside, so what
 the rule still holds is the reach, the label, the binding and a standby
 that the read clears, none of which a
-writer changes on a shared-reach record at an unchanged `(g, owner, E)`,
-and a record that differs there is past the sequence's write. Every other
-rule reads `Check::Records` in the takeover
-and `Lineage::Reread` in the arm, each of `StoreError::Successor(rule)`:
-the read returned a record, and the record is none the sequence can stand
-on. They do not take `Named` and `SuffixOnly`: a shared-reach sequence
+writer changes on a shared-reach record at an unchanged `(g, owner, E)`.
+A record that differs there stands at the sequence's own tenure and is a
+write from outside the product, as every other break is, so it is turned
+down and held with them; `Superseded` is left to a record whose
+`(g, owner, E)` or active volume moved, which `named_tenure` returns none
+for. The breaks do not take `Named` and `SuffixOnly`: a shared-reach
+sequence
 completes on a named checkpoint and on its suffixes, and `completable`
-judges them first. A record with two defects refuses by `completable`
+judges them. A record with two defects refuses by `completable`
 where it fails there, so a cap below the empty page still reads `Coverage`
 and parks as it does today (`crates/kestrike/src/host/recover.rs:1839`).
+The comparison itself stands ahead of `completable`, and the record is
+kept by the comparison, whichever check names the refusal.
 
 ## 3. What a turn-down is
 
 **In the takeover.** The check is `Check::Records` of
-`StoreError::Successor(rule)`, or `Check::Superseded` for the tenure rule.
+`StoreError::Successor(rule)`, for the tenure's rule as for every other.
 The recovery hint is the own tenure, as for every refusal behind the
 compare-and-swap (`takeover.rs:483`). A takeover requests no flip
 (`takeover.rs:249`). No device command stands behind the refusal, no page
@@ -189,21 +198,130 @@ judges a record by itself and never against another. The rules of
 | `Shard`, `Source`, `Lineage`, `Layout`, `Events`, `State`, `Modification`, `Pairs` | A volume record's rules: the last read judges a shard record. | none |
 | `Fence`, `Saturation`, `Blocked` | A coverage page's rules. | none |
 
-Over `Ancestry`, `Checkpoint`, `Pages` and `PageCap` the turn-down holds:
-`Takeover::next` gives `Next::Hold` at the own tenure and no restart, the
-host ends the incarnation `Exit::Held` at that tenure, and nothing is read
-or written behind the turn-down. Over every other refusal with a recovery
-hint `Takeover::next` gives the same-host restart, as before.
+This paragraph replaces the third column of the rows `Tenure`,
+`Namespace` and `Identity`: each reads `holds`, as the third column does
+for every rule that reaches the comparison. `Takeover::next` gives
+`Next::Hold` at the own tenure and no
+restart for each `Records` of `StoreError::Successor`
+(`Refused::held` in `takeover.rs`), the host ends the incarnation
+`Exit::Held` at that tenure, and no store request and no device command
+stand behind the turn-down. The second column says what a start judges
+where its host holds no kept record. Over every other refusal with a
+recovery hint `Takeover::next` gives the same-host restart, as before.
 
-**What the hold does not hold.** The hold tells the store's owner and ends
-the incarnation. The child that the supervisor starts behind it is a
-restart that judges no ancestry, so it completes over the record that was
-turned down: it reads this host as the record's owner, finds its own pair
-holding, bumps and completes on what its bump made of its first read, and
-over a cut ancestry its warm source replays no suffix. Nothing yet keeps
-the failed comparison for that child. The same stands behind the lineage
-arm's turn-down, whose rerun finds its own pair holding. What such a
-restart does meet by the record alone:
+**What the hold does not hold.** First what it holds now. Where the last
+shard read of a takeover or of a lineage arm is no successor of the record
+the sequence's own write committed, the sequence keeps that record. The
+store client's watermark holds it by shard, and the watermark's file log
+writes it into a second file beside the log, the log's name with
+`.turned`, durably and ahead of the sequence's return: the record in the
+stored form of a shard record under a seal, behind a head that states the
+file's own version (TURN-DOWN-KEPT in
+`crates/kestrike/src/storage/store/watermark.rs`; `Client::turn_down` in
+`storage/store/client.rs`, one call that takes the committed record and
+is tried at most `FENCE_ROUNDS` times). The file is written at a
+turn-down and at no other time. The keep is by the comparison and not by
+the refusal's name: the comparison stands ahead of `completable`, so a
+turn-down that the named checkpoint's or the page cap's check names leaves
+the same kept record. A read that holds a suffix and names no checkpoint
+always fails the comparison, since step 1 refuses such a record and the
+committed record is therefore none, so a turn-down named for it keeps the
+record as well.
+
+The child that the supervisor starts behind the turn-down reads the
+restart role, and its client opens over the same log and holds the kept
+record ahead of its first request. The restart judges its first shard
+read against it behind its own record checks and its local record, ahead
+of its first device command and its bump (`turned_down` in `restart.rs`,
+called once in `Restart::run`). While the record stands at the kept
+record's `(g, E)` or below it and is no successor of it, the
+restart refuses `Check::Records` of `StoreError::Successor(rule)` and
+holds at the tenure it read: no bump, no fence, no read of a warm source.
+The host ends that incarnation `Exit::Held` as well, and each later child
+holds the same way at the supervisor's backoff. Two things release the
+hold and nothing else does:
+
+- a repair: a record at the kept record's `(g, E)` that passes the same
+  comparison against the kept record;
+- a later tenure: a record of a higher generation, or of the same
+  generation with a higher `E`. Each writer of the product that changes
+  the owner or the active volume writes such a tenure, a flip a new
+  generation and a takeover a higher `E`, so another sequence completed
+  over the shard, which is the first limit below.
+
+In both the start goes on, and the log takes the kept record out at its
+next write. At the kept record's `(g, E)` another owner or another active
+volume holds, by the tenure's rule, and so does every tenure below the
+kept one: no writer of the product puts an earlier record back. The
+client refuses a read below the kept tenure ahead of the judgment, as a
+regression below the mark that the sequence's own write raised in the
+same log (`Watermark::check` in `watermark.rs`; the row
+`store-regression`), so the judgment meets such a read only where the
+log holds no mark of the record.
+
+A new process, a later version of the stored item and the passing of time
+release nothing: the judgment reads the kept record and the first read
+alone. A turn-down file that stands and cannot be read, whose seal fails
+or whose version the build does not know turns the start down as a
+damaged log does: `Client::open` returns the log's `InvalidData`, and no
+sequence runs.
+
+The sequences of the kept record's host, each judged at its first shard
+read by the one function `turned_down`:
+
+| Sequence | Against a kept record |
+| --- | --- |
+| Restart by its own preempt | compared, in `Restart::run` ahead of its first device call and its bump; holds at the tenure it read |
+| Restart's lineage arm | compared at the same place; the two roads part at Report #1 |
+| Takeover by the same host | compared, in `Takeover::run_vetted` ahead of its compare-and-swap, over a record that names the host its standby again; refuses `Records` of the rule with no recovery tenure, so the standby's wait goes on (`Next::Stop`). A record that names the host owner is the restart's (`takeover::Check::Restart`) |
+| Fresh first acquisition | compared, in `Fresh::attempt` ahead of its host-local write, its enrollment and its bump; refuses `Records` of the rule, which the host reruns (`fresh_exit` in `host/recover.rs`) |
+| Resumed first acquisition | cannot meet it: it starts behind the restart's `Unheld`, which stands behind the comparison |
+| Single-reach restart and first acquisition | cannot meet it: a kept record is of shared reach, and a record of another reach than the host serves is refused ahead of every sequence (`begin` in `crates/kestrike/src/host/incarnation.rs`) |
+
+What is left is not kept. The product's promise reads "an acknowledged
+invalidation holds across restarts, ownership changes, device replacement
+and the return of an old device", and the kept record is state of one
+host. Each line names what a start meets there and what an operator does:
+
+- **Another host's takeover.** A standby on another host reads the
+  shortened record as its first read, commits over it and completes, with
+  no kept record of its own (`Takeover::records` in `takeover.rs` reads
+  the store alone). The product moves the shard there by itself: while
+  the owner's host reports the hold the loop still plans a standby for a
+  record that names none (`assess` in `failover/zone_loop/plan.rs`, whose
+  device guard reads another host's device hold and not the owner's own),
+  and the held status turns the host's health bit, on which the standby's
+  detector nominates (`Agent::healthy` in `host/agent.rs`). The operator
+  paged by `hold-store` compares the stored record with the kept one and
+  has the record repaired before a standby is named, or escalates.
+- **A replaced state directory.** The kept record is gone with the log.
+  A directory that holds no log opens no client (`Client::open` returns
+  the reload's `NotFound`), and a log recorded anew holds no kept record,
+  so a restart that passes its local record's step (`bound` in
+  `restart.rs`) is judged by its first read alone. The operator carries
+  the turn-down file with the log where he moves a host's state.
+- **A replaced device.** A flip names another active volume in a later
+  generation, which releases the kept record (`turned_down`, the tenure
+  above), and the new volume
+  starts cold from a first acquisition. The operator reads the record's
+  page count before he authorizes the flip, since a flip keeps it.
+- **A build that does not read the file.** Behind a rollback to a build
+  from before this record, the log loads without the file and the restart
+  completes as it did. No family of the deploy gate's format table names
+  the file, so the gate does not refuse that build. The operator rolls no
+  host back while its `hold-store` entry of this hold stands.
+- **A file that was removed while the log stands.** An absent file is no
+  turn-down (`FileLog::turned`), and the code cannot tell it from a host
+  that turned nothing down. The operator removes, renames and edits
+  nothing in the log's directory.
+- **A keep that failed through its bound, or a process that ended between
+  the read and the keep.** The refusal stands as it is, the client is
+  withdrawn with the alarm `log` where the log refused each try, and the
+  next start meets no kept record. The operator who reads `hold-store`
+  beside a watermark alarm of the same host treats the hold as not kept.
+
+A start that holds no kept record judges the record by its own first
+read. What it meets there:
 
 - for a lowered page count, a record it has no earlier count for. It passes
   its record steps, finds its own pair holding, bumps, preempts itself and
@@ -213,7 +331,8 @@ restart does meet by the record alone:
   page one past the count, a hold with the bumped tenure and no flip
   (`restart.rs:872`, `restart.rs:465`). The host parks it with the damaged
   pages (`crates/kestrike/src/host/recover.rs:2219`), so no further `E` is
-  taken.
+  taken. Where no page above the lowered count was written, the fence
+  passes it and the start completes.
 - for another reach, `Check::Reach` at its first step, with no bump, no
   flip and no device command (`restart.rs:941`). That result is the
   sequence's, as the cases that call the sequence show it. A host's next
@@ -223,41 +342,60 @@ restart does meet by the record alone:
   `crates/kestrike/src/host/incarnation.rs`, where it compares the
   record's reach with the served one).
 - for a suffix beside no checkpoint, `Check::SuffixOnly` at its first step.
+- for a checkpoint, the marks of its own log: the client's read holds the
+  record's checkpoint to the checkpoint it adopted and to the presence it
+  last observed (`Watermark::check_checkpoint` and
+  `Watermark::check_presence`), and withdraws on a regression.
 
-Of the tenure rule's members at an unchanged `(g, owner, E)`, a label, a
-binding and a cleared standby are judged by no first read. They read
-`Superseded` and keep the rerun here; what such a break should read as is
-open, and is ruled with what the next start is to keep.
+A break of the tenure rule at an unchanged `(g, owner, E)` and active
+volume, by a reach, a label, a binding or a cleared standby, reads as
+every other break and is kept and held with them.
 
 **In the lineage arm.** The check is `Check::Lineage` of
-`Lineage::Reread(StoreError::Successor(rule))`, or of
-`Lineage::Superseded` for the tenure rule. It holds: no flip, the bumped
-tenure as the hint (`restart.rs:1381`, `restart.rs:1407`). The rerun meets
-what a restart meets by the record alone, as above, with its own pair
-holding at Report #1, and no more.
+`Lineage::Reread(StoreError::Successor(rule))` for every rule, the
+tenure's among them; `Lineage::Superseded` is left to a record of another
+tenure or another active volume. It holds: no flip, the bumped
+tenure as the hint (`restart.rs:1381`, `restart.rs:1407`). The arm keeps
+the record its bump committed as the takeover keeps its own, and the
+rerun, which finds its own pair holding at Report #1, is held by it ahead
+of its device as above.
 
 This is what LAST-READ-JUDGED and DEVICE-FAILURE-HOLD rule already for a
 refusal behind the write: the own tenure as the hint, no flip, no further
 device command, and a failed reread of the arm held as every refusal
 behind the arm's bump but a deposition.
 
-**Labels.** One label's value moves: the next step of the takeover's
-turn-down. Neither contract nor the alarm catalog changes. The takeover's
-turn-down over a rule of the hold reads `records` with the store class
-`successor` and next `hold`; over `superseded`, and over each other
-refusal with a recovery hint, it reads next `restart` as before
-(`failover/report/recovery.rs:500`, `521`; `report.rs:1445`). The arm's reads
-`recorded-holder` with next `hold`, and with the store class `successor`
-for a broken rule (`failover/report/recovery.rs:469`, `471`). Each pair pages
+**Labels.** No label is new, and the values of two entries move. The
+takeover's turn-down reads `records` with the store class `successor` and
+next `hold` for every rule; for the tenure's rule it read `superseded`
+and next `restart`. Over each other refusal with a recovery hint the
+takeover reads next `restart` as before
+(`failover/report/recovery.rs`, `From<&takeover::Refused>`). The arm's
+reads `recorded-holder` with next `hold` and the store class `successor`
+for every rule. The start that a kept record holds reads kind `restart`,
+`records`, `successor` and next `hold`, a combination no restart gave
+before. A takeover that the kept record refuses ahead of its
+compare-and-swap reads `records`, `successor` and next `stop` in its
+standby's status, which `hold-store` does not read, and a fresh first
+acquisition that it refuses reads the same three under kind `fresh`,
+the shape that the row `fresh-refused` names. The takeover's own incarnation now hands its host a final status
+of the hold (`held_status` in `host/recover.rs`, from the standby's arm
+of `begin`), whose diagnostic entry stands at the tenure of the
+takeover's own write, and the report admits that shape: kind `takeover`
+at the check `records` with the store class `successor`
+(`Recovery::held` in `failover/report.rs`; the sentence
+`unavailable.held_restart` of the report contract, whose schema stands).
+The alarm catalog's rows do not change, and its head takes the digest of
+the report contract's changed sentence. Each of the three entries pages
 `hold-store`, whose row reads next `hold` and lists `successor`
-(`failover/report/alarms.json`, row `hold-store`), as a failed reread of the arm
-does today; `hold-recorded-holder` stays silent for it
-(`failover/report/recovery.rs:334`). The runbook is
+(`failover/report/alarms.json`, row `hold-store`), as a failed reread of
+the arm does; `hold-recorded-holder` stays silent for the arm's
+(`failover/report/recovery.rs`, `lineage_device`). The runbook is
 `docs/runbooks/failover/RB-blocker.md`, which the index gives for
-`RB-hold-store`. Its section on a store hold and its gloss of the class
-`successor` say, with this change, what the hold names: a record that
-broke a successor rule against what the sequence's own write committed,
-and that the next start is not held by it.
+`RB-hold-store`. Its section on a store hold says what the hold names, a
+record that broke a successor rule against what the sequence's own write
+committed, that the host's next starts are held by the kept record until
+a repair or a later tenure, and what the kept record does not reach.
 
 ## 4. The page count across a rerun
 
@@ -503,12 +641,20 @@ Under the premise that a tenure acknowledges an INVALIDATE only behind a
 whole fence, the second half refuses every count below the count that
 the acknowledging tenure fenced under.
 
+A third part holds the first across the starts of a host: a restart
+starts its device and takes its bump only over a shard record that, at
+the tenure of a record its host's store client keeps behind a turned-down
+last read, passes the same comparison against that kept record.
+
 The first half is stated under LAST-READ-JUDGED in the module texts of
-`takeover.rs` and `restart.rs`, which name what the last read holds today.
+`takeover.rs` and `restart.rs`, which name what the last read holds today,
+and the third part there and under TURN-DOWN-KEPT in
+`storage/store/watermark.rs`.
 The second half is stated as PAGE-COUNT in the module text of
 `storage/cache/coverage.rs`, beside PAGE-CAP. The obligation catalog takes
 a record of its own for the invariant, and three records it held change
-theirs. The record of the sequences that refuse a record they cannot
+theirs. The third part has a record of its own as well, for the kept
+record and the starts it holds. The record of the sequences that refuse a record they cannot
 complete on said that the later read's page count and reach are not held
 to the committed record; it now says that they are. The records of the
 restart's and of the takeover's store faults bound an incarnation's
@@ -528,15 +674,18 @@ the count only beside a write of every page below it.
   count that the acknowledging tenure fenced under, which under the
   premise of section 4 is every lowered count that loses an acknowledged
   invalidation.
-- **What the next start keeps of a failed comparison.** The hold of
-  section 3 ends the incarnation and tells the store's owner. The child
-  that the supervisor starts behind it is a restart that judges no
-  ancestry, no checkpoint against an earlier one and no page cap against
-  an earlier one, so it completes over the record that was turned down.
-  The cure is that the start behind the turn-down finds the failed
-  comparison; nothing keeps it yet. With it stands what a break of the
-  tenure rule at an unchanged `(g, owner, E)` should read as: a label, a
-  binding and a cleared standby are judged by no first read.
+- **The kept record beyond its host.** Section 3 names what the kept
+  record does not reach: another host's takeover, a replaced state
+  directory, a build that does not read the file behind a rollback, a
+  file that was removed beside a log that stands, and a keep that failed
+  through its bound or that its process did not live to make. Two homes
+  would reach further and are no part of this change. A mark in the
+  store, a member of the shard record or a key of its own, is read by
+  every host; it is a stored format with its rows, one more read at each
+  start of each sequence and one write at a turn-down, which can fail.
+  The watermark's own file is the cleaner host-local home; a slot holds
+  no record, so it is a format of the log with its landed table. Neither
+  is promised here.
 - **A page count raised from outside.** Over empty pages that a cut
   creation left, a raised count finds a page at each index below it, so
   the fence's standing guard of an absent page does not see it, and the
