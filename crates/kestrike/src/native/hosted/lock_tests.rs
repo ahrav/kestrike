@@ -887,12 +887,19 @@ struct Hand {
     parked: AtomicUsize,
 }
 
-/// A clock its case moves by hand, over a wait that returns at a signal alone: no deadline comes by itself, so a waiter that no call wakes stays parked and fails its case's time bound. Each wait is counted where it begins, under the table's lock.
+/// A clock its case moves by hand, over a wait that no deadline ends: it returns at a signal, or with none where the condition hands it back so, and no deadline comes by itself, so a waiter that no call wakes stays parked, or parks again, and fails its case's time bound. Each wait is counted where it begins, under the table's lock. A thread that holds a reading of its own ([`OWN_US`]) reads that one in the hand's place.
 struct Signalled(Arc<Hand>);
+
+thread_local! {
+    /// A reading of [`Signalled`]'s clock that the calling thread holds for itself: a waiter of [`parked_readers`] holds the hand's reading as it stood where the waiter was started, which no later move of the hand reaches.
+    static OWN_US: Cell<Option<u64>> = const { Cell::new(None) };
+}
 
 impl Timer for Signalled {
     fn now_us(&self) -> u64 {
-        self.0.now_us.load(Ordering::SeqCst)
+        OWN_US
+            .get()
+            .unwrap_or_else(|| self.0.now_us.load(Ordering::SeqCst))
     }
 
     fn wait<'a>(
@@ -990,6 +997,8 @@ fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) ->
 }
 
 /// Starts [`WAITERS`] waiters of `ticket`, under a timer whose waits `hand` counts, and returns once each is parked on its entry's condition: the hand counts that many waits begun, and the entry's own count of parked callers, read under the table's lock, holds them all. A wait that a waiter of another entry began again counts for the hand alone, so it stands for no waiter of this ticket. Each wait began under the table's lock, and the read this call makes last holds the lock only once the last of them released it into its wait. A waiter returns its terminal and sends what `own` read of it.
+///
+/// THE CASE'S TAKE IS THE ONE THAT CAN END THE REQUEST AT ITS DEADLINE: each waiter reads the hand as it stood where the waiter was started ([`OWN_US`]), so a case that moves the hand to the deadline and then takes makes that order itself. The condition may hand a wait back with no signal, and the wait then asks the table again at its thread's reading. A waiter that read the moved hand there would write the expiry and take it, and the case's take would read `Gone` over a right lock. At its own reading it reads `Pending` again and parks again. What a wake brings a waiter, a terminal or `Gone`, it reads at any reading.
 fn parked_readers<T: Timer, R: Send + 'static>(
     lock: &Arc<Shared<T>>,
     hand: &Hand,
@@ -998,10 +1007,12 @@ fn parked_readers<T: Timer, R: Send + 'static>(
 ) -> Parked<R> {
     let (read, reads) = mpsc::channel();
     let began = hand.parked.load(Ordering::SeqCst);
+    let below_us = hand.now_us.load(Ordering::SeqCst);
     let waiters = (0..WAITERS)
         .map(|_| {
             let (lock, read) = (Arc::clone(lock), read.clone());
             thread::spawn(move || {
+                OWN_US.set(Some(below_us));
                 let outcome = match lock.wait(ticket) {
                     Taken::Done(done) => {
                         let outcome = own(&done);

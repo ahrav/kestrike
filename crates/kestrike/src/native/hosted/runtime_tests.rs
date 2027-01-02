@@ -80,7 +80,7 @@ use port_counts::{SIX, over_watched_mock_port};
 
 const KEY: [u8; 32] = [9; 32];
 
-/// A deadline no case reaches on the host's clock: one minute, in microseconds. [`expired_behind`] reads one as passed under a script of the timer, on its case's own thread.
+/// A deadline no case reaches on the host's clock: one minute, in microseconds. [`expired_behind`] reads one as passed on the clock its caller holds ([`Held`]): the one source that the case's thread, the polling thread and the thread that stops the runtime read, which the case moves past the deadline.
 const FAR_US: u64 = 60_000_000;
 
 /// The time a case's wakes must arrive within.
@@ -241,7 +241,7 @@ impl Drop for Shut<'_> {
     }
 }
 
-/// The runtime's clock in a case's hands, over a gate the case shut ([`Gate::held`]). ONE CLOCK: the handle's contract gives a runtime one clock, and from here on every thread of the case reads the production timer from one source, which the gate holds ([`super::lock::SHARED_US`]): the case's thread, the polling thread from where it leaves the gate, each waiter the case parks ([`parked_waiter`]) and the thread that stops the runtime ([`probed`]). A thread reads the source at each of its reads, a recheck behind a wake among them, so none reads a copy that the clock has passed. The case alone moves the reading, with the polling thread at the shut gate and forward alone ([`at`](Self::at)), so no thread reads an earlier time behind a later one. The clock moves by [`turn`](Self::turn) and by a case's one move past a deadline, and stands still while the case reads. The bounds of a case's own waits stay on the host's clock.
+/// The runtime's clock in a case's hands, over a gate the case shut ([`Gate::held`]). ONE CLOCK: the handle's contract gives a runtime one clock, and from here on every thread of the case but one reads the production timer from one source, which the gate holds ([`super::lock::SHARED_US`]): the case's thread, the polling thread from where it leaves the gate, each waiter the case parks ([`parked_waiter`]) and the thread that stops the runtime ([`probed`]). A thread reads the source at each of its reads, a recheck behind a wake among them, so none of them reads a copy that the clock has passed. The one thread apart is the waiter of [`expired_behind`], which reads a copy of the held reading that the case never moves, for the reason that fixture states. The case alone moves the reading, with the polling thread at the shut gate and forward alone ([`at`](Self::at)), so no thread that reads the source reads an earlier time behind a later one. The clock moves by [`turn`](Self::turn) and by a case's one move past a deadline, and stands still while the case reads. The bounds of a case's own waits stay on the host's clock.
 ///
 /// The drop takes the source off the case's thread and opens the gate. The polling thread keeps the source, which moves no more, for the rest of its life, and so does a thread that stops the runtime through [`probed`].
 #[must_use = "the clock goes back to the host's, and the gate opens, where this is dropped"]
@@ -4375,7 +4375,9 @@ fn keyed_get_read(plant: Option<Plant>, refusals: u64, wait: Wait) -> Keyed {
 ///
 /// The completion comes back in the caller's hand with the polling thread still at the gate: no turn stands between the take and the caller's drop of it. The clock stays the gate's through the stop.
 ///
-/// NO REFUSED REPORT MOVED THE DEADLINE: ahead of the move a wait is entered below the deadline, on a thread of its own that reads the held clock, and it parks. The take beside it answers `Pending` from the entry's mark and asks the table nothing; a wait asks the table, and one that found the deadline at or below the held reading would write the expiry there and return. The take past the deadline then removes the terminal it wrote and wakes that waiter, which reads `Gone`.
+/// NO REFUSED REPORT MOVED THE DEADLINE: ahead of the move a wait is entered below the deadline, on a thread of its own, and it parks. The take beside it answers `Pending` from the entry's mark and asks the table nothing; a wait asks the table, and one that found the deadline at or below the held reading would write the expiry there and return. The take past the deadline then removes the terminal it wrote and wakes that waiter, which reads `Gone`.
+///
+/// THE CASE'S TAKE IS THE ONE THAT CAN END THE GET: the waiter's thread reads a copy of the held reading, made where the thread is spawned, and the case's move does not reach that copy. The timer may hand a wait back with no signal, and the wait then asks the table again at its thread's reading. A waiter that read the moved clock there, between the move and the take, would write the expiry and take it, and the case's take would read `Gone` over a right table. At its copy it reads `Pending` again, whenever it comes back, and parks again. The polling thread stands at the shut gate and the stop has not begun, so from the park to the take no thread but the case's ends the get. Behind the take the waiter reads `Gone` at any reading.
 ///
 /// The second value is what the polling side had offered the table where the refused reports stood ([`Runtime::offered`]): each report of a publication and each start handed back, taken or refused. A caller holds the polling side to that count behind its turns, so an offer made again, which the table takes or which is refused and counted nowhere, fails the case.
 fn expired_behind(
@@ -4402,7 +4404,7 @@ fn expired_behind(
         matches!(ahead, Taken::Pending),
         "no refused report ended the get: {ahead:?}"
     );
-    let (waiting, clock) = (handle.clone(), Arc::clone(&held.clock));
+    let (waiting, clock) = (handle.clone(), Arc::new(AtomicU64::new(handle.now_us())));
     let waiter = thread::spawn(move || {
         super::lock::SHARED_US.set(Some(clock));
         waiting.wait(ticket)

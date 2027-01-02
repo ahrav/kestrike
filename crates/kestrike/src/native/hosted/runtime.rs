@@ -1987,11 +1987,11 @@ pub(crate) enum Plant {
     DeadlineStamped,
     /// The stop ends each put the driver holds `NotStarted`: the polling side hands the driver a copy of each put's buffer and keeps the start's own for that terminal.
     StopNotStarted,
-    /// The polling side reports each terminal and each retirement under the key of an earlier request of its entry.
+    /// The polling side reports each terminal and each retirement under its start's key with the generation one lower. The entry and the dispatch number stay the start's own; the generation is one the entry stands at no more or, where the start is its entry's first, at generation 1, one the table gave no request.
     StaleKey,
     /// The driver refuses the first start it is offered, once.
     Untaken,
-    /// The driver refuses the first start it is offered, once, and the polling side returns that start under the key of an earlier request of its entry.
+    /// The driver refuses the first start it is offered, once, and the polling side returns that start under its key with the generation one lower, as [`StaleKey`](Self::StaleKey) reports.
     UntakenStale,
     /// The polling side reports each terminal over a buffer of its own in place of its start's.
     OtherBuffer,
@@ -2043,7 +2043,7 @@ fn stamped(mut terminal: driver::Terminal, deadline_us: u64) -> driver::Terminal
     terminal
 }
 
-/// `started` as its start carried it, or, under the planted defect, the key of the request its entry held before.
+/// `started` as its start carried it, or, under the planted defect, with its generation one lower: a generation the entry stands at no more, or one the table gave no request where the start is its entry's first.
 #[cfg(test)]
 fn stale(mut started: Started) -> Started {
     if planted(Plant::StaleKey) {
