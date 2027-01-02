@@ -43,7 +43,9 @@
 //! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
 //! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
-//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE).
+//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE). Its submission takes a deadline sample
+//! of the serving clock ([`Owner::serving_now`]), takes the stored Report for its snapshot at that sample and
+//! stamps its reads with it (STEP-READING).
 //! A completed [`Job::View`] feeds [`Owner::observe_shard_view`] and uses its send time on the serving clock to
 //! refresh the freshness clock or mark a failed read. The view completion
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
@@ -204,7 +206,12 @@
 //!   the adoption stamp the first age counts from; the listing's request stamp, read ahead of the submit, which
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
 //!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
-//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
+//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock. A
+//!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
+//!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the
+//!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
+//!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
+//!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -241,9 +248,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
-use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
+use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate, foreign};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, StandbyWord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -639,6 +646,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_unpublished: bool,
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
+    /// The last answer on a standby whose stated limits a view compared, kept through the views that compare none.
+    standby_word: Option<StandbyWord>,
+    /// The host of the last word that named a standby short, until a word says that the same host can hold the set.
+    standby_short: Option<Host>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
@@ -774,6 +785,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             delivered,
             roll_unpublished: false,
             rolling: None,
+            standby_word: None,
+            standby_short: None,
             composing: None,
             start_refused: None,
             start_words: None,
@@ -1093,7 +1106,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     #[inline(never)]
     fn view<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
         clock: &mut dyn FnMut() -> u64,
     ) {
@@ -1106,11 +1119,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
+        // STEP-READING: the stored Report's age is judged, and the reads are stamped, at a deadline sample of the
+        // serving clock taken here, at the view's submission, behind every hold of the thread that precedes it. A
+        // turn whose poll ended behind a recovery of the owner's port took none, and the sample of the turn before
+        // dates the send early by the recovery's hold.
+        let sent_at = owner.serving_now(now);
         let snapshot = (owner.poll_report(), listed, stamp);
         let job = Job::View {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
-            sent_at: owner.serving_sample(),
+            sent_at,
             paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
@@ -1456,19 +1474,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
+        // The enrollment and the stated limits of the standby a complete view names; `None` for an incomplete view.
+        let standby = volume.as_ref().zip(shard.as_ref()).map(|(volume, shard)| {
+            let (volume, shard) = (volume.value(), shard.value());
+            let named = shard.standby.filter(|_| volume.volume == shard.active);
+            let enrolled = named.is_some_and(|standby| volume.enrolled(standby).is_some());
+            let stated = named.and_then(|standby| Some((standby, volume.stated(standby)?)));
+            (enrolled, stated)
+        });
         if let Some(roll) = self.rolling.as_mut() {
             roll.viewed = shard.as_ref().filter(|_| names).map(|read| *read.value());
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
-            if let (Some(volume), Some(shard)) = (volume.as_ref(), shard.as_ref()) {
-                let (volume, shard) = (volume.value(), shard.value());
-                roll.standby_enrolled = volume.volume == shard.active
-                    && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
-                roll.stated = (shard.standby)
-                    .filter(|_| volume.volume == shard.active)
-                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
+            if let Some(standby) = standby {
+                (roll.standby_enrolled, roll.stated) = standby;
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
+        }
+        // A record of another tenure names that tenure's standby, and a volume record stamped for another shard states
+        // that shard's limits.
+        let own =
+            (volume.as_ref()).is_some_and(|read| !foreign(read.value(), owner.tenure().shard()));
+        let stated = standby.and_then(|(_, stated)| stated);
+        if let Some(stated) = stated.filter(|_| names && own) {
+            self.judge_standby(owner, stated);
         }
         match &shard {
             // A view that ends the turn preserves the record window even when its shard leg names the tenure.

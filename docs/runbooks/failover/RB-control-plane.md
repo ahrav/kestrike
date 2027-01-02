@@ -3,15 +3,15 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
-| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
+| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair, step F2's approved key correction and, for [a zone taken out of service](#a-zone-taken-out-of-service), the edits of its hold and of its hosts between `active` and `draining`, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
 | Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 1's read of `status.sealed`, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick` as `{reconciler_user}`, which the read role's one sudo rule does not; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's table check requires `{store_read_role}` for each outstanding R1 return identified in step 3's Action, including a documented return skipped for an unknown disposition that has since been resolved. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
-| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
-| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
+| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2; for [a zone taken out of service](#a-zone-taken-out-of-service), `{oncall}` for the edits of its hosts, and the two persons of [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag) for its hold. |
+| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE (the edits of [a zone taken out of service](#a-zone-taken-out-of-service) that set its hosts `draining` and back to `active`); REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (that zone's hold, by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag)); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 and 126 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4 126`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
 | Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for a `TableId` that step 3's table check reads and that is not the one the run recorded, and for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
@@ -51,8 +51,8 @@
   record and no `Started` one; the unit starts again 75 s behind such a start by the same rule.
 - A restart of the loop delays a takeover and loses none: in 576 runs of the fleet, one lost host was taken over
   behind every restart of the loop. A run keeps each takeover's fence in its own memory, and the fence marks
-  the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default
-  `detach_settle_us` of 300 s and `tick_us` of 10 s. A restart starts every fence in flight again, at 620 s
+  the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default `detach_settle_us` of 300 s and `tick_us` of
+  10 s; over a listing that already omits the owner's instance it requests none, and the mark stands behind two settled listings. A restart starts every fence in flight again, at 620 s
   from the new run's first survey, so one restart makes a takeover up to 695 s later: those 620 s and the
   unit's `RestartSec` of 75 s. A run can mark an owner 620 s behind the survey that reads the owner's detach,
   the sample that has to stand ahead of the fence, so a service whose every run ends inside about 620 s marks no
@@ -1898,16 +1898,32 @@
     takes the name `watermark`, on the escalation's word alone.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
-    the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
+    the directory ends that. Leave the directory and its files unedited. This branch sends no signal and gives
+    no start. Find the holder:
+    `sudo lsof {state_dir}`
     lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
-    start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
-    unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
-    (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
-    lists no process, then start the
-    unit. The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
-    nothing and return to step 1. A reconciler process that the `unit` column gives to this unit and that is not the unit's main process, as the process of an earlier run that outlived the unit's stop: the unit's restart policy reads its main process alone, so stop it the same way, and where `sudo lsof {state_dir}` still lists it 300 s behind the signal, the unit's `TimeoutStopSec`, keep the unit stopped and escalate to `{escalation_owner}` with the listing. A holder you cannot name, one that a service other than the unit owns, since a
-    signal to its PID leaves that service's restart policy in force and the service starts it again, or one on
-    another host: keep the unit stopped and escalate to `{escalation_owner}` with the listing.
+    start, unit and command. The listing shows each process that has the directory open at its moment, also one
+    that has it as its working directory alone (`cwd`), and that alone shows no process as the holder of the
+    lock: a second run opens the directory ahead of its own try of the lock, so it can stand in the listing too,
+    the refused start read no holder, and
+    the holder can have ended ahead of the listing. For each row that shows the directory on a descriptor,
+    `sudo grep FLOCK /proc/<pid>/fdinfo/<fd>`, with `<fd>` the number that opens the row's `FD` column, prints
+    a `lock:` line for the lock held through that descriptor at that read, and the line names the locked file
+    as `<major>:<minor>:<inode>`. That number can have been closed and taken again since the listing, so hold
+    the line to the directory: `sudo stat -c '%D %i' {state_dir}` prints its device and its inode. The line is
+    of this directory where its `<inode>` is the second of the two, its `<minor>` has two digits and its
+    `<major><minor>`, written with no colon and no zero at the front, is the first, as `103:01:612563745`
+    beside `10301 612563745`. A line of
+    this directory with `FLOCK`, `ADVISORY` and `WRITE` shows that the process holds its exclusive lock, and
+    one with `READ` in the place of `WRITE` a shared lock, which refuses the service as well: record which.
+    No line, a line of another file or a read that fails shows no holder. A signal ends a run with the marks
+    of volume records that it keeps in memory alone. Neither an empty listing nor the end of a process behind
+    a signal shows that the former holder ended its last tick, so neither gives a start.
+    Where that read shows that the unit's own main process (`systemctl show -p MainPID kestrike-reconciler`) holds
+    the lock, the service runs: start nothing and return to step 1. Where it stands in the listing without such a
+    line, it is no such case. Every other case, an empty listing, a holder that the read shows, one that you
+    cannot name and one on another host among them: keep the unit as found, start nothing, signal nothing and
+    escalate to `{escalation_owner}` with the listing and each reply.
   - 4 with ``the entry `<name>` could not be compared with the input files: <error>``: the check that holds the
     input files to `{state_dir}` looked up a name the service writes there, and the lookup failed for another
     cause than a missing entry or a link's missing target, as a loop of links at `status.json` gives. The line
@@ -2025,7 +2041,7 @@
     raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
     that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
-    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped,
+    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless the service manager stopped it; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
@@ -2128,9 +2144,10 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   restarted loop starts at 0 as well: it holds no entry of an earlier run, and it ends an attempt whose abandon
   that run owed from the records, on the readings that [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists; over
   a lost active volume with none of them the receipt waits for the operator as a rejection's does.
-- **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
-  read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
-  in the zone.
+- **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until its settle time passed and each source
+  read complete once. That settle time is the longer of two report periods and `attach_settle_us`, 30 s at the
+  default configuration. With the report source answering `Unreachable`, the hold stays on while the directory lists
+  a host in the zone.
 - **Timeout:** `{warm_up_wait}`.
 - **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks. Beside a shard record of single
   reach no create is sent: open
@@ -2416,22 +2433,27 @@ ahead of each start and starts nothing under a hold, so the two tickets of the s
 
 Take the zone out in this order:
 
-1. Choose how far the drain goes. A host set `draining` returns to `active` by one edit of the directory. A host
-   set `retired` returns by none, and the line that admits its retirement does not say so. Retire only a host that
-   leaves for good.
+1. Retire none of the zone's hosts here, and do not drain yet: item 2 drains them, under the lock that keeps its list of the active ones. A host set `draining` returns to `active` by one edit of the
+   directory. A host set `retired` returns by none, and the line that admits its retirement does not say so: a host
+   that leaves for good goes by [RB-host-replacement step 4](RB-host-replacement.md#step-4-retire-the-old-host), with
+   that step's two persons.
 2. Where a host of the zone will stop while the zone is out, record the zone's origin request rate as
    `{origin_baseline}`, with its window, and the zone's shard records as `{zone_baseline}`, as the entry conditions
    of [RB-zone-return](RB-zone-return.md) state them: the way back compares both. Then set the zone's hold by
    [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag), and drain the hosts in the directory by
-   one edit ([editing the directory file](README.md#editing-the-directory-file)).
+   one edit ([editing the directory file](README.md#editing-the-directory-file)). Under that edit's lock write down
+   the number and the instance of each host of the zone that `{directory_file}` lists `active`: the edit drains those
+   alone, and the way back returns those alone. A host that the file lists `draining` already was drained by another
+   act, such as a host replacement, and stays that act's.
 3. Tell the holders of the zone's alarms ahead of the stop. `need-fresh` fires at the third status behind a
    retirement. `status-late` fires 20 s and `status-absent` 60 s behind the last status. Both stand until the next
    accepted status, and so does each row that stood at the last one, the page `volume-lost` among them.
 4. Stop and disable the unit by the Action of
    [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
    zone's unit, with that step's pass over the hosts that its hold file names and its read of `Table.TableId`,
-   which the way back needs. Record in that step's Evidence that the run takes the zone out, the reason and the
-   person who ends it: the hold line names the run alone, and whoever takes the two tickets escalates by it.
+   which the way back needs. Record in that step's Evidence that the run takes the zone out, the hosts that item 2
+   wrote down, the reason and the person who ends it: the hold line names the run alone, and whoever takes the two
+   tickets escalates by it.
 5. Keep `{state_dir}` as it stands and run no `init`. While the unit is stopped, `sealed` reads the last tick
    and exits 0, and prints nothing of its age. `verdict` reads the zone's volumes from the provider when it runs: it
    exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
@@ -2444,7 +2466,38 @@ Bring the zone back in this order:
    then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
    4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
-3. Set the hosts from `draining` to `active` by one edit.
+   That Rollback gives no start to a unit recorded as `inactive` or `failed` ahead of the holds, to one whose last
+   exit calls for no start, to one under another hold and to one whose table check refused. A unit stays off where that
+   Rollback completed its return to the inactive state: the `hold` line whose state it returned reads `inactive`, step
+   R1's Evidence shows that no start was owed and none was issued, the saved boot setting and the unit's inactivity are
+   verified, and this run's `end` line is written. Leave its hosts `draining` and the zone's hold as it stands, and end
+   this run for that unit here. Take [step 3](#step-3-restart-a-stopped-service) only where step R1 itself refers the
+   unit to step 3, also behind a start that it issued and whose read was not `active`. Step 3's own checks stand ahead
+   of a start there, and its check of the recorded `TableId` covers this run as well as each outstanding return of the
+   unit on this host. Leave every other unit that does not run as found, and escalate to `{escalation_owner}`. Behind
+   either road, and whoever made the start, item 3's edit goes on only where each of these holds:
+   - The edit takes `{directory_lock}` first and the unit's lock second, as step 3's repair of the directory file does,
+     and keeps both until it has ended. Part 6 of the edit gives back the first alone, so give back the second behind it
+     (`exec 8<&-`), and both the same way where one of these reads stops the edit. `{hold_file}`, read under the second,
+     prints `whole` and shows no hold.
+   - [The edit's target proof](README.md#the-target-proof) holds, which shows that the running unit admitted the drained
+     file, and its document reads `holds.operator` true.
+   - `systemctl is-enabled kestrike-reconciler` prints the `<enabled>` word of the `hold` line whose state that Rollback
+     returns.
+
+   Otherwise, also where step 3 gives no start to a unit that stays stopped, leave the hosts `draining`, change
+   neither the unit nor its boot setting, and escalate to `{escalation_owner}` with the reads and with the zone's hold
+   as the running unit's document reads it: set, clear, or not known. It is not known where no fresh document of the
+   running unit reads and where its `directory_version` is null, whatever `holds.operator` shows there. A clear hold
+   keeps no new restart, attach or replacement of the zone back: where the target proof holds beside `holds.operator`
+   false, set the hold again by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag) and escalate then.
+3. Set the hosts that the second item of the way out wrote down from `draining` to `active` by one edit, and no other host.
+   Leave one `draining` where the directory lists it with another instance or where an open host replacement names it;
+   one that is `retired` returns by no edit. Without that list set none `active`, and escalate to `{escalation_owner}`
+   with the hosts that read `draining`. The unit can end behind the reads of item 2, so item 4 waits for that edit's
+   first end: a document of the running unit reads `admitted` with its version
+   ([the end of an edit](README.md#the-end-of-an-edit)). Behind every other end, a repaired edit among them, the zone's
+   hold stays set: escalate to `{escalation_owner}` with the reads.
 4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
    from its step 1, with the two readings of the way out as its baselines. Where none stopped, that runbook has no
    entry: clear the hold by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag).

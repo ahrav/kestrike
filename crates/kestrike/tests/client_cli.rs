@@ -9,7 +9,10 @@
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
-//! comes up needs a device, and runs in the host exercise.
+//! comes up needs a device, and runs in the host exercise. One case starts
+//! `kestrike-end-to-end`, the crate's other program over a hosted client,
+//! through `CARGO_BIN_EXE_kestrike-end-to-end`: a SIGTERM that waited for
+//! that program ends its run at 1 ahead of its client's start.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::ffi::OsStr;
@@ -321,6 +324,107 @@ fn a_child_is_given_sigterm_as_asked_whatever_this_process_was_given() {
             );
         }
     });
+}
+
+/// The lines of a settings file of `kestrike-end-to-end` but for its four paths, each a name,
+/// a space and a value: the values of the settings reader's own cases.
+const END_TO_END_SETTINGS: &str = "\
+adapter_slots 4
+get_wait_us 1000001
+put_wait_us 1000002
+put_ttl_ms 86400000
+pause_us 1003
+port_wait_us 1004
+start_wait_us 1005
+dataplane.pools.packet_receive.count 1024
+dataplane.pools.packet_receive.bytes 16384
+dataplane.pools.packet_header.count 508
+dataplane.pools.packet_header.bytes 4096
+dataplane.pools.read_response.count 2
+dataplane.pools.read_response.bytes 8192
+dataplane.page_bytes 2097152
+dataplane.dma.allow_no_iommu 1
+dataplane.nodes 0,3
+dataplane.reserve 64
+dataplane.descriptors 1025
+dataplane.batch 32
+dataplane.port 9000
+dataplane.hugepage_dir /dev/hugepages
+dataplane.recovery_ms 1006
+dataplane.teardown_ms 5007
+dataplane.peers 10.0.0.2:9001
+dataplane.engine_bytes 1073741824
+principal 7
+clients.endpoint 8
+clients.caps.slots 65
+clients.caps.window 66
+clients.fetch.retry_us 3000
+clients.fetch.attempts 30
+clients.fetch.window 67
+clients.fetch.boxes 4097
+clients.upload.retry_us 3001
+clients.upload.attempts 31
+clients.bootstrap_retry_us 100000
+clients.bootstrap_attempts 5
+clients.batch 33
+slots.shard 9
+key 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+key_epoch 10
+entries 68
+metadata_cap 1026
+body_cap 4194304
+idle_sleep_us 0
+backoff_ceiling_us 1000008
+silence_floor_us 100009
+owner.request_slots 69
+owner.peer_share 70
+owner.metadata_cap 1027
+owner.body_cap 4194305
+owner.read_bytes 262144
+owner.read_buffer_bytes 262145
+";
+
+/// `kestrike-end-to-end` takes its stop signals through the library's guard, which its own
+/// `main` installs. A shell that was started with SIGTERM blocked sends itself SIGTERM, which
+/// then waits, and becomes the built program, over the plan and the tape of the program's
+/// fixture and a mappings path that does not stand. The guard's install opens SIGTERM, the
+/// signal reaches the guard's handler there, and the program's read of the record ahead of
+/// its starts ends the run at 1 with the sentence of a stop asked ahead of the client's
+/// start and the signal's name. No client is started, so the case needs no device. A program
+/// whose `main` installed no guard leaves the signal waiting and goes on to its client's
+/// start, which the mappings path refuses at 2.
+#[test]
+fn a_sigterm_that_waited_for_the_end_to_end_program_ends_its_run_at_one_ahead_of_its_client_s_start()
+ {
+    let root = scratch("end-to-end-stop");
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/end_to_end/fixture");
+    let settings = root.join("settings");
+    let text = format!(
+        "plan {fixture}/plan\ntape {fixture}/tape\nsamples {}\nmappings {}\n{END_TO_END_SETTINGS}",
+        root.join("samples").display(),
+        root.join("absent/mappings").display(),
+    );
+    written(&settings, &text);
+    let program = env!("CARGO_BIN_EXE_kestrike-end-to-end");
+    let becomes = "kill -s TERM \"$$\" && exec \"$@\"";
+    let words = ["-c", becomes, "sh", program, "measure"].map(OsStr::new);
+    let words = [&words[..], &[settings.as_os_str()]].concat();
+    let shell = || spawned_as("/bin/sh".as_ref(), &words, Inherited::Blocked);
+    let (ended, output) = alone(|| ended_or_killed(shell()));
+    let said = String::from_utf8_lossy(&output.stderr);
+    // Under a hard core limit of zero the program first says, on one line, that the limit
+    // stays.
+    let said = match said.split_once('\n') {
+        Some((first, rest)) if first.starts_with("kestrike-end-to-end: the core limit: ") => rest,
+        _ => &said[..],
+    };
+    assert_eq!(ended.and_then(|ended| ended.code()), Some(1), "{said}");
+    assert_eq!(
+        said,
+        "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n"
+    );
+    assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Pauses the calling case for `span`.
@@ -3291,6 +3395,171 @@ mod words {
             assert_eq!(scripted.join().unwrap(), ["status\n"]);
             fs::remove_file(dir.join("requests")).unwrap();
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm, where the status, the fill and the put facts hold, as they do in every row here. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
+    ///
+    /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at generation 4,294,967,294, the largest at which a session is activated, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value that no start states: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; the restart at the range's end one generation on, at 4,294,967,295; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.
+    ///
+    /// The case rejects a check that takes each tenure as two numbers, each nonce as any 32 digits and each endpoint as any number, and that reads the endpoint and the session apart. Such a check reads a later tenure of `1.3` as one above `1.2`. Of the rows that fail it passes all but six: the four whose generation leaves the order of the two tenures, which it fails with `check:tenure`, and the two of an event arm whose later owner states no endpoint, which it fails as it fails an owner whose endpoint was not read.
+    #[test]
+    fn check_requests_refuses_a_session_that_no_owner_can_announce() {
+        let dir = scratch("unannounced");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
+        // The facts of a status up to the fill set's gets, and a status of two puts, each object read whole, with the owners of the two puts: endpoint, boot nonce, tenure.
+        let kept = format!(
+            "ok concurrent=4/100;{} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={}",
+            counted.join(","),
+            fill.join(",")
+        );
+        let status = |before: [&str; 3], later: [&str; 3]| {
+            format!(
+                "{kept},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:{},101.9:{}",
+                before.join(":"),
+                later.join(":")
+            )
+        };
+        let (was, new, zero) = ("a0".repeat(16), "a1".repeat(16), "0".repeat(32));
+        let (was, new, zero) = (was.as_str(), new.as_str(), zero.as_str());
+        // What a row changes, then the nonce and the tenure of the earlier owner and of the later one. Each stands under `restart`, at endpoint 0 twice, and under `takeover`, at endpoints 0 and 1.
+        let changed = [
+            ("the later epoch is odd", (was, "1.2"), (new, "1.3")),
+            (
+                "the later epoch is above the largest",
+                (was, "1.2"),
+                (new, "2.4294967294"),
+            ),
+            ("the later generation is zero", (was, "1.2"), (new, "0.2")),
+            (
+                "the later generation is 2^32",
+                (was, "1.2"),
+                (new, "4294967296.2"),
+            ),
+            ("the later nonce is zero", (was, "1.2"), (zero, "2.2")),
+            ("the earlier epoch is odd", (was, "1.3"), (new, "2.2")),
+            (
+                "the earlier epoch is above the largest",
+                (was, "1.4294967294"),
+                (new, "2.2"),
+            ),
+            ("the earlier generation is zero", (was, "0.2"), (new, "2.2")),
+            (
+                "the earlier generation is 2^32",
+                (was, "4294967296.2"),
+                (new, "2.2"),
+            ),
+            ("the earlier nonce is zero", (zero, "1.2"), (new, "2.2")),
+            ("the later epoch is zero", (was, "1.2"), (new, "2.0")),
+            ("the earlier epoch is zero", (was, "1.0"), (new, "2.2")),
+        ];
+        let arms = [("restart", "0"), ("takeover", "1")];
+        let passes = stated(true, "\"warm\"", "null", "null");
+        let refused = stated(false, "\"warm\"", "\"check:session\"", "null");
+        // The arm, what the row changes, its status and its line.
+        let mut rows: Vec<(&str, &str, String, &str)> = Vec::new();
+        for (arm, endpoint) in arms {
+            let unchanged = status(["0", was, "1.2"], [endpoint, new, "2.2"]);
+            rows.push((arm, "nothing is changed", unchanged, &passes));
+        }
+        for (what, before, later) in changed {
+            for (arm, endpoint) in arms {
+                let status = status(["0", before.0, before.1], [endpoint, later.0, later.1]);
+                rows.push((arm, what, status, &refused));
+            }
+        }
+        let odd = status(["0", was, "1.3"], ["0", was, "1.3"]);
+        rows.push((
+            "control",
+            "both puts are of one owner whose epoch is odd",
+            odd,
+            &refused,
+        ));
+        // A status of one put states one owner, which a control holds to nothing but its form.
+        let one =
+            format!("{kept},{first} miss=255.7:Missing put=100.9:Published session=100.9:0:{was}");
+        rows.push((
+            "control",
+            "one put, nothing is changed",
+            format!("{one}:1.2"),
+            &passes,
+        ));
+        rows.push((
+            "control",
+            "one put, its epoch is odd",
+            format!("{one}:1.3"),
+            &refused,
+        ));
+        // The last index a driver holds and the first it does not: the endpoint that took over, and the endpoint of a restart.
+        let last = status(["0", was, "1.2"], ["65534", new, "2.2"]);
+        rows.push(("takeover", "the later endpoint is 65534", last, &passes));
+        let beyond = status(["0", was, "1.2"], ["65535", new, "2.2"]);
+        rows.push(("takeover", "the later endpoint is 65535", beyond, &refused));
+        let beyond = status(["65535", was, "1.2"], ["65535", new, "2.2"]);
+        rows.push(("restart", "both endpoints are 65535", beyond, &refused));
+        // The far end of the tenure's range: 4,294,967,294 is the largest generation at which a session is activated, and 4,294,967,290 is the even epoch below the largest. The same restart one generation on is at the generation no session is activated at.
+        let high = status(
+            ["0", was, "4294967294.4294967290"],
+            ["0", new, "4294967294.4294967292"],
+        );
+        rows.push((
+            "restart",
+            "both tenures stand at the range's end",
+            high,
+            &passes,
+        ));
+        let exhausted = status(
+            ["0", was, "4294967295.4294967290"],
+            ["0", new, "4294967295.4294967292"],
+        );
+        rows.push((
+            "restart",
+            "both generations are 4294967295",
+            exhausted,
+            &refused,
+        ));
+        // A session with no endpoint, in the later owner: under each event arm, and under a control over two puts of one owner.
+        let unplaced = "the later owner states a session and no endpoint";
+        for (arm, _) in arms {
+            let status = status(["0", was, "1.2"], ["-", new, "2.2"]);
+            rows.push((arm, unplaced, status, &refused));
+        }
+        let status = status(["0", was, "1.2"], ["-", was, "1.2"]);
+        rows.push(("control", unplaced, status, &refused));
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        // Every row is asked, and the rows that read another line are named together.
+        let mut other = Vec::new();
+        for (arm, what, status, line) in &rows {
+            let scripted = service(&dir, &[status.as_str()]);
+            let armed: Vec<&str> = words.into_iter().chain(["--arm", *arm]).collect();
+            let output = word(&dir, &armed);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{arm}, {what}: {stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            if printed != *line {
+                other.push(format!("--arm {arm}, {what}: {}", printed.trim_end()));
+            }
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        assert!(other.is_empty(), "{other:#?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

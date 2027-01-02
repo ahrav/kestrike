@@ -25,16 +25,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "recovered-binding-is-authorized-and-fresh: tlc credited at a131ec793089df6a134441aae75a8d140e292ae5; recovery: ok; recovery-two-invalidations: ok; NoRecovered: Error: Invariant NoRecovered is violated.; NoRecoveryPastFloor: Error: Invariant NoRecoveryPastFloor is violated.; NoInvalidationWithheld: Error: Invariant NoInvalidationWithheld is violated.; NoReplayAboveFloor: Error: Invariant NoReplayAboveFloor is violated.; control recover-unpublished: Error: Invariant AdmitAuthorized is violated.; control recover-unpublished-successor: Error: Invariant XBeforeV is violated.; control recover-late-landing: Error: Invariant AdmitAuthorized is violated.; control recover-invalidated: Error: Invariant ServeFresh is violated.; control recover-unobserved-invalidated: Error: Invariant ReplayHonored is violated.; control feed-trims-acknowledged: Error: Invariant ServeFresh is violated."
+    "detail": "recovered-binding-is-authorized-and-fresh: tlc credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; recovery: ok; recovery-two-invalidations: ok; NoRecovered: Error: Invariant NoRecovered is violated.; NoRecoveryPastFloor: Error: Invariant NoRecoveryPastFloor is violated.; NoInvalidationWithheld: Error: Invariant NoInvalidationWithheld is violated.; NoReplayAboveFloor: Error: Invariant NoReplayAboveFloor is violated.; control recover-unpublished: Error: Invariant AdmitAuthorized is violated.; control recover-unpublished-successor: Error: Invariant XBeforeV is violated.; control recover-late-landing: Error: Invariant AdmitAuthorized is violated.; control recover-invalidated: Error: Invariant ServeFresh is violated.; control recover-unobserved-invalidated: Error: Invariant ReplayHonored is violated.; control feed-trims-acknowledged: Error: Invariant ServeFresh is violated."
   },
   "run": {
-    "started": "2026-12-31T15:15:26Z",
-    "seconds": 17.441,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T02:12:56Z",
+    "seconds": 17.982,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "386388884f563d1de5c02499a8ebd1f968d4dfc8f276700d88114059a94832a0"
+    "lane_receipt_sha256": "d73db8ab74b2d7eb665c5a9d7dc1ecaa46328054f85c7686660748d8c925fe47"
   }
 }

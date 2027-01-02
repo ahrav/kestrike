@@ -637,7 +637,7 @@ Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 
 ```sh
-bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
+CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
 ```
 
 `PROOF` is the plant's `proof`. A proof that builds in another test target of
@@ -666,7 +666,10 @@ target its proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
-applies, before it builds the plant's archive. Both reruns start the
+applies, before it builds the plant's archive. It sets the command's
+`CARGO_PROFILE_DEV_OPT_LEVEL=1` over any level its caller sets: at the dev
+profile's own level 0 a test program of `kestrike` holds more code than one
+aarch64 call reaches. Both reruns start the
 runner's own image as that tool, which a patch of the tree leaves as it is,
 and the runner reads the verdict by its own texts. The tool gives Cargo
 `--locked`, so a rerun in a tree that holds the run's `Cargo.lock`, where
@@ -871,9 +874,11 @@ scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line, situations line, digest rows and digests line from the row: the situations line with each name
-counted once for each run whose scenario names it, and one digest row for each
-scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
+run lines, count line, situations line, digest rows and digests line from the row: a run line with the
+names its scenario's list holds, the situations line with each name
+counted once for each run line that names it, and one digest row for each
+scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes.
+Its sample run files each line under the test that prints it. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -889,16 +894,34 @@ names for its scenario and reaches each, it names
 the verdicts that table holds for its scenario, in their order, each with
 its word, and the first verdict it fails reads its credit; a credit that
 names a failure needs such a verdict on the line.
+A member line names the situations its run reached, in brackets behind its
+two counts and in the order `hosts::situations` gives them, as
+`situations 2 of 2 [final-status-handed-over, supervised-restart-served]`,
+and a run that reached none prints `[]` (`catalog::line`). The judge credits
+a line only when it names as many situations as it counts reached and each
+name is one that the row's table names for its scenario, none more often
+than the table names it. Two runs that exchange what they reached at equal
+counts therefore block the row, each by the names its scenario does not
+require. The judge holds no order of the names. A line that holds its
+counts and no bracketed field is outside the form
+the judge reads; a line otherwise in the form whose brackets hold fewer names than it counts
+reached is in the form and is refused on that count. A run of the lane that a worker printed before its lines
+carried the bracketed field holds lines without it alone, and the judge reads that run
+as not judged: each member line counts as a scenario line outside the form,
+no run line stands behind the count line or the situations line, and the row
+is blocked. A stored output of such a run earns no credit under this judge,
+and no stored record is rewritten for it.
 `judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
 passing legal run. Each of these two judges credits a closing line only
 when it stands once and its totals agree with the run lines. The situations
-line of the `fleet-scenarios` row is judged name by name: a run requires the
-situations its scenario names in the row's tables, and the line holds each of
-those names once, with the count of the runs that require it, and no other
+line of the `fleet-scenarios` row is judged name by name from the run lines:
+the line holds each name that a run line names once, with the count of the
+places in which the run lines name it, and no other
 name, so a count moved from one name to another at an unchanged sum blocks
-the row. The inventory's schema rule refuses a row whose table holds a count
+the row; a run line that names one situation twice adds two.
+The inventory's schema rule refuses a row whose table holds a count
 or another value in the place of a scenario's names. The digests line
 credits nothing by itself: where it stands, the judge requires, on the root
 the line names, one digest row for each scenario the row's members name and
@@ -908,7 +931,18 @@ fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
 prints under the labels `process 1` and `process 2`. Each fresh process's row
 holds the value of the lane's own and the line counts one process's rows, so
 a row that is missing, repeated or changed, a row under another label, of
-another scenario or root, or outside the form blocks the row. A digest row
+another scenario or root, or outside the form blocks the row. The judge
+reads each line from the test that printed it. The run lines, the count
+line, the situations line, the rows under a label and the digests line count
+from `fleet::every_scenario_passes_on_roots_1_to_16` alone, and the rows
+with no label from `fleet::every_scenario_reports_its_root_1_digest` alone.
+A line of one of those kinds in the output of another test that the row
+lists counts for no other rule of this judge, and the judge gives one
+reason for each pair of such a test and the test whose lines it printed,
+with their count, which blocks the row. Both tests may pass in such a
+run, and the row's witnesses and member expression, which search the joined
+lines of the row's tests, still hold: a digests line in the digest case's
+output meets its witness, and the judge reads no digests line. A digest row
 holds its form to its end: its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
@@ -941,6 +975,7 @@ after a zone's return: its loops run a detach settle time of 21 rounds, and
 the zone loop's own tests judge the gone mark under the floor of 120 s. The
 `long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
 to 16, replays each run from its identity and tape to an equal report,
+prints on each run's line the names of the situations it reached,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
 drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which
@@ -1344,7 +1379,7 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 55 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 65 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
@@ -1569,8 +1604,8 @@ The rows list construction sites of the non-test build only, so an
 the simulated device or store.
 The record is evidence about that run of the simulated environment only. An `unreached` row is a record of reach, not a
 finding. A drop of a `reached` row fails no sweep; the required-event table
-stays the sweep's gate. The 50 roots of each profile, the seven days,
-the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
+stays the sweep's gate. The seven days are the age of an `unmeasured` row at
+which the maintainer measures again. The 50 roots of each profile, the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
 positive integer) and of 1800 seconds for each start of the tool
 `reach-measure` (`TOOL_SECONDS`) are working values until the lead of a ticket

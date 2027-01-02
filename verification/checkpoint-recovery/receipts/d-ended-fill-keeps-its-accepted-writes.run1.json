@@ -18,22 +18,22 @@
       "fill-end-disposes-then-departs-under-revocation-and-loss"
     ],
     "inputs": {
-      "crates/kestrike/src/storage/writable_tests.rs": "d4604be3bc8e3f41ecd6ad52d34443299f92dc4dbcae4dd222fff306570e4459",
-      "crates/kestrike/src/net/put.rs": "172b6659c7042990936a6f9a017e19321bd56574ac6156235b22796f66686592"
+      "crates/kestrike/src/storage/writable_tests.rs": "e5f85f2757bbcbbf88443fb446b2ea89dca9e292e5b3d7986159e5ca93c546cd",
+      "crates/kestrike/src/net/put.rs": "ab4713ee591f8f8d3ba2ff89ef84fe035ffb02f60b69f66683bf20b3462cea0c"
     },
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "fill-end-disposes-then-departs-under-revocation-and-loss: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::writable_tests::revocation_refuses_receives_and_keeps_the_owner_s_extent_and_record ... ok; storage::publication_tests::a_revoked_attempt_publishes_superseded_and_leaves_its_replacement_intact ... ok; storage::volume::lifecycle_tests::an_unwound_write_submit_keeps_its_sets_right_until_the_proven_stop ... ok; net::put_tests::an_unwound_stage_ends_the_put_on_its_next_frame ... ok; net::put_tests::a_cancel_during_writes_keeps_the_fill_until_its_writes_end ... ok; net::put_tests::an_invalidation_during_writes_keeps_the_upload_unpublished ... ok; net::put_tests::an_old_write_terminal_after_revocation_leaves_the_live_successor_intact ... ok; net::put_tests::an_owner_loss_after_an_accepted_submit_ends_unpublished_and_refuses_later_begins ... ok; net::put_tests::late_writes_after_a_cancel_drain_beside_a_healthy_get ... ok; control net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live ... ok"
+    "detail": "fill-end-disposes-then-departs-under-revocation-and-loss: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::writable_tests::revocation_refuses_receives_and_keeps_the_owner_s_extent_and_record ... ok; storage::publication_tests::a_revoked_attempt_publishes_superseded_and_leaves_its_replacement_intact ... ok; storage::volume::lifecycle_tests::an_unwound_write_submit_keeps_its_sets_right_until_the_proven_stop ... ok; net::put_tests::an_unwound_stage_ends_the_put_on_its_next_frame ... ok; net::put_tests::a_cancel_during_writes_keeps_the_fill_until_its_writes_end ... ok; net::put_tests::an_invalidation_during_writes_keeps_the_upload_unpublished ... ok; net::put_tests::an_old_write_terminal_after_revocation_leaves_the_live_successor_intact ... ok; net::put_tests::an_owner_loss_after_an_accepted_submit_ends_unpublished_and_refuses_later_begins ... ok; net::put_tests::late_writes_after_a_cancel_drain_beside_a_healthy_get ... ok; control net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live ... ok"
   },
   "run": {
-    "started": "2026-12-31T16:19:46Z",
-    "seconds": 24.465,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:24:34Z",
+    "seconds": 21.966,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
   }
 }

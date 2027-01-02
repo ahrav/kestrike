@@ -422,7 +422,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_fine: Option<(u64, u32)>,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
+    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists) and leaves in parts.
     pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is
@@ -1159,7 +1159,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // A read of several extents holds commands of more than one record, and each fills its buffers.
         let fine = row.fine_cut(composed.read_ahead, read_windows * chunk_len, read_windows);
         let read_fine = fine.filter(|_| largest.extents() == 1);
-        let few = row.few_cut(composed.read_ahead, write_max, write_part);
+        let few = row
+            .few_cut(composed.read_ahead, write_max, write_part)
+            .filter(|_| largest.extents() == 1);
         let lends_large = row.lends_large;
         let pages_out = row.pages_out;
         let pages_part = match (pages_out, composed.pages_out) {
@@ -1680,7 +1682,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The raw read of the object `id` names, taken for `key`; a right on `id` keeps the object's extents from returning, so the locator, an extent or a sequence handle, is the object's.
-    pub(super) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
+    pub(in crate::storage) fn request(pool: &Pool, id: AllocationId, key: &Key) -> RawRead {
         // The columns' stores precede the publication's `Release` install, or the restored install's `Release` exchange, in one gate hold. A lookup's right comes from an `Acquire` load of the slot word that reads that write or its release sequence; a follower's comes after `fill::observe`'s `Acquire` load of the departed fill record, which pairs with the `Release` store `depart_held` makes after `bind`; the publisher's own lease follows `bind` on its thread. The held right keeps the return from clearing the columns, so relaxed loads see the slot's record generation and cache version.
         let slot = id.slot().0;
         let locator = pool.records()[slot].locator();
