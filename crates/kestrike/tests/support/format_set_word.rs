@@ -330,30 +330,61 @@ pub fn printed_set(program: &Path, name: &str) -> String {
 }
 
 /// Holds `set`, a text a program's `format-set` printed, to the inspector's comparing word: `inspector`,
-/// started as `format-compare` with a file of the text as the present set and as the target, exits 0 with
-/// the one line `compatible` and nothing on standard error. A set of another form than the inspector's own
-/// ends 2 there.
+/// started as `format-compare` with two files of the text, one as the present set and one as the target,
+/// exits 0 with the one line `compatible` and nothing on standard error. A third file holds the text with
+/// its form line changed to another form, which the inspector's reader refuses: in the present set's place,
+/// in the target's and in both, the one file given twice, the word exits 2 with no verdict and a line that
+/// names the file. An inspector that called two operands of one path compatible without reading them
+/// would print `compatible` for that last run.
 pub fn read_by_format_compare(inspector: &Path, set: &str) {
     let dir = working_directory();
-    let file = dir.join("set");
-    fs::write(&file, set).unwrap();
-    let output = Command::new(inspector)
-        .env_clear()
-        .args([
-            "format-compare".as_ref(),
-            "--present".as_ref(),
-            file.as_os_str(),
-        ])
-        .args(["--target".as_ref(), file.as_os_str()])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    fs::remove_file(&file).unwrap();
+    let [present, target, damaged] = ["present", "target", "damaged"].map(|name| dir.join(name));
+    let other = set.replacen("format-set=1\n", "format-set=2\n", 1);
+    assert_ne!(other, set, "premise: the set opens with its form line");
+    for (file, text) in [(&present, set), (&target, set), (&damaged, other.as_str())] {
+        fs::write(file, text).unwrap();
+    }
+    let compared = |present: &Path, target: &Path| {
+        Command::new(inspector)
+            .env_clear()
+            .args([
+                "format-compare".as_ref(),
+                "--present".as_ref(),
+                present.as_os_str(),
+            ])
+            .args(["--target".as_ref(), target.as_os_str()])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let output = compared(&present, &target);
+    let refused = [
+        (&damaged, &target),
+        (&present, &damaged),
+        (&damaged, &damaged),
+    ]
+    .map(|(present, target)| compared(present, target));
+    for file in [&present, &target, &damaged] {
+        fs::remove_file(file).unwrap();
+    }
     fs::remove_dir(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{set}: {stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "compatible\n");
     assert_eq!(stderr, "");
+    for (output, places) in refused.iter().zip(["present", "target", "both"]) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (output.status.code(), output.stdout.as_slice()),
+            (Some(2), &b""[..]),
+            "a set of another form as {places}: {stderr}"
+        );
+        assert!(
+            stderr.starts_with("kestrike-inspect: format-compare: ")
+                && stderr.contains(&format!("{damaged:?}")),
+            "a set of another form as {places}: {stderr}"
+        );
+    }
 }
 
 /// A program that cannot read its own file prints no set and ends 2 with the line
