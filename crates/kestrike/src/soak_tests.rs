@@ -674,7 +674,7 @@ pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
     let reach = crate::failover::records::Reach::Shared;
     let failure = failure.map(|failure| (failure, reach, None));
     let (status, lines) =
-        crate::soak::soak_status(Ok(failure), std::path::Path::new("receipts/soak"));
+        crate::soak::soak_status(Ok(failure), std::path::Path::new("/receipts/soak"));
     assert_eq!(status, 1);
     lines.expect("a failure prints its lines")
 }
@@ -682,7 +682,7 @@ pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
 const UNWRITTEN_BESIDE_ANOTHER_HOLDER: &str = "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: Some(Report(ReportTrigger(ForeignHolder))) }\n\
      kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28), and the volume's serving authority withdrew with cause Report(ReportTrigger(ForeignHolder))\n\
      kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where one stands, and the volume as they stand until someone has read them: start no run, release, bind or zeroing on this volume, and escalate with this failure's lines and both files. A partial file that this run made holds this run's lines, and the receipt's name then holds what stood before the run. A next run that concludes at the same receipt path replaces the receipt\n\
-     kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself";
+     kestrike-soak: the receipt \"/receipts/soak\" is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself";
 
 #[test]
 fn a_receipt_line_that_fails_behind_a_withdrawal_in_its_wait_names_the_withdrawal_and_keeps_the_volume()
@@ -2612,7 +2612,7 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
              receipt line with no withdrawal, whose step ends in a rerun"
         );
         for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-            let receipt = std::path::Path::new("receipts/soak");
+            let receipt = std::path::Path::new("/receipts/soak");
             let (status, printed) =
                 crate::soak::soak_status(Ok(Some((failure, reach, None))), receipt);
             let printed = printed.expect("a failure prints its lines");
@@ -2625,7 +2625,7 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
             );
             assert_eq!(
                 lines.get(3).is_some_and(|last| last.contains(
-                    "the receipt receipts/soak is not confirmed as this run's whole receipt"
+                    "the receipt \"/receipts/soak\" is not confirmed as this run's whole receipt"
                 )),
                 named,
                 "a failed receipt line alone adds the line that names the receipt: {printed}"
@@ -2770,7 +2770,7 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
     let mut sentences = std::collections::BTreeSet::new();
     for (outcome, clause) in outcomes {
         let failure = SoakFailure::Metadata { outcome };
-        let receipt = std::path::Path::new("receipts/soak");
+        let receipt = std::path::Path::new("/receipts/soak");
         let (status, printed) =
             crate::soak::soak_status(Ok(Some((failure, Reach::Shared, None))), receipt);
         let printed = printed.expect("a failure prints its lines");

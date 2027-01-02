@@ -44,6 +44,8 @@ fn scratch(name: &str) -> Scratch {
     let base = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-soak-cli-tests");
+    // The program prints a path absolute and without a `.` in it, so an odd home directory takes that form first.
+    let base = std::path::absolute(base).unwrap();
     let owner = fs::metadata("/proc/self").unwrap().uid();
     kestrike::bind::prepare_state_dir(&base, owner).unwrap();
     Scratch(scratch::own_dir(&base, name, 0o700))

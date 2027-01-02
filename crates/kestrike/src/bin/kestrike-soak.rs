@@ -232,10 +232,18 @@ mod tests {
         given: &[(&'static str, &str)],
         outcome: Ran,
     ) -> (u8, Option<(Duration, u64, bool, String)>) {
+        asked_over(("/state/mappings", "/receipt"), given, outcome)
+    }
+
+    fn asked_over(
+        (mappings, receipt): (&str, &str),
+        given: &[(&'static str, &str)],
+        outcome: Ran,
+    ) -> (u8, Option<(Duration, u64, bool, String)>) {
         let mut handed = None;
         let read = |name: &'static str| match name {
-            "KESTRIKE_MAPPINGS" => Some("/state/mappings".into()),
-            "KESTRIKE_SOAK_RECEIPT" => Some("/receipt".into()),
+            "KESTRIKE_MAPPINGS" => Some(mappings.into()),
+            "KESTRIKE_SOAK_RECEIPT" => Some(receipt.into()),
             _ => (given.iter())
                 .find(|(given, _)| *given == name)
                 .map(|(_, value)| value.into()),
@@ -243,7 +251,8 @@ mod tests {
         let status = soak(read, None, |run| {
             assert_eq!(
                 (run.mappings, run.receipt),
-                (Path::new("/state/mappings"), Path::new("/receipt"))
+                (Path::new(mappings), Path::new(receipt)),
+                "the run gets each path as it was given"
             );
             handed = Some((
                 run.bound.run,
@@ -271,6 +280,8 @@ mod tests {
                 + paths,
         );
         assert_eq!(asked(&[], (0, None)), (0, Some(defaults)));
+        let relative = asked_over(("state/mappings", "receipt"), &[], (0, None));
+        assert!(matches!(relative, (0, Some(_))), "{relative:?}");
         let given = [
             (SECONDS, "7"),
             (SEED, "9"),

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::acceptance::behind;
+use super::inputs::shown;
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::release::{STEPS, left_line};
@@ -1437,14 +1438,13 @@ pub fn soak_status(
             };
             let lines = left.map_or_else(String::new, |own| left_line(own) + "\n")
                 + &failure_lines(&failure, &(steps + failure.remedy(reach)));
+            let receipt = shown(receipt.as_os_str());
             let diagnostic = match failure {
                 SoakFailure::Receipt { error, .. } if error.exists() => format!(
-                    "{lines}\nkestrike-soak: the receipt {} holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds",
-                    receipt.display()
+                    "{lines}\nkestrike-soak: the receipt \"{receipt}\" holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
                 ),
                 SoakFailure::Receipt { .. } => format!(
-                    "{lines}\nkestrike-soak: the receipt {} is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself",
-                    receipt.display()
+                    "{lines}\nkestrike-soak: the receipt \"{receipt}\" is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
                 ),
                 _ => lines,
             };

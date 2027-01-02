@@ -575,10 +575,10 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
                  this process has exited. Where the receipt is a file, give that run a receipt path of its own: a \
                  run at this path replaces what this run wrote, and it is refused while the file of this \
                  receipt's name with .partial behind it stands\n\
-                 kestrike-soak: the receipt {} is not confirmed as this run's whole receipt. The lines this run \
+                 kestrike-soak: the receipt \"{}\" is not confirmed as this run's whole receipt. The lines this run \
                  wrote stand in the file of its name with .partial behind it where that file stands. A receipt \
                  that took its lines in place, or whose rename had begun, holds them itself",
-                slow.receipt.display()
+                super::inputs::shown(slow.receipt.as_os_str())
             ))
         )
     );

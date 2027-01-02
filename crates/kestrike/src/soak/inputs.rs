@@ -182,7 +182,7 @@ enum Taken {
 /// path ends in a mark with the whole path's count of bytes and its digest, and a relative path that the host gives no
 /// absolute form in a mark of its own. A path whose own bytes spell a cut mark behind as much text passes
 /// [`PATH_BYTES`] and is cut itself, so two paths never read alike.
-fn shown(given: &OsStr) -> String {
+pub(super) fn shown(given: &OsStr) -> String {
     let made = std::path::absolute(given);
     let relative = made.as_ref().map_or(" [no absolute form]", |_| "");
     let path = made.unwrap_or_else(|_| given.into());

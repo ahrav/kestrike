@@ -5478,7 +5478,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     use super::bound::soak_status;
     use crate::failover::records::Reach;
     use crate::storage::MetadataOutcome;
-    let receipt = Path::new("receipts/soak");
+    let receipt = Path::new("/receipts/soak");
     assert_eq!(soak_status(Ok(None), receipt), (0, None));
     assert_eq!(
         soak_status(
@@ -5508,7 +5508,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
                 "kestrike-soak: Receipt { error: No space left on device (os error 28), withdrawn: None }\n\
                  kestrike-soak: cause: a line of the receipt did not reach its file: No space left on device (os error 28)\n\
                  kestrike-soak: remedy: this run is no verdict on the volume: a line of its receipt did not reach the file, and the run ended at that line. Clear the cause the line above names: give the receipt's file system room, make the receipt writable, or give its pipe a reader that stays. Then run again once this process has exited. Where the receipt is a file, give that run a receipt path of its own: a run at this path replaces what this run wrote, and it is refused while the file of this receipt's name with .partial behind it stands\n\
-                 kestrike-soak: the receipt receipts/soak is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
+                 kestrike-soak: the receipt \"/receipts/soak\" is not confirmed as this run's whole receipt. The lines this run wrote stand in the file of its name with .partial behind it where that file stands. A receipt that took its lines in place, or whose rename had begun, holds them itself"
                     .to_owned()
             )
         )
@@ -5526,7 +5526,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         (
             1,
             Some(
-                "kestrike-soak: the receipt receipts/soak holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
+                "kestrike-soak: the receipt \"/receipts/soak\" holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
             )
         ),
         "a first line that found an entry at the partial receipt's name"
@@ -5612,6 +5612,39 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         soak_status(Err("arena: refused".to_owned()), receipt),
         (2, Some("kestrike-soak: arena: refused".to_owned()))
     );
+}
+
+#[test]
+fn two_receipts_whose_names_differ_in_an_odd_byte_read_apart_on_one_line_where_a_receipt_failed() {
+    use super::bound::soak_status;
+    use crate::failover::records::Reach;
+    use std::os::unix::ffi::OsStrExt as _;
+    for (code, behind) in [
+        (
+            libc::ENOSPC,
+            "is not confirmed as this run's whole receipt. ",
+        ),
+        (libc::EEXIST, "holds no line of this run, "),
+    ] {
+        let error = super::ReceiptError::of(&std::io::Error::from_raw_os_error(code));
+        let failure = SoakFailure::Receipt {
+            error,
+            withdrawn: None,
+        };
+        for (name, text) in [
+            (&b"/receipts/a\xfe"[..], r"/receipts/a\xfe"),
+            (b"/receipts/a\xff", r"/receipts/a\xff"),
+            (b"/receipts/a\nb", r"/receipts/a\nb"),
+        ] {
+            let receipt = Path::new(std::ffi::OsStr::from_bytes(name));
+            let ended = Ok(Some((failure, Reach::Instance, None)));
+            let printed = soak_status(ended, receipt).1.unwrap();
+            let last = printed.lines().nth(3).unwrap();
+            let stated = format!("kestrike-soak: the receipt \"{text}\" {behind}");
+            assert!(last.starts_with(&stated), "{stated}: {printed}");
+            assert_eq!(printed.lines().count(), 4, "{printed}");
+        }
+    }
 }
 
 #[test]
