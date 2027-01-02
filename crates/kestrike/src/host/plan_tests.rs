@@ -1103,7 +1103,7 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
 /// The plan spaces a pass's units by 8,192 bytes over the kind's rate, rounded up to a nanosecond, and gives the
 /// volume's recovery share the paced rate.
 #[test]
-fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_a_unit_each_15_360_ns_on_an_instance_nvme_drive()
+fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_a_unit_each_7_680_ns_on_an_instance_nvme_drive()
  {
     let config = configured();
     let paced = |entry: Option<NvmeBinding>| {
@@ -1118,7 +1118,8 @@ fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_a_unit_each_15_360_
     };
     assert_eq!(
         paced(Some(mapped(DeviceKind::Nvme))),
-        (200_000_000, 40_960, 15_360, 0)
+        (200_000_000, 40_960, 7_680, 0),
+        "8,192 bytes over 1,066,666,668 bytes a second are just under 7,680 ns"
     );
     for entry in [None, Some(mapped(DeviceKind::Ebs))] {
         assert_eq!(
@@ -1132,6 +1133,40 @@ fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_a_unit_each_15_360_
             paced(entry.clone()),
             (67_108_864, 122_071, 122_071, 3_906_250),
             "{entry:?}: 8,192 bytes over 2 MiB a second are 3,906,250 ns where nothing waits for the pass"
+        );
+    }
+}
+
+/// A pass that the journal presses spaces its units by 8,192 bytes over the kind's own pressed rate: 1,066,666,668
+/// bytes a second on a local drive, 268,435,456 on an `ebs` volume that states no rate and 67,108,864 on an `st1`
+/// volume, the kind `hdd`.
+#[test]
+fn a_pressed_pass_of_the_plan_s_policy_takes_a_unit_each_7_680_ns_on_nvme_30_518_on_ebs_and_122_071_on_hdd()
+ {
+    const RUN: u32 = 32;
+    let rows = [
+        (DeviceKind::Nvme, 7_680),
+        (DeviceKind::Ebs, 30_518),
+        (DeviceKind::Hdd, 122_071),
+    ];
+    for (kind, unit_ns) in rows {
+        let plan = Plan::of(&configured(), cpus(), Some(&mapped(kind)));
+        let capture = plan.expect("the configuration plans").capture;
+        let mut budget = crate::storage::EngineBudget::unlimited();
+        let policy = crate::storage::CapturePolicy::new(capture, 0, &mut budget);
+        let mut policy = policy.expect("the plan's policy is valid");
+        policy.started(0).expect("no pass is in flight");
+        policy.submitted_run(0, RUN).expect("the first run is due");
+        assert!(!policy.unit_due(1, 0), "premise, {kind}: the pass is paced");
+        policy.press(1);
+        policy
+            .submitted_run(1, RUN)
+            .expect("a press makes a run due");
+        let due = 1 + u64::from(RUN) * unit_ns;
+        assert_eq!(
+            [due - 1, due].map(|now| policy.unit_due(now, 0)),
+            [false, true],
+            "{kind}: a run of {RUN} units puts the next one off by {unit_ns} ns for each"
         );
     }
 }

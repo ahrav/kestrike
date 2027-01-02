@@ -8765,6 +8765,11 @@ fn a_journal_block_beside_a_pressed_pass_is_charged_the_part_that_a_unit_is_char
         "beside a pressed pass of one unit command, as on nvme, a block is charged the part of a unit"
     );
     assert_eq!(
+        journal_write_charge(Some((7_680, 40_960)), false),
+        768,
+        "of 4,096 bytes 3 parts of 16 where nvme's pass goes at its whole pressed pace"
+    );
+    assert_eq!(
         journal_write_charge(Some((122_071, 122_071)), false),
         4_096,
         "a pass whose one interval is the paced one, as on hdd, lowers no charge"

@@ -68,6 +68,21 @@
 //! - `WalkShare`: a walk takes a batch of at most [`WALK_BATCH`] slots between two samples of the storage clock and
 //!   then rests 19 times the time between those samples. The 19:1 rest-to-work ratio targets 5% of the owner's
 //!   thread time. A rest lasts at most [`WALK_REST_MOST_US`] microseconds.
+//! - `WalkByRoom`: under a policy that rests its walk by the journal's room ([`CapturePolicy::by_room`]), the
+//!   target ratio follows that room: from 19:1 down to 1:1, as [`WalkRoom::parts`] reckons that the walk ends while
+//!   the log has blocks left for the units, the encode and the Publish behind it. The reckoning takes the last
+//!   measured pass and the fastest pace read of the log. So a walk can rest where one by 19:1 would have stopped
+//!   resting, and a device that slows or a log that quickens inside that pass can fill the log ahead of its end. Where
+//!   a reading lacks, the walk rests 19:1 until the blocks left reach the margin and half of what the pass lets in, and
+//!   not at all from there. A walk that was given no rest takes none to its end: each turn is one visit of the policy's
+//!   slots with no sample of the clock.
+//! - `WalkInAir`: inside its rest a walk by the journal's room takes one batch of at most [`WALK_BATCH`] slots on a
+//!   turn that took nothing ([`Owner::took_nothing`]): no datagram received, none sent, no PUT published. The duties'
+//!   turn runs behind the owner's poll of the same sample, so that turn is the one that just ended. An upload that
+//!   comes meanwhile waits for that batch at the most, and the batch is booked against the walk's share
+//!   ([`WalkShare::lends`]). So the walk does not rest in an idle thread, and a load that grows behind it finds it
+//!   further along. A due turn, a turn that took something and a walk whose last reading of the room lacked go by the
+//!   share alone. Turns that take hits or a peer's probes lend nothing.
 //! - `StandingServesExit`: A transfer, a requested restart, or a roll that falls due during a pass can use the
 //!   standing checkpoint.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
@@ -106,6 +121,18 @@ const UNIT_RETRIES: u32 = 3;
 pub(super) const WALK_BATCH: usize = 64;
 pub(super) const WALK_SHARE: u64 = 20;
 pub(super) const WALK_REST_MOST_US: u64 = 1_000;
+/// The part of half the log's region that a walk by the journal's room keeps back beside the margin.
+pub(super) const WALK_SPARE: u64 = 16;
+/// The part of the time behind the walk that [`WalkRoom::parts`] adds to it.
+const BEHIND_SPARE: u64 = 4;
+/// The least nanoseconds that the reckoning of a walk by the journal's room gives a unit: the interval of a pressed pass
+/// ahead of the faster one that such a pass goes at. A command that ends late inside that interval held no pass up then,
+/// and a walk that counts it leaves the room that the units behind it need.
+const WALK_UNIT_NS: u64 = 15_360;
+/// The windows of the log's head that a walk by the journal's room reads in a view period.
+const LIVE_A_VIEW: u64 = 16;
+/// The part of its slots that a walk has timed before their time tells of the slots ahead.
+const TIMED_TELLS: u64 = 256;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
@@ -199,6 +226,9 @@ pub(super) struct Capture {
     /// total. A tenure's first measured pass is also calm if it began with an eviction total of zero.
     calm: Option<u64>,
     pub(super) share: WalkShare,
+    /// What the running pass and the last measured one tell a walk by the journal's room.
+    room: RoomPass,
+    told: Told,
     /// `walking_ns` accumulates the running walk's batch time in nanoseconds and becomes `None` at the first
     /// unsampled turn.
     walking_ns: Option<u64>,
@@ -735,6 +765,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             began_evicted: 0,
             calm: None,
             share: WalkShare::default(),
+            room: RoomPass::default(),
+            told: Told::default(),
             walking_ns: None,
             walked_ns: 0,
             began_moving: false,
@@ -1132,6 +1164,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
                 capture.began_moving = capture.asked.is_some_and(|asked| asked.moving);
                 (capture.share, capture.walking_ns) = (WalkShare::at(now), Some(0));
+                capture.room = RoomPass::at((now, started.cut), started.members as u64);
                 capture.began_evicted = owner.storage().maintain_totals().evicted;
                 capture.pace.pass_starts();
                 capture.capacity_from = None;
@@ -1220,6 +1253,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let waited = now.saturating_sub(capture.ended);
             capture.measured = (capture.measured)
                 .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
+            capture.told.tail_us = capture.told.tail_us.saturating_add(waited);
         }
         capture.turns += 1;
         let sampled = capture.pace.sample(view_us, now, head);
@@ -1248,7 +1282,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.policy.hurried_unit_ns(),
                 capture.policy.paced_unit_ns(),
             ),
-            graded: capture.policy.graded(),
+            graded: capture.policy.graded() && !capture.policy.by_room(),
             timed: capture.timed && !halves,
             pass: match capture.measured {
                 Some((run_us, beside_us)) => PassTime::Measured {
@@ -1394,6 +1428,36 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         matches!(left, Ok(Some((left, _))) if left <= near)
     }
 
+    /// What [`WalkShare::lent_ns`] lends a walk by the journal's room. An exit's walk waits for no rest.
+    fn lent_by_room(&mut self, now: u64) -> Option<u64> {
+        let exits = self.exit_presses();
+        (self.counts().share.lent_ns(now)).or(exits.then_some(0))
+    }
+
+    /// Sets the running walk's share by the journal's room (`WalkByRoom`) and returns whether it rests behind this
+    /// turn's visit. A busy capture mutex and a log with no capacity leave the share as it stands.
+    fn rests_by_room(&mut self, storage: &crate::storage::Storage<P>, now: u64) -> bool {
+        if self.exit_presses() {
+            return false;
+        }
+        let margin = self.bounds.margin;
+        let window_us = (self.periods.view_us / LIVE_A_VIEW).max(1);
+        let capture = self.counts();
+        let Some(last) = capture.share.parts else {
+            return false;
+        };
+        let read = storage.walk_beside(|log| (log.head(), log.headroom(), log.exit_reach()));
+        let Ok(((walked, slots), (head, Some((left, _)), reach))) = read else {
+            return true;
+        };
+        let ahead = (slots.saturating_sub(walked) as u64, slots as u64);
+        capture.room.samples(now, head, window_us);
+        let members = storage.members() as u64;
+        let parts = capture.parts_by_room((left, margin, reach), members, ahead, last);
+        capture.share.parts = parts;
+        parts.is_some()
+    }
+
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
         &self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1484,10 +1548,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (counter, cut): (u32, Cut),
         now: u64,
     ) -> Pass {
-        let capture = self.counts();
-        let Some(lent_ns) = capture.share.lent_ns(now) else {
-            return Pass::Walking { counter, cut };
+        let by_room = self.counts().policy.by_room();
+        let lent_ns = match by_room {
+            true => self.lent_by_room(now),
+            false => self.counts().share.lent_ns(now),
         };
+        let air = lent_ns.is_none();
+        if air && !(by_room && self.counts().room.reckons && owner.took_nothing()) {
+            return Pass::Walking { counter, cut };
+        }
+        let capture = self.counts();
         if capture.yielding {
             if !owner.discarded() {
                 return Pass::Walking { counter, cut };
@@ -1507,21 +1577,44 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         };
         let slots = self.counts().policy.walk_slots() as usize;
         let storage = owner.storage();
-        let lent_ns = (!self.hurried(storage)).then_some(lent_ns);
+        let rests = match by_room {
+            true => self.rests_by_room(storage, now),
+            false => !self.hurried(storage),
+        };
+        let air = air && rests;
+        if air && !self.counts().room.reckons {
+            return Pass::Walking { counter, cut };
+        }
+        let slots = if air { slots.min(WALK_BATCH) } else { slots };
+        let lent_ns = rests.then_some(lent_ns.unwrap_or(0));
         let asked = (counter, slots, WALK_BATCH);
+        let ahead = cut.visited();
         let (walked, own_ns) = walk_shared(storage, held, asked, cut, lent_ns);
-        let copied = match &walked {
-            Walked::More(cut) | Walked::Done(cut, _) | Walked::Abandoned { cut, .. } => cut.len(),
+        let (copied, visited) = match &walked {
+            Walked::More(cut) | Walked::Done(cut, _) | Walked::Abandoned { cut, .. } => {
+                (cut.len(), cut.visited())
+            }
         };
         let capture = self.counts();
+        let passed = (visited - ahead) as u64;
+        if let (true, Some(own_ns)) = (by_room, own_ns) {
+            capture.room.visited(passed, own_ns);
+        }
         capture.members = copied as u64;
         let walking_ns = (capture.walking_ns.zip(own_ns)).map(|(sum, own)| sum.saturating_add(own));
         capture.walking_ns = walking_ns;
-        capture.share = WalkShare::behind(now, own_ns.unwrap_or(0), lent_ns.unwrap_or(0));
+        // By the journal's room a visit that no slot advanced, as beside a busy lock, books no rest.
+        let owed_ns = own_ns.filter(|_| !by_room || passed > 0).unwrap_or(0);
+        capture.share = match air {
+            true => capture.share.lends(now, owed_ns),
+            false => (capture.share).rests(now, owed_ns, lent_ns.unwrap_or(0)),
+        };
         match walked {
             Walked::More(cut) => Pass::Walking { counter, cut },
             Walked::Done(cut, input) => {
                 capture.walked_ns = walking_ns.unwrap_or(capture.walked_ns);
+                capture.room.walk_us = now.saturating_sub(capture.began);
+                capture.told.walked(capture.room.own, visited as u64);
                 Pass::Walked {
                     counter,
                     cut,
@@ -1835,6 +1928,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let capture = self.counts();
                 capture.spent = true;
                 capture.units_from.get_or_insert(now);
+                if capture.policy.pressed() {
+                    capture.room.pressed_from.get_or_insert((now, at));
+                }
                 let _ = capture.policy.submitted_run(nanos(now), count);
                 Some(true)
             }
@@ -2112,6 +2208,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             };
             capture.measured = Some((run_us.div_ceil(runs.max(1)), beside));
             capture.took_us = beside.saturating_add(run_us);
+            capture.told.tail_us = beside.saturating_sub(capture.room.walk_us);
+            let pressed = (capture.room.pressed_from).map(|(from, at)| {
+                let units = units.saturating_sub(u64::from(at));
+                (proved.saturating_sub(from), units)
+            });
+            capture.told.unit_ns = unit_took_ns(pressed, (capture.runs_us, units));
             capture.measured_units = units;
             let evicted = owner.storage().maintain_totals().evicted;
             let began_calm = capture.began_evicted == capture.calm.unwrap_or(0);
@@ -2276,7 +2378,10 @@ pub(super) fn walk_turn<P: Platform>(
                 side_list: false,
             },
         },
-        Ok(_) => Walked::More(cut),
+        Ok(visited) => {
+            cut.visit(visited);
+            Walked::More(cut)
+        }
         Err(Unvisited {
             error: CaptureError::Unavailable,
             ..
@@ -2316,32 +2421,259 @@ pub(super) fn walk_shared<P: Platform>(
     }
 }
 
-/// The turn time in microseconds at which a walk's rest ends.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The turn time in microseconds at which a walk's rest ends, and the walk's share of the thread
+/// at which it aims: one part of walking in `parts` of the time, at least 2, or `None` for a walk that rests no more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalkShare {
     rests_us: u64,
+    pub(crate) parts: Option<u64>,
+}
+
+impl Default for WalkShare {
+    fn default() -> Self {
+        Self::at(0)
+    }
 }
 
 impl WalkShare {
     pub(crate) fn at(now: u64) -> Self {
-        Self { rests_us: now }
+        Self {
+            rests_us: now,
+            parts: Some(WALK_SHARE),
+        }
     }
 
-    /// If `now` precedes the rest's end, `lent_ns` returns `None`. Otherwise it grants 1 ns of walking per 19 ns of
-    /// elapsed turn time.
+    /// If `now` precedes the rest's end, `lent_ns` returns `None`. Otherwise it grants 1 ns of walking for each
+    /// `parts - 1` ns of elapsed turn time, 19 at [`WALK_SHARE`].
     pub(crate) fn lent_ns(&self, now: u64) -> Option<u64> {
         let over_us = now.checked_sub(self.rests_us)?;
-        Some(over_us.saturating_mul(1_000) / (WALK_SHARE - 1))
+        let rest = self.parts.map_or(1, |parts| parts - 1);
+        Some(over_us.saturating_mul(1_000) / rest)
     }
 
-    /// The rest starts at `now` and lasts `own_ns` plus 19 times
+    /// The rest starts at `now` and lasts `own_ns` plus `parts - 1` times
     /// the part of `own_ns` above `lent_ns`, rounded up to a microsecond and capped at [`WALK_REST_MOST_US`].
-    pub(crate) fn behind(now: u64, own_ns: u64, lent_ns: u64) -> Self {
+    pub(crate) fn rests(self, now: u64, own_ns: u64, lent_ns: u64) -> Self {
         let owed_ns = own_ns.saturating_sub(lent_ns);
-        let rest_ns = (owed_ns.saturating_mul(WALK_SHARE - 1)).saturating_add(own_ns);
+        let rest = self.parts.map_or(0, |parts| parts - 1);
+        let rest_ns = (owed_ns.saturating_mul(rest)).saturating_add(own_ns);
         let rest_us = rest_ns.div_ceil(1_000).min(WALK_REST_MOST_US);
-        Self::at(now.saturating_add(rest_us))
+        Self {
+            rests_us: now.saturating_add(rest_us),
+            ..self
+        }
     }
+
+    /// Books a batch of `own_ns` inside the rest (`WalkInAir`): the rest's end moves by `parts` times that time, at most
+    /// to [`WALK_REST_MOST_US`] past `now`. It moves from where it stood: from `now` on it could come sooner than
+    /// without the batch.
+    pub(crate) fn lends(self, now: u64, own_ns: u64) -> Self {
+        let booked_ns = own_ns.saturating_mul(self.parts.unwrap_or(1));
+        let ends_us = (self.rests_us).saturating_add(booked_ns.div_ceil(1_000));
+        Self {
+            rests_us: ends_us.min(now.saturating_add(WALK_REST_MOST_US)),
+            ..self
+        }
+    }
+
+    /// [`rests`](Self::rests) at [`WALK_SHARE`].
+    #[cfg(test)]
+    pub(crate) fn behind(now: u64, own_ns: u64, lent_ns: u64) -> Self {
+        Self::at(now).rests(now, own_ns, lent_ns)
+    }
+}
+
+/// What the running pass keeps for a walk by the journal's room (`WalkByRoom`).
+#[derive(Debug, Clone, Copy, Default)]
+struct RoomPass {
+    /// The members that the pass's start counted with its cut.
+    members: u64,
+    /// The pass's start and the start of the running window, each as a time and the log's head.
+    begun: (u64, u64),
+    from: (u64, u64),
+    /// The blocks and the microseconds of the last window that closed, and of the pass up to the last reading behind
+    /// that; `(0, 0)` ahead of the first.
+    live: (u64, u64),
+    whole: (u64, u64),
+    /// The nanoseconds that the walk's timed visits took of the thread, and the slots that they visited.
+    own: (u64, u64),
+    /// The time from the pass's start to its walk's end.
+    walk_us: u64,
+    /// The turn time and the unit of the first write under the pressed interval.
+    pressed_from: Option<(u64, u32)>,
+    /// The room gave the share at the walk's last reading of it, and no mark did.
+    reckons: bool,
+}
+
+impl RoomPass {
+    fn at(begun: (u64, u64), members: u64) -> Self {
+        Self {
+            members,
+            begun,
+            from: begun,
+            ..Self::default()
+        }
+    }
+
+    /// Reads the log's `head` at `now`. A window closes once it lasted `window_us`.
+    fn samples(&mut self, now: u64, head: u64, window_us: u64) {
+        let since = |(at, from): (u64, u64)| (head.saturating_sub(from), now.saturating_sub(at));
+        if since(self.from).1 >= window_us {
+            (self.live, self.from) = (since(self.from), (now, head));
+        }
+        if self.live.1 > 0 {
+            self.whole = since(self.begun);
+        }
+    }
+
+    /// Counts a timed visit of `visited` slots. One of no slot, as beside a busy lock, tells nothing of a slot's time.
+    fn visited(&mut self, visited: u64, own_ns: u64) {
+        if visited > 0 {
+            let (sum_ns, slots) = self.own;
+            self.own = (sum_ns.saturating_add(own_ns), slots + visited);
+        }
+    }
+}
+
+/// What the last measured pass tells a walk by the journal's room.
+#[derive(Debug, Clone, Copy, Default)]
+struct Told {
+    /// The nanoseconds that the last timed walk took of the thread, and its slots; `(0, 0)` ahead of the first.
+    slot: (u64, u64),
+    /// The time beside the pass's walk and its units: the encode, the proof, the Publish, the turns between them, and
+    /// the time from the pass's end until the log's capacity rose.
+    tail_us: u64,
+    /// The nanoseconds of a unit, its waits counted from the pass's first write under the pressed interval on.
+    unit_ns: u64,
+}
+
+impl Told {
+    /// Takes the time of a walk of `slots` slots that `own` timed. Where it timed fewer than half of them, the dearer of
+    /// its slots and the last walk's stands.
+    fn walked(&mut self, own: (u64, u64), slots: u64) {
+        self.slot = match own.1 > 0 && own.1 >= slots / 2 {
+            true => own,
+            false => fastest([self.slot, own]),
+        };
+    }
+}
+
+impl Capture {
+    /// The divisor of the share of a walk by the journal's room that went at `last`, or `None` for no rest: with `left`
+    /// blocks left of a log whose half region is `reach`, `members` in the table and `rest` of the walk's `slots` ahead.
+    /// The image counts the members at the pass's start where those were more. Where a reading lacks, the mark of a walk
+    /// by 19:1 decides.
+    fn parts_by_room(
+        &mut self,
+        (left, margin, reach): (u64, u64, u64),
+        members: u64,
+        (rest, slots): (u64, u64),
+        last: u64,
+    ) -> Option<u64> {
+        let near = margin.saturating_add(self.lets.saturating_sub(margin) / 2);
+        let blocks = left.saturating_sub(margin);
+        let members = members.max(self.room.members);
+        let room = self.walk_room(blocks, members, (rest, slots));
+        self.room.reckons = room.is_some();
+        match room {
+            Some((room, own_ns)) => room.held(own_ns, reach / WALK_SPARE, (rest, slots), last),
+            None => (left > near).then_some(WALK_SHARE),
+        }
+    }
+
+    /// What a walk by the journal's room reads with `blocks` left above the margin, `members` in the image and `rest` of
+    /// its `slots` ahead, and the nanoseconds of the thread that those take. `None` where a reading lacks: no window
+    /// holds a block, no pass was measured, no walk was timed, or the image takes more than twice the units of the
+    /// measured pass.
+    fn walk_room(
+        &self,
+        blocks: u64,
+        members: u64,
+        (rest, slots): (u64, u64),
+    ) -> Option<(WalkRoom, u64)> {
+        self.measured?;
+        let units = members.div_ceil(UNIT_ENTRIES).saturating_add(1);
+        let (tail_us, outgrown) = beside_over(self.told.tail_us, units, self.measured_units);
+        let asked = self.asked.map_or([(0, 0); 3], |asked| asked.seen);
+        let pace = fastest(asked.into_iter().chain([self.room.live, self.room.whole]));
+        let own = Some(self.room.own).filter(|(_, timed)| *timed >= slots / TIMED_TELLS);
+        let (slot_ns, timed) = fastest(own.into_iter().chain([self.told.slot]));
+        let own_ns = narrowed(u128::from(slot_ns) * u128::from(rest) / u128::from(timed));
+        let pressed_ns = self.policy.pressed_unit_ns().max(WALK_UNIT_NS);
+        let unit_ns = pressed_ns.max(self.told.unit_ns);
+        let units_us = (u128::from(units) * u128::from(unit_ns)).div_ceil(1_000);
+        let behind_us = narrowed(units_us.saturating_add(tail_us));
+        let room = WalkRoom {
+            blocks,
+            pace,
+            behind_us,
+        };
+        (!outgrown && pace.0 > 0 && slot_ns > 0).then_some((room, own_ns))
+    }
+}
+
+/// The readings of [`Capture::walk_room`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkRoom {
+    /// The blocks left to the log's capacity above those kept back, and the window of the log's pace, which holds a
+    /// block or more.
+    pub(crate) blocks: u64,
+    pub(crate) pace: (u64, u64),
+    /// The time of the pass behind its walk: its units, its encode, its proof and its Publish.
+    pub(crate) behind_us: u64,
+}
+
+impl WalkRoom {
+    /// The divisor of the share at which `own_ns` of walking end while the blocks last, with the time behind the walk
+    /// and a quarter of it to spare: [`WALK_SHARE`] at the most, and `None` where it is under 2.
+    pub(crate) fn parts(&self, own_ns: u64) -> Option<u64> {
+        let behind_us =
+            u128::from(self.behind_us) + u128::from(self.behind_us.div_ceil(BEHIND_SPARE));
+        let (came, over_us) = self.pace;
+        let last_us = u128::from(self.blocks) * u128::from(over_us) / u128::from(came.max(1));
+        let room_ns = last_us.saturating_sub(behind_us).saturating_mul(1_000);
+        let parts = narrowed(room_ns / u128::from(own_ns.max(1))).min(WALK_SHARE);
+        (parts >= 2).then_some(parts)
+    }
+
+    /// The divisor of a walk that went at `last` and has `rest` of its `slots` ahead. It stays at `last` where that
+    /// ends the walk while the blocks last without `spare` times `rest` over `slots` of them, so what the walk comes
+    /// short by on its way is not left for its end. It rests more where the blocks last without the whole `spare`.
+    pub(crate) fn held(
+        &self,
+        own_ns: u64,
+        spare: u64,
+        (rest, slots): (u64, u64),
+        last: u64,
+    ) -> Option<u64> {
+        let parts = |kept| {
+            let blocks = self.blocks.saturating_sub(kept);
+            Self { blocks, ..*self }.parts(own_ns)
+        };
+        let kept = u128::from(spare) * u128::from(rest) / u128::from(slots.max(1));
+        let most = parts(narrowed(kept))?;
+        Some(last.clamp(parts(spare).unwrap_or(2).min(most), most))
+    }
+}
+
+/// The nanoseconds that a unit took in a pass: of the microseconds and the units from its first write under the pressed
+/// interval on, or for a pass with none of `runs`, the time in which it had a unit command out and its units.
+fn unit_took_ns(pressed: Option<(u64, u64)>, runs: (u64, u64)) -> u64 {
+    let (us, units) = pressed.unwrap_or(runs);
+    narrowed((u128::from(us) * 1_000).div_ceil(u128::from(units.max(1))))
+}
+
+/// The pair of `seen` with the most of its first a unit of its second; `(0, 1)` where none holds any.
+fn fastest(seen: impl IntoIterator<Item = (u64, u64)>) -> (u64, u64) {
+    (seen.into_iter()).fold((0, 1), |fastest: (u64, u64), window| {
+        let faster = u128::from(window.0) * u128::from(fastest.1)
+            > u128::from(fastest.0) * u128::from(window.1);
+        if faster { window } else { fastest }
+    })
+}
+
+fn narrowed(wide: u128) -> u64 {
+    u64::try_from(wide).unwrap_or(u64::MAX)
 }
 
 /// The capture policy's nanoseconds for the duties' turn time `now` in microseconds.
@@ -2576,11 +2908,7 @@ impl Asked {
     fn reckoned(&self, unit_ns: u64, share: &impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
         let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
         let runs = units.div_ceil(self.run);
-        let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
-            let faster = u128::from(window.0) * u128::from(fastest.1)
-                > u128::from(fastest.0) * u128::from(window.1);
-            if faster { *window } else { fastest }
-        });
+        let fastest = fastest(self.seen);
         let unit_us = unit_ns.div_ceil(1_000);
         let paced_us = (runs - 1).saturating_mul(self.run).saturating_mul(unit_us);
         let shared_us = share(units.saturating_mul(2), fastest);
@@ -2719,6 +3047,10 @@ pub(crate) fn publish_ahead_due(
     let for_bound = outside && lets <= reach.saturating_mul(2) && near;
     for_capacity || for_bound
 }
+
+#[cfg(test)]
+#[path = "duties_capture_room_tests.rs"]
+mod room_tests;
 
 #[cfg(test)]
 mod held_tests {

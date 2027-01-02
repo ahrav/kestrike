@@ -2164,6 +2164,7 @@ where
                 incarnation::PassShape {
                     run_units: 1,
                     walk_slots: crate::failover::records::UNIT_ENTRIES as u32,
+                    by_room: false,
                     defer_blocks: 0,
                     spread_unit_ns: 0,
                 },

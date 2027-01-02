@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure-nvme-at-7-680-ns",
+  "kind": "contract-change",
+  "changed": "The invariant of a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure gave a pressed pass on nvme 533,333,334 bytes a second, a unit each 15,360 ns. A pressed pass on nvme takes 1,066,666,668 bytes a second now, a unit each 7,680 ns. A journal block beside it is charged the part that a unit is charged, as before, and that part is three sixteenths of its bytes where it was three eighths. The figures of ebs and of hdd are as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure",
+    "reason": "The listed cases state the figures: the plan's policy on nvme at 40,960 and 7,680 ns, a policy of those two intervals through a press, and a journal block of 4,096 bytes charged 768 beside a pressed pass there and 1,536 beside a half pressed one. One listed case is new. host::plan::tests::a_pressed_pass_of_the_plan_s_policy_takes_a_unit_each_7_680_ns_on_nvme_30_518_on_ebs_and_122_071_on_hdd presses the plan's own policy of each kind behind one run and reads when the next run is due: it fails for nvme where a unit takes 15,360 ns, and for ebs where that kind takes the rate of nvme."
+  }
+}

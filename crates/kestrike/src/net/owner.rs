@@ -3526,6 +3526,28 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
     }
 
+    /// Whether the last turn that ended received no datagram, sent none and published no PUT. It can have taken
+    /// answers of the device, or a datagram that the turn before it received and put off.
+    pub(crate) fn took_nothing(&self) -> bool {
+        self.last_turn == TurnSources::default()
+    }
+
+    /// Stands these counts for what the last turn did.
+    #[cfg(test)]
+    pub(crate) fn stand_last_turn(&mut self, (received, sent, published): (u64, u64, u64)) {
+        self.last_turn = TurnSources {
+            received,
+            sent,
+            published,
+        };
+    }
+
+    /// The time of the last poll.
+    #[cfg(test)]
+    pub(crate) fn polled_at(&self) -> Option<u64> {
+        self.last_poll_us
+    }
+
     /// The counters a turn's sources move, as they stand.
     fn turn_sources(&self) -> TurnSources {
         TurnSources {

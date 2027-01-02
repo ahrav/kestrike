@@ -448,7 +448,6 @@ impl Capture {
         Ok(self.active()?.cursor)
     }
     /// The slots that the running pass's walk has visited and the slots that it visits in all; zeros with no pass.
-    #[cfg(test)]
     pub(crate) fn walked(&self) -> (usize, usize) {
         (self.pass.running()).map_or((0, 0), |pass| (pass.cursor, pass.slots))
     }

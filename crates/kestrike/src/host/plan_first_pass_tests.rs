@@ -384,6 +384,82 @@ fn a_restart_waits_8_of_its_10_seconds_for_the_pass_it_meets_past_half_the_regio
     );
 }
 
+/// The blocks of a log of 515 that were left at the least while a pass of 3 s ran beside a block each 10 ms, and those
+/// left where its first unit was written. The pass ahead of it runs as long beside a block each 50 ms, so the tenure
+/// has measured one.
+fn beside_a_pass_of_3_s() -> (u64, u64) {
+    let mut block_us = 50_000;
+    let (config, plan, volume) = small();
+    let (mut open, mut rounds, mut appended) = (false, 0_u64, 0_u64);
+    let (mut from, mut cut) = (None::<u64>, 0);
+    let (mut began, mut least) = (None::<u64>, u64::MAX);
+    let mut commands = UnitCommands::default();
+    let mut ahead = 0;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let now = round.now;
+        if open {
+            commands.answer(round, 1_500_000, false);
+        }
+        round.control.clear_capture();
+        rounds += 1;
+        if !open {
+            open = rounds.is_multiple_of(50) && opened(&volume);
+            return;
+        }
+        let shard = volume.shard();
+        let Some(from_us) = from else {
+            if shard.checkpoint.is_some() && rounds.is_multiple_of(50) {
+                (from, cut, ahead) = (Some(now), shard.cut, commands.written);
+            }
+            return;
+        };
+        if shard.cut != cut {
+            if block_us == 10_000 {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            (from, cut, ahead) = (Some(now), shard.cut, commands.written);
+            (block_us, appended, began, least) = (10_000, 0, None, u64::MAX);
+            return;
+        }
+        if now - from_us >= appended * block_us {
+            let block = round.storage.probe_append(now * 1_000);
+            assert!(
+                matches!(block, Some(Ok(_))),
+                "block {appended}, {began:?} left at the pass's first write, {least} since: {block:?}"
+            );
+            appended += 1;
+        }
+        let left = round.storage.with_suffix(|log| log.headroom());
+        let (left, _) = left.expect("the log is free").expect("an open log");
+        if commands.written > ahead {
+            began.get_or_insert(left);
+            least = least.min(left);
+        }
+    };
+    let exit = single_reach_served(
+        (DeviceKind::Nvme, nvme_facts(config.volume_bytes)),
+        &plan,
+        config.volume_bytes,
+        (Role::Fresh, &volume),
+        (1, Some(LAB)),
+        script,
+    );
+    assert_eq!(exit, Exit::Stopped);
+    (began.expect("the second pass wrote a unit"), least)
+}
+
+/// A pass of 3 s beside 100 blocks a second lets in 300, and half of this region are 257: a pass that waits for half of
+/// it ends behind the log's last block.
+#[test]
+fn a_local_drive_s_pass_that_lets_in_more_than_half_of_a_small_region_begins_ahead_of_that_half() {
+    let (began, least) = beside_a_pass_of_3_s();
+    assert!(
+        began > REGION / 2 + 32 && least >= 8,
+        "{began} blocks left at the first write and {least} at the least"
+    );
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leaves {
     Restart,
@@ -679,7 +755,7 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         mib: 340,
         kind: DeviceKind::Nvme,
         members: 1_000_000,
-        unit_us: 100,
+        unit_us: 250,
         fills_ahead_of_the_first_pass: 400,
         fills_from_the_first_pass_on: 1_200_000,
         at: At::HalfTheUnits,

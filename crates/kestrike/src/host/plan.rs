@@ -1265,6 +1265,7 @@ pub struct Plan {
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
+    walks_by_room: bool,
     /// The interval between the units of a pass that nothing waits for, 0 where it is the paced one.
     spread_unit_ns: u64,
     rest: Rest,
@@ -1864,6 +1865,7 @@ impl Plan {
             checks,
             suffix,
             walk_slots,
+            walks_by_room: AttachShape::walks_by_room(kind),
             spread_unit_ns,
             rest,
             slots_most,
@@ -2287,6 +2289,7 @@ impl Plan {
         let pass = PassShape {
             run_units: self.maintenance_bytes() / IO_UNIT as u32,
             walk_slots: self.walk_slots,
+            by_room: self.walks_by_room,
             defer_blocks: delta_blocks(&self.layout) / SLOTS,
             spread_unit_ns: self.spread_unit_ns,
         };

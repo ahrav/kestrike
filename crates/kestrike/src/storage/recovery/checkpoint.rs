@@ -891,6 +891,8 @@ pub struct Cut {
     pair: Option<KeyPair>,
     marks: bool,
     placed: bool,
+    /// The slots that the walk visited for this cut, empty slots included.
+    visited: usize,
 }
 
 impl Cut {
@@ -1029,11 +1031,20 @@ impl Cut {
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
         (self.pair, self.marks, self.placed) = (None, false, false);
+        self.visited = 0;
         self.saved.clear();
     }
 
     pub(crate) fn key(&mut self, pair: KeyPair) {
         self.pair = Some(pair);
+    }
+
+    pub(crate) fn visit(&mut self, slots: usize) {
+        self.visited += slots;
+    }
+
+    pub(crate) fn visited(&self) -> usize {
+        self.visited
     }
 
     pub(crate) fn state_marks(&mut self) {

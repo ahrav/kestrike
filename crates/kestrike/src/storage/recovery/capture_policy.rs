@@ -59,6 +59,7 @@ pub struct CapturePolicy {
     halved: bool,
     run_units: u32,
     walk_slots: u32,
+    by_room: bool,
     defer_blocks: u64,
     // the interval of a pass that nothing waits for, 0 where it is the paced one
     spread_unit_ns: u64,
@@ -145,6 +146,7 @@ impl CapturePolicy {
             halved: false,
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
+            by_room: false,
             defer_blocks: 0,
             spread_unit_ns: 0,
             hurried: false,
@@ -166,6 +168,11 @@ impl CapturePolicy {
         }
         self.walk_slots = walk_slots;
         Ok(self)
+    }
+    /// `resting_by_room` sets [`by_room`](Self::by_room). A policy from `new` holds `false`.
+    pub fn resting_by_room(mut self, by_room: bool) -> Self {
+        self.by_room = by_room;
+        self
     }
     pub fn deferring(mut self, defer_blocks: u64) -> Self {
         self.defer_blocks = defer_blocks;
@@ -251,9 +258,16 @@ impl CapturePolicy {
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
     }
-    /// A pass keeps two unit commands outstanding while a graded policy stands pressed or half pressed.
+    /// Whether a pass's walk takes its target share of the thread by the journal's room. Such a pass, graded or not,
+    /// starts by the projection's lead and has one unit command out at a time. Its units' interval is the least that
+    /// lies between two commands, and the device can take longer.
+    pub fn by_room(&self) -> bool {
+        self.by_room
+    }
+    /// A pass keeps two unit commands outstanding while a graded policy stands pressed or half pressed, and its walk
+    /// does not rest [`by_room`](Self::by_room).
     pub fn pairs(&self) -> bool {
-        self.graded() && self.unit_price().is_some()
+        self.graded() && !self.by_room && self.unit_price().is_some()
     }
     /// During a graded pass, the first `press_half` before `press` sets the unit interval to `2 * fast_unit_ns`
     /// and makes a unit due immediately.
@@ -319,6 +333,10 @@ impl CapturePolicy {
     }
     pub fn hurried_unit_ns(&self) -> u64 {
         self.config.paced_unit_ns
+    }
+    /// The interval between the units of a pressed pass.
+    pub fn pressed_unit_ns(&self) -> u64 {
+        self.config.fast_unit_ns
     }
     /// The interval between the units of a pass that nothing presses or hurries.
     pub fn paced_unit_ns(&self) -> u64 {

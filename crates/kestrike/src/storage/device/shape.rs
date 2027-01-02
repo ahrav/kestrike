@@ -1239,6 +1239,16 @@ impl AttachShape {
         }
     }
 
+    /// Whether the walk of a capture pass on a device of `kind` takes its share of the owner's thread by the journal's
+    /// room. That holds for a local drive alone. On a volume and on a rotating disk no gain from it was shown, and a
+    /// device that slows behind a walk that rested costs more there.
+    pub(crate) const fn walks_by_room(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Nvme => true,
+            DeviceKind::Ebs | DeviceKind::Hdd => false,
+        }
+    }
+
     /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
     pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
         match kind {
@@ -1510,7 +1520,7 @@ impl AttachShape {
 
     pub(crate) const fn pressed_share(kind: DeviceKind, bytes: Option<u64>) -> u64 {
         match kind {
-            DeviceKind::Nvme => 533_333_334,
+            DeviceKind::Nvme => 1_066_666_668,
             DeviceKind::Ebs | DeviceKind::Hdd => Self::pass_share_stated(kind, bytes).1,
         }
     }
@@ -2099,8 +2109,10 @@ mod tests {
         ];
         for (kind, share) in rows {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
+            // 8,192 bytes each 7,680 ns are 1,066,666,666.7 bytes a second, and the row rounds to those 7,680 ns.
+            assert_eq!((8_192 * 1_000_000_000_u64).div_ceil(1_066_666_668), 7_680);
             let pressed = match kind {
-                DeviceKind::Nvme => 533_333_334,
+                DeviceKind::Nvme => 1_066_666_668,
                 DeviceKind::Ebs | DeviceKind::Hdd => share.1,
             };
             assert_eq!(AttachShape::pressed_share(kind, None), pressed, "{kind}");

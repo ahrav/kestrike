@@ -277,7 +277,7 @@ load as well, and its pass begins with more room or with less: the capture
 ceiling of 60 seconds asks one over more than a quarter of the region, a pass that
 lets in more than the half can be due earlier, and a roll or a restart asks one
 when it comes ([How a tenure ends](#how-a-tenure-ends)). A start with no
-checkpoint owes its first pass at once. On `nvme` a pass goes at up to 533 MB a
+checkpoint owes its first pass at once. On `nvme` a pass goes at up to 1,066 MB a
 second while the journal
 presses, writes and read-backs together. On a local drive an owner alone took
 uploads of 1,000 bytes as fast as it could, each of which evicted one object, over
@@ -725,7 +725,7 @@ s, a pass of 60 seconds or more stands in six reports in a row, on which the
 ticket `publication-stuck` names a sound owner
 ([RB-route-recovery](runbooks/failover/RB-route-recovery.md)): over more than
 20,152,197 entries the paced writes alone take that long. On an NVMe device a
-unit comes each 40,960 nanoseconds, and each 15,360 while the journal presses,
+unit comes each 40,960 nanoseconds, and each 7,680 while the journal presses,
 so the two counts are 10,009,740 and 60,058,563.
 
 Those counts hold the writes alone. The plan reckons a pass with its walk over
@@ -737,7 +737,7 @@ that rule a pass reaches the 60 seconds from these counts of keys on:
 | --- | --- | --- |
 | `ebs`, 2,147,483,648 stated bytes a second or fewer, or none | 15,717,693 | 37,870,594 |
 | `ebs`, 4,194,304,000 stated bytes a second | 15,717,693 | 49,136,105 |
-| `nvme` | 11,430,681 | 12,973,996 |
+| `nvme` | 11,430,681 | 13,521,681 |
 | `hdd` | 15,717,693 | 15,717,693 |
 | `hdd`, a pass that nothing waits for | 624,185 | |
 
@@ -1087,7 +1087,7 @@ each run of its units, one command at a time at the pass's pace, or two on
 bytes a second the owner asks the bodies of its hits and of its fills, one
 unit of 4 KiB for each journal block, and a pass's unit writes and
 read-backs, which the recovery share admits at 64 MiB a second together, and
-on an NVMe device at 200 MB a second, or 533 while the journal presses. A
+on an NVMe device at 200 MB a second, or 1,066 while the journal presses. A
 warm start asks its read commands sixteen at a time. The counts are those of
 the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
@@ -2598,7 +2598,7 @@ none does. A pass gives back the blocks written ahead of its begin alone, so
 the region holds two. A pass is counted at the kind's pressed share, on `ebs`
 at an eighth of the stated bytes a second where that is more, and at 840
 nanoseconds an object beside its units, 4,250 on `nvme`. On `nvme` that count
-takes 400 MB a second, where a pressed pass goes at 533. The journal is
+takes 400 MB a second, where a pressed pass goes at 1,066. The journal is
 counted so:
 
 - On `ebs`, at the lesser of two: nine tenths of the stated operations and at
@@ -3127,10 +3127,14 @@ beside the walk of the pool's slots. On an NVMe device a command carries up
 to 32 units and the share is 200 MB a second, which admits the units of the
 larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
-the margin: the pass then goes on at 533 MB a second, under 0.1 and 0.3 seconds
-for the same units, and a journal block is charged three eighths of its bytes,
-the part that a unit is charged. On a rotating disk a command carries up to 256 units, 1 MiB, which
-an `st1` volume counts as one operation. A pressed pass there goes at 64 MiB a
+the margin. On an NVMe device it does so as well once less than a quarter of
+the region is left: the pass then goes on at 1,066 MB a second, under 0.1 and
+0.2 seconds for the same units. With less than half of the region left it goes on
+at half of that, 533 MB a second. A journal block is charged the part of its
+bytes that a unit is charged, three eighths at the lower of the two rates and
+three sixteenths at the upper. On a rotating disk a command carries up to 256
+units, 1 MiB, which an `st1` volume counts as one operation. A pressed pass there
+goes at 64 MiB a
 second and one that nothing presses or waits for at 2: one write and one
 read-back a second. Each read-back but the last leaves in one turn with the
 write of the run behind it. The two lie side by side on the disk, so a pass
@@ -3204,9 +3208,46 @@ an owner whose turns are long walks the device kind's count of slots a turn.
 A walk goes at that count of slots on
 every turn, with no reading and no rest, while a planned exit runs, is
 accepted or has asked its pass, while a roll is due at the tenure's last
-block, once the blocks left to the capacity are at most the margin and half
-of what the pass lets in, and where the clock gives no
-reading. While a walk rests, each removal of a resident that it has yet to
+block, and where the clock gives no reading. On an EBS volume and on a rotating
+disk it does so as well once the blocks left to the capacity are at most the margin
+and half of what the pass lets in.
+
+On an NVMe device the walk's target share of the thread follows the journal's room,
+from a twentieth up to a half. The walk reckons how long the blocks left last at the
+fastest pace that the tenure read: ahead of the pass, over the pass so far, or
+over the last part of a second of it. From that it takes the time behind the walk
+and a quarter of it: each unit at twice the interval of the pressed pace, or at what a
+unit took in the last measured pass where that is longer
+(`host::duties::capture::room_tests::no_unit_that_fits_the_former_interval_ends_an_image_late_that_a_walk_with_no_rest_ends_in_time`),
+and what that pass took beside its walk and its units. What is left it divides by the walk's own time still to
+come, at the dearer of a slot's time in this walk and in the last one
+(`host::duties::capture::room_tests::a_walk_over_72_million_objects_takes_a_fourth_of_the_thread_beside_2_800_blocks_a_second`).
+The walk also keeps the margin and a 32nd of the delta blocks back, and frees that
+32nd in step with the slots it visits, so that it holds its share where it comes
+short on its way
+(`host::duties::capture::room_tests::a_walk_that_comes_short_on_its_way_takes_at_no_time_twice_the_share_that_it_began_with`).
+
+Inside such a rest the walk takes one batch of at most 64 slots on each turn of the
+owner that received no datagram, sent none and published no upload, so it does not
+rest in an idle thread
+(`host::duties::capture::room_tests::a_walk_takes_a_batch_on_each_turn_that_took_nothing_and_its_share_alone_on_one_that_took_something`).
+Each such batch counts against the walk's share: the end of the rest moves by what the
+batch owes. A load that grows inside a pass then finds the walk further along, or over
+(`host::duties::capture::room_tests::a_walk_in_a_thread_with_air_is_over_ahead_of_a_load_that_doubles_and_its_image_finds_room`).
+An upload that arrives inside such a batch waits for it. Hits, a peer's probes and
+every other datagram make a turn one that took something, so a thread that they fill
+lends nothing, and the walk goes by its share alone.
+
+Where half of the thread would end the walk too late the walk takes no rest, and
+none from there to its end. Where a reading lacks, as in a tenure's first pass,
+over a table that has more than doubled since the last one, or beside a journal
+that no reading saw rise, the walk takes a twentieth down to the mark of the
+other devices and no rest from there, and an idle turn lends it nothing. The
+reckoning is no promise: units that take over a quarter longer than it counted, or
+changes that take more of the journal behind a walk that rested, can fill
+the journal ahead of the image, and uploads then wait for the pass's end.
+
+While a walk rests, each removal of a resident that it has yet to
 reach takes an entry of the pass's side list, which holds one for every key
 slot. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals

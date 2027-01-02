@@ -2748,7 +2748,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          under way among them: behind a command of {run} blocks it takes {} more.",
         32 - run
     ));
-    let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
+    let pressed = grouped(AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000);
     page.states(&format!(
         "Once an owner on `nvme` or `ebs` has published a checkpoint and while changes go on, the journal's room asks the \
          next pass when half of the region is left, {} blocks of a region of 262,147, where no pass runs. Another trigger \
@@ -4297,7 +4297,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let (paced, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let pressed = crate::storage::AttachShape::pressed_share(DeviceKind::Nvme, None);
-    assert_eq!((tenths(paced), tenths(pressed)), ([0, 1, 9], [0, 0, 3]));
+    assert_eq!((tenths(paced), tenths(pressed)), ([0, 1, 9], [0, 0, 2]));
+    // By hand: a half pressed pass takes a unit each 15,360 ns, and 8,192 bytes over them are 533.3 MB a second.
+    let (whole_ns, fast_ns) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));
+    assert_eq!((whole_ns, fast_ns), (40_960, 7_680));
+    assert_eq!((16 * 7_680, 8 * 15_360), (3 * whole_ns, 3 * whole_ns));
+    let half = 8_192 * 1_000 / (2 * fast_ns);
     let nvme = crate::storage::AttachShape::expected_grant(DeviceKind::Nvme) / 4_096;
     page.states(&format!(
         "On an NVMe device a command carries up to {nvme} units and the share is {} MB a second, which admits \
@@ -4305,9 +4310,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         paced / 1_000_000
     ));
     page.states(&format!(
-        "the pass then goes on at {} MB a second, under 0.1 and 0.3 seconds for the same units, and a journal block \
-         is charged three eighths of its bytes, the part that a unit is charged.",
-        pressed / 1_000_000
+        "The journal presses a pass once its blocks left to the capacity are at most the blocks a paced pass lets in \
+         and the margin. On an NVMe device it does so as well once less than a quarter of the region is left: the pass \
+         then goes on at {} MB a second, under 0.1 and 0.2 seconds for the same units. With less than half of the region \
+         left it goes on at half of that, {} MB a second. A journal block is charged the part of its bytes that a unit \
+         is charged, three eighths at the lower of the two rates and three sixteenths at the upper.",
+        grouped(pressed / 1_000_000),
+        grouped(half)
     ));
     page.states(&format!(
         "On a rotating disk a command carries up to {} units, 1 MiB, which an `st1` volume counts as one operation. \
@@ -5318,7 +5327,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(
         "A pass is counted at the kind's pressed share, on `ebs` at an eighth of the stated bytes a second where \
          that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`. On `nvme` that count takes \
-         400 MB a second, where a pressed pass goes at 533.",
+         400 MB a second, where a pressed pass goes at 1,066.",
+    );
+    assert_eq!(
+        AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000,
+        1_066
     );
     page.states(
         "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971, which an `st1` volume \

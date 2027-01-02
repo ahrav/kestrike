@@ -1292,6 +1292,8 @@ pub struct PassShape {
     pub run_units: u32,
     /// The slots that one walk turn visits ([`CapturePolicy::walking`]).
     pub walk_slots: u32,
+    /// [`CapturePolicy::resting_by_room`].
+    pub by_room: bool,
     /// [`CapturePolicy::deferring`].
     pub defer_blocks: u64,
     /// [`CapturePolicy::spreading`].
@@ -1302,6 +1304,7 @@ impl PassShape {
     pub(super) fn shapes(self, policy: CapturePolicy) -> Result<CapturePolicy, CaptureError> {
         let policy = policy.in_runs(self.run_units)?.walking(self.walk_slots)?;
         let policy = policy.deferring(self.defer_blocks);
+        let policy = policy.resting_by_room(self.by_room);
         Ok(policy.spreading(self.spread_unit_ns))
     }
 }

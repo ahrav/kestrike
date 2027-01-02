@@ -1157,6 +1157,21 @@ impl<P: Platform> Storage<P> {
         tried
     }
 
+    /// The running walk's slots ([`Capture::walked`](super::recovery::capture::Capture::walked)) and `f` of the
+    /// suffix log, read under one counted try of the capture mutex.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix`](Self::with_suffix).
+    pub(crate) fn walk_beside<T>(
+        &self,
+        f: impl FnOnce(&super::recovery::suffix::SuffixLog) -> T,
+    ) -> Result<((usize, usize), T), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        let capture = pool.capture_lock_counted()?;
+        Ok((capture.walked(), f(&capture.suffix)))
+    }
+
     /// [`with_suffix`](Self::with_suffix) for a suffix step on the store lane: where the mutex is held it tries again
     /// for [`LANE_WAIT`] ahead of `Unavailable`.
     ///
