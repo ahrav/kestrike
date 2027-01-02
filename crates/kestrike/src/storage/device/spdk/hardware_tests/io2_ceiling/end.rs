@@ -182,7 +182,7 @@ impl Raw<'_> {
         self.concluded(stated, collected, (late, load()), mark)
     }
 
-    /// The end as it is printed. Where a condition of [LINES-ONLY-WHOLE](self) fails it holds no line, `RECORD` states what ended the run under `cut`, and the exit is 1.
+    /// The end as it is printed. Where a condition of [LINES-ONLY-WHOLE](self) fails it holds no line, `RECORD` states what ended the run under `cut` and none of the judge's lines, and the exit is 1.
     fn concluded(
         &self,
         stated: &Stated<'_>,
@@ -224,7 +224,7 @@ impl Raw<'_> {
             "receipt": receipt,
             "output_sha256": raw.map(Collected::output_sha256),
             "receipt_sha256": raw.map(Collected::receipt_sha256),
-            "lines": raw.map(Collected::lines),
+            "lines": raw.filter(|_| cut.is_none()).map(Collected::lines),
             "rates": rates,
             "depth": stated.raw_depth,
         });

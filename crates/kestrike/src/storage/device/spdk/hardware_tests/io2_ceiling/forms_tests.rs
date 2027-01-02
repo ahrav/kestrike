@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 41] = [
+const CURED: [(&str, &str); 42] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -226,6 +226,11 @@ const CURED: [(&str, &str); 41] = [
     (
         r#"record["load_end"] = json!(load_end);"#,
         r#"record["load_end"] = json!(load_end); record["wall_end_us"] = json!((self.wall)());"#,
+    ),
+    // The judge's lines stand in the record of a run with exit 0 alone.
+    (
+        r#""lines": raw"#,
+        r#""lines": raw.filter(|_| cut.is_none())"#,
     ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (

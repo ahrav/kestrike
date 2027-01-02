@@ -240,6 +240,26 @@ fn a_record_states_its_host_its_volume_s_length_and_its_times() {
     assert_eq!(times, stated.each_ref());
 }
 
+/// The judge's lines stand in `RECORD` only where the run prints its own. Here both tools hold and the judge prints no read rate, which a row of the table asks for, so the run is cut: a reader of `raw.lines` would take the figures of a run that is no result.
+#[test]
+fn a_run_with_no_line_states_no_figure_of_the_judge() {
+    let whole = record(&StandIn::WHOLE.ran(TABLE));
+    let lines = whole["raw"]["lines"].as_array().expect("the judge's lines");
+    assert_eq!(lines.len(), 7, "premise: a run of exit 0 states each");
+    let ran = StandIn {
+        late: r#"grep -v raw-read-rate "$dir/lines" > "$dir/fewer" && mv "$dir/fewer" "$dir/lines""#,
+        ..StandIn::WHOLE
+    }
+    .ran(TABLE);
+    let record = record(&ran);
+    assert_eq!(
+        record["cut"],
+        "measure-judge printed no line of raw-read-rate"
+    );
+    assert_eq!((ran.exit, ran.words.len()), (1, 2));
+    assert_eq!(record["raw"]["lines"], Value::Null);
+}
+
 /// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table. A time of two decimals, one with no digit ahead of its point and one with a sign are in another form.
 #[test]
 fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {
