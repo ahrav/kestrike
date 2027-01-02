@@ -3221,7 +3221,7 @@ write finished, with `ended` false: the kill can lose a queued write and one und
 error stream, and an owner that is held at an instant publishes none while it is held. A write that fails is
 told on the unit's error stream.
 
-**loop.** `gated_loop` names the host's second disk, which a person has read blank. It reads four words more:
+**loop.** `gated_loop` names the host's second disk, which the run's holder has read blank. It reads four words more:
 
 | Variable | Value |
 | --- | --- |
@@ -3319,9 +3319,9 @@ case holds the owner lock until the kernel answers it.
 
 **A step that fails.** An exit of 2 of the three cases is a refusal ahead of the case's first write to the
 disk and of the loop's first survey. An exit of 1, and a case that was ended from outside, leaves the outcome
-open: the root area, the store or the records can hold a part of the step. A person waits until the case's
+open: the root area, the store or the records can hold a part of the step. The run's holder waits until the case's
 process has ended, runs none of the three again and takes no later step of the cycle. The next cycle begins at
-`wipe`, which removes `cell-root.<ordinal>`: a person who needs the former volume's root area copies that
+`wipe`, which removes `cell-root.<ordinal>`: the run's holder, where the former volume's root area is needed, copies that
 record out of the state directory first.
 
 **The six exercises.** Each stands beside a sibling with no loss on the same disk.
