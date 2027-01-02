@@ -1224,17 +1224,30 @@ impl Kernel for Wide<'_> {
 }
 
 /// A host whose printed listing of every table fits the megabyte of a
-/// tool's run still binds. The routes are of the device `a`, each as
-/// short as a printed line gets, `<address> dev a ` and a line feed, and
-/// as many as fit the megabyte with the device's own two lines: their
-/// objects under `-json -details -N`, worked by hand from `print_route`,
-/// are about six megabytes. A capture that held each JSON listing to the
-/// megabyte of a tool's run would refuse this host with `ip`, which a
-/// capture of printed words bound.
+/// tool's run still binds. Its routes are the ones whose objects are
+/// longest against their printed lines: each goes through the resilient
+/// nexthop group 2, whose one member is on the device `a`, so its line
+/// is `<address> nhid 2 \`, a tab, `nexthop dev a weight 2 ` and a line
+/// feed, and its object under `-json -details -N`, worked by hand from
+/// `print_route` and from `__print_nexthop_entry` of iproute2 6.10.0,
+/// holds the group in the member `nh_info` with the longest value of
+/// each of its members. As many stand as fit the megabyte with the
+/// device's own two lines, and their objects are over nine megabytes. A
+/// capture that held each JSON listing to the megabyte of a tool's run,
+/// or to nine, would refuse this host with `ip`, which a capture of
+/// printed words bound.
 #[test]
 fn a_host_whose_printed_route_listing_fits_the_bound_of_a_tool_run_binds() {
     /// What the tool runner captures of a tool's standard output.
     const PRINTED_BOUND: usize = 1 << 20;
+    /// The group of a route as the details print it.
+    const GROUP: &str = concat!(
+        r#""nh_info":{"id":2,"group":[{"id":1,"weight":2}],"type":"resilient","#,
+        r#""resilient_args":{"buckets":65535,"idle_timer":4.29497e+07,"#,
+        r#""unbalanced_timer":4.29497e+07,"unbalanced_time":4.29497e+07},"#,
+        r#""scope":"0","protocol":"255","flags":[],"#,
+        r#""hw_stats":{"enabled":false,"used":false}}"#,
+    );
     let fixture = Fixture::new(512);
     let kernel = fake_routes4::kernel(&fixture.host);
     let link = Link::ether(2001, "a", "0a:00:00:00:20:01");
@@ -1247,15 +1260,20 @@ fn a_host_whose_printed_route_listing_fits_the_bound_of_a_tool_run_binds() {
     for at in 0.. {
         let octet = |place: u32| 1 + at / 25usize.pow(place) % 25;
         let dst = format!("{}.{}.{}.{}", octet(3), octet(2), octet(1), octet(0));
-        let line = format!("{dst} dev a \n");
+        let line = format!("{dst} nhid 2 \\\tnexthop dev a weight 2 \n");
         if printed + line.len() > PRINTED_BOUND {
             break;
         }
         printed += line.len();
         objects.push(format!(
-            r#"{{"type":"1","dst":"{dst}","dev":"a","table":"254","protocol":"3","scope":"0","flags":[]}}"#
+            r#"{{"type":"1","dst":"{dst}","nhid":2,"table":"254","protocol":"3","scope":"0","flags":[],{GROUP},"nexthops":[{{"dev":"a","weight":2,"flags":[]}}]}}"#
         ));
     }
+    assert_eq!(
+        objects[2].len() + 1,
+        408,
+        "premise: the longest object of a line of 41 bytes, with its comma"
+    );
     let complete: Vec<&str> = objects.iter().map(String::as_str).collect();
     let by_device = [by(OWN4), by(LOCAL4)];
     let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
@@ -1264,14 +1282,14 @@ fn a_host_whose_printed_route_listing_fits_the_bound_of_a_tool_run_binds() {
         .as_ref()
         .map_or(0, String::len);
     assert!(
-        printed > PRINTED_BOUND - 32 && listed > 5 * PRINTED_BOUND,
-        "premise: {printed} printed bytes stand just under the bound, and {listed} bytes of objects past it"
+        printed > PRINTED_BOUND - 64 && listed > 9 * PRINTED_BOUND,
+        "premise: {printed} printed bytes stand just under the bound, and {listed} bytes of objects past nine times it"
     );
     let state = fixture.host.net_state(&Wide(&kernel), "ens6");
     assert_eq!(state.map(|state| state.routes), recorded(&[OWN]));
 }
 
-/// The bound of each JSON route listing is seven megabytes: a listing of
+/// The bound of each JSON route listing is ten megabytes: a listing of
 /// exactly that many bytes binds, and one byte more refuses with `ip`.
 /// The routes are of another device in the table 7, with objects of two
 /// lengths a byte apart, so a count of each gives a listing of any
@@ -1280,7 +1298,7 @@ fn a_host_whose_printed_route_listing_fits_the_bound_of_a_tool_run_binds() {
 #[test]
 fn a_route_listing_one_byte_past_its_own_bound_refuses_the_capture_with_ip() {
     /// The bound a capture names for each listing of its route program.
-    const BOUND: usize = 7 << 20;
+    const BOUND: usize = 10 << 20;
     // A route of `ens5` in the table 7, whose object is a byte longer for a third octet of three
     // digits than for one of two: the first octet has two digits and the second three.
     let filler = |third: usize, at: usize| {

@@ -405,16 +405,19 @@ const RULES: &str = "rule show\n";
 const IP_ROUTES4: [&str; 4] = ["-4", "-json", "-details", "-N"];
 /// The standard-output bound of each route listing of `ip IP_ROUTES4` and
 /// of the route dump of `ip IP_SAVE`, in the place of the megabyte of a
-/// tool's run. The shortest line of a printed listing of every table is
-/// `1.1.1.1 dev a ` with its line feed, 15 bytes, for which `print_route`
-/// of iproute2 6.2.0 to 6.10.0 prints under `-json -details -N` an
-/// object of 90 bytes and a comma: each further attribute adds about as
-/// much to the line as to the object, so 91 to 15 is the greatest
-/// quotient of a route, and a megabyte of printed lines is at most 6.07
-/// megabytes of objects, which seven hold. The message of that route in
-/// the dump takes 52 bytes, so the dump of those routes stays under four
-/// megabytes and inside the same bound.
-const ROUTES4_STDOUT: usize = 7 << 20;
+/// tool's run. Among the routes a capture admits, the object that
+/// `print_route` of iproute2 6.2.0 to 6.10.0 prints under
+/// `-json -details -N` is longest against the route's printed line for
+/// a route of another device through a resilient nexthop group of one
+/// member, whose group the details print as the member `nh_info`: its
+/// line, `1.1.1.1 nhid 2 \` and a tab, `nexthop dev a weight 2 ` and a
+/// line feed, is 41 bytes, and its object with its comma is at most 408
+/// at 6.10.0 and 366 at 6.2.0, so a megabyte of printed lines is at most
+/// 9.96 megabytes of objects, which ten hold. A route's message in the
+/// dump is at most 52 bytes for a line of 15, `1.1.1.1 dev a ` and a
+/// line feed, so the dump of those routes stays under four megabytes and
+/// inside the same bound.
+const ROUTES4_STDOUT: usize = 10 << 20;
 /// The two listings a capture feeds `ip IP_ROUTES4`, each the words of
 /// one command: the complete listing of every table, and that listing
 /// by the device, which the capture's own device name follows. Whose

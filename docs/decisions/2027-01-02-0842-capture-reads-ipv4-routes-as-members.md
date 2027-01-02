@@ -110,11 +110,13 @@ members of its object, as they list an IPv6 route: there is no printed
 line of it left to show.
 
 **The bound of a route listing.** A route's object is longer than its
-printed line, up to 91 bytes for the 15 of the shortest line, so each
-JSON route listing and the route dump may print 7 MiB where a tool's
-run may print 1 MiB: each set of routes whose printed listing fitted
-that megabyte still fits, and a host whose listing prints more refuses
-each bind with `ip`, as before.
+printed line. The greatest quotient is that of a route of another
+device through a resilient nexthop group of one member, whose group the
+details print in the member `nh_info`: up to 408 bytes for the 41 of
+its line. So each JSON route listing and the route dump may print
+10 MiB where a tool's run may print 1 MiB: each set of routes whose
+printed listing fitted that megabyte still fits, and a host whose
+listing prints more refuses each bind with `ip`, as before.
 
 **The limits.** A host whose `ip` is 6.2.0 prints an
 encapsulation as a string, and a bind refuses with `routes` while its

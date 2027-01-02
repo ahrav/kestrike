@@ -123,6 +123,51 @@ fn a_run_within_a_bound_of_its_own_returns_output_past_the_runner_s_bound() {
     assert_eq!(children(), before, "each tool is reaped");
 }
 
+/// Each process of a settled listing run given a standard-output bound of
+/// its own captures up to that bound, where a process of a settled
+/// listing run given none is stopped at the first byte past the runner's
+/// 1 MiB, and so does each process of a settled run of a route dump. The
+/// tool prints one byte more than 1 MiB for its one command, each byte a
+/// zero: a listing of that length, and no dump, so the dump's run within
+/// 2 MiB ends at the read of its first message and the one within 1 MiB
+/// at the bound.
+#[test]
+fn a_settled_listing_run_within_a_bound_of_its_own_returns_output_past_the_runner_s_bound() {
+    const PRINTED: usize = (1 << 20) + 1;
+    let args = ["-c", "1048577"];
+    let length = |started: io::Result<Box<dyn Started + '_>>| {
+        started
+            .and_then(|started| started.feed("/dev/zero\n").finish())
+            .map(|output| output.len())
+            .map_err(|error| error.kind())
+    };
+    let before = children();
+    assert_eq!(
+        [
+            length(SysfsKernel.start_settled_listing("head", &args, None)),
+            length(SysfsKernel.start_settled_listing_within("head", &args, 1 << 20)),
+            length(SysfsKernel.start_settled_listing_within("head", &args, 2 << 20)),
+        ],
+        [
+            Err(io::ErrorKind::FileTooLarge),
+            Err(io::ErrorKind::FileTooLarge),
+            Ok(PRINTED),
+        ]
+    );
+    assert_eq!(
+        [
+            length(SysfsKernel.start_settled_dump("head", &args, 1 << 20)),
+            length(SysfsKernel.start_settled_dump("head", &args, 2 << 20)),
+        ],
+        [
+            Err(io::ErrorKind::FileTooLarge),
+            Err(io::ErrorKind::InvalidData),
+        ],
+        "a route dump"
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 #[test]
 fn a_started_tool_dropped_unfinished_is_killed_and_reaped() {
     let before = children();
