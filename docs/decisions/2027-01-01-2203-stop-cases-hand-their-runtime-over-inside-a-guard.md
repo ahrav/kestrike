@@ -18,8 +18,9 @@ its case's wait is bounded.
 - `admission_closed` starts a thread that asks by `Handle::lend` until a
   lend is refused `Stopped`, and the case waits within `PROMPT` for that
   thread's one word. That wait is the bound: the asking thread reads its
-  own time between two lends alone, and a lend waits for the table's
-  lock. A case calls it behind the handoff of its runtime.
+  own time only between one completed lend, with the return of its
+  loan, and the next, and both wait for the table's lock. A case calls
+  it behind the handoff of its runtime.
 - A loan or a completion that a case holds across the stop stands in a
   `ManuallyDrop` until the stop has returned, or goes to the stopping
   thread inside the guard.
@@ -29,7 +30,9 @@ its case's wait is bounded.
   stop, and whose thread can fail ahead of that handoff, keeps the
   runtime in a `ManuallyDrop` from its start to the handoff: the case of
   a stop that stays unproven, and the case of the pin behind a
-  containment.
+  containment. The case of the uncertain post keeps the word of its post
+  as it came and holds it to its expectation behind the handoff, since a
+  failed assertion of its transport contains the runtime ahead of it.
 
 The invariant: a bounded stop case ends inside its bound. The thread of
 the case never drops a runtime that it handed over, and between that
@@ -44,8 +47,8 @@ the table's lock, which a stop that stalled with the lock held never
 gives back. In each of these the case hung until its lane's own limit
 cut it, with no case named.
 
-The handle gains no call. Each call of the handle that a closed
-admission refuses waits for the table's lock: `lend` and each submit.
+The handle gains no call. A lend and a submit wait for the table's
+lock.
 `take` answers `Pending` from its entry's mark with no lock where the
 mark names the request ahead of its deadline, waits for the lock for
 every other answer, and tells nothing of admission. A call that answers on
@@ -61,10 +64,11 @@ What it costs:
   takes none.
 - A case that fails its bound leaks the loan or the completion that it
   kept in a `ManuallyDrop`, with its entry of that case's table.
-- Each observed stop starts one thread more. Where each of its lends
-  returns, that thread ends at the bound or at its word, and lets its
-  handle go ahead of the word. Where a stalled stop holds the lock, the
-  thread stays in its lend for the life of the test program.
+- Each observed stop starts one thread more. Where each lend and each
+  return of a loan comes back, that thread ends at the bound or at its
+  word, and lets its handle go ahead of the word. Where a stalled stop
+  holds the lock, the thread stays in its lend or in the return of its
+  loan for the life of the test program.
 - The case of a turn's length in `runtime_tests/peer_turns.rs` asks by
   a lend where it asked by a get, so its question starts no request.
 

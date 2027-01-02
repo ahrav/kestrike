@@ -132,7 +132,7 @@ fn released(scene: &Scripted) -> (usize, usize, usize) {
     (steps.undone(), memory.calls(Op::Unmap).len(), memory.live())
 }
 
-/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose waiters read `Expired` parked or not, asserts no park. The case's two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
+/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose first get reads `Expired` parked or not, asserts no park. The case's two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
 fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
     let wakes = plant.is_none();
@@ -172,7 +172,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         ended_as
     });
     let ended_as: Vec<_> = ended_as.collect();
-    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: what it found is asserted behind the stop's start. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline.
+    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: what it found is asserted behind the stop's start. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline; it reads the two times between completed probes alone, since `parked_on` takes the table's lock.
     let began = Instant::now();
     let parked = loop {
         if tickets
@@ -195,7 +195,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         refused, [None; 3],
         "the table takes the two gets and the put"
     );
-    // The control's waiters read `Expired` parked or not, so the control asserts no park.
+    // The control's first get reads `Expired` parked or not, so the control asserts no park.
     assert!(parked || !wakes, "each waiter parks in its wait");
     admission_closed(&handle, "the stop closes admission");
     drop(shut);

@@ -832,7 +832,7 @@ pub(super) fn handed<G: Send + 'static, T: Send + 'static>(
     thread::spawn(move || then(ManuallyDrop::into_inner(given)))
 }
 
-/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes: that wait is the bound. The asking thread reads its own time between two lends alone, so it ends at that bound where each lend returns, and a lend that waits for a held lock keeps it for the life of the test program. It lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
+/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes: that wait is the bound. The asking thread reads its own time only between one completed lend, with the return of its loan, and the next, so it ends at that bound where each of the two returns, and a lend or a return that waits for a held lock keeps it for the life of the test program. It lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
 pub(super) fn admission_closed(handle: &Handle, unmet: &str) {
     let (tell, told) = mpsc::channel();
     let asking = handle.clone();
@@ -5233,9 +5233,12 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + FAR_US);
     let ticket = submitted.expect("the table takes the invalidate").ticket;
     drop(shut);
-    (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
+    // The post's word is kept as it came and held to its expectation behind the handoff. Where an assertion of the transport's own fails on the polling thread, the turn's catch contains the runtime and no post is told; an `expect` that failed here would unwind this thread through that runtime, whose drop parks it.
+    let met = told.recv_timeout(PROMPT);
     // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn. The get in flight and the invalidate each hold an entry of the table, so the stop runs on a thread and its return is bounded.
-    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
+    let stopper = handed(runtime, Runtime::stop);
+    met.expect("the INVALIDATE met the uncertain post");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         gate.cancels.load(Ordering::SeqCst),
