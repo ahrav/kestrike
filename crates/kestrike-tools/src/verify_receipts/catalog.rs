@@ -1508,8 +1508,11 @@ impl Catalog<'_> {
     /// `resolved_item` returns the text a control of `test` is judged against where `resolved`
     /// places the test, read for `builds`. For a `tlc` job that is the runner case's declared
     /// outcome, wherever the
-    /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it; a
-    /// `quint` control and a tag comparison control are judged before a placement is asked. For
+    /// test is placed and also where two targets share it, as [`Self::runner_text`] gives it. A
+    /// `quint` citation is placed first, as every citation is, where the judgment asks
+    /// whether it resolves; its control is then compared with the outcome of its runner's
+    /// case and reaches no read of a placed text, as a tag comparison control is compared
+    /// with its site's flags. For
     /// a job that reads Rust source it is the function of the test's own target for a test
     /// that another crate lists or that the entry of its lane places, the function a holder
     /// resolves for a holder's test, from the one root of the holder's target, the library
@@ -1528,7 +1531,8 @@ impl Catalog<'_> {
     /// With the text it returns what the attributes of the function the text is read from say
     /// of the panic the test expects, the answer of [`Self::item`]. A runner case's outcome and
     /// each empty text that no function is read for have no expected text. A `quint` control is
-    /// judged by its case's outcome alone and does not reach this read.
+    /// judged by its runner case's outcome alone, behind the placement of its citation, and
+    /// does not reach this read.
     ///
     /// # Errors
     ///
