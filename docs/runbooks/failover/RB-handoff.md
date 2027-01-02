@@ -1436,8 +1436,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. A takeover that stands at `E + 2` or above is not released by the gate either:
-  none of its entries gives condition 6's reading, so the action keeps its slot. Two cases escalate as for the
+  `planned` does not give condition 2. A takeover whose own write stands at `E + 2` or above, as one from the owner's
+  restarted tenure does, is not released by the gate either: its next restart bump stands at `E + 3` or above, so
+  none of its entries gives condition 6's reading, and the action keeps its slot. Two cases escalate as for the
   takeover, and neither waits for a halt of the gate. The first: a read of this handoff shows that the target may
   have taken the shard over, be it the target serving at `E + 1` with no restart of its own, an entry of the target
   with the kind `takeover`, or, in a target's report of schema 10, its `lineage` or `restart` entry beside an

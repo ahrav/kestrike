@@ -10,7 +10,7 @@
 | Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), an installed wave or rollback that can still admit restarts past [RB-wave](RB-wave.md)'s rule on `{wave_hosts}` and the unhealthy hosts, or whose unhealthy hosts cannot be counted, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
 | Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold or is a run of RB-zone-return, which writes its claim under its own hold as well (step 1), and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); ahead of a clear that search starts, for the claims of runs of RB-zone-return, at the lowest `version` possible for the zone and so covers every `version`, and the hold stays set while that Evidence of other runs shows one of those runs, whichever kind of hold its claim was recorded under, to have recorded neither completion nor rollback, nor its abandonment, as step 1's Action states (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the pass leaves the flag as read; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the file that holds that report is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
-| Decision authority | `{oncall}` and `{approver}` |
+| Decision authority | `{oncall}` and `{approver}`; `{escalation_owner}` and `{approver}` for the edit that closes a rollback left open behind a refused restore (step 1, Rollback) |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
 | Verification | `holds.operator` in `status.json` reads the value set, except at these step 1 stops. On a failed claim read-back under an inherited hold the pass read `true`; on a return's failed own-hold claim read-back it read its own hold or `false`. A return stopped by its execution's name or the search by name before the claim write, other than past `{evidence_store_wait}`, wrote no claim on that pass. At each stop the pass wrote no flag, left the hold as read and released the lock. For a return verify no host start while stopped. On `false` the pass provided no operator hold; verify the two persons' telling to the return's escalation owner after release from the record step 1 requires with the next write the store takes. |
@@ -624,7 +624,9 @@ escalate to `{escalation_owner}` with the rows.
   the unit running, since a restart stops on a file that fails a check, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
   asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
-  no repair of it by that rule and follow that Rollback. Where it is the set that a failed look makes, its
+  no repair of it by that rule and follow that Rollback. Where it is the edit that closes a rollback so left
+  open, make no repair of it on your own either: that Rollback says on whose word the next one is made. Where it
+  is the set that a failed look makes, its
   repair writes no `false`: take for `$kept` the copy whose SHA-256 the document states as `directory_held`,
   which is that of the clear's edit or that of the set's, and write its content with `zone_hold` `true`.
   A run cannot complete the search for its claim's
@@ -660,7 +662,24 @@ escalate to `{escalation_owner}` with the rows.
   rollback stays open, the record in this step's Evidence names the refused restore's version, the tick of the
   refusal and its `check` or `succession`, that escalation carries them with the admitted version and with the
   attempted version of the edit that was refused, and neither the release nor the stop waits for that record or
-  for a reply. A restore of a refused edit after which the run goes on is not the run's end and ends no claim;
+  for a reply. That open rollback is closed on the word of `{escalation_owner}`, with `{approver}`'s agreement,
+  and in no other way. His word names the version of the refused restore, what its `check` or `succession`
+  shows, and what was cured since or why the edit below does not meet the same refusal; a word with no such
+  cause orders nothing. On it two persons, those of the stopped run or others, make one edit under the directory
+  lock, by the README's repair of a refused edit, with the kept copy of that stop as its `$kept`, which is the
+  copy whose SHA-256 the document states as `directory_held`, with a `version` above the admitted one and above
+  each one that was refused, and with `zone_hold` `true`, whichever value that copy or a refused file holds. So
+  no close of a rollback clears a hold. Where nobody has that copy, or where that rule lets no repair begin,
+  they write nothing and tell him. From the stop until a document that counts reads that edit's `version` in
+  `directory_version` and `holds.operator` true, nobody relies on the flag in the file, and no start of a host
+  and no clear rests on it. Behind such a document the rollback is closed, and the two persons record in this
+  step's Evidence on whose word, that it is closed, and that `version`. The open rollback is a reason of the
+  hold so set until that record stands, and a reason that stood ahead of it stays one. A later clear goes by the
+  Action as every clear does, with both of its searches. Where this edit ends refused or unread, or the README's
+  wait ends without proof, the rollback stays open: they make no repair of it and no second edit, change nothing
+  more, leave the unit running, keep the kept copy and its digest, release the lock and tell him, and only a new
+  word of his, with its own cause, orders the next one.
+  A restore of a refused edit after which the run goes on is not the run's end and ends no claim;
   record that run's end only where the execution goes no further.
   For a later clear by that run, follow the Action's rule for the run it
   names as setter, with the two persons' read of relying runs under the lock first. A run
@@ -725,8 +744,9 @@ escalate to `{escalation_owner}` with the rows.
   unproved outcome unknown. On a refusal of an edit that is no restore record the attempted version, the tick of
   the refusal and its `check` or `succession`, whichever the document that reads `refused` holds; on a refusal
   of a restore that this step's Rollback orders record the refused restore's version, the tick of the refusal
-  and its `check` or `succession`, and later who closed that open rollback and the `version` that the loop
-  admitted behind it. If the previous content was not restored, record that. For a restore, link
+  and its `check` or `succession`, and later on whose word that open rollback was closed, the cause that the
+  word named, each `version` tried for the close, and the `version` that the loop admitted.
+  If the previous content was not restored, record that. For a restore, link
   those records to its recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the

@@ -574,9 +574,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     file from that runbook where the file that the loop refused is this run's own edit of the hold through step
     1 of RB-zone-hold or is itself a restore of that edit that the Rollback of step 1 of RB-zone-hold orders:
     follow that step's Deviation and Rollback for the file, the Rollback's stop among them. Where such a restore is
-    itself refused, this return stops there as well: that rollback stays open, and nothing more of this route
-    applies until that step's Evidence records the rollback as closed, by whom, and the `version` that the loop
-    admitted behind it. Behind that record, or where a document showed the restore admitted,
+    itself refused, this return stops there as well: that rollback stays open until it is closed on the word of
+    `{escalation_owner}`, as that Rollback states, and nothing more of this route applies until that step's Evidence
+    records the rollback as closed, on whose word, and the `version` that the loop admitted for the close.
+    Behind that record, or where a document showed the restore admitted,
     the return goes on only behind a
     fresh admitted tick that a later read shows, with step 2 run whole. Where the refused file is step 1's own edit,
     [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag) restores the content from before that edit whole,
