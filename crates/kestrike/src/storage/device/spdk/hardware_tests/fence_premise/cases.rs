@@ -12,7 +12,8 @@
 //! stop's patience parks the holder behind its `RESULT`, with the table, its buffers and its registration held.
 //! A bring-up that fails starts no trial: an attach that failed and kept its controller parks, a driver that had
 //! attached goes through the shared proven stop, and the side then ends its record with no trial and fails.
-//! Where that stop failed behind its proven disable, the side fails under an abort guard: the controller is
+//! Where that stop failed behind its proven disable, the side says the failure on standard error and aborts
+//! ([`Unready::end`]): the controller is
 //! disabled, proven so, and may still be attached with the arena registered, so nothing of the case runs on
 //! behind it.
 //! `restart_form` holds the restart's form.
@@ -235,7 +236,7 @@ pub(in super::super) fn recorded_pair(
 /// it, or the table. No controller of this bring-up is then attached with its disable unproven: an attach that
 /// failed and kept its controller parks, and a driver that had attached went through the shared proven stop
 /// within [`STOP`], which parks where the disable stays unproven. Where that stop failed behind its proven
-/// disable, the failure is of that kind, and the case ends on it under an abort guard ([`Unready::end`]).
+/// disable, the failure is of that kind, and the case ends on it by the abort of [`Unready::end`].
 fn writing<'a, 'l>(
     (lock, env, arena): (
         &'l OwnerLock,

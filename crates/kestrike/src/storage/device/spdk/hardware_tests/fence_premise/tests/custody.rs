@@ -243,7 +243,7 @@ fn the_start_of_a_case_blocks_the_file_size_signal_behind_its_binding_step() {
 /// A pipe at its capacity whose reading end stays open and unread, and the count of bytes it holds: its writing
 /// end takes no byte and returns no error. The pipe is filled through a second, non-blocking opening of its
 /// writing end, so the end a case hands on stays a blocking one; its reading end does not wait.
-fn pipe_at_capacity() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
+pub(super) fn pipe_at_capacity() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     let (reader, writer) = piped().unwrap();
     let again = format!("/proc/self/fd/{}", writer.as_raw_fd());
     let mut filling = std::fs::OpenOptions::new();

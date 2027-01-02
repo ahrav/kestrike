@@ -8,13 +8,16 @@ use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
 use super::super::cases::tabled;
+use super::custody::pipe_at_capacity;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::spdk::attach_tests::{CONFIG, configure, configure_with, script};
 use crate::storage::device::spdk::connect;
 use crate::storage::device::spdk::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use crate::storage::device::spdk::disk_tests::{Call, SCRIPT, Scripted, calls};
-use crate::storage::device::spdk::hardware_tests::{Refused, arena_on, canaried, masks, readied};
+use crate::storage::device::spdk::hardware_tests::{
+    Refused, Unready, arena_on, canaried, masks, readied,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Disk, PoolKind};
 
@@ -438,6 +441,46 @@ fn a_bring_up_whose_stop_failed_behind_its_proven_disable_ends_its_case_by_the_g
         held(stdout, "kept false") && held(stderr, failure),
         "{taken:?}"
     );
+}
+
+/// The time the child of the case below has: the bound of one line several times over.
+const ABORTS_WITHIN: Duration = Duration::from_secs(30);
+
+/// A failure that kept native state ends its case where standard error takes nothing. The child's standard
+/// error is a pipe at its capacity with its reading end open and unread, where a write neither returns nor
+/// fails. The end says its line through the bounded writer, which gives the line up at the bound of a line,
+/// and then aborts: the child ends by SIGABRT inside [`ABORTS_WITHIN`]. An end that panicked ahead of its
+/// abort would stand in the panic hook's write to that pipe, with no bound, until the child's deadline.
+#[test]
+fn a_kept_failure_aborts_its_case_where_standard_error_takes_no_line() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    use std::os::fd::AsRawFd;
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::bringup";
+    let name = "a_kept_failure_aborts_its_case_where_standard_error_takes_no_line";
+    let id = format!("{tests}::{name}");
+    if is_child(&id) {
+        crate::exact_child::child_only();
+        report(&entered(&id));
+        let (reader, writer, _) = pipe_at_capacity();
+        // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
+        assert_eq!(unsafe { libc::dup2(writer.as_raw_fd(), 2) }, 2);
+        // The reading end stays open for the child's life, so a write to the pipe waits and never fails.
+        std::mem::forget(reader);
+        let unready = Unready {
+            words: "a stop failed behind its proven disable".to_owned(),
+            kept: true,
+        };
+        unready.end("the child's case failed")
+    }
+    let child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let ended = child.finish(Instant::now() + ABORTS_WITHIN);
+    let Outcome::Crashed { signal, stdout, .. } = &ended else {
+        panic!(
+            "a kept failure ends its case by a signal where standard error takes nothing: {ended:?}"
+        );
+    };
+    let entered = stdout.iter().any(|line| line.ends_with(&entered(&id)));
+    assert!(entered && *signal == libc::SIGABRT, "{ended:?}");
 }
 
 /// A stop whose disable stays unproven within the patience parks the failed bring-up: [`PARKED_FOR`] later it

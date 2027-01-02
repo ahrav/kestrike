@@ -393,8 +393,8 @@ struct Unready {
     /// and kept the arena held, or a shared proven stop that failed behind its proven disable. That stop's
     /// failure is of its own kind. The controller is disabled, and proven so, so no stop is unproven and
     /// nothing parks. It is no detach either: the controller can still be attached and the arena registered
-    /// for the process's life. A case that ends on a failure of this kind ends under an abort guard
-    /// ([`Unready::end`]), so no later step of the case runs over what the failure kept.
+    /// for the process's life. A case that ends on a failure of this kind ends by the abort of
+    /// [`Unready::end`], so no later step of the case runs over what the failure kept.
     kept: bool,
 }
 
@@ -406,17 +406,19 @@ impl Unready {
         Self { words, kept: false }
     }
 
-    /// Ends a case on this failure, by an unwind that names it behind `what`. Where the failure kept native
-    /// state, the unwind runs under an abort guard and ends the process there. The abort comes ahead of
-    /// libtest's report of a captured panic, so the words of such a failure are first said as a diagnostic.
+    /// Ends a case on this failure, which it names behind `what`. A failure that kept native state is said
+    /// once, through [`diagnose`], and the process then aborts here: no panic stands ahead of that abort, so
+    /// no panic hook writes to a standard error that takes nothing, and no unwind runs a later step of the
+    /// case over what the failure kept. The line is the one place such a failure is named: libtest reports
+    /// nothing of a process that aborted. A failure that kept nothing unwinds with the same words.
     ///
     /// # Panics
     ///
-    /// Always, with `what` and the failure's words.
+    /// With `what` and the failure's words, where the failure kept nothing.
     fn end(self, what: &str) -> ! {
-        let _guard = self.kept.then_some(AbortOnUnwind);
         if self.kept {
             diagnose(format_args!("{what}: {}", self.words));
+            std::process::abort();
         }
         panic!("{what}: {}", self.words)
     }
@@ -2239,11 +2241,16 @@ fn a_stop_with_commands_held_back_from_the_disk_names_its_outcome_and_ends_each_
                 (served, Some((registration, disk)))
             }
             Err(failure) => {
-                eprintln!("held stop: {row}; attached again no, {}", failure.words);
+                diagnose(format_args!(
+                    "held stop: {row}; attached again no, {}",
+                    failure.words
+                ));
                 failure.end("the next arm needs the disk attached again")
             }
         };
-        eprintln!("held stop: {row}; {served}");
+        // The driver is live here: the line goes through the bounded writer, which a standard error that
+        // takes nothing cannot hold or unwind.
+        diagnose(format_args!("held stop: {row}; {served}"));
         let (registration, mut disk) =
             attached.expect("the next arm needs the disk attached again");
         stop(&mut disk);
