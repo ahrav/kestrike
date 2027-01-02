@@ -147,8 +147,9 @@ impl Table {
     /// closing one, and states the made turns as the hosted handle's closing call does: the
     /// first such read of an open span ends it at its own count, each such read of an ended
     /// span states that count, and the longest turn is of the span's turns up to it. An
-    /// opening read states every made turn, and the longest turn of an ended span while no
-    /// turn is made above its end.
+    /// opening read states every made turn, and the longest turn among the turns made above
+    /// the count of the last opening read, those above a span's end among them, as the
+    /// handle's opening call does.
     fn read(&mut self, opens: bool) -> Snapshot {
         let call = self.snapshots();
         self.calls.push(Call::Snapshot);
@@ -179,15 +180,17 @@ impl Table {
         if !opens && self.opened.is_some() {
             self.ended.get_or_insert(made.len());
         }
-        // The span's turns end at the count of the closing read that ended it, and at the
-        // last made turn while it stands open. A closing read states that count, and an
-        // opening read states each made turn.
-        let last = self.ended.unwrap_or(made.len());
-        let stated = if opens { made.len() } else { last };
-        let span = self.opened.map_or(&[][..], |from| &made[from..last]);
-        // The longest turn is stated where the span's last counted turn has returned.
+        // A closing read states the count at which the span ended, and an opening read each
+        // made turn. Either states the longest turn of the turns from the first one of the
+        // span to the count that it states.
+        let stated = match opens {
+            true => made.len(),
+            false => self.ended.unwrap_or(made.len()),
+        };
+        let span = self.opened.map_or(&[][..], |from| &made[from..stated]);
+        // The longest turn is stated where the last turn of that range has returned.
         let longest = match span.last() {
-            Some(Some(_)) if stated == last => span.iter().flatten().copied().max(),
+            Some(Some(_)) => span.iter().flatten().copied().max(),
             _ => None,
         };
         snapshot.longest_us = Some(longest);

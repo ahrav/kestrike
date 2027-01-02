@@ -5391,8 +5391,8 @@ and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each
 each absent where it was not read and never 0 in its place.
 The two counts of a phase span the turns from the last snapshot of its opening bound, whose count
 is not among them, to the first snapshot of its closing bound, whose count is, and the CPU time is
-read at two points of its own, behind the one snapshot and ahead of the other, so the two ranges
-are close and not equal.
+read at two points of its own, behind the one snapshot and ahead of the other: its range is
+another one than the turns', and nothing states how far the two lie apart.
 [The raw measure tools](#the-raw-measure-tools) states
 how to read a `MEASURE` line.
 

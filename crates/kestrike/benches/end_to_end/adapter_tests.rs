@@ -1055,3 +1055,51 @@ fn a_bound_s_wait_takes_a_snapshot_below_its_limit_and_none_at_the_limit() {
     assert_eq!(bound(49), (reached, 2), "a look that reads 49");
     assert_eq!(bound(50), (Port::default(), 1), "a look that reads 50");
 }
+
+/// A closing bound whose turn settles ahead of its port waits on for the port and keeps the
+/// turn's reading. The phase opens at a count of 40 turns and ends at a clock of 5,010, with
+/// turn 41 counted and not returned. The bound's first snapshot states 41 turns, no longest
+/// turn and a read of the port from ahead of the bound. In the second, turn 41 has returned
+/// with 30 microseconds, and the port's read is still the one from ahead of the bound. Ahead
+/// of the third a turn of 90 is counted and returns, and the port is read. The answer states
+/// 41 turns, a longest turn of 30 and the six counts of the third snapshot's port. A bound
+/// whose loop ends where the longest turn first comes takes two snapshots and hands over no
+/// count of the port.
+#[test]
+fn a_closing_bound_whose_turn_settles_ahead_of_its_port_states_that_turn_and_the_later_port() {
+    let (mut adapter, double) = waited(&[Some(1); 40]);
+    double.0.borrow_mut().snapshots = [port_counted([1, 2, 3, 4, 5, 6], 1_010)].into();
+    let opened = read(&adapter.bound(Phase::Steady, Bound::Begin));
+    assert_eq!((opened.turns, opened.longest_us), (Some(40), None));
+    at(&double, 5_000);
+    {
+        let mut table = double.0.borrow_mut();
+        table.made.as_mut().expect("made").push(None);
+        table.snapshots = [
+            port_counted([1, 2, 3, 4, 5, 6], 1_010),
+            port_counted([1, 2, 3, 4, 5, 6], 1_010),
+            port_counted([41, 42, 43, 44, 45, 46], 5_025),
+        ]
+        .into();
+        // The closing bound's second and third snapshots are the third and the fourth of the
+        // run.
+        (table.returns, table.follows) = (Some((2, 30)), Some((3, 90)));
+    }
+    let answered = adapter.bound(Phase::Steady, Bound::End);
+    let closed = read(&answered);
+    assert_eq!((closed.turns, closed.longest_us), (Some(41), Some(30)));
+    let last = Port {
+        bw_in_allowance_exceeded: Some(41),
+        bw_out_allowance_exceeded: Some(42),
+        pps_allowance_exceeded: Some(43),
+        conntrack_allowance_exceeded: Some(44),
+        linklocal_allowance_exceeded: Some(45),
+        rx_missed_frames: Some(46),
+    };
+    assert_eq!(answered.port, last);
+    assert_eq!(
+        double.0.borrow().snapshots(),
+        4,
+        "a closing bound of three snapshots"
+    );
+}
