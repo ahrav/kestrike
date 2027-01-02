@@ -706,6 +706,45 @@ fn a_binary_s_listing_is_headed_as_unit_tests_and_an_integration_test_s_by_its_p
     }
 }
 
+/// The listing reads the flat root `tests/<target>.rs` within the bound that the admission
+/// reads it in: a root of that many bytes is read by both, and one byte more is a fault
+/// of both that names the file.
+#[test]
+fn the_flat_root_of_a_listing_is_read_within_the_admission_s_bound() {
+    const BOUND: usize = 8 << 20;
+    let head = "#[test]\nfn runs() {}\n/*";
+    let tail = "*/\n";
+    let sized = |bytes: usize| {
+        let padding = "-".repeat(bytes - head.len() - tail.len());
+        format!("{head}{padding}{tail}")
+    };
+    for (bytes, read) in [(BOUND, true), (BOUND + 1, false)] {
+        let scratch = Scratch::new("witness-bound");
+        let top = &scratch.0;
+        let text = sized(bytes);
+        assert_eq!(text.len(), bytes);
+        written(
+            top,
+            &[
+                ("crates/far/Cargo.toml", b"[package]\nname = \"far\"\n"),
+                ("crates/far/tests/probe.rs", text.as_bytes()),
+            ],
+        );
+        let named = |fault: &Fault| told(fault).1.contains("crates/far/tests/probe.rs");
+        let listed = libtest_root(top, "far", "probe").map(|_| ());
+        let listed = listed.as_ref().map_err(named);
+        let admitted = witness_sources(top, "far", "probe", &[], &["runs"]);
+        let admitted = admitted.as_ref().map_err(named);
+        if read {
+            assert_eq!(listed, Ok(&()), "the listing at {bytes} bytes");
+            assert_eq!(admitted, Ok(&Vec::new()), "the admission at {bytes} bytes");
+        } else {
+            assert_eq!(listed, Err(true), "the listing at {bytes} bytes");
+            assert_eq!(admitted, Err(true), "the admission at {bytes} bytes");
+        }
+    }
+}
+
 /// A missing manifest and a missing root of a test target are one class of fault, and the
 /// path tells them apart: a target of a crate with no manifest is the manifest's fault,
 /// with the manifest's path, and a target whose manifest stands and whose flat root does

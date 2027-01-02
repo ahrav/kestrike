@@ -32,7 +32,9 @@ use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 use super::declarations::{Depths, balanced, blank};
 use super::generated;
 
-pub(super) const LIMIT: u64 = 8 << 20;
+/// The most bytes of one root, module or sibling file that a lookup reads; the listing
+/// reader holds the flat root of an integration target to the same bound.
+pub(crate) const LIMIT: u64 = 8 << 20;
 /// The byte order mark, which Rust drops from the start of a source file.
 const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =

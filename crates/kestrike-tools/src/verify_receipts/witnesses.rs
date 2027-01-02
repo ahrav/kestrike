@@ -13,7 +13,9 @@ use super::lane::{Arch, LaneRoot};
 use super::rooting::{Kind, Owner, Rooting, rooted};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
-use crate::control_text::{Root, lexed, placed_root, root_in_checkout, source_root, spliced};
+use crate::control_text::{
+    LIMIT, Root, lexed, placed_root, root_in_checkout, source_root, spliced,
+};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -44,13 +46,14 @@ pub(super) fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault>
 /// `source_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
 pub(super) fn source_text(path: &Path) -> Result<String, Fault> {
-    decoded(path).map(newlines)
+    decoded(path, READ_LIMIT).map(newlines)
 }
 
-/// The file's text as [`source_text`] reads it, with the file's own line endings.
-fn decoded(path: &Path) -> Result<String, Fault> {
+/// The text of the file at `path`, read within `limit` bytes, as [`source_text`] reads it,
+/// with the file's own line endings.
+fn decoded(path: &Path, limit: u64) -> Result<String, Fault> {
     let path = spelled(path);
-    String::from_utf8(read_committed(&path, READ_LIMIT)?).map_err(|error| {
+    String::from_utf8(read_committed(&path, limit)?).map_err(|error| {
         Fault::new(
             "UnicodeDecodeError",
             text!(path, ": ", error.utf8_error().to_string()),
@@ -74,7 +77,7 @@ fn returned(path: &Path, line: usize) -> Fault {
 /// The faults of [`source_text`], and a `ValueError` fault with the manifest's path and the line
 /// of the first carriage return with no line feed behind it.
 pub(super) fn manifest_text(path: &Path) -> Result<String, Fault> {
-    let text = decoded(path)?;
+    let text = decoded(path, READ_LIMIT)?;
     match lone_return(&text) {
         Some(line) => Err(returned(path, line)),
         None => Ok(text),
@@ -82,16 +85,19 @@ pub(super) fn manifest_text(path: &Path) -> Result<String, Fault> {
 }
 
 /// The text of a target's Rust root as [`source_text`] reads it, without one byte order mark
-/// at its start, which Rust drops too, and as [`lexed`] gives it. A carriage return with no line
+/// at its start, which Rust drops too, and as [`lexed`] gives it. The root is read within
+/// [`LIMIT`] bytes, the bound of the admission's read of the same file, so that the two
+/// readers take and refuse one root alike. A carriage return with no line
 /// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
 /// a line end would list the comment's rest as code. A manifest is read by [`manifest_text`].
 ///
 /// # Errors
 ///
-/// The faults of [`source_text`] and of [`lexed`], and a `ValueError` fault with the path and the
+/// The faults of [`source_text`], with [`LIMIT`] in the place of its bound, and of [`lexed`],
+/// and a `ValueError` fault with the path and the
 /// line of the first such carriage return.
 fn root_text(path: &Path) -> Result<String, Fault> {
-    let mut text = decoded(path)?;
+    let mut text = decoded(path, LIMIT)?;
     if text.starts_with('\u{feff}') {
         text.drain(..'\u{feff}'.len_utf8());
     }
