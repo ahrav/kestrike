@@ -2,7 +2,9 @@
 
 What reads as a whole record was ruled in place of the repository's owner:
 the start decides by the pair `held` alone and errs to the refusal. The forms
-below that go beyond that ruling are this entry's.
+below that go beyond that ruling are this entry's. The record's first line
+is one of them: the start asks the format too, which is more than the
+ruling and not less.
 
 ## The rule as it holds
 
@@ -13,31 +15,41 @@ client's, `1`. Behind its lock and its look at the entry `requests`, and
 ahead of its first removal, it reads the `end` entry where one stands; only a
 lookup that finds the entry absent counts as absent.
 
-- It goes on over a whole record with one `held` pair that reads `none`, and
-  then removes `end`, then `ready`, then the socket, in the order it removed
-  them before.
-- It ends at 1 over a record whose one `held` pair reads anything else, with
-  the line `c_client: the state directory's end record names a held stage:
-  ...`.
+- It goes on over a whole record whose first line is `format=c1` or
+  `format=1` and whose one `held` pair reads `none`, and then removes `end`,
+  then `ready`, then the socket, in the order it removed them before.
+- It ends at 1 over a record of either format whose one `held` pair reads
+  anything else, with the line `c_client: the state directory's end record
+  names a held stage: ...`.
 - It ends at 1 over every other entry under that name, with the line
   `c_client: the state directory's end record does not read as a whole record
-  with one held pair, ...`: a record with no `held` pair, one with a second
+  with one held pair, ...`: a record whose first line names neither format,
+  a record with no `held` pair, one with a second
   `held` pair, one cut ahead of its last line feed, one of more than 65,536
   bytes, an entry that is no regular file, a record that another user than
   root or the caller owns or that its group or others can write, and a read
   that fails.
 
-A refused start removes nothing. It leaves the lock's entry it made.
+A refused start removes nothing more, and leaves the lock's entry it made.
+One refusal stands behind a removal, the one over a removal that fails:
+`end`, or `end` and `ready`, are then gone, behind a record that read
+`held=none` or behind none.
 
 The start looks that no service of the hosted client holds the state
 directory's lock, the lock of the entry `bind.lock`, by taking that lock at
-one try. Where the entry stands, it keeps the lock from that look to the
+one try. Where the lock is not taken, the start ends at 1 with a line that
+names the entry and no holder, `c_client: the lock of the state directory's
+entry bind.lock is held by another process, or the entry could not be
+opened`: a service of the hosted client holds that lock, and so does its
+`check`, a bind or a release of that directory and a second start of this
+program inside its window, and the look does not tell them apart. Where the
+entry stands, it keeps the lock from that look to the
 point directly behind its third removal and gives it back there, ahead of
 the library's start, which takes the same entry's lock where the mappings
 stand in the state directory. Its own lock, on the entry `c_client.lock`, is
 asked at one try as well, so no start of this program waits on another. A
-start that refuses behind that look gives the hosted client's lock back
-ahead of its line.
+start that refuses behind that look gives both locks back ahead of its
+line, the hosted client's and its own.
 
 The record is read by `record_read`, the reader `stop` reads its records by,
 which now takes the record's bound from its caller: 512 bytes for a record of
@@ -69,12 +81,21 @@ record with no read, so a directory that the hosted client refuses was
 admitted, over a device that the earlier start may still hold, and the record
 that said why was gone for every later start.
 
-The start reads by `held` alone since it needs no other fact, and a reader of
+The start reads by the record's first line and by `held` alone, since it
+needs no other fact, and a reader of
 the whole hosted record in C would be a second copy of that program's rule. It
 therefore cannot tell a record it cannot take from a held one, and refuses
 both: a refusal costs an operator one look, and an admission can cost a device
 that still writes memory. That makes it stricter than the hosted client's
 start, which goes on over a record that it read and does not take as whole.
+
+The first line is asked since `held=none` is a word of the two formats
+alone: each writer opens its record with its format's line, and an entry
+that opens otherwise is neither writer's record as it wrote one, whatever
+pair it holds, so it may be the word of a stop that is unresolved. The
+hosted client's format, `FORMAT` of `crates/kestrike/src/native/hosted.rs`,
+is stated again in C as `HOSTED_FORMAT`, with its row in the table of
+values stated twice.
 
 One `held` pair exactly: both writers write each pair once, and a record that
 names `none` and then a stage names a stage. The reader's rule of owner and
@@ -99,7 +120,11 @@ start takes the lock of the same entry where the mappings stand in the state
 directory. A refusal gives it back ahead of its line: a refused start removes
 nothing more, so it needs the lock no longer, and a line written with the lock held
 would keep every start of the hosted client out of the directory for as long
-as a full error stream holds the write back.
+as a full error stream holds the write back. The refusal gives this
+program's own lock back with it, for the same reason: held across a line
+that stands, that lock refuses every other start of this program with no
+word of the record, and keeps a `stop` of this program trying it without
+end, since the `ready` record that the `stop` noted does not change.
 
 The size the descriptor reported: `record_read` asked once for a byte more
 than the bound and judged the last byte it was given, so a read that
@@ -123,7 +148,20 @@ record fit, and a record of another run's form is none that a `serve` wrote.
 ## What stays, accepted
 
 - A record cut behind the line feed of its `held=none` pair reads as whole to
-  the start: it decides by that pair alone.
+  the start: it decides by the record's first line and that pair alone.
+- A `ready` record that stands alone, with no `end` record, is removed ahead
+  of the library's read of the mark of the boot, so a start that the mark
+  then refuses has removed that record, where the hosted client's start
+  reads the mark first and leaves its records over one.
+- A record that names a held stage and was staged and never renamed, as a
+  process killed between the two leaves one, is read by nobody: the start
+  looks at `end` alone, and its first record's write removes the staged file.
+- A record of the hosted client that reads `held=none` can stand for a start
+  of that program that parked with its function not shown stopped, and this
+  start goes on over it as over any record that reads so.
+- A contained start or stop of this program leaves no `end` record, so where
+  its process is killed the next start finds none, and the mark of the boot
+  is the one guard then.
 - Where the entry `bind.lock` stands, no start of either program publishes an
   `end` record between the start's lookup and its last removal: the start
   holds its own lock and the hosted client's, and each program publishes its
@@ -176,6 +214,8 @@ hosted client beside the program. The
 refusal's case asks for the lock from outside while a refused start's line
 stands on an error stream with no room, for three refusals; the refusals
 over the program's own lock, over the kernel's identity and over a removal
-that fails have no row. No
+that fails have no row. The case of this program's own lock has one
+refusal, the held record's: a `stop` and a second start end while that
+start's line stands. No
 fixture arranges a short read of a regular file, so no case rejects a reader
 that judges the bytes of one read without the entry's size.

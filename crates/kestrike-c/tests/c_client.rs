@@ -202,6 +202,24 @@ fn brimmed(room: &PipeWriter) {
 /// Panics where a step of the run fails, and where the program ended or
 /// [`LIMIT`] passed with no entry of the program's own lock, which ends it.
 fn stalled(scene: &Scene, program: &Path, words: &[String]) -> (bool, Option<i32>, String) {
+    stalled_beside(scene, program, words, || ()).0
+}
+
+/// [`stalled`] with `beside`, an act of the case's that runs while the
+/// program's line stands: behind the ask that took the lock of `bind.lock`,
+/// which is given back first, and ahead of the pipe's read. The program
+/// counts as up only where it is up at that ask's end and behind the act as
+/// well. Returns what [`stalled`] returns, and what the act returned.
+///
+/// # Panics
+///
+/// Panics as [`stalled`] does.
+fn stalled_beside<T>(
+    scene: &Scene,
+    program: &Path,
+    words: &[String],
+    beside: impl FnOnce() -> T,
+) -> ((bool, Option<i32>, String), T) {
     let (mut out, room) = io::pipe().expect("a pipe is made");
     brimmed(&room);
     // The command holds the pipe's write end, and the pipe ends only without it: the command drops with its block.
@@ -230,12 +248,14 @@ fn stalled(scene: &Scene, program: &Path, words: &[String]) -> (bool, Option<i32
     }
     let up = run.try_wait().expect("the program is waited for").is_none();
     drop(hosted);
+    let met = beside();
+    let up = up && run.try_wait().expect("the program is waited for").is_none();
     let mut text = String::new();
     let read = out.read_to_string(&mut text);
     read.expect("the program's error stream is read");
     let status = run.wait().expect("the program is waited for");
     let said = text.trim_start_matches('\n').to_owned();
-    (took && up, status.code(), said)
+    ((took && up, status.code(), said), met)
 }
 
 fn entries(directory: &Path) -> Vec<String> {
@@ -891,6 +911,7 @@ native/containment.rs :: pub const FRAME: usize = 4096; :: c_client.c :: #define
 native/hosted.rs :: const TOLD: Duration = Duration::from_secs(2); :: c_client.c :: #define TOLD_MS 2000
 native/hosted.rs :: const TURN: Duration = Duration::from_millis(50); :: c_client.c :: #define TURN_MS 50
 native/hosted.rs :: const RECORD_BYTES: u64 = 1 << 16; :: c_client.c :: #define HOSTED_RECORD (1 << 16)
+native/hosted.rs :: const FORMAT: &str = \"1\"; :: c_client.c :: #define HOSTED_FORMAT \"1\"
 soak/mod.rs :: let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x9E37_79B9_7F4A_7C15; :: c_client.c :: uint64_t stream = ((uint64_t)object.number << 32 | object.generation) ^ UINT64_C(0x9E3779B97F4A7C15);
 soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
 soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
@@ -949,15 +970,18 @@ mod program {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Instant;
 
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        FREED, HELD, HOLDS, HOSTED_HELD, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RUNS, SEED, STAGES,
-        STATED, Scene, Served, UNREAD, UNRESOLVED, WRITE_SIGNALS, asked, bound, checked, client,
-        complete, entries, filled, held, idle, keyed, nonce, probed, ran, ran_under, reload,
-        replied, scripted, served, serving, sessionless, shipped, stalled, symlink, valued,
+        FREED, HELD, HOLDS, HOSTED_HELD, LIMIT, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RUNS, SEED,
+        STAGES, STATED, Scene, Served, TURN, UNREAD, UNRESOLVED, WRITE_SIGNALS, asked, bound,
+        checked, client, complete, entries, filled, held, idle, keyed, nonce, probed, ran,
+        ran_under, reload, replied, scripted, served, serving, sessionless, shipped, stalled,
+        stalled_beside, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1075,12 +1099,15 @@ mod program {
     /// than the 424 receive buffers the reserve leaves. A tenth row holds
     /// the other side of that bound: the 416 boxes of 13 slots fit the 424,
     /// so that record passes every check as well and reads the mappings'
-    /// number. Where a service is up, the hosted
-    /// program's by its lock or this program's by its own, the start is
+    /// number. Where another process holds the hosted program's lock, as a
+    /// service of that program does, or a service of this program is up by
+    /// its own, the start is
     /// refused with every entry as it stood, and so it is with a lock's
     /// entry that is open to others or has a second name, with a state
     /// directory its group can write, and with one on a file system outside
-    /// the rule of owner's list, where nothing is made.
+    /// the rule of owner's list, where nothing is made. The line over the
+    /// hosted program's lock names its entry and no holder: the case holds
+    /// that lock itself, and no service of either program is up.
     #[test]
     fn a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand() {
         let scene = Scene::made();
@@ -1094,9 +1121,14 @@ mod program {
         keyed(&scene.state.join("bind.lock"), "", 0o600);
         scene.seeded();
         let hosted = held("bind.lock");
-        let up = ended("a hosted service holds the state directory's lock");
+        let up = ended(
+            "the lock of the state directory's entry bind.lock is held by another process, or the entry could not be opened",
+        );
         assert_eq!(ran(client(), &words), up);
-        scene.kept(&["bind.lock", "end"], "a hosted service is up");
+        scene.kept(
+            &["bind.lock", "end"],
+            "another process holds the hosted program's lock",
+        );
         // If a child inherits the open file description, `hosted.unlock()` releases the shared lock
         // even while the child holds its descriptor.
         hosted.unlock().expect("the lock is given back");
@@ -1187,7 +1219,10 @@ mod program {
     /// stage, one of a byte more than the hosted program's bound, one inside
     /// that bound whose second `held` pair stands behind byte 512, the bound
     /// of a record of this program's, one its
-    /// group can write, a directory, and a link to a whole record. Each
+    /// group can write, a directory, and a link to a whole record. So does a
+    /// record whose first line names neither format, though its one `held`
+    /// pair reads `none`: one of another format, one with no format line,
+    /// and one whose format line stands second. Each
     /// refused start leaves the entry, the `ready` record and the socket
     /// as they stood, the record byte for byte. Each refusal is read a
     /// second time from the service over the stand-in under its script
@@ -1202,6 +1237,8 @@ mod program {
     /// refuses the hosted program's whole record, a search for the text
     /// `held=none` anywhere in the entry, a read of the first `held` pair
     /// alone, a search of a record's first 512 bytes alone, a start that
+    /// decides by the `held` pair whatever the record's first line reads,
+    /// a start that
     /// removes the `ready` record or the socket
     /// ahead of its read, and a start that calls the library's start ahead
     /// of its read and refuses behind it.
@@ -1320,6 +1357,21 @@ mod program {
             ),
             ("a directory", Entry::Directory, UNREAD),
             ("a link to a whole record", Entry::Link, UNREAD),
+            (
+                "another format with held=none",
+                Entry::Record(FREED.replace("format=c1", "format=12")),
+                UNREAD,
+            ),
+            (
+                "no format line",
+                Entry::Record(FREED.replace("format=c1\n", "")),
+                UNREAD,
+            ),
+            (
+                "a format line that stands second",
+                Entry::Record(FREED.replace("format=c1\nword=serve\n", "word=serve\nformat=c1\n")),
+                UNREAD,
+            ),
         ];
         for (name, entry, line) in &refused {
             let before = stood(entry);
@@ -1443,6 +1495,95 @@ mod program {
         refused("an end entry that does not read", UNREAD, &stand);
         keyed(&end, HOSTED_HELD, 0o600);
         refused("a record that names a held stage", UNRESOLVED, &stand);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A start that is refused gives this program's own lock back ahead of
+    /// its line as well, the lock of the state directory's entry
+    /// `c_client.lock`, so a line that stands keeps no `stop` of this
+    /// program waiting and no second start of it out. A `ready` record of a
+    /// run stands, with a free `bind.lock` and no `end` record. A `stop`
+    /// notes that run and starts its words, which leave a mark and wait for
+    /// the case; behind the mark, so behind the stop's look at `end`, the
+    /// case leaves that run's `end` record with a held stage, as a `serve`
+    /// whose stop held one publishes it, and starts a `serve` over an error
+    /// stream that is a pipe with no room. That start reads the record and
+    /// is refused, and the write of its line stands. Once an ask from
+    /// outside has taken the lock of `bind.lock`, which that start gives
+    /// back at its refusal, the case lets the stop's words end: the `stop`
+    /// takes this program's lock and ends at 1 over a record that reads no
+    /// stop that freed, and a second `serve` then ends at 1 with the line of
+    /// the unresolved stop, both while the first start is still up. The
+    /// case then reads the pipe: the first start ends at 1 with the same
+    /// line, and the state directory holds what stood, byte for byte.
+    ///
+    /// The case rejects a refusal that writes its line with this program's
+    /// lock held: the `stop` then tries the lock for as long as the line
+    /// stands, since the `ready` record it noted is unchanged, and the
+    /// second start is refused over the lock, with no word of the record.
+    #[test]
+    fn a_refused_start_gives_this_program_s_lock_back_ahead_of_its_line() {
+        let scene = Scene::made();
+        let words = scene.words(&scene.key);
+        let state = scene.state.to_str().expect("text");
+        let (end, ready) = (scene.state.join("end"), scene.state.join("ready"));
+        let (mark, gate) = (scene.own.join("mark"), scene.own.join("gate"));
+        let noted =
+            "format=c1\nword=serve\nrun=RUN\nfirst=2048kB:10\nsecond=2048kB:1\nstart_us=5\n";
+        let noted = noted.replace("RUN", RUNS[0]);
+        let held = FREED.replace("held=none", "held=3");
+        let held = held.replace("ok=true", "ok=false");
+        assert!(held.contains(RUNS[0]), "premise: both records name one run");
+        keyed(&scene.state.join("bind.lock"), "", 0o600);
+        keyed(&ready, &noted, 0o600);
+        // The words wait for the gate for five minutes at the most, so a case that fails leaves no process.
+        let script = "touch 'MARK'; turns=0; until [ -e 'GATE' ] || [ \"$turns\" -gt 6000 ]; do sleep 0.05; turns=$((turns + 1)); done";
+        let script = script.replace("MARK", mark.to_str().expect("text"));
+        let script = script.replace("GATE", gate.to_str().expect("text"));
+        let mut stop = Command::new(client());
+        stop.args(["stop", "--state", state, "--", "/bin/sh", "-c", &script]);
+        stop.env_clear().stdin(Stdio::null()).stdout(Stdio::null());
+        let mut stop = stop
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the stop starts");
+        let began = Instant::now();
+        while !mark.exists() && began.elapsed() < LIMIT {
+            thread::sleep(TURN);
+        }
+        keyed(&end, &held, 0o600);
+        let (first, (beside, second)) = stalled_beside(&scene, client(), &words, || {
+            fs::write(&gate, "").expect("the gate stands");
+            let began = Instant::now();
+            let mut ended = stop.try_wait().expect("the stop is waited for");
+            while ended.is_none() && began.elapsed() < LIMIT {
+                thread::sleep(TURN);
+                ended = stop.try_wait().expect("the stop is waited for");
+            }
+            (ended.is_some(), ran(client(), &words))
+        });
+        let stopped = stop.wait_with_output().expect("the stop is waited for");
+        let stopped = (
+            beside,
+            stopped.status.code(),
+            String::from_utf8_lossy(&stopped.stderr).into_owned(),
+        );
+        let unfreed = "c_client: the end record reads no stop that freed\n";
+        let unresolved = format!("c_client: {UNRESOLVED}\n");
+        let expected = (
+            (true, Some(1), unfreed.to_owned()),
+            (Some(1), String::new(), unresolved.clone()),
+            (true, Some(1), unresolved),
+        );
+        assert_eq!(
+            (stopped, second, first),
+            expected,
+            "the stop with whether it ended while the first start's line stood, the second start, and the first"
+        );
+        let stand = ["bind.lock", "c_client.lock", "end", "ready"];
+        assert_eq!(entries(&scene.state), stand);
+        let records = (fs::read_to_string(&end), fs::read_to_string(&ready));
+        assert_eq!((records.0.ok(), records.1.ok()), (Some(held), Some(noted)));
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

@@ -460,7 +460,8 @@ The C program of the host exercise, `c_client serve`
 starts in the place of `kestrike-client serve`, in the same state
 directory, and can find there an `end` record of its own format or of the
 hosted client's. It reads that record ahead of its first removal as well,
-by its `held` pair alone, and is the stricter of the two. Over a record
+by its first line, which names the format, and its `held` pair alone, and
+is the stricter of the two. Over a record
 that names a held stage it is refused at status 1 and removes nothing, as
 the hosted client is over such a record of its own format, and the owner
 of that escalation removes the record as above. The hosted client does not
@@ -468,11 +469,14 @@ read the C program's format: over a record of that format that names a
 held stage it does not take the record as whole and does not refuse on that
 record alone, so a start that nothing else refuses goes on and removes it.
 The C program is refused the same way over an `end` entry that does
-not read as a whole record with one `held` pair, where the hosted client
+not read as a whole record of either format with one `held` pair, where the
+hosted client
 goes on over a record it read and does not take as whole: the C program
-reads no more of a record than that pair, so it cannot tell such an entry
+reads no more of a record than its first line and that pair, so it cannot
+tell such an entry
 from a record that names a held stage. It goes on, and removes the
-record, only over a whole record whose `held` reads `none`. "The day's
+record, only over a whole record of either format whose `held` reads
+`none`. "The day's
 lines" has its two lines.
 
 ## The directories
@@ -558,7 +562,7 @@ ran.
 | `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |
 | `the state directory: the end record could not be read: <error>: this start removes nothing ...` | The start was refused under its locks, at status 1, and removed no record: its read of the `end` entry failed for another cause than the entry's absence, as it does over an entry that is a symbolic link, so the start could not tell whether that record names a held stage. The line holds the read's error. Leave both records where they are for whoever reads the fault. A start begins in that directory once the record reads or is gone; where it reads and names a held stage, the row above holds. `check` answers `check:record: the end record could not be read: ...` over the same entry. |
 | `c_client: the state directory's end record names a held stage: that stop is unresolved ...` | The C program of the host exercise was refused at status 1 and removed no record: the `end` record, of its own format or of the hosted client's, names a held stage, so that start's stop is unresolved (see "The stop timeout"). Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. |
-| `c_client: the state directory's end record does not read as a whole record with one held pair ...` | The C program was refused at status 1 and removed no record: the `end` entry holds no `held` pair or a second one, is cut ahead of its last line feed, holds more than 65,536 bytes, is no regular file, is open to the writes of its group or of others, or could not be read, so the start could not tell whether it names a held stage. Start no client again and leave both records where they are for whoever reads the fault. A start of the C program begins in that directory once the record reads `held=none` or is gone; where it reads and names a held stage, the row above holds. |
+| `c_client: the state directory's end record does not read as a whole record with one held pair ...` | The C program was refused at status 1 and removed no record: the `end` entry opens with no line of either format, holds no `held` pair or a second one, is cut ahead of its last line feed, holds more than 65,536 bytes, is no regular file, is open to the writes of its group or of others, or could not be read, so the start could not tell whether it names a held stage. Start no client again and leave both records where they are for whoever reads the fault. A start of the C program begins in that directory once the record reads `held=none` or is gone; where it reads and names a held stage, the row above holds. |
 | `--key-file: Ring(Unknown { principal: <p> }): the file holds a line of principal <p>, and --principal names <q>` | The key file is another principal's, or `--principal` is wrong. Give the file and the number of one principal. |
 | `the start failed: --shard 0 is no shard number: Config(Slots)` | Shard numbers begin at 1. Give the owner's shard to `--shard`. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |

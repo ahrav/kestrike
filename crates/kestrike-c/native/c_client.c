@@ -24,7 +24,8 @@
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, which it takes at one try
  * where that lock's entry `bind.lock` stands and keeps to its last removal,
- * or to its refusal, whose line it writes with the lock given back,
+ * or to its refusal, whose line it writes with that lock and its own given
+ * back,
  * takes its own, on the
  * entry `c_client.lock`, at one try, reads an `end` record that stands there,
  * removes the records `end` and `ready`
@@ -60,11 +61,14 @@
  * The `end` record that a `serve` finds is an earlier start's, of this
  * program's format or of the hosted program's, whose `serve` and `start-fail`
  * start in the same state directory. It is read ahead of every removal, to
- * the hosted format's bound of 65,536 bytes, and by its `held` pair alone: the
- * start goes on, and removes it, only where it reads as a whole record with
+ * the hosted format's bound of 65,536 bytes, and by its first line and its
+ * `held` pair alone: the
+ * start goes on, and removes it, only where it reads as a whole record whose
+ * first line is `format=c1` or `format=1`, with
  * one `held` pair that reads `none`. A record that names a held stage is the
  * one word of a stop that is unresolved, and an entry under that name that
- * does not read so (no `held` pair or a second one, a record cut ahead of its
+ * does not read so (a first line of neither format, no `held` pair or a
+ * second one, a record cut ahead of its
  * last line feed or above the bound, an entry that is no regular file or that
  * its group or others can write, a read that fails) may be such a word. The
  * start refuses either at status 1 with a line that names the record, and
@@ -73,7 +77,8 @@
  * entry reads `held=none` or is gone.
  *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
- * directory's lock, which a `serve` holds from ahead of its first removal to
+ * directory's lock, which a `serve` that is not refused holds from ahead of
+ * its first removal to
  * its exit, and ends at 0 only where those words ended at 0, a whole `ready`
  * record named a run of the kernel's form and a time of the start as a
  * `serve` prints one, a number with no sign and no zero ahead of it, ahead
@@ -1395,6 +1400,8 @@ static int64_t counted(uint64_t kilobytes, char *text)
 #define COUNT 48
 /* The most bytes a record of the hosted program's format holds. */
 #define HOSTED_RECORD (1 << 16)
+/* The format that a record of the hosted program opens with. */
+#define HOSTED_FORMAT "1"
 
 /*
  * Turns `pairs`, a record's pairs a space apart, into the record's lines in
@@ -1473,6 +1480,15 @@ static ssize_t record_read(int state, const char *name, char *text, size_t bound
 }
 
 /*
+ * Whether `text`, a record as `record_read` leaves one, behind a line feed,
+ * opens with `line`, a line feed and a record's first line.
+ */
+static int opens(const char *text, const char *line)
+{
+	return strncmp(text, line, strlen(line)) == 0;
+}
+
+/*
  * Tells the service manager that the unit is ready, where NOTIFY_SOCKET names
  * its socket: an absolute path, or `@` and a name of the abstract namespace.
  * The datagram has TOLD_MS to leave, one deadline across every send: one that
@@ -1542,8 +1558,16 @@ static int failed(const char *what, const char *reason)
 }
 
 /*
+ * The descriptor of this process's own lock, which `locked` opens once. A
+ * start's refusal closes it, and no later call of the process asks for the
+ * lock: a refused `serve` writes its line and returns to its exit.
+ */
+static int own = -1;
+
+/*
  * Takes the lock of the held state directory `state` as `how` asks, for the
- * process's life: a lock of its entry `c_client.lock`, a file of this user's
+ * process's life or to a start's refusal: a lock of its entry
+ * `c_client.lock`, a file of this user's
  * with one name that is closed to every other, made where none stands, with
  * its owner's two bits set anew, whatever mask made it. Only its owner and
  * root can open it, so only they can hold its lock. Returns whether the lock
@@ -1551,15 +1575,14 @@ static int failed(const char *what, const char *reason)
  */
 static int locked(int state, int how)
 {
-	static int lock = -1;
 	struct stat entry;
 
 	errno = 0;
-	if (lock < 0)
-		lock = openat(state, "c_client.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-	return lock >= 0 && fstat(lock, &entry) == 0 && S_ISREG(entry.st_mode) &&
+	if (own < 0)
+		own = openat(state, "c_client.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	return own >= 0 && fstat(own, &entry) == 0 && S_ISREG(entry.st_mode) &&
 	       entry.st_nlink == 1 && entry.st_uid == geteuid() && (entry.st_mode & 077) == 0 &&
-	       fchmod(lock, 0600) == 0 && flock(lock, how) == 0;
+	       fchmod(own, 0600) == 0 && flock(own, how) == 0;
 }
 
 /*
@@ -1571,7 +1594,7 @@ static int locked(int state, int how)
  * publishes a record there. The caller gives it back behind its last
  * removal, ahead of the library's start, which takes the same entry's lock
  * where the mappings stand in the state directory, or ahead of its line
- * where it refuses the start. An entry that does not
+ * where it refuses the start, with this program's own lock. An entry that does not
  * stand is no such start's and has no lock to hold: `*lock` is then below
  * zero.
  */
@@ -1583,15 +1606,18 @@ static int unserved(int state, int *lock)
 
 /*
  * A refusal of a start that holds `lock`, the hosted program's lock, where
- * its entry stood: the lock goes back ahead of the line. A refused start
- * removes nothing more, so it needs the lock no longer, and a line that a
- * full error stream holds back then keeps no start of the hosted program
- * out.
+ * its entry stood, and may hold this program's own: both go back ahead of
+ * the line. A refused start removes nothing more, so it needs neither lock
+ * any longer, and a line that a full error stream holds back then keeps no
+ * start of either program out, and keeps no `stop` of this program trying
+ * its lock for as long as the line stands.
  */
 static int refusal(int lock, const char *what, const char *reason)
 {
 	if (lock >= 0)
 		close(lock);
+	if (own >= 0)
+		close(own);
 	return failed(what, reason);
 }
 
@@ -1689,9 +1715,14 @@ static int serve(struct start *start)
 	state = private_open(start->state, S_IFDIR, 022, &why);
 	if (state < 0)
 		return failed("--state: ", why);
-	/* A service that is up keeps every entry: the look comes ahead of the lock's own. */
+	/*
+	 * A holder of the hosted program's lock, a service of that program
+	 * among them, keeps every entry: the look comes ahead of the lock's
+	 * own. The line names the entry and no holder, since the look sees none.
+	 */
 	if (!unserved(state, &hosted))
-		return failed("a hosted service holds the state directory's lock", "");
+		return failed("the lock of the state directory's entry bind.lock is held by another "
+			      "process, or the entry could not be opened", "");
 	if (!locked(state, LOCK_EX | LOCK_NB))
 		return refusal(hosted, "the state directory's lock is held, or is no closed file", "");
 	/* The start's identity, which both its records hold. */
@@ -1707,16 +1738,18 @@ static int serve(struct start *start)
 	 * An `end` record that stands is read ahead of every removal. One that
 	 * names a held stage is the one word of a stop that is unresolved, and
 	 * an entry that does not read as a whole record with one `held` pair,
-	 * of this format or of the hosted program's, may be such a word: the
-	 * start refuses either and removes nothing. It goes on over a record
-	 * whose `held` reads `none`, and only a lookup that finds the entry
-	 * absent counts as absent.
+	 * of this format or of the hosted program's by its first line, may be
+	 * such a word: the start refuses either and removes nothing. It goes on
+	 * over a record of either format whose `held` reads `none`, and only a
+	 * lookup that finds the entry absent counts as absent.
 	 */
 	if (fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
 		static char end[HOSTED_RECORD + 3];
-		const char *stage = record_read(state, "end", end, HOSTED_RECORD) < 0 ? NULL :
-				    strstr(end, "\nheld=");
+		const char *stage = NULL;
 
+		if (record_read(state, "end", end, HOSTED_RECORD) >= 0 &&
+		    (opens(end, "\nformat=c1\n") || opens(end, "\nformat=" HOSTED_FORMAT "\n")))
+			stage = strstr(end, "\nheld=");
 		if (stage == NULL || strstr(stage + 1, "\nheld=") != NULL)
 			return refusal(hosted,
 				       "the state directory's end record does not read as a whole "
@@ -1916,7 +1949,9 @@ static int stop(const char *path, char **words)
 		return failed("no whole ready record stood ahead of the stop's words: ",
 			      "the end record behind them is bound to no start");
 	/*
-	 * A start holds this lock to its exit: in hand, the start has ended.
+	 * A start that is not refused holds this lock to its exit, and a
+	 * refused one published no `ready` record: in hand, the noted start has
+	 * ended.
 	 * The lock is tried every turn, and a `ready` record that is no longer
 	 * the one noted ahead of the words is another start's, whose life this
 	 * stop does not wait for.
