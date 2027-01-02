@@ -989,17 +989,31 @@ pub(crate) fn owner_hold(records: &ShardRecords) -> Option<Blocker> {
 }
 
 fn nominates(entry: &VolumeEntry, record: &ShardRecord) -> bool {
+    nominates_at(entry, (record.shard, record.active, Target::of(record)))
+}
+
+/// Whether `entry` is a standby's report of a takeover of `shard` on `volume` at `target` that was refused
+/// `Unfenced`: the nomination of the owner's end at that target.
+fn nominates_at(entry: &VolumeEntry, (shard, volume, target): (Shard, VolumeId, Target)) -> bool {
     let attempt = &entry.recovery;
     let current = attempt.outcome == Some(RecoveryOutcome::Refused)
         && attempt.check == Some(RecoveryCheck::Unfenced);
-    entry.shard == record.shard
-        && entry.volume == record.active
+    entry.shard == shard
+        && entry.volume == volume
         && entry.phase == Some(OwnerPhase::Standby)
         && entry.waiting_takeover()
-        && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
+        && held_tenure(target).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
         && entry.named == Some(true)
         && current
+}
+
+/// Whether the survey read `view`'s report and that report holds no nomination of `at`, a shard, its active
+/// volume and its target (`nominates_at`). `false` for a report the survey did not read: an unknown nomination
+/// is no withdrawn one.
+pub(crate) fn withdraws(view: &HostView, at: (Shard, VolumeId, Target)) -> bool {
+    let report = view.report.as_ref().filter(|_| view.read);
+    report.is_some_and(|report| !report.entries.iter().any(|entry| nominates_at(entry, at)))
 }
 
 /// `nominated` returns `true` when the survey's `view` of the named standby permits the takeover fence to end `host`'s
@@ -4095,7 +4109,8 @@ impl<'a> Zone<'a> {
 
     fn relists(&self, records: &ShardRecords, host: Host) -> bool {
         let rows = (&self.peers[..], self.stated.rows());
-        relists(self.view, rows, &records.record, &records.active, host)
+        let unsighted = (host, |_| false);
+        relists(self.view, rows, &records.record, &records.active, unsighted)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -4786,20 +4801,21 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
 
 /// `relists` returns true where the plan may end `host`'s attach of `record`'s active volume, [`relist_ready`] names
 /// the instance of that attach as gone, and the active volume's listing shows the instance. A late or absent listing
-/// counts as one that shows the instance.
+/// counts as one that shows the instance, and so does `sighted`, which a step of an actuation gives as true where
+/// a listing of its call showed the instance or was not read; the plan gives `|_| false`.
 pub(super) fn relists(
     view: &ZoneView,
     (peers, stated): (&[Peer], &[Peer]),
     record: &ShardRecord,
     volume: &VolumeRecord,
-    host: Host,
+    (host, sighted): (Host, impl Fn(InstanceId) -> bool),
 ) -> bool {
     let gone = relist_ready(volume, host, peers, stated, &[]);
     let omitted = |instance: InstanceId| {
         let listing = view.listing(record.active);
         listing.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
     };
-    let listed = |instance| view.late_volumes || !omitted(instance);
+    let listed = |instance| view.late_volumes || !omitted(instance) || sighted(instance);
     reclaimable(record, host) && gone.is_some_and(|(_, instance)| listed(instance))
 }
 

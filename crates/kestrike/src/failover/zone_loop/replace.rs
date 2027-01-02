@@ -119,7 +119,10 @@
 //!   shows neither and its shard read shows both, so a replacement the shard record superseded by that read takes
 //!   no attach record and no attach request. Neither effect carries a condition on the shard record's version: a
 //!   flip or a naming that commits behind the step's shard read meets one attach record or one attach request of
-//!   the replacement, and the next survey reads it.
+//!   the replacement, and the next survey reads it. The attach request also follows a second read of the
+//!   replacement's record, behind the step's attachment listing, that finds the record at the version of the read
+//!   that admitted the request (`Self::replacement_unmoved`, RECORD-AFTER-LISTING in `zone_loop::reclaim`); a
+//!   read that differs waits `Reason::Moved`.
 //! - PLANNED-HOST: the attach request, the spare naming and the flip act on the host the plan gave the step. The
 //!   step reads the replacement's attach event in its own read of the volume record. Where that event names a
 //!   host other than the plan's, or the plan named none, the step waits `Reason::Moved` ahead of those three
@@ -765,8 +768,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if let Err(verdict) = self.unmoved(shard, receipt) {
             return (verdict, None);
         }
-        let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
-            Ok(read) => read.into_value(),
+        let (held, admitted_at) = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
+            Ok(read) => (read.value().clone(), read.version()),
             Err(error) => return (self.failed(error.into()), None),
         };
         if held.state >= VolumeState::Retired {
@@ -884,7 +887,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(_) => {
                 let (verdict, replaced) = self.attach_replacement(
                     tick.now_us,
-                    (&record, volume, instance),
+                    (&record, (volume, admitted_at), instance),
                     budget,
                     effects,
                 );
@@ -1662,12 +1665,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Sends the replacement's attach request after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure and spare slot (`Self::shard_unmoved`). The caller passes an `observed` that names no
-    /// spare.
+    /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), and after a read of the replacement's record,
+    /// in this call and behind the step's listing, that finds it at `admitted_at`, the version of the read that
+    /// admitted the request ahead of that listing (`Self::replacement_unmoved`). The caller passes an `observed`
+    /// that names no spare.
     fn attach_replacement(
         &mut self,
         now_us: u64,
-        (observed, volume, instance): (&ShardRecord, VolumeId, InstanceId),
+        (observed, (volume, admitted_at), instance): (
+            &ShardRecord,
+            (VolumeId, Version),
+            InstanceId,
+        ),
         budget: &mut Budget<'_>,
         effects: &mut impl Attacher,
     ) -> (Verdict, Option<Replaced>) {
@@ -1681,6 +1690,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         if let Err(verdict) = self.shard_unmoved(observed) {
+            return (verdict, None);
+        }
+        if let Err(verdict) = self.replacement_unmoved(volume, admitted_at) {
             return (verdict, None);
         }
         let ahead_us = match budget.spend_call() {
@@ -1742,6 +1754,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             {
                 Ok(())
             }
+            Ok(_) => Err(Verdict::Wait(Reason::Moved)),
+            Err(error) => Err(self.failed(error.into())),
+        }
+    }
+
+    /// The step's read of the replacement's record behind its attachment listing: `Ok` while the record stands
+    /// at `admitted_at`, the version of the read ahead of the listing that admitted the attach request, and
+    /// `Moved` otherwise. The record that admits the request is so one that was read behind the listing: a
+    /// replacement that another reconciler retired, or whose first entry it changed, while the provider answered
+    /// takes no request. A write that commits after this read is the next step's to read.
+    fn replacement_unmoved(
+        &mut self,
+        volume: VolumeId,
+        admitted_at: Version,
+    ) -> Result<(), Verdict> {
+        match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
+            Ok(read) if read.version() == admitted_at => Ok(()),
             Ok(_) => Err(Verdict::Wait(Reason::Moved)),
             Err(error) => Err(self.failed(error.into())),
         }

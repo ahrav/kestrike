@@ -448,3 +448,51 @@ fn a_directory_that_leaves_the_shard_out_keeps_the_slot_while_a_listing_shows_th
         assert_eq!(shows(&cell, candidate), refuted, "{row}");
     }
 }
+
+/// The release of a census slot judges each listing of its call, and not the survey's alone. The candidate's
+/// entry is gone and its instance is attached again, and the survey's listing answers from an older state and
+/// omits it, so the plan releases the slot that proves shard 1's right to detach the instance. The case puts
+/// the candidate's detach step ahead of the release in that plan, as a step that lists the volume earlier in
+/// the same call. Where that listing shows the instance, and where it is not read, the release keeps the slot
+/// and waits `Moved`; with no such step the release drops the slot on the survey's listing, as before.
+/// Fails where the release asks the survey's listing alone: the slot leaves behind a later listing of the
+/// same call that shows the instance, and shard 1 has lost its right to detach it.
+#[test]
+fn a_listing_of_the_call_that_shows_the_candidate_keeps_the_slot_that_the_survey_would_release() {
+    use crate::failover::attachments::Unlisted;
+    for row in ["none", "shows", "unread"] {
+        let (mut cell, candidate, reserved) = relisted_behind_the_gone_mark();
+        let (detach, release) = (detach_of(candidate), release_of(reserved));
+        let shown = instance(candidate.get());
+        let mut rows = cell.fixture.world.volumes.clone();
+        let listed = rows.iter_mut().find(|listed| listed.volume == volume(1));
+        let listed = &mut listed.unwrap().attachments;
+        listed.retain(|id| id != shown.as_str());
+        cell.fixture.world.faults.surveys.push_back(rows);
+        cell.stall_us = Some(0);
+        let mut survey = cell.survey();
+        let steps = &mut survey.edit().plan.steps;
+        let at = steps.iter().position(|step| *step == release);
+        let at = at.unwrap_or_else(|| panic!("{row}: no release in {steps:?}"));
+        assert!(!steps.contains(&detach), "{row}: {steps:?}");
+        if row != "none" {
+            steps.insert(at, detach);
+        }
+        if row == "unread" {
+            let answers = &mut cell.fixture.world.faults.answers;
+            answers.insert(volume(1), [Err(Unlisted)].into());
+        }
+        assert!(shows(&cell, candidate), "{row}: the instance is attached");
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let (kept, verdict) = match row {
+            "none" => (None, Verdict::Advance),
+            _ => (Some(reserved), Verdict::Wait(Reason::Moved)),
+        };
+        assert_eq!(
+            (ran(&outcomes, release), slot(&cell, 1)),
+            (Some((verdict, None)), kept),
+            "{row}: {outcomes:?}"
+        );
+    }
+}

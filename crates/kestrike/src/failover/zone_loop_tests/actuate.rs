@@ -3070,6 +3070,46 @@ fn an_attach_step_on_a_volume_that_left_service_sends_no_request() {
     assert!(cell.attach_calls().is_empty());
 }
 
+/// The record that admits an attach request is read behind the step's listing. The survey plans the attach of a
+/// candidate whose entry is live. While the attach step lists the volume, another reconciler ends that entry, or
+/// the volume leaves service; the listing shows no attachment of the candidate. The step judges by the record
+/// that stands behind its listing: it waits `Moved` and sends no request. Fails where the step reads the record
+/// ahead of its listing: the request then goes out for an entry that has ended or for a retired volume.
+#[test]
+fn an_attach_whose_entry_ends_or_whose_volume_retires_at_its_listing_is_not_requested() {
+    use super::world::ListingHook;
+    for retires in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let survey = cell.planned(attaching);
+        let candidate = candidate_of(&survey);
+        let (seq, _) = cell.volume(1).latest(candidate).unwrap();
+        let store = cell.store().clone();
+        let write: Box<dyn FnOnce()> = match retires {
+            true => Box::new(move || {
+                let retired = crate::failover::records::VolumeState::Retired;
+                plant_stored(&store, volume(1), |held| held.state = retired);
+            }),
+            false => Box::new(move || {
+                let gate = StandbyGate::qualified();
+                let mut other = Reconciler::new(reconciler_client(&store));
+                let ended = other.end_attach(&gate, shard(1), volume(1), candidate, seq);
+                ended.unwrap();
+            }),
+        };
+        cell.fixture.world.faults.listed = Some(ListingHook(volume(1), write));
+        let outcomes = cell.actuate(&survey);
+        let listed = &cell.fixture.world.faults.listed;
+        assert!(listed.is_none(), "{retires}: no listing");
+        let outcome = attach_outcome(&outcomes);
+        assert_eq!(
+            (outcome.verdict, outcome.reply),
+            (Verdict::Wait(Reason::Moved), None),
+            "{retires}"
+        );
+        assert!(cell.attach_calls().is_empty(), "{retires}");
+    }
+}
+
 #[test]
 fn an_enrolled_entry_bound_to_another_instance_is_neither_attached_nor_designated() {
     let mut cell = Cell::new(6, 1);

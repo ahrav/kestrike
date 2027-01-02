@@ -801,7 +801,7 @@ fn an_end_whose_newest_listing_omits_an_earlier_sighting_leaves_the_tick_s_write
     assert_eq!(second(&outcomes), UNKNOWN, "{outcomes:?}");
 }
 
-fn held_of(survey: &Survey, host: Host) -> u64 {
+pub(super) fn held_of(survey: &Survey, host: Host) -> u64 {
     let zone = survey.observation().zone.as_ref().ok().unwrap();
     let view = zone.hosts.iter().find(|view| view.entry.host == host);
     view.unwrap().held_us
@@ -3526,6 +3526,73 @@ fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
     assert!(held.len() > 4 && held.iter().all(|&kept| kept), "{kept:?}");
     assert!(!kept[abandon], "{kept:?}");
     cell.clean();
+}
+
+/// END-SETTLED behind an abandoned spare: the end that the abandon gives back keeps its first listing and waits
+/// `Settling` in its first round, as the case above reads it. Here the next attempt's attach never lands, so it
+/// names no spare and no flip follows, and the end is held back for longer than the settle time: each survey
+/// plans it and no actuation runs it. Given back, it advances at its first turn and the owner's entry is ended,
+/// since its first listing stood through each of those surveys. Fails where the loop drops the first listing
+/// of an end that no step ran, or keeps an end that comes back waiting behind a listing that has settled.
+#[test]
+fn an_end_held_back_longer_than_the_settle_time_behind_an_abandoned_spare_advances_at_its_first_turn()
+ {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    use super::world::AttachFault;
+    use crate::failover::zone_loop::replace::Replaced;
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    let unlisted = instance(lost.standby.unwrap().get());
+    cell.fixture.world.detach(lost.active, unlisted);
+    let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
+    let seq = cell.volume(1).live(owner).unwrap();
+    let key = (lost.shard, lost.active, seq);
+    let config = cell.bounds.config();
+    let (tick_us, settle_us) = (config.tick_us, config.detach_settle_us);
+    let end = |of: &&Outcome| matches!(of.step, Step::End { host, .. } if host == owner);
+    let mut first = None;
+    for _ in 0..TICKS {
+        let at = cell.now_us;
+        let (_, _, outcomes) = nominated_step(&mut cell, owner);
+        let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
+        if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&host.get()) {
+            cell.lose(host.get());
+        }
+        if let Some(ended) = outcomes.iter().find(end).map(|of| of.verdict) {
+            assert_eq!(ended, Verdict::Wait(Reason::Settling), "the first round");
+            first = Some(at);
+            break;
+        }
+    }
+    let first = first.expect("the end that the abandon gives back");
+    assert!(cell.zone.clean.contains_key(&key), "a first listing kept");
+    let unlanded = [AttachFault::Unlanded; TICKS];
+    cell.fixture.world.faults.attach.extend(unlanded);
+    cell.ends = false;
+    while cell.now_us <= first + 2 * tick_us + settle_us {
+        let at = cell.now_us;
+        let ((planned, _), awaits, outcomes) = nominated_step(&mut cell, owner);
+        assert!(planned && !awaits, "at {at}: the end is planned");
+        assert!(outcomes.iter().find(end).is_none(), "at {at}: held back");
+        assert!(
+            cell.zone.clean.contains_key(&key),
+            "at {at}: the first listing"
+        );
+        assert!(!flipped(&cell, &lost), "at {at}: a flip");
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "at {at}");
+    }
+    cell.ends = true;
+    let (_, _, outcomes) = nominated_step(&mut cell, owner);
+    let ended = outcomes.iter().find(end).map(|of| of.verdict);
+    assert_eq!(ended, Some(Verdict::Advance), "{outcomes:?}");
+    assert_eq!(
+        cell.volume(1).live(owner),
+        None,
+        "the owner's entry is ended"
+    );
+    assert!(!flipped(&cell, &lost), "no flip");
 }
 
 /// The helper writes the modified shard 1 record directly to the store.

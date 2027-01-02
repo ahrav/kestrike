@@ -1937,8 +1937,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// `end_deposed` takes `listing` as it is handed. Where it shows neither the standby's instance nor the
     /// owner's, that it is the later of two such listings `detach_settle_us` or more apart is the caller's to
-    /// hold: the zone loop's end says so of its listing and is refused [`ReconcileError::Stale`] where it does
-    /// not (END-SETTLED in `zone_loop::reclaim`).
+    /// hold: the zone loop's end says so of its listing, with the entry and the instance that its two listings
+    /// spoke of, and is refused [`ReconcileError::Stale`] where it does not (END-SETTLED in
+    /// `zone_loop::reclaim`). This function says it of the latest entry of `witness` and the instance that entry
+    /// binds or takes from `lookup`, so the pair stays open here by the function's own contract: the write
+    /// checks the entry and the instance and no listing of the caller's.
     pub fn end_deposed(
         &mut self,
         gate: &StandbyGate,
@@ -1948,16 +1951,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         listing: &[String],
         said: (&[Peer], &[Peer]),
     ) -> Result<(), ReconcileError> {
-        let listed = (peers, listing, true);
+        let latest = witness.latest();
+        let pair = latest.and_then(|entry| Some((entry.seq, entry.instance.or(lookup)?)));
+        let listed = (peers, listing, pair);
         self.end_deposed_over(gate, witness, lookup, listed, said, &mut || true)
     }
 
+    /// [`Reconciler::end_deposed`] for a caller that holds the two listings of END-SETTLED. `settled` names the
+    /// end that the caller's pair of listings spoke of, by the sequence number of its entry and the instance it
+    /// binds, and is `None` where `listing` is not the later of such a pair. `stands` is asked last, ahead of the
+    /// end's write.
     pub(crate) fn end_deposed_over(
         &mut self,
         _gate: &StandbyGate,
         witness: &Deposition,
         lookup: Option<InstanceId>,
-        (peers, listing, settled): (&[Peer], &[String], bool),
+        (peers, listing, settled): (&[Peer], &[String], Option<(u32, InstanceId)>),
         (stated, last): (&[Peer], &[Peer]),
         stands: &mut dyn FnMut() -> bool,
     ) -> Result<(), ReconcileError> {
@@ -2054,9 +2063,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                         });
                     }
                     // END-SETTLED: past the check above, a listing that does not show the standby's instance
-                    // omits the owner's, and ends the attach only as the later of the caller's two.
+                    // omits the owner's, and ends the attach only as the later of the caller's two, which spoke
+                    // of this entry and of the instance that this write binds to it.
                     let shown = || standby_shown(held, standby, rows, listing, fenced.stated);
-                    if !fenced.settled && !shown() {
+                    let paired = own.is_some_and(|own| fenced.settled == Some((seq, own)));
+                    if !paired && !shown() {
                         return Err(ReconcileError::Stale);
                     }
                     let elsewhere = |own| {
@@ -2183,18 +2194,35 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         peers: &[Peer],
         last: &[Peer],
     ) -> Result<Detachable, ReconcileError> {
+        let read = self.detachable_read(zone, record, volume, host, peers, last);
+        read.map(|(witness, _)| witness)
+    }
+
+    /// [`Reconciler::detachable`] with the volume record that its one read returned, the record the witness was
+    /// judged on. The zone loop's detach step judges its listing and the host's own entries by that record
+    /// (RECORD-AFTER-LISTING in `zone_loop::reclaim`), so the step reads the record once.
+    pub(crate) fn detachable_read(
+        &mut self,
+        zone: Zone,
+        record: &ShardRecord,
+        volume: VolumeId,
+        host: Host,
+        peers: &[Peer],
+        last: &[Peer],
+    ) -> Result<(Detachable, VolumeRecord), ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         self.entry_exits(zone, record.shard, read.value(), host)?;
         let (seq, instance) =
             detach_ready(read.value(), host, peers, last).ok_or(ReconcileError::Conflict)?;
-        Ok(Detachable {
+        let witness = Detachable {
             zone,
             volume,
             host,
             seq,
             instance,
-        })
+        };
+        Ok((witness, read.into_value()))
     }
 
     /// DETACH-RELISTED: the witness a control-plane detach of `host`'s gone attachment of `volume` requires, from a
@@ -2224,17 +2252,35 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         stated: &[Peer],
         last: &[Peer],
     ) -> Result<Relisted, ReconcileError> {
+        let read = self.relisted_read(zone, record, volume, host, peers, stated, last);
+        read.map(|(witness, _)| witness)
+    }
+
+    /// [`Reconciler::relisted`] with the volume record that its one read returned, as
+    /// [`Reconciler::detachable_read`] hands out its own.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn relisted_read(
+        &mut self,
+        zone: Zone,
+        record: &ShardRecord,
+        volume: VolumeId,
+        host: Host,
+        peers: &[Peer],
+        stated: &[Peer],
+        last: &[Peer],
+    ) -> Result<(Relisted, VolumeRecord), ReconcileError> {
         reclaims(record, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         self.entry_exits(zone, record.shard, read.value(), host)?;
         let ready = relist_ready(read.value(), host, peers, stated, last);
         let (seq, instance) = ready.ok_or(ReconcileError::Conflict)?;
-        Ok(Relisted {
+        let witness = Relisted {
             volume,
             host,
             seq,
             instance,
-        })
+        };
+        Ok((witness, read.into_value()))
     }
 
     /// LEFTOVER-DETACH: `leftover` returns the witnesses for detaching `volume`'s listed attachments of `instances`.
@@ -2562,7 +2608,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     #[expect(clippy::too_many_arguments)]
     pub fn deposition(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         target: Target,
         standby: Host,
@@ -2570,6 +2616,23 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         peers: &[Peer],
         last: &[Peer],
     ) -> Result<Deposition, ReconcileError> {
+        let read = self.deposition_read(gate, shard, target, standby, host, peers, last);
+        read.map(|(witness, _)| witness)
+    }
+
+    /// [`Reconciler::deposition`] with the volume record that its one read returned, as
+    /// [`Reconciler::detachable_read`] hands out its own.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn deposition_read(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        target: Target,
+        standby: Host,
+        host: Host,
+        peers: &[Peer],
+        last: &[Peer],
+    ) -> Result<(Deposition, VolumeRecord), ReconcileError> {
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
         shared(&record)?;
         if Target::of(&record) != target {
@@ -2596,7 +2659,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             pair: held.pinned(host, event.seq),
         };
         let own = held.events.iter().filter(|event| event.host == host);
-        Ok(Deposition {
+        let witness = Deposition {
             shard,
             target,
             standby,
@@ -2604,7 +2667,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             host,
             entries: own.map(entry).collect(),
             lapsed: None,
-        })
+        };
+        Ok((witness, read.into_value()))
     }
 
     /// `mark_deposed` appends a `Detach` for `witness.host()` when the `Ended` entry identified by
@@ -5907,14 +5971,15 @@ fn deposes(record: &ShardRecord, witness: &Deposition) -> bool {
 
 /// [`Reconciler::end_deposed`] checks both shard reads against `witness`, [`mark_room`] checks the end's
 /// volume record with `peers` and `listing`, and [`misstated`] detects a contradiction between `stated` and the
-/// owner's row when the end binds `lookup` to that entry. `settled` says that `listing` is the later of the
-/// caller's two listings that show neither the standby's instance nor the owner's.
+/// owner's row when the end binds `lookup` to that entry. `settled` names the end that the caller's two listings
+/// that show neither the standby's instance nor the owner's spoke of, by its entry's sequence number and the
+/// instance it binds, and is `None` where `listing` is not the later of such a pair.
 struct FencedEnd<'a> {
     witness: &'a Deposition,
     lookup: Option<InstanceId>,
     peers: &'a [Peer],
     listing: &'a [String],
-    settled: bool,
+    settled: Option<(u32, InstanceId)>,
     stated: &'a [Peer],
     last: &'a [Peer],
     stands: &'a mut dyn FnMut() -> bool,

@@ -4313,24 +4313,50 @@ fn a_fenced_end_beside_an_owner_with_no_entry_writes_nothing() {
 
 /// END-SETTLED at the writer: over a listing that shows neither the standby's instance nor the owner's, the end
 /// of a caller that does not hold it as the later of its two listings refuses `Stale` and writes nothing. The
-/// same listing held so ends the owner, and a listing that shows the standby's instance ends it with no pair.
-/// Fails where the writer takes the omission of the owner's instance alone from every caller.
+/// same listing held so for the entry and the instance that the write ends and binds ends the owner; a pair
+/// that spoke of another entry, or of another instance, is refused as no pair is. A listing that shows the
+/// standby's instance ends the owner with no pair. "Writes nothing" holds of the record's value and of the
+/// store's count of its commits.
+/// Fails where the writer takes the omission of the owner's instance alone from every caller, and where it
+/// takes its caller's word that some pair settled with no entry and no instance named.
 #[test]
 fn an_end_over_a_listing_that_shows_neither_instance_asks_its_caller_for_the_pair() {
     let gate = StandbyGate::qualified();
-    let rows: [(&str, Vec<String>, bool, bool); 3] = [
-        ("neither, no pair", Vec::new(), false, false),
-        ("neither, the pair", Vec::new(), true, true),
-        ("the standby, no pair", shown().to_vec(), false, true),
+    let (store, _, read) = first_witness();
+    let seq = read.latest().unwrap().seq;
+    let own = owner_instance(&store);
+    let other = instance_of(b_host());
+    assert_ne!(own, other);
+    type Pair = Option<(u32, InstanceId)>;
+    let rows: [(&str, Vec<String>, Pair, bool); 5] = [
+        ("neither, no pair", Vec::new(), None, false),
+        ("neither, the pair", Vec::new(), Some((seq, own)), true),
+        (
+            "neither, another entry's pair",
+            Vec::new(),
+            Some((seq + 1, own)),
+            false,
+        ),
+        (
+            "neither, another instance's pair",
+            Vec::new(),
+            Some((seq, other)),
+            false,
+        ),
+        ("the standby, no pair", shown().to_vec(), None, true),
     ];
     for (row, listing, settled, ends) in rows {
         let (store, mut steps, read) = first_witness();
-        let before = volume_now(&store);
+        let key = Key::Volume(volume_now(&store).volume);
+        let commits = |store: &Shared| store.0.borrow().commit_count(&key);
+        let before = (volume_now(&store), commits(&store));
         let lookup = Some(owner_instance(&store));
         let listed = (&[][..], &listing[..], settled);
         let ended = steps.end_deposed_over(&gate, &read, lookup, listed, (&[], &[]), &mut || true);
         let refused = (!ends).then_some(ReconcileError::Stale);
         assert_eq!(ended.err(), refused, "{row}");
-        assert_eq!(volume_now(&store) == before, !ends, "{row}");
+        let after = (volume_now(&store), commits(&store));
+        assert_eq!(after == before, !ends, "{row}");
+        assert_eq!(after.1, before.1 + usize::from(ends), "{row}");
     }
 }

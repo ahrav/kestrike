@@ -1077,6 +1077,50 @@ pub(super) fn recorded(cell: &mut Cell) -> VolumeId {
     panic!("no attach record within 40 ticks");
 }
 
+/// The record that admits the replacement's attach request is read behind the step's listing. The
+/// replacement's record holds its attach event, and the survey plans the attach request. While the step lists
+/// the replacement's attachments, another reconciler retires the replacement: the step reads the record again
+/// behind its listing, finds it moved and sends no request. The same survey with no such write sends the
+/// request. Fails where the step sends by the record that it read ahead of its listing and by the shard
+/// record alone: the request then goes out for a retired volume.
+#[test]
+fn a_replacement_that_retires_at_its_attach_step_s_listing_takes_no_attach_request() {
+    use super::actuate::plant_stored;
+    use super::turns::replace_of;
+    use super::world::ListingHook;
+    for retires in [false, true] {
+        let (mut cell, _) = lost_zone();
+        let replacement = recorded(&mut cell);
+        let held = crate::failover::sim::layout();
+        relist(&mut cell, replacement, VolumeStatus::Ok, Some(held));
+        let survey = cell.survey();
+        let requests = attach_requests(&cell, replacement);
+        if retires {
+            let store = cell.store().clone();
+            let retire = Box::new(move || {
+                plant_stored(&store, replacement, |held| {
+                    held.state = VolumeState::Retired
+                });
+            });
+            cell.fixture.world.faults.listed = Some(ListingHook(replacement, retire));
+        }
+        let outcomes = cell.actuate(&survey);
+        let listed = &cell.fixture.world.faults.listed;
+        assert!(listed.is_none(), "{retires}: no listing");
+        let step = replace_of(&outcomes, 1).map(|step| (step.verdict, step.replaced));
+        let (wanted, sent) = match retires {
+            true => ((Verdict::Wait(Reason::Moved), None), 0),
+            false => {
+                let requested = Replaced::Requested(AttachReply::Accepted);
+                ((Verdict::Advance, Some(requested)), 1)
+            }
+        };
+        assert_eq!(step, Some(wanted), "{retires}: {outcomes:?}");
+        let requested = attach_requests(&cell, replacement);
+        assert_eq!(requested, requests + sent, "{retires}");
+    }
+}
+
 pub(super) fn attached(cell: &mut Cell) -> VolumeId {
     let replacement = recorded(cell);
     for _ in 0..40 {

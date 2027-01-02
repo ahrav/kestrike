@@ -2383,7 +2383,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 };
                 let relisted = |record: &ShardRecord, volume: &VolumeRecord, host| {
                     let (peers, stated) = (view.directory.peers(), stated(&view.hosts));
-                    relists(view, (&peers, &stated), record, volume, host)
+                    // A listing of this call that shows the instance keeps the slot, and so does an answer of
+                    // this call that was not read or a row of it that is no instance ID, as the survey's do.
+                    let unread = self.unread_now.contains(&record.active);
+                    let sighted = |instance: InstanceId| {
+                        let shows =
+                            |id: &String| InstanceId::new(id).is_none_or(|shown| shown == instance);
+                        unread || seen(&tick.fresh, record.active).any(shows)
+                    };
+                    relists(view, (&peers, &stated), record, volume, (host, sighted))
                 };
                 budget.writes -= 1;
                 let release = (self.reconciler).release(gate, zone, shard, held, lost, relisted);
@@ -2608,6 +2616,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !slotted && !named {
             return (Verdict::Wait(Reason::Moved), None);
         }
+        // The record that admits the request is read behind the listing, so an entry that ended or a volume
+        // that left service while the provider answered is read as it stands: the step lists here, reads the
+        // volume's record, and judges the listing last.
+        let listed = effects.attachments(&volume);
+        match &listed {
+            Ok(ids) => self.saw(fresh, volume, ids),
+            Err(Unlisted) => self.unread(volume),
+        }
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read,
             Err(error) => return (self.failed(error.into()), None),
@@ -2623,13 +2639,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if misstated(&stated(&view.hosts), host, instance) {
             return (self.mismatched(), None);
         }
-        let listed = effects.attachments(&volume);
-        if let Ok(ids) = &listed {
-            self.saw(fresh, volume, ids);
-        }
         match listed {
             Err(Unlisted) => {
-                self.unread(volume);
                 return (Verdict::Wait(Reason::Unlisted), None);
             }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {
@@ -2731,6 +2742,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let owner = records.record.owner;
         let named = records.record.standby.is_some_and(|named| named != host);
+        // The plan designates a slot host over a standing standby where the survey's listing shows the host's
+        // instance, and attaches it where that listing omits it (`Zone::enroll`). A later listing of this call
+        // that reads whole and omits the instance leaves the choice to the next survey.
+        let slotted = view
+            .census
+            .as_ref()
+            .ok()
+            .and_then(|census| census.slot(shard));
+        let displaces =
+            displaced(view, records, slotted, tick.silent.contains(&shard)) == Some(host);
+        let later = tick.fresh.get(&volume).and_then(|read| read.last());
+        let later = later.filter(|_| !self.unread_now.contains(&volume));
+        let omitted = |ids: &Vec<String>| {
+            let other = |id: &String| InstanceId::new(id).is_some_and(|id| id != entry.instance);
+            ids.iter().all(other)
+        };
+        if displaces && later.is_some_and(omitted) {
+            return Verdict::Wait(Reason::Moved);
+        }
         let succeeds = named && tick.silent.contains(&shard) && lost(view, owner);
         if succeeds && read.ended(owner) {
             return Verdict::Wait(Reason::Moved);

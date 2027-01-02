@@ -55,35 +55,50 @@
 //! - END-SETTLED: the fenced `End` of a live entry goes out on a listing that shows the standby's instance
 //!   (`standby_shown` in `failover::reconcile`). On a listing that shows neither that instance nor the one the end
 //!   binds, it goes out only as the later of two such listings whose reads stand `detach_settle_us` or more apart,
-//!   by the rule of FLIP-FENCE. `end` keeps the first, the newest listing of its call, with no time; the start of
-//!   the next survey dates it (`Kept::date`, reached from `ZoneLoop::returned`); and the end goes out at a step
-//!   whose survey's time is `detach_settle_us` or more behind that date. A survey's time precedes its own reads,
-//!   so two listings of one call are never the pair. Until then the step waits `Settling` and returns its write.
-//!   The first listing is a kept listing of the entry's instance, so SIGHTING-RESETS drops it at a listing that
-//!   shows that instance, at an unread answer and at a row that is no instance ID. The loop holds it by the shard,
-//!   the active volume and the entry's sequence number, and `end` keeps a first listing anew under another
-//!   tenure, attempt or standby. `end` drops it where the nomination no longer stands at its step, and each survey
-//!   drops it at which that nomination does not stand ([`ZoneLoop::ends_nominated`], by `fence_ends` as the step
-//!   asks it), as where the standby's report ended the nomination, and at which the entry is live no longer. The
-//!   survey itself drops it, so one whose actuation is discarded or never asked counts as well. A survey that
-//!   reads no records of the shard keeps it, and so does one whose plan holds the end back for a loss flip.
-//!   `Reconciler::end_deposed_over` judges on the record its write replaces and refuses `Stale` a listing that
-//!   shows neither instance and is not the later of the two.
-//! - RECORD-AFTER-LISTING: `detach` asks its listing first, then reads the volume's record, and judges by that
-//!   record. Where it holds the host's own entries or pairs otherwise than the survey did, compared whole, the
+//!   by the rule of FLIP-FENCE, and the two speak of one end: one volume, one entry, one instance, one target
+//!   and one standby. `end` keeps the first, the newest listing of its call, with no time; the start of
+//!   the next survey dates it (`Kept::date`, reached from `ZoneLoop::returned`); and the end goes out at the
+//!   first step whose survey's time is `detach_settle_us` or more behind that date. A survey's time precedes its
+//!   own reads, so two listings of one call are never the pair. Until then the step waits `Settling` and returns
+//!   its write. The first listing is a kept listing of the entry's instance, so SIGHTING-RESETS drops it at a
+//!   listing that shows that instance, at an unread answer and at a row that is no instance ID; it holds the
+//!   end's identity and its date and gathers no other instance that a listing shows. The loop holds it by the
+//!   shard, the active volume and the entry's sequence number, with the instance the end would bind, the target
+//!   and the standby; `end` takes it as the first of its pair where each of them is the step's own
+//!   (`ZoneLoop::first_of`) and keeps a first listing anew where one differs. Each survey drops it that reads
+//!   another volume, entry, instance, target or standby, and each at which the nomination does not stand
+//!   ([`ZoneLoop::ends_nominated`], by `fence_ends` as the step asks it), as where the standby's report ended
+//!   the nomination. The survey itself drops it, so one whose actuation is discarded or never asked counts as
+//!   well. A survey that reads no records of the shard drops it where the standby's report, read at that survey,
+//!   holds no nomination of the listing's shard, volume and target, and keeps it where that report is unread; a
+//!   survey whose plan holds the end back for a loss flip keeps it. `end` reads the clock ahead of its keep, as
+//!   ahead of its write: behind a nomination that ran out inside the tick the step waits `Moved`, keeps no first
+//!   listing and drops the one it held, and past the tick's end it waits `Overrun` and keeps none.
+//!   `Reconciler::end_deposed_over` judges on the record its write replaces. It takes the sequence number of the
+//!   entry and the instance that the two listings spoke of, and refuses `Stale` a listing that shows neither
+//!   instance where the caller names no such pair or one of another entry or instance than its write ends and
+//!   binds.
+//! - RECORD-AFTER-LISTING: `detach` asks its listing first and its witness behind it, and the witness's one read
+//!   of the volume's record (`Reconciler::deposition_read`, `detachable_read`, `relisted_read`) judges the step.
+//!   Where that record holds the host's own entries or pairs otherwise than the survey did, compared whole, the
 //!   plan of that host is old: the step waits `Moved`, and the next survey reads it. The entries of other hosts
-//!   are judged by that later record alone: the witness of DETACH-LISTED is read behind it, and `unrecorded` for
-//!   a fenced owner with no mark asks it, so the record that judges the listing is read no earlier than the
-//!   listing. Between that read and the detach request the step asks no further listing and waits for nothing:
-//!   it reads its witness, writes the shard record back where the entry's end is unconfirmed (`confirm_ends`)
-//!   and spends its call. The request carries no condition on the record, so it does not see a write that lands
-//!   in that span. It names the volume and the witness's instance and takes no other attachment, and the mark
-//!   and the gone mark behind it judge their own listings on their own later reads. Each other step that judges
-//!   a listing of its call holds the same order by its writer or needs none: the ends, the mark and the gone
-//!   mark write by an exact-version replace of the record that judged their listings; the loss flip's fence
-//!   compares the versions its witness read ahead of each detach and of the flip (FLIP-FENCE); and `leftovers`
-//!   asks its listing only for the instance of a witness whose facts no later write takes back, a retired
-//!   record outside both slots.
+//!   are judged by that record alone: the witness of DETACH-LISTED stands on it, and `unrecorded` for a fenced
+//!   owner with no mark and the write-back of `confirm_ends` ask it, so one read, no earlier than the listing,
+//!   judges the listing. Between that read and the detach request the step asks no further listing, reads the
+//!   record no second time and waits for nothing: it writes the shard record back where the entry's end is
+//!   unconfirmed (`confirm_ends`) and spends its call. The request carries no condition on the record, so it
+//!   does not see a write that lands in that span. It names the volume and the witness's instance and takes no
+//!   other attachment, and the mark and the gone mark behind it judge their own listings on their own later
+//!   reads. Each other step that judges a listing of its call holds the same order by its writer or needs none:
+//!   the ends, the mark and the gone mark write by an exact-version replace of the record that judged their
+//!   listings; the loss flip's fence compares the versions its witness read ahead of each detach and of the
+//!   flip (FLIP-FENCE); `leftovers` asks its listing only for the instance of a witness whose facts no later
+//!   write takes back, a retired record outside both slots; the standby's attach reads the volume record that
+//!   admits its request behind its listing (`ZoneLoop::attach`); the replacement's attach reads its record
+//!   again behind its listing and sends only where the version stands (`ZoneLoop::replacement_unmoved`); the
+//!   census slot's release counts a listing of its call that shows the instance, and an answer of its call that
+//!   was not read, as the survey's (`relists` in `zone_loop::plan`); and a designation over a standing standby
+//!   waits where a later listing of its call omits the host (`ZoneLoop::designate`).
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory. A loop that starts anew holds none and starts each pair of listings again.
@@ -110,7 +125,7 @@ use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
     Step, end_hold_due, exit_hold_due, fence_ends, flip_awaits, hold_due, last_stated, marked,
-    owner_serves, peers, pending, stated, takes_mark,
+    owner_serves, peers, pending, stated, takes_mark, withdraws,
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
 use crate::net::ownership::Shard;
@@ -788,53 +803,56 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         views.find(|view| Some(view.entry.host) == record.standby)
     }
 
-    /// END-SETTLED: whether `newest`, a listing of a call whose survey's time is `surveyed_us`, is the later of
-    /// the two listings that the fenced end of `entry` under `attempt` asks for: the loop holds a first one for
-    /// that entry and attempt whose date lies `detach_settle_us` or more behind `surveyed_us`. Where it holds
-    /// none, it keeps `newest` as the first, with no time and with `own`, the instance the end would bind.
-    fn end_settled(
-        &mut self,
-        (surveyed_us, entry): (u64, (Shard, VolumeId, u32)),
-        (own, newest): (InstanceId, &[String]),
+    /// END-SETTLED: the first listing that the loop holds for the fenced end of `entry`, where that listing
+    /// speaks of the same end as the step does: the entry by the store's key of shard, volume and sequence
+    /// number, `own`, the instance the end would bind, and `attempt`, the target and the standby.
+    fn first_of(
+        &self,
+        entry: (Shard, VolumeId, u32),
+        own: InstanceId,
         attempt: (Target, Host),
-    ) -> bool {
-        let settle_us = self.bounds.config().detach_settle_us;
+    ) -> Option<&Kept> {
         let kept = self.clean.get(&entry);
-        let Some(first) = kept.filter(|kept| kept.ends && kept.attempt == Some(attempt)) else {
-            let first = Kept {
-                at: None,
-                instance: own,
-                ids: newest.to_vec(),
-                shown: BTreeMap::new(),
-                attempt: Some(attempt),
-                ends: true,
-            };
-            self.clean.insert(entry, first);
-            return false;
-        };
-        (first.at).is_some_and(|first| surveyed_us.saturating_sub(first) >= settle_us)
+        kept.filter(|kept| kept.ends && kept.attempt == Some(attempt) && kept.instance == own)
     }
 
-    /// END-SETTLED at a survey: drops the first listing of each fenced end whose nomination does not stand at
-    /// the survey, as `end` asks it at its step (`fence_ends` with no time behind the survey), and of each whose
-    /// entry is live no longer. A survey that reads no records of the listing's shard keeps it, and so does one
-    /// whose plan holds the end back for the loss flip.
+    /// END-SETTLED at a survey: drops the first listing of each fenced end that the survey reads as another
+    /// end than the one the listing was kept for, or whose nomination does not stand at the survey. With the
+    /// shard's records read, the listing stays where the record names the listing's volume, target and standby,
+    /// the entry is its host's live one, the end would bind the listing's instance (the entry's own, or for an
+    /// entry that binds none the directory's row as `end` takes it), and the nomination stands as `end` asks it
+    /// at its step (`fence_ends` with no time behind the survey). A survey that reads no records of the listing's
+    /// shard drops it where it read the listing's standby's report and that report holds no nomination of the
+    /// listing's shard, volume and target (`withdraws`), and keeps it where that report is unread. A survey whose
+    /// plan holds the end back for the loss flip keeps it, and a survey whose plan is not carried out judges as
+    /// one that is.
     pub(super) fn ends_nominated(&mut self, view: &ZoneView, silent: &BTreeSet<Shard>) {
         let bounds = &self.bounds;
         self.clean.retain(|&(shard, volume, seq), kept| {
-            let Some(held) = records(view, shard).filter(|_| kept.ends) else {
+            let Some((target, standby)) = kept.attempt.filter(|_| kept.ends) else {
                 return true;
             };
-            let host = (held.active.event(seq)).map(|event| event.host);
-            let live =
-                |host: &Host| held.record.active == volume && held.active.live(*host) == Some(seq);
-            let named = |seen: &&HostView| Some(seen.entry.host) == held.record.standby;
+            let named = |seen: &&HostView| seen.entry.host == standby;
             let standby = view.hosts.iter().find(named);
-            let stands = |(host, standby): (Host, &HostView)| {
-                let silent = silent.contains(&shard);
-                fence_ends(bounds, view, (standby, silent), held, host, 0)
+            let Some(held) = records(view, shard) else {
+                return !standby.is_some_and(|seen| withdraws(seen, (shard, volume, target)));
             };
-            host.filter(live).zip(standby).is_some_and(stands)
+            let record = &held.record;
+            let named = standby.map(|seen| seen.entry.host);
+            let same =
+                record.active == volume && Target::of(record) == target && record.standby == named;
+            let event = held.active.event(seq);
+            let live = event.filter(|event| held.active.live(event.host) == Some(seq));
+            let binds = |event: &AttachmentEvent| {
+                let row = || view.directory.host(event.host).map(|row| row.instance);
+                let lookup = || row().filter(|row| !bound_instance(&held.active, *row));
+                event.instance.or_else(lookup) == Some(kept.instance)
+            };
+            let stands = |(event, standby): (&AttachmentEvent, &HostView)| {
+                let silent = silent.contains(&shard);
+                binds(event) && fence_ends(bounds, view, (standby, silent), held, event.host, 0)
+            };
+            same && live.zip(standby).is_some_and(stands)
         });
     }
 
@@ -900,25 +918,53 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let stated = stated(&tick.view.hosts);
             let held_by = last_stated(&tick.view.hosts);
             let witness = match self.deposed(gate, tick, &record, host, &peers, &held_by) {
-                Ok(witness) => witness,
+                Ok((witness, _)) => witness,
                 Err(verdict) => return (verdict, None),
             };
             // END-SETTLED: a listing that shows neither the standby's instance nor the one this end binds ends
-            // the attach as the later of two such listings alone.
+            // the attach as the later of two such listings alone, which speak of this entry, this instance,
+            // this target and this standby.
             let unshown = !standby_shown(held, witness.standby(), &peers, newest, &stated);
             let own = bound.or(lookup);
             let absent = own.filter(|own| newest.iter().all(|id| id != own.as_str()));
             let settled = match absent.filter(|_| unshown) {
                 Some(own) => {
                     let attempt = (Target::of(&record), witness.standby());
-                    let first = (tick.surveyed_us, (shard, volume, seq));
-                    if !self.end_settled(first, (own, newest), attempt) {
+                    let entry = (shard, volume, seq);
+                    let settle_us = self.bounds.config().detach_settle_us;
+                    let first = self.first_of(entry, own, attempt);
+                    let dated = first.and_then(|first| first.at);
+                    let waits =
+                        dated.is_none_or(|at| tick.surveyed_us.saturating_sub(at) < settle_us);
+                    if waits {
+                        // The waiting step asks the nomination by the clock ahead of its keep, as the write
+                        // asks it ahead of the write: a listing read behind a nomination that has run out is
+                        // no first listing, and one kept earlier goes with it.
+                        let kept = first.is_some();
+                        let reason = match budget.in_tick() {
+                            Ok(at_us) if stands(&self.bounds, at_us) => Reason::Settling,
+                            Ok(_) => Reason::Moved,
+                            Err(reason) => return (Verdict::Wait(reason), None),
+                        };
+                        if reason == Reason::Moved {
+                            self.clean.remove(&entry);
+                        } else if !kept {
+                            let first = Kept {
+                                at: None,
+                                instance: own,
+                                ids: newest.to_vec(),
+                                shown: BTreeMap::new(),
+                                attempt: Some(attempt),
+                                ends: true,
+                            };
+                            self.clean.insert(entry, first);
+                        }
                         budget.return_write();
-                        return (Verdict::Wait(Reason::Settling), None);
+                        return (Verdict::Wait(reason), None);
                     }
-                    true
+                    Some((seq, own))
                 }
-                None => false,
+                None => None,
             };
             let mut refused = None;
             let mut last = || {
@@ -1154,21 +1200,37 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stated = stated(&tick.view.hosts);
         let last = last_stated(&tick.view.hosts);
         let entry = waiting(&record, seq);
-        // RECORD-AFTER-LISTING: the step lists first and reads behind the listing the record that judges it. The
-        // host's own entries and pairs stand in that record as the survey read them, or the step waits.
+        // RECORD-AFTER-LISTING: the step lists first, and its witness reads behind the listing the one record
+        // that judges it. The host's own entries and pairs stand in that record as the survey read them, or the
+        // step waits.
         let listed = effects.attachments(&volume);
         match &listed {
             Ok(ids) => self.saw(&mut tick.fresh, volume, ids),
             Err(Unlisted) => self.unread(volume),
         }
-        let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
-            Ok(later) => later.into_value(),
-            Err(error) => {
-                let verdict = match self.failed(error.into()) {
-                    Verdict::Wait(reason) => self.fencing(tick, fenced, entry, reason),
-                    alarm => alarm,
-                };
-                return (verdict, None);
+        let zone = self.bounds.config().zone;
+        let (deposed, ended, relisted, held) = if fenced {
+            match self.deposed(gate, tick, &record, host, &peers, &last) {
+                Ok((witness, held)) => (Some(witness), None, None, held),
+                Err(Verdict::Wait(reason)) => {
+                    let verdict = self.fencing(tick, fenced, entry, reason);
+                    return (verdict, None);
+                }
+                Err(verdict) => return (verdict, None),
+            }
+        } else if gone {
+            let read = (self.reconciler)
+                .relisted_read(zone, &record, volume, host, &peers, &stated, &last);
+            match read {
+                Ok((witness, held)) => (None, None, Some(witness), held),
+                Err(error) => return (self.failed(error), None),
+            }
+        } else {
+            let read =
+                (self.reconciler).detachable_read(zone, &record, volume, host, &peers, &last);
+            match read {
+                Ok((witness, held)) => (None, Some(witness), None, held),
+                Err(error) => return (self.failed(error), None),
             }
         };
         let own = |of: &VolumeRecord| {
@@ -1183,46 +1245,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if own(&held) != own(&records.active) {
             return (self.fencing(tick, fenced, entry, Reason::Moved), None);
         }
-        let deposed = match fenced {
-            true => match self.deposed(gate, tick, &record, host, &peers, &last) {
-                Ok(witness) => Some(witness),
-                Err(Verdict::Wait(reason)) => {
-                    let verdict = self.fencing(tick, fenced, entry, reason);
-                    return (verdict, None);
-                }
-                Err(verdict) => return (verdict, None),
-            },
-            false => None,
-        };
-        let zone = self.bounds.config().zone;
-        let (ended, relisted) = if fenced {
-            (None, None)
-        } else if gone {
-            match self
-                .reconciler
-                .relisted(zone, &record, volume, host, &peers, &stated, &last)
-            {
-                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
-                Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-                Err(error) => return (self.failed(error), None),
-            }
-        } else {
-            match self
-                .reconciler
-                .detachable(zone, &record, volume, host, &peers, &last)
-            {
-                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
-                Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-                Err(error) => return (self.failed(error), None),
-            }
-        };
         let witness = match (
             &ended,
             &relisted,
             deposed.as_ref().and_then(Deposition::ended),
         ) {
-            (Some(witness), ..) => Witness::Ended(witness),
-            (_, Some(witness), _) => Witness::Relisted(witness),
+            (Some(witness), ..) if surveyed(witness.seq(), witness.instance()) => {
+                Witness::Ended(witness)
+            }
+            (_, Some(witness), _) if surveyed(witness.seq(), witness.instance()) => {
+                Witness::Relisted(witness)
+            }
             (.., Some(bound)) if surveyed(bound.seq(), bound.instance()) => Witness::Deposed(bound),
             _ => return (Verdict::Wait(Reason::Moved), None),
         };
@@ -1594,6 +1627,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.failed(error)
     }
 
+    /// The deposition of `host` under `record`'s target and standby, with the volume record that the witness's
+    /// one read returned.
     fn deposed(
         &mut self,
         gate: &StandbyGate,
@@ -1602,18 +1637,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         host: Host,
         peers: &[Peer],
         last: &[Peer],
-    ) -> Result<Deposition, Verdict> {
+    ) -> Result<(Deposition, VolumeRecord), Verdict> {
         let Some(standby) = record.standby else {
             return Err(Verdict::Wait(Reason::Moved));
         };
         let target = Target::of(record);
-        let read =
-            (self.reconciler).deposition(gate, record.shard, target, standby, host, peers, last);
+        let read = (self.reconciler).deposition_read(
+            gate,
+            record.shard,
+            target,
+            standby,
+            host,
+            peers,
+            last,
+        );
         let lapsed = records(tick.view, record.shard).and_then(|held| {
             let at = (tick.started_us, tick.surveyed_us);
             self.lapse(at, record.shard, held)
         });
-        let witness = read.map(|witness| witness.behind_lapse(lapsed));
+        let witness = read.map(|(witness, held)| (witness.behind_lapse(lapsed), held));
         witness.map_err(|error| self.failed(error))
     }
 
@@ -1716,7 +1758,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (shard, volume) = (record.shard, record.active);
         let stated = stated(&tick.view.hosts);
         let witness = match self.deposed(gate, tick, record, host, peers, &[]) {
-            Ok(witness) => witness,
+            Ok((witness, _)) => witness,
             Err(Verdict::Wait(reason)) => {
                 return (self.fencing(tick, true, waiting(record, seq), reason), None);
             }
@@ -2243,11 +2285,14 @@ impl Kept {
     }
 
     /// `stands` returns `false` at the first rejected identifier or the bound instance. Each preceding instance
-    /// keeps its reset `shown` time of `None`.
+    /// keeps its reset `shown` time of `None`. A first listing of an end keeps its identity and its date alone
+    /// and gathers none of them.
     fn stands(&mut self, ids: &[String]) -> bool {
         ids.iter().all(|id| match InstanceId::new(id) {
             Some(id) if id != self.instance => {
-                self.shown.insert(id, None);
+                if !self.ends {
+                    self.shown.insert(id, None);
+                }
                 true
             }
             _ => false,
@@ -2269,6 +2314,11 @@ impl Kept {
 impl Kept {
     pub(crate) fn ids(&self) -> &[String] {
         &self.ids
+    }
+
+    /// The count of instances that later listings showed and the kept listing holds.
+    pub(crate) fn sightings(&self) -> usize {
+        self.shown.len()
     }
 }
 

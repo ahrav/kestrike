@@ -902,6 +902,81 @@ fn an_enrolled_slot_host_whose_instance_leaves_past_the_attach_bound_takes_one_m
     cell.clean();
 }
 
+/// A designation that the survey's listing chose is not carried out over a later listing of its call that omits
+/// the slot host. The survey's listing shows the enrolled slot host, so its plan designates that host over the
+/// named standby. A reclaim detach of an ended peer runs ahead of the designation in the same call, by the
+/// case's order of the plan, and its
+/// listing of the volume omits the slot host's instance: the designation waits `Moved` and the shard record
+/// stands. The next survey chooses, so no host waits for ever: where its listing shows the slot host again, the
+/// plan designates it and the step writes; where the host stays away, the plan asks its attach and no
+/// designation. Fails where the step designates by the survey's listing alone: the named standby then loses
+/// its name to a host that the newest listing of the call shows attached no longer.
+#[test]
+fn a_designation_over_a_later_listing_of_its_call_that_omits_the_slot_host_waits_for_the_next_survey()
+ {
+    use super::actuate::plant_volume;
+    use crate::failover::records::{ERA, EventKind};
+    for returns in [true, false] {
+        let mut cell = Cell::new(6, 1);
+        cell.fixture.waiting = true;
+        let (first, next) = moved_inside_the_designation(&mut cell);
+        let designates =
+            move |step: &Step| matches!(*step, Step::Designate { host, .. } if host == next);
+        cell.planned(designates);
+        let before = cell.shard(1);
+        let (active, listed) = (before.active, instance(next.get()));
+        assert_eq!(before.standby, Some(first));
+        let held = cell.volume(1);
+        let peer = (1..=6).map(host).find(|host| held.latest(*host).is_none());
+        let peer = peer.expect("a host with no entry");
+        plant_volume(&cell, 1, |held| {
+            let seq = held.push(EventKind::Attach, peer, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(peer.get())));
+        });
+        cell.fixture.world.attach(active, instance(peer.get()));
+        let mut survey = cell.survey();
+        let planned = &mut survey.edit().plan.steps;
+        let detaches = |step: &Step| matches!(*step, Step::Detach { host, .. } if host == peer);
+        assert!(
+            planned.iter().any(detaches) && planned.iter().any(designates),
+            "{returns}: {planned:?}"
+        );
+        // The case runs the peer's detach ahead of the designation, so that a listing of the call is later
+        // than the survey's when the designation runs.
+        planned.sort_by_key(|step| designates(step));
+        let mut stale = cell.listed(1);
+        stale.retain(|id| id != listed.as_str());
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(active, [Ok(stale)].into());
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let unread = &cell.fixture.world.faults.answers[&active];
+        assert!(unread.is_empty(), "{returns}: the detach step's listing");
+        let designated = outcomes.iter().find(|of| designates(&of.step));
+        let verdict = designated.map(|of| of.verdict);
+        assert_eq!(
+            (verdict, cell.shard(1)),
+            (Some(Verdict::Wait(Reason::Moved)), before),
+            "{returns}: {outcomes:?}"
+        );
+        if !returns {
+            cell.fixture.world.detach(active, listed);
+        }
+        let (survey, _) = cell.tick();
+        let planned = steps(&survey);
+        let attaches = |step: &Step| matches!(*step, Step::Attach { host, .. } if host == next);
+        assert_eq!(planned.iter().any(designates), returns, "{planned:?}");
+        assert_eq!(planned.iter().any(attaches), !returns, "{planned:?}");
+        let named = match returns {
+            true => Some(next),
+            false => Some(first),
+        };
+        assert_eq!(cell.shard(1).standby, named, "{returns}");
+    }
+}
+
 pub(super) fn part_tick(cell: &mut Cell) -> Tick {
     publishing_tick(cell, None)
 }

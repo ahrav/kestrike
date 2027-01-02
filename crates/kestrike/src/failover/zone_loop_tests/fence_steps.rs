@@ -10,6 +10,7 @@ use crate::failover::records::{ERA, EventKind, Host, VolumeId, VolumeRecord};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::reclaim::Sent;
+use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_volume};
 use super::directory::instance;
@@ -928,8 +929,9 @@ fn a_held_detach_of_the_ended_owner_reads_the_fence_alarm_from_its_bound_on() {
 }
 
 /// Another loop's write of the active volume's record, `moves`, lands behind the volume's next attachment
-/// listing: behind the survey that the cell's next actuation runs and behind the witness that the listing's step
-/// read ahead of it.
+/// listing: behind the survey that the cell's next actuation runs and ahead of each read of the record that
+/// the listing's step makes behind its listing. The double runs the write once it has formed the listing's
+/// answer.
 fn move_record(cell: &mut Cell, moves: impl FnOnce(&mut VolumeRecord) + 'static) {
     use super::actuate::plant_stored;
     use super::world::ListingHook;
@@ -999,30 +1001,44 @@ fn a_record_that_moved_at_the_owners_detach_step_s_listing_judges_that_listing_a
 /// the detach step lists the volume, so the record that stands behind the listing holds another latest entry of
 /// the host, a live one: the step waits `Moved` and sends nothing. Fails where the step takes its witness from
 /// a record that it read ahead of the listing: the new attach is then detached.
+///
+/// The first row plants the new attach beside the ended entry that binds the same instance, a record that the
+/// successor rule gives no writer. The second row has the history that the rule admits: the ended entry is
+/// gone first, and the same write records the new attach, through a client that asks the rule.
 #[test]
 fn a_record_that_moved_at_a_reclaim_detach_step_s_listing_holds_the_detach() {
-    let (mut cell, _) = fenced_cell();
-    let third = free_host(&cell, &[]);
-    let bound = list_ended_peer(&mut cell, third);
-    let survey = cell.survey();
-    let steps = &survey.plan().steps;
-    assert!(steps.iter().any(|step| detaches(step, third)), "{steps:?}");
-    move_record(&mut cell, move |held| {
-        let seq = held.push(EventKind::Attach, third, ERA).unwrap();
-        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-        entry.unwrap().instance = Some(bound);
-    });
-    let outcomes = cell.actuate(&survey);
-    cell.after_actuate();
-    assert!(cell.fixture.world.faults.listed.is_none(), "no listing");
-    let waited = verdict(&outcomes, |step| detaches(step, third));
-    assert_eq!(
-        (waited, detach_calls(&cell, third)),
-        (Some(Verdict::Wait(Reason::Moved)), 0),
-        "{outcomes:?}"
-    );
-    cell.tick();
-    assert_eq!(detach_calls(&cell, third), 0, "a live entry's instance");
+    for by_rule in [false, true] {
+        let (mut cell, _) = fenced_cell();
+        let third = free_host(&cell, &[]);
+        let bound = list_ended_peer(&mut cell, third);
+        let survey = cell.survey();
+        let steps = &survey.plan().steps;
+        assert!(steps.iter().any(|step| detaches(step, third)), "{steps:?}");
+        let attaches = move |held: &mut VolumeRecord| {
+            let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = Some(bound);
+        };
+        match by_rule {
+            false => move_record(&mut cell, attaches),
+            true => move_record_by_rule(&mut cell, move |held| {
+                let ended = held.events.iter_mut().rfind(|entry| entry.host == third);
+                ended.unwrap().kind = EventKind::Gone;
+                attaches(held);
+            }),
+        }
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        assert!(cell.fixture.world.faults.listed.is_none(), "no listing");
+        let waited = verdict(&outcomes, |step| detaches(step, third));
+        assert_eq!(
+            (waited, detach_calls(&cell, third)),
+            (Some(Verdict::Wait(Reason::Moved)), 0),
+            "{by_rule}: {outcomes:?}"
+        );
+        cell.tick();
+        assert_eq!(detach_calls(&cell, third), 0, "{by_rule}: a live entry");
+    }
 }
 
 /// RECORD-AFTER-LISTING judges other hosts' entries by the later record alone. Another loop records a fourth
@@ -1060,32 +1076,157 @@ fn a_record_whose_other_entry_moved_at_the_owners_detach_step_s_listing_sends_th
 /// read them, and the later record names the listed instance under the fourth host's live entry: the witness
 /// refuses, and nothing is sent. Fails where the step compares its own entry and then takes its witness, or its
 /// judgment of the listing, from the survey's record or from a read ahead of the listing.
+///
+/// The first row plants the fourth host's attach beside the third host's ended entry of the same instance, a
+/// record that the successor rule gives no writer. The second row has the history that the rule admits: the
+/// third host's entry is gone first, and the same write records the fourth host's attach, through a client
+/// that asks the rule. There the third host's own entry has moved as well, and nothing is sent either.
 #[test]
 fn a_listed_instance_that_the_later_record_binds_to_another_host_s_live_entry_is_not_detached() {
+    for by_rule in [false, true] {
+        let (mut cell, _) = fenced_cell();
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let bound = list_ended_peer(&mut cell, third);
+        let survey = cell.survey();
+        let steps = &survey.plan().steps;
+        assert!(steps.iter().any(|step| detaches(step, third)), "{steps:?}");
+        let own = |held: &VolumeRecord| -> Vec<_> {
+            let events = held.events.iter().copied();
+            events.filter(|event| event.host == third).collect()
+        };
+        let surveyed = own(&cell.volume(1));
+        let attaches = move |held: &mut VolumeRecord| {
+            let seq = held.push(EventKind::Attach, fourth, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = Some(bound);
+        };
+        match by_rule {
+            false => move_record(&mut cell, attaches),
+            true => move_record_by_rule(&mut cell, move |held| {
+                let ended = held.events.iter_mut().rfind(|entry| entry.host == third);
+                ended.unwrap().kind = EventKind::Gone;
+                attaches(held);
+            }),
+        }
+        let outcomes = cell.actuate(&survey);
+        assert!(cell.fixture.world.faults.listed.is_none(), "no listing");
+        assert_eq!(own(&cell.volume(1)) == surveyed, !by_rule, "{by_rule}");
+        let waited = verdict(&outcomes, |step| detaches(step, third));
+        assert_eq!(
+            (waited, detach_calls(&cell, third)),
+            (Some(Verdict::Wait(Reason::Moved)), 0),
+            "{by_rule}: {outcomes:?}"
+        );
+    }
+}
+
+/// Another loop's write of the active volume's record through a client that asks the record's successor rule,
+/// behind the volume's next attachment listing as [`move_record`]'s write lands. A write that the rule turns
+/// down fails the case.
+fn move_record_by_rule(cell: &mut Cell, moves: impl FnOnce(&mut VolumeRecord) + 'static) {
+    use super::actuate::reconciler_client;
+    use super::world::ListingHook;
+    let (store, volume) = (cell.store().clone(), cell.shard(1).active);
+    let write = Box::new(move || {
+        let mut client = reconciler_client(&store);
+        let read = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
+        let mut next = read.value().clone();
+        moves(&mut next);
+        client.replace(&read, next).unwrap();
+    });
+    cell.fixture.world.faults.listed = Some(ListingHook(volume, write));
+}
+
+/// The reads of `volume`'s record between the detach request for `host`'s instance in `events` and the
+/// attachment listing of the volume that stands nearest ahead of that request.
+fn reads_behind_the_listing(events: &[Event], volume: VolumeId, host: Host) -> Option<usize> {
+    let request = Event::Detach(volume, instance(host.get()));
+    let sent = events.iter().position(|event| *event == request)?;
+    let lists = |event: &Event| *event == Event::Attachments(volume);
+    let listed = events[..sent].iter().rposition(lists)?;
+    let read = Event::Read(Key::Volume(volume));
+    let reads = events[listed..sent].iter().filter(|event| **event == read);
+    Some(reads.count())
+}
+
+/// RECORD-AFTER-LISTING reads the record once. Between its listing and its request a detach step reads the
+/// volume's record one time, the read of its witness, at the owner's fenced detach and at a reclaim detach;
+/// the step table of the fleet's runs holds the same count for its scheduled cases. Fails where the step
+/// reads the record behind its listing and its witness reads it again: the comparison with the survey and the
+/// judgment of the listing then stand on an older read than the witness, and an entry that another loop marks
+/// gone between the two is judged as it stood at the first.
+#[test]
+fn each_detach_reads_the_volume_s_record_once_between_its_listing_and_its_request() {
+    let (mut fence, survey) = detach_planned();
+    let (owner, volume) = (fence.owner, fence.volume);
+    let from = fence.cell.fixture.world.events().len();
+    fence.cell.actuate(&survey);
+    let events = fence.cell.fixture.world.events();
+    let reads = reads_behind_the_listing(&events[from..], volume, owner);
+    assert_eq!(reads, Some(1), "the owner's detach");
+
     let (mut cell, _) = fenced_cell();
     let third = free_host(&cell, &[]);
-    let fourth = free_host(&cell, &[third]);
-    let bound = list_ended_peer(&mut cell, third);
+    list_ended_peer(&mut cell, third);
+    let volume = cell.shard(1).active;
+    let survey = cell.survey();
+    let from = cell.fixture.world.events().len();
+    cell.actuate(&survey);
+    let events = cell.fixture.world.events();
+    let reads = reads_behind_the_listing(&events[from..], volume, third);
+    assert_eq!(reads, Some(1), "a reclaim detach");
+}
+
+/// RECORD-AFTER-LISTING compares the host's own entries whole. The survey's record holds two entries of a third
+/// host, an older gone one and its latest, ended with no pair, whose instance the listing shows. Another loop
+/// drops the gone entry while the detach step lists the volume, through a client that asks the successor rule,
+/// and nothing else changes: the latest entry, its instance and every other host's entry stand as the survey
+/// read them, so the witness admits the detach. The host's own entries stand otherwise than the survey read
+/// them all the same: the step waits `Moved` and sends nothing, and the next survey's plan sends the request.
+/// Fails where the step compares the entry it detaches, or its witness's sequence number and instance, in the
+/// place of the host's entries whole.
+#[test]
+fn an_older_gone_entry_of_the_same_host_that_leaves_the_record_holds_the_detach_for_a_survey() {
+    let (mut cell, _) = fenced_cell();
+    let third = free_host(&cell, &[]);
+    let mut older = None;
+    plant_volume(&cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().kind = EventKind::Gone;
+        older = Some(seq);
+    });
+    let older = older.unwrap();
+    list_ended_peer(&mut cell, third);
     let survey = cell.survey();
     let steps = &survey.plan().steps;
     assert!(steps.iter().any(|step| detaches(step, third)), "{steps:?}");
-    let own = |held: &VolumeRecord| -> Vec<_> {
-        let events = held.events.iter().copied();
-        events.filter(|event| event.host == third).collect()
-    };
-    let surveyed = own(&cell.volume(1));
-    move_record(&mut cell, move |held| {
-        let seq = held.push(EventKind::Attach, fourth, ERA).unwrap();
-        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-        entry.unwrap().instance = Some(bound);
+    let latest = cell
+        .volume(1)
+        .latest_entry(third)
+        .map(|(seq, entry)| (seq, *entry));
+    move_record_by_rule(&mut cell, move |held| {
+        held.events.retain(|entry| entry.seq != older);
     });
     let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
     assert!(cell.fixture.world.faults.listed.is_none(), "no listing");
-    assert_eq!(own(&cell.volume(1)), surveyed, "the host's own entries");
+    let held = cell.volume(1);
+    assert_eq!(held.event(older), None, "the gone entry left");
+    let after = held.latest_entry(third).map(|(seq, entry)| (seq, *entry));
+    assert_eq!(after, latest, "the latest entry stands");
     let waited = verdict(&outcomes, |step| detaches(step, third));
     assert_eq!(
         (waited, detach_calls(&cell, third)),
         (Some(Verdict::Wait(Reason::Moved)), 0),
+        "{outcomes:?}"
+    );
+    let (_, outcomes) = cell.tick();
+    let sent = verdict(&outcomes, |step| detaches(step, third));
+    assert_eq!(
+        (sent, detach_calls(&cell, third)),
+        (Some(Verdict::Advance), 1),
         "{outcomes:?}"
     );
 }
