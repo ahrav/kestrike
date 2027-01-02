@@ -21,7 +21,7 @@ use crate::args::Parsed;
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::hardware_host::{
-    BOOT_ID, Clocks, CustodyError, Reservation, held_custody_strict, reserve_host,
+    BOOT_ID, Clocks, CustodyError, Reservation, held_custody_strict, holding_custody, reserve_host,
 };
 use crate::hardware_lane::{self, HELD, INTERRUPTED, platform_refusal, read_manifest};
 use crate::host_stop::{Delivered, Disk, Files};
@@ -217,6 +217,52 @@ fn stopped(stopped: Stopped) -> Ended {
         Stopped::Failed(
             failure @ (Failure::Refused(_) | Failure::Overflow(_) | Failure::Interrupted(_)),
         ) => Ended::Uncaught(failure.classed()),
+    }
+}
+
+/// The line of the custody directory `custody` for a campaign that has just run an episode,
+/// where a file of the hardware lane there holds the host by the judgment of the campaign's
+/// admission, and none where no such file holds. The read removes nothing: a lane that a
+/// launcher started can still write there. It judges the files that a lane writes, by their
+/// names: the fence of a start, the marker of a process group, of a dead supervisor, of a
+/// kill and of a silent controller. The campaign's own marker is judged by the episode that
+/// wrote it, and a custody directory that is also the directory of the receipts holds
+/// files that are no markers. `named` is the directory as the command names it. A directory
+/// that cannot be read gives the line of one that holds.
+fn held_behind(custody: &Path, named: &OsStr) -> Option<Text> {
+    let of_a_lane = |name: &Text| {
+        let name = name.as_bytes();
+        let stem = name.strip_suffix(b".json").unwrap_or(name);
+        ["starting-", "supervisor-", "killed-", "controller-"]
+            .iter()
+            .any(|head| name.starts_with(head.as_bytes()))
+            || (!stem.is_empty() && stem.iter().all(u8::is_ascii_digit))
+    };
+    match holding_custody(custody, Path::new("/proc"), Path::new(BOOT_ID)) {
+        Ok(holding) => {
+            let lines: Vec<Value> = holding
+                .into_iter()
+                .filter(|file| of_a_lane(&file.name))
+                .map(|file| Value::String(file.line))
+                .collect();
+            if lines.is_empty() {
+                return None;
+            }
+            let listed = Value::Array(lines);
+            Some(text!(
+                "custody held on this host behind the episode: ",
+                repr(&listed),
+                "; contain the groups and remove their markers under ",
+                shown(named),
+                " before any FIS profile runs here"
+            ))
+        }
+        Err(error) => Some(text!(
+            "custody is unknown on this host behind the episode: the custody directory ",
+            shown(named),
+            " could not be read: ",
+            error.to_string()
+        )),
     }
 }
 
@@ -598,6 +644,19 @@ impl Admitted<'_> {
             if stopped.is_none() && unconfirmed {
                 stopped = Some("the previous fault's end is unconfirmed");
                 code = code.max(1);
+            }
+            // Behind an episode that neither held the host by its own code nor stopped the
+            // campaign, the campaign reads the custody directory by its admission's judgment
+            // and removes nothing: the episode's lane can end with another code than 4 and
+            // leave a file that holds, as where its ending step unwound. A file that holds
+            // keeps every later episode unrun and ends the campaign with 4; a directory
+            // that cannot be read counts as held.
+            if stopped.is_none()
+                && let Some(line) = held_behind(Path::new(&command.custody), &command.custody)
+            {
+                written_line(out, &line).map_err(|error| system(&error, &[]))?;
+                stopped = Some("custody is held");
+                code = HELD;
             }
             worst = worse(worst, code);
         }

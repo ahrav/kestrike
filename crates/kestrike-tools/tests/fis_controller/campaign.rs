@@ -1145,3 +1145,79 @@ fn a_phase_bound_that_is_no_number_exits_1_through_the_entry_and_leaves_the_mark
         run.ran.calls
     );
 }
+
+/// A writer that lays the fence of a lane's start into a custody directory once the line
+/// `at` stands among its lines: a record of the running boot with no process group, under
+/// the name `starting-1.json` and for the supervisor 1, as a role leaves it whose ending
+/// step unwound.
+struct Laying {
+    lines: Vec<u8>,
+    at: Option<&'static str>,
+    custody: std::path::PathBuf,
+}
+
+impl Write for Laying {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.lines.extend_from_slice(bytes);
+        if let Some(line) = self.at
+            && String::from_utf8_lossy(&self.lines).contains(line)
+        {
+            let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .expect("the boot identity reads");
+            let fence = format!(
+                "{{\"boot\": \"{}\", \"case\": \"the::case\", \"custody\": \"unknown: the::case \
+                 was starting when its supervisor ended\", \"episode\": \"e0\", \"pgid\": null, \
+                 \"profile\": \"fis-read-latency\", \"role\": \"owner\", \"supervisor\": 1}}\n",
+                boot.trim()
+            );
+            fs::write(self.custody.join("starting-1.json"), fence).expect("the fence is laid");
+            self.at = None;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A file of the hardware lane that holds the host behind an episode keeps the next episode
+/// of the campaign unrun. The first episode ends with no hold of its own, and the fence of
+/// a lane's start stands in the custody directory behind it, as a role leaves it whose
+/// ending step unwound: the role ends with another code than 4, and its file holds the host
+/// for this boot. The campaign reads the custody directory behind the episode, names the
+/// file, leaves the next profile unrun for a held host and ends with 4. The control is
+/// `a_campaign_with_no_signal_between_its_episodes_runs_the_next_profile`, whose second
+/// profile runs behind the same first episode with no such file.
+///
+/// The case rejects a campaign that judges an episode by its code and its own marker
+/// alone: it starts the next episode on a host that its next admission would refuse.
+#[test]
+fn a_lane_s_file_that_holds_the_host_behind_an_episode_keeps_the_next_episode_unrun() {
+    let mut scene = Scene::new("campaign-lane-file", LATENCY);
+    let mut out = Laying {
+        lines: Vec::new(),
+        at: Some("fis-read-latency: "),
+        custody: scene.custody(),
+    };
+    let ran = scene.campaigned(
+        Run::default(),
+        Vec::new(),
+        "e1-fis-read-latency",
+        &BOTH,
+        &mut out,
+    );
+    let shown = String::from_utf8(out.lines).expect("the lines are UTF-8");
+    assert!(
+        shown.starts_with("fis-read-latency: HELD\n"),
+        "{shown}{}",
+        ran.err
+    );
+    assert_eq!(ran.code, 4, "{shown}{}", ran.err);
+    assert!(shown.contains("starting-1.json"), "{shown}");
+    assert!(
+        shown.contains("\n- fis-pause: unrun; custody is held\n"),
+        "{shown}"
+    );
+    assert_eq!(starts(&ran), 1, "{:?}", ran.calls);
+}
