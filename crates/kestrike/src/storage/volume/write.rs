@@ -392,11 +392,8 @@ impl SavedRefusal {
     }
 }
 
-/// The most fills whose place in the count of owed parts stands at once: those that a count adds each owe one or more, and all of them owe at most `FewWrites::others` as one more enters. A fill that a count passes over (OWED-WAIT, [`OWED_WAIT_US`]) keeps its place until it ends, submits its last part, or a fill that finds no place free takes it.
+/// The most fills that owe parts at once: each owes one or more, and all of them owe at most `FewWrites::others` as one more enters.
 pub(crate) const OWING_MOST: usize = 32;
-
-/// OWED-WAIT: the parts that a fill of the `few` form has still to submit count as open while the fill submits. A count passes over a fill that has submitted nothing since a count at least this many microseconds of the owner turn's time before it: the fill's own count, at which it was given its form, or the first count that read the units that it has submitted since. The count that finds it to have submitted more counts it again. The form of a fill stands as it was read, so the parts that a passed-over fill submits later each wait for a free write command, as the parts of any fill do. The time is the one that [`Volume::begin_write_turn`] hands the volume: a pause of the owner counts as its time does, and a fill that was given its form ahead of the volume's first owner turn has no time and is passed over by no count until one finds it to have submitted. On a volume that no owner turn drives every owed part counts.
-pub(crate) const OWED_WAIT_US: u64 = 1_000;
 
 /// The commands that a fill of the large form leaves in ([`LargeWrites`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,7 +406,7 @@ pub(super) enum LargeForm {
     Whole,
 }
 
-/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed (OWED-WAIT, [`OWED_WAIT_US`]) and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free and the score of FULL-TIME ([`FULL_PART`]) stands at [`FULL_FROM_US`] or above. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
+/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free and the score of FULL-TIME ([`FULL_PART`]) stands at [`FULL_FROM_US`] or above. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
 #[derive(Debug)]
 pub(super) struct LargeWrites {
     others: Option<u32>,
@@ -417,25 +414,8 @@ pub(super) struct LargeWrites {
     /// The score of FULL-TIME ([`FULL_PART`]), from zero to [`FULL_MOST_US`].
     full_us: u64,
     few: u32,
-    owing: [Option<Owing>; OWING_MOST],
-}
-
-/// A fill of the `few` form with a part still to submit, and what the counts last read of it (OWED-WAIT, [`OWED_WAIT_US`]).
-#[derive(Debug, Clone, Copy)]
-struct Owing {
-    set: WriteSet,
-    /// The units that the fill had submitted at the last count.
-    submitted_units: u32,
-    /// The owner turn's time of the first count that read `submitted_units`, the fill's own count while it has submitted nothing: `None` ahead of the volume's first owner turn.
-    since_us: Option<u64>,
-}
-
-impl Owing {
-    /// Whether the fill has submitted nothing since a count at least [`OWED_WAIT_US`] before `now_us`, the owner turn's time.
-    fn stopped(&self, now_us: Option<u64>) -> bool {
-        let waited = |(now, since): (u64, u64)| now.saturating_sub(since) >= OWED_WAIT_US;
-        now_us.zip(self.since_us).is_some_and(waited)
-    }
+    /// Sets of the `few` form with a part still to submit.
+    owing: [Option<WriteSet>; OWING_MOST],
 }
 
 impl LargeWrites {
@@ -1716,7 +1696,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Reads FEW-OPEN and WHOLE-WHERE-FULL for the fill of `set` ahead of its first submit and returns the bytes of each of its commands. A fill that is given the `few` form takes a free place among the owing, and the place of a fill that OWED-WAIT ([`OWED_WAIT_US`]) passes over where none is free, so fills that stopped cannot hold every place.
+    /// Reads FEW-OPEN and WHOLE-WHERE-FULL for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
     pub(crate) fn settle_cut(&mut self, set: WriteSet) -> u32 {
         let owed = self.owed_parts();
         let open = self.write_held + owed;
@@ -1734,48 +1714,34 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.write_part;
         };
         let few_open = self.large.admits(open) && owed + parts <= self.room_of(set);
-        let (now_us, owing) = (self.turn_us, &self.large.owing);
-        let passed = |place: &Option<Owing>| place.is_some_and(|owing| owing.stopped(now_us));
-        let place =
-            (owing.iter().position(Option::is_none)).or_else(|| owing.iter().position(passed));
+        let place = self.large.owing.iter_mut().find(|place| place.is_none());
         let (Some(place), Some(record)) = (
             place.filter(|_| few_open),
             self.writes.get_mut(set.slot, set.generation),
         ) else {
             return self.write_part;
         };
-        self.large.owing[place] = Some(Owing {
-            set,
-            submitted_units: record.progress.submitted_units,
-            since_us: now_us,
-        });
+        *place = Some(set);
         record.form = LargeForm::Few;
         few
     }
 
-    /// The commands that fills of the `few` form have still to submit, less those of the fills that OWED-WAIT ([`OWED_WAIT_US`]) passes over. Each count notes beside a fill the units that it has submitted, with the owner turn's time where they changed.
+    /// The commands that fills of the `few` form have still to submit.
     fn owed_parts(&mut self) -> u32 {
-        let (writes, few, now_us) = (&self.writes, self.large.few, self.turn_us);
+        let (writes, few) = (&self.writes, self.large.few);
         let mut owed = 0;
         for place in &mut self.large.owing {
-            let progress = place
-                .and_then(|owing| writes.get(owing.set.slot, owing.set.generation))
+            let left = place
+                .and_then(|set| writes.get(set.slot, set.generation))
                 .filter(|record| {
                     !fill::ended(record.attempt.load(Ordering::Relaxed), record.serial)
                 })
-                .map(|record| record.progress)
-                .filter(|progress| progress.submitted_units < progress.len_units);
-            let (Some(owing), Some(progress)) = (place.as_mut(), progress) else {
-                *place = None;
-                continue;
-            };
-            if owing.submitted_units != progress.submitted_units {
-                (owing.submitted_units, owing.since_us) = (progress.submitted_units, now_us);
-            }
-            if !owing.stopped(now_us) {
-                let units = progress.len_units - progress.submitted_units;
-                owed += (units * IO_UNIT as u32).div_ceil(few);
-            }
+                .map_or(0, |record| {
+                    let units = record.progress.len_units - record.progress.submitted_units;
+                    (units * IO_UNIT as u32).div_ceil(few)
+                });
+            owed += left;
+            place.take_if(|_| left == 0);
         }
         owed
     }

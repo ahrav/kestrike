@@ -1492,10 +1492,7 @@ On a volume that states 172,856 operations a second or more, and whose two rates
 afford eight, a put of such a record that finds at most 16 other write commands
 open leaves in eight: commands of 32,768 bytes, each in a write slot of its own.
 The owner reads the count once for a put, as its second 32,768 bytes begin, and
-counts the commands that other puts in eight have still to send. A put that has
-sent nothing since a count 1,000 microseconds or more before, by the time
-of the owner's turns, adds none to the count, and adds them again from the count
-that finds it to have sent more. Beside 17 or
+counts the commands that other puts in eight have still to send. Beside 17 or
 more, or with fewer than eight slots free, the put leaves in four. On an `io2`
 volume of 256,000 operations, at nine tenths of its rate with one put in twenty
 requests of four sizes, the 99th percentile of a put was lower with every large
