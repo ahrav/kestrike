@@ -42,7 +42,10 @@ The first two changes pass a page that was refused: one that states
 stores `DRAFT`. The third refuses a page that passed. No page of the tree
 reads otherwise: each of the 31 files `RB-*.md` of `docs/runbooks/failover/`
 opens its table with a header line and a delimiter line at the line's start,
-none holds a line led by `<`, and none comes near either count of cells.
+in two of them behind the mark of a figure, which `judged` of `effect.rs`
+takes out ahead of this reading. The only other lines led by `<` in these
+files are two marks of that kind, and both stand below the table. None of the
+files comes near either count of cells.
 
 The cases. `a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table`
 of `crates/kestrike-tools/src/readiness/entry_tests.rs` holds the rule to a table whose two lines stand behind three blanks, and to none where both lines or the delimiter line alone stand behind four. The two
