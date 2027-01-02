@@ -5926,7 +5926,10 @@ family=SuffixBound reads=1-2 writes=2-2
     /// line of 129 bytes in 128 characters is quoted by its start: a word that counted characters would quote
     /// it whole. A line of 129 bytes whose byte 128 ends a character of two bytes is quoted through that
     /// character: a word that dropped a character of two bytes from the end of what it quotes would quote
-    /// one character less.
+    /// one character less. `listed` owes each of these files the same end: status 2, the refusal that names
+    /// the file and nothing on standard output. One of them holds a whole entry ahead of a form line that
+    /// ends the text, so a `listed` that printed each entry as it read it, and refused the tail behind the
+    /// first entry's lines, would leave that entry on standard output.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
         /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
@@ -6066,6 +6069,11 @@ family=SuffixBound reads=1-2 writes=2-2
                 compare(&files, &whole, file),
                 refused(&format!("\"printed\": {refusal}")),
                 "{refusal}"
+            );
+            assert_eq!(
+                files.said(&["listed".as_ref(), "printed".as_ref()]),
+                refused(&format!("\"printed\": {refusal}")),
+                "listed over the file that compare refused as its printed one: {refusal}"
             );
         }
     }
