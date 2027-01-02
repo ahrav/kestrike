@@ -230,16 +230,23 @@ fn a_record_of_4096_bytes_ends_88_bytes_behind_its_one_unit() {
 
 #[test]
 fn a_version_4_record_is_of_another_format_under_another_chunk_length_alone() {
+    let crc = Crc32c::detect();
     let (record, header) = laid(64, 12000, CHUNK);
-    assert!(!config_of(CHUNK).other_format(&record));
-    assert!(config_of(4096).other_format(&record));
+    assert!(!config_of(CHUNK).other_format(crc, &record));
+    assert!(config_of(4096).other_format(crc, &record));
     let mut damaged = record.clone();
     damaged[header + 7] ^= 0xFF;
     assert_ne!(damaged[CONTEXT_CRC..TABLE], CHUNK.to_le_bytes());
-    assert!(!config_of(CHUNK).other_format(&damaged));
+    assert!(!config_of(CHUNK).other_format(crc, &damaged));
     let mut later = record.clone();
     put(&mut later, WORD, &0x0002_0005u32.to_le_bytes());
-    assert!(config_of(CHUNK).other_format(&later));
+    assert!(config_of(CHUNK).other_format(crc, &later));
+    let mut shorter = record.clone();
+    put(&mut shorter, WORD, &0x0001_0004u32.to_le_bytes());
+    assert!(
+        !config_of(CHUNK).other_format(crc, &shorter),
+        "a chunk length under which the header's own checksum fails is a damaged one",
+    );
 }
 
 #[test]

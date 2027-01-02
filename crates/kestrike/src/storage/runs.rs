@@ -274,6 +274,18 @@ impl Ahead {
         (out, wanted)
     }
 
+    /// The highest tail at which another [`read`](Self::read) of `at`, the last reading, changes nothing where no run
+    /// is kept and no upload waits for one: any tail while a round stands open, and where none does, the tail past
+    /// which the next one opens. Zero where the next reading turns the goal or has to note that no run is free. The
+    /// frontier of that reading lies at or below `at`'s: only the slot service raises it.
+    pub(super) fn still(&self, at: &Reading) -> u64 {
+        match (self.goal.dry, self.goal.end) {
+            (true, 0) => self.goal.from,
+            (true, end) if !reusable(0, end - 1, at.under, false) => u64::MAX,
+            _ => 0,
+        }
+    }
+
     pub(super) fn lacks(&self) -> u64 {
         self.lacks
     }

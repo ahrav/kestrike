@@ -2,7 +2,7 @@
 //! refusal alone.
 
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{Host, ShardRecord};
+use crate::failover::records::{EventKind, Host, ShardRecord};
 use crate::failover::report::{RecoveryCheck, VolumeEntry};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::directory::DirectoryState;
@@ -396,16 +396,23 @@ impl Elapsed for ReadClock {
     }
 }
 
+/// With `ahead`, a peer ends the owner's entry behind the survey, so the loop's end writes the shard's record alone.
 #[test]
 fn an_owner_s_end_whose_own_reads_outlast_its_tick_or_its_nomination_writes_nothing() {
-    let key = Key::Volume(volume(1));
-    let end = |age_us: u64, read_us: u64| {
+    let end = |age_us: u64, read_us: u64, ahead: bool| {
         let (mut cell, owner, standby) = cell();
         let entry = nomination(&cell, Some(age_us));
         let survey = cell.survey_of(|number| match number == standby.get() {
             true => vec![entry],
             false => Vec::new(),
         });
+        if ahead {
+            plant_volume(&cell, 1, |held| {
+                let entry = held.events.iter_mut().rfind(|entry| entry.host == owner);
+                let entry = entry.unwrap();
+                (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(owner.get())));
+            });
+        }
         let from = cell.fixture.world.events().len();
         let clock = ReadClock {
             log: cell.fixture.world.log.clone(),
@@ -416,22 +423,35 @@ fn an_owner_s_end_whose_own_reads_outlast_its_tick_or_its_nomination_writes_noth
         let (gate, world) = (StandbyGate::qualified(), &mut cell.fixture.world);
         let outcomes = cell.zone.actuate(&gate, &survey, clock, world).unwrap();
         let events = &cell.fixture.world.events()[from..];
-        let write = events.iter().position(|event| *event == Event::Write(key));
+        let written = |event: &Event| matches!(event, Event::Write(_));
+        let write = events.iter().position(written);
+        let first = write.map(|at| events[at]);
+        let key = match ahead {
+            true => Key::Shard(shard(1)),
+            false => Key::Volume(volume(1)),
+        };
+        assert!(
+            [None, Some(Event::Write(key))].contains(&first),
+            "{first:?}"
+        );
         let reads = write.map(|at| reads_in(&events[..at]));
         (verdict_of_end(&outcomes, owner), reads)
     };
     let left = 5 * S;
-    for (age_us, limit_us, reason) in [
-        (WINDOW, TICK, Reason::Overrun),
-        (60 * S - left, left + 1, Reason::Moved),
-    ] {
-        let (verdict, reads) = end(age_us, 0);
-        let reads = reads.expect("a write");
-        assert_eq!(verdict, Verdict::Advance, "{reason:?}");
-        let inside = end(age_us, (limit_us - 1) / reads);
-        assert_eq!(inside, (Verdict::Advance, Some(reads)), "{reason:?}");
-        let past = end(age_us, limit_us.div_ceil(reads));
-        assert_eq!(past, (Verdict::Wait(reason), None), "{reason:?}");
+    for ahead in [false, true] {
+        for (age_us, limit_us, reason) in [
+            (WINDOW, TICK, Reason::Overrun),
+            (60 * S - left, left + 1, Reason::Moved),
+        ] {
+            let row = format!("{reason:?}, ended ahead {ahead}");
+            let (verdict, reads) = end(age_us, 0, ahead);
+            let reads = reads.expect("a write");
+            assert_eq!(verdict, Verdict::Advance, "{row}");
+            let inside = end(age_us, (limit_us - 1) / reads, ahead);
+            assert_eq!(inside, (Verdict::Advance, Some(reads)), "{row}");
+            let past = end(age_us, limit_us.div_ceil(reads), ahead);
+            assert_eq!(past, (Verdict::Wait(reason), None), "{row}");
+        }
     }
 }
 

@@ -25,6 +25,7 @@ use super::takeover_detach::{
 use super::takeover_fence::{
     FRESH_US, TICKS, advanced_end, alarmed, attachments, detach_calls, fenced_cell, fill_to,
     first_at, free_host, nominated_tick, nomination, owner_step, requested, run, ticks_to,
+    waiting_end,
 };
 use super::world::DetachFault;
 
@@ -712,6 +713,35 @@ fn a_gone_mark_refused_at_its_newest_listing_under_a_statement_returns_its_write
     assert_eq!(latest, Some((seq, EventKind::Gone)));
 }
 
+/// The first listing shows the instance that the directory lists for an entry that binds none. The host then states
+/// another instance, and every later listing omits it.
+#[test]
+fn a_first_listing_that_a_later_statement_contradicts_is_taken_again_for_the_gone_mark() {
+    let (mut cell, _, standby) = marked_owner();
+    let third = free_host(&cell, &[]);
+    let fourth = free_host(&cell, &[third]);
+    let seq = planted(&cell, third, EventKind::Ended, Some(third));
+    planted(&cell, fourth, EventKind::Ended, None);
+    let active = cell.shard(1).active;
+    cell.fixture.world.attach(active, instance(fourth.get()));
+    let kept = (shard(1), active, seq);
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        cell.zone.clean.contains_key(&kept)
+    });
+    let shown = instance(fourth.get()).as_str().to_owned();
+    assert!(cell.zone.clean[&kept].ids().contains(&shown));
+    cell.fixture.world.detach(active, instance(fourth.get()));
+    cell.fixture.stated.insert(fourth.get(), instance(99));
+    let from = cell.now_us;
+    let config = cell.bounds.config();
+    let due = from + config.tick_us + config.detach_settle_us;
+    let gone = |cell: &Cell| cell.volume(1).fenced(third);
+    let seen = run(&mut cell, Some(standby), 80, gone);
+    assert!(gone(&cell), "no gone mark: {:?}", seen.last());
+    assert_eq!(seen.last().unwrap().0, due, "stated from {from}");
+    cell.clean();
+}
+
 #[test]
 fn a_restarted_loop_resumes_two_displaced_hosts_from_their_ended_entries() {
     let (mut cell, owner) = fenced_cell();
@@ -910,9 +940,9 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
             None => cell.tick(),
         };
         let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
-        let ended = [owner, third].map(|host| outcomes.iter().any(advanced_end(host)));
+        let asked = [owner, third].map(|host| outcomes.iter().any(waiting_end(host)));
         let steps = [owner, third].map(|host| fence_steps(&survey, host));
-        rows.push((steps, awaits, replaced, ended));
+        rows.push((steps, awaits, replaced, asked));
         if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&spare.get()) {
             cell.lose(spare.get());
         }
@@ -928,7 +958,7 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
         ([(true, false), (false, true)], [true, false]),
-        "the survey behind the abandon ends the owner and releases the host the attempt ended: {rows:?}"
+        "the survey behind the abandon asks the owner's end and releases the host the attempt ended: {rows:?}"
     );
     cell.clean();
 }

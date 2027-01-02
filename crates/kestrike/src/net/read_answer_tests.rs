@@ -1,11 +1,14 @@
-use crate::storage::EngineBudget;
+use crate::storage::{Crc32c, EngineBudget};
 
 use super::datagram::PeerId;
+use super::fetch::{FetchConfig, Releases};
+use super::fetch_tests::{SESSION, deliver_at, hit_for, last_sent, limited};
 use super::frame::{Header, Kind, Status};
 use super::get_retry_wait_tests::owner_poll as sent;
 use super::pace::Shaper;
+use super::packet::test_pool;
 use super::requests::{RequestId, RequestTable};
-use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest};
+use super::serve::{Answer, GetOutcome, Manifest, ReadEnd, ServeConfig, WireRequest, header};
 use super::serve_tests::{CONFIG, Core, ack, get, payload, session};
 use super::served::Request;
 use super::session::Admitted;
@@ -701,9 +704,46 @@ fn a_fragment_sent_at_a_time_behind_the_chunk_that_ended_the_wait_counts_from_th
     );
 }
 
+/// The time at which a client at the default retry settings gives a GET of four fragments up, where it receives the first two at `first_us`, the owner's answer at `answer_us` if one comes, and nothing else.
+fn given_up(first_us: u64, answer_us: Option<u64>) -> u64 {
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let pool = test_pool(8, 2).unwrap();
+    let (retry_us, attempts) = (FetchConfig::DEFAULT_RETRY_US, FetchConfig::DEFAULT_ATTEMPTS);
+    let mut client = limited(&releases, retry_us, attempts);
+    let id = client
+        .fetch(SESSION, [9; 32], 1 << 10, 1 << 20, 0, DEADLINE_US)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    for now_us in (0..DEADLINE_US).step_by(500) {
+        if now_us == first_us {
+            let hit = hit_for(&get, 4 * FRAGMENT);
+            for index in 0..2 {
+                deliver_at(
+                    &mut client,
+                    &pool,
+                    Crc32c::detect(),
+                    SESSION,
+                    &hit,
+                    index,
+                    now_us,
+                );
+            }
+        }
+        if Some(now_us) == answer_us {
+            client.parked(SESSION, &header(Kind::Parked, get.request, get.key));
+        }
+        client.tick(now_us);
+        client.poll(now_us, 4, |_| true);
+        if client.outcome(id).is_some() {
+            return now_us;
+        }
+    }
+    panic!("the client waits to its deadline");
+}
+
+/// The client gives a silent owner up 693 ms behind the first window: 31 waits of 3 ms, 6 ms, 12 ms and 28 times 24 ms. The owner's answer comes 100.5 ms behind that window, where the client's sixth retry went out at 93 ms. It gives the retries back and leaves the wait at 24 ms, so the client then asks for 31 waits of 24 ms behind that retry.
 #[test]
 fn a_hit_of_two_windows_whose_second_read_is_slow_draws_its_answer_inside_the_client_s_ladder() {
-    const LADDER_US: u64 = 3_000 * (1 + 2 + 4 + 28 * 8);
     let mut core = core(CONFIG.replies, 0);
     let request = asked(4);
     let id = admitted(&mut core, &request);
@@ -722,10 +762,10 @@ fn a_hit_of_two_windows_whose_second_read_is_slow_draws_its_answer_inside_the_cl
         ),
         "the first window leaves 99 ms behind its chunk, its ACK moves the progress time to 149,500, and the owner answers the wait on the second read one spacing of 100 ms behind that ACK"
     );
-    assert!(
-        answer_us - first_send_us < LADDER_US,
-        "the answer leaves 100.5 ms behind the first DATA frame's send, inside a client's ladder of 693 ms"
-    );
+    let silent_us = given_up(first_send_us, None);
+    assert_eq!(silent_us, 149_000 + 693_000);
+    assert!(answer_us < silent_us, "the client still asks at the answer");
+    assert_eq!(given_up(first_send_us, Some(answer_us)), 242_000 + 744_000);
 }
 
 /// A core of `peers` peers whose pacer holds `burst` tokens for a peer and

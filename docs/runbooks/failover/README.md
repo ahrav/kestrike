@@ -1783,7 +1783,7 @@ write, and root alone writes the file. The operator provisions it once on
 each reconciler host, as root, ahead of the unit's first start on that host,
 and on a host that takes a zone over ahead of the takeover's first act on
 the former host:
-`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file}.new ) && sync {hold_file}.new && ln -T -- {hold_file}.new {hold_file} && sync "$(dirname {hold_file})" && rm -- {hold_file}.new`.
+`( set -o noclobber && printf '%s\n' 'holds kestrike-reconciler v1' > {hold_file}.new ) && sync {hold_file}.new && ln -T -- {hold_file}.new {hold_file} && sync -f "$(dirname {hold_file})" && rm -- {hold_file}.new`.
 It writes the lines to a new name beside the file and syncs them there,
 since the shell writes each line by a call of its own, and only then
 links that name to `{hold_file}`: a try that is cut ahead of the link
@@ -1794,7 +1794,7 @@ the write fail over a new name that an earlier try left. Behind either,
 remove the new name (`rm -- {hold_file}.new`), which no reader reads, and
 make the command again only where `{hold_file}` is absent. Where
 `{hold_file}` stands behind a cut try, write its entry out,
-`sync {hold_file} && sync "$(dirname {hold_file})"`, whose exit 0 stands
+`sync {hold_file} && sync -f "$(dirname {hold_file})"`, whose exit 0 stands
 in the command's place. The
 two `sync` commands write out the lines and the directory entry, which holds
 across a power cut on a file system that honors them. A new unit starts

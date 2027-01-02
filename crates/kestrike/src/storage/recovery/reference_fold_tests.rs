@@ -155,6 +155,152 @@ impl Said {
     }
 }
 
+/// The fields of a run that its records share: the session, the second session, and the lifetime and tail.
+struct Shared<'a> {
+    session: u64,
+    second: u64,
+    expiry: &'a [u8],
+}
+
+/// The removal and the entry that the first record of `bytes` states, and the record's length, by this file's own
+/// arithmetic: a tag, for a removal the allocation and with bit 4 the session, for an entry the key and four words,
+/// then with bit 6 its lifetime and tail and with bit 5 its place.
+fn record_in(run: &Shared<'_>, bytes: &[u8]) -> (Option<Gone>, Option<Entry>, usize) {
+    let (tag, mut at) = (bytes[0], 1);
+    let mut take = |len: usize| {
+        at += len;
+        &bytes[at - len..at]
+    };
+    assert!(
+        tag & 0x87 != 7 && tag < 0x80,
+        "tag {tag:#x}, which this reading does not know"
+    );
+    let gone = (tag & 7 != 0).then(|| {
+        let allocation = le(take(8));
+        let session = match tag & 0x18 {
+            0 => run.session,
+            0x08 => run.second,
+            _ => le(take(8)),
+        };
+        ([allocation, session], None)
+    });
+    let new = (tag & 7 == 0 || tag & 7 > 3).then(|| {
+        let key = take(32).try_into().unwrap();
+        let [allocation, extent, version, deadline_ns] = [(); 4].map(|()| le(take(8)));
+        let expiry = if tag & 0x40 != 0 { take(6) } else { run.expiry };
+        let row = CaptureEntry {
+            key,
+            allocation,
+            session: run.session,
+            version,
+            deadline_ns,
+            lifetime_ms: le(&expiry[..4]) as u32,
+            tail: le(&expiry[4..]) as u16,
+            extents: vec![extent],
+        };
+        let place = (tag & 0x20 != 0).then(|| le(take(8)));
+        Entry {
+            row,
+            place,
+            visited: false,
+        }
+    });
+    (gone, new, at)
+}
+
+/// `payload`, a block of session `own`, with its records of one extent at the most laid in runs: each stretch of two
+/// or more of them that a run holds in no more bytes. A block whose last record goes on in the next one stays as it is,
+/// since that record has to reach the payload's end.
+fn in_runs(own: u64, payload: Vec<u8>) -> Vec<u8> {
+    let (mut at, mut parts) = (10, Vec::new());
+    for _ in 0..payload[8] {
+        let end = at + 16 + le(&payload[at + 2..at + 4]) as usize;
+        parts.push(&payload[at..end]);
+        at = end;
+    }
+    let count = |part: &[u8]| (le(&part[12..14]), le(&part[14..16]));
+    if parts
+        .last()
+        .is_none_or(|last| count(last).0 + 1 != count(last).1)
+    {
+        return payload;
+    }
+    let joins = |part: &&[u8]| {
+        let (kind, body) = (part[0], &part[16..]);
+        let whole = count(part) == (0, 1) && !matches!(kind, 6 | 9);
+        whole && {
+            let new = Said::of((0, 0, own), kind, body).new;
+            new.is_none_or(|new| new.row.extents.len() == 1 && new.row.session == own)
+        }
+    };
+    let (mut out, mut stated) = (payload[..10].to_vec(), 0);
+    for stretch in parts.chunk_by(|one, next| joins(one) && joins(next)) {
+        let long = stretch.concat();
+        let run = (stretch.len() > 1).then(|| run_of(own, stretch));
+        let run = run.filter(|run| run.len() <= long.len());
+        stated += if run.is_some() { 1 } else { stretch.len() };
+        out.extend(run.unwrap_or(long));
+    }
+    out[8] = stated as u8;
+    out
+}
+
+/// The run of a block of session `own` that holds the records of `parts`.
+fn run_of(own: u64, parts: &[&[u8]]) -> Vec<u8> {
+    let (mut second, mut expiry) = (0, None);
+    let mut records = Vec::new();
+    for part in parts {
+        let (kind, body) = (part[0], &part[16..]);
+        let said = Said::of((0, 0, own), kind, body);
+        let cause = match kind {
+            2 | 3 | 5 => body[56],
+            7 | 8 => body[8] & 0x3F,
+            _ => 0,
+        };
+        let at = records.len();
+        records.push(0);
+        let mut tag = 0;
+        if let Some(([allocation, session], _)) = said.gone {
+            tag = 1 + cause + if said.new.is_some() { 3 } else { 0 };
+            records.extend(allocation.to_le_bytes());
+            if session != own && second == 0 {
+                second = session;
+            }
+            if session != own && session == second {
+                tag |= 0x08;
+            } else if session != own {
+                tag |= 0x10;
+                records.extend(session.to_le_bytes());
+            }
+        }
+        if let Some(Entry { row, place, .. }) = said.new {
+            let words = [row.allocation, row.extents[0], row.version, row.deadline_ns];
+            records.extend(row.key);
+            records.extend(words.into_iter().flat_map(u64::to_le_bytes));
+            let own = [&row.lifetime_ms.to_le_bytes()[..], &row.tail.to_le_bytes()].concat();
+            if *expiry.get_or_insert_with(|| own.clone()) != own {
+                tag |= 0x40;
+                records.extend(own);
+            }
+            if let Some(place) = place {
+                tag |= 0x20;
+                records.extend(place.to_le_bytes());
+            }
+        }
+        records[at] = tag;
+    }
+    let mut run = vec![9, 0x79];
+    run.extend((26 + records.len() as u16).to_le_bytes());
+    run.extend(&parts[0][4..14]);
+    run.extend((parts.len() as u16).to_le_bytes());
+    run.extend(own.to_le_bytes());
+    run.extend(expiry.unwrap_or_else(|| vec![0; 6]));
+    run.extend([0, 0, 1, 0]);
+    run.extend(second.to_le_bytes());
+    run.extend(records);
+    run
+}
+
 fn said(log: &Log) -> Vec<Said> {
     let mut records = Vec::new();
     for (level, suffix) in log.chain.iter().enumerate() {
@@ -173,6 +319,31 @@ fn said(log: &Log) -> Vec<Said> {
                 let (seq, index) = (le(&part[4..12]), le(&part[12..14]));
                 let due = next.is_none_or(|next| next == (seq, index));
                 assert!(due, "part {index} of record {seq} where {next:?} is due");
+                if part[0] == 9 {
+                    let (stated, mut rest) = body.split_at(26);
+                    let run = Shared {
+                        session: le(&stated[..8]),
+                        second: le(&stated[18..]),
+                        expiry: &stated[8..14],
+                    };
+                    assert_eq!(run.session, suffix.session);
+                    let count = le(&part[14..16]);
+                    for _ in 0..count {
+                        let (gone, new, len) = record_in(&run, rest);
+                        rest = &rest[len..];
+                        records.push(Said {
+                            level,
+                            lsn,
+                            gone,
+                            new,
+                            moved: None,
+                        });
+                    }
+                    assert!(rest.is_empty(), "a run ends with its last record");
+                    next = Some((seq + count, 0));
+                    body.clear();
+                    continue;
+                }
                 let ends = index + 1 == le(&part[14..16]);
                 next = Some(if ends { (seq + 1, 0) } else { (seq, index + 1) });
                 if ends {
@@ -576,6 +747,9 @@ impl Writer {
         let first = self.lsn;
         for mut payload in self.packer.sealed.drain(..) {
             name(&mut payload, self.lsn - first);
+            if self.lsn.is_multiple_of(2) {
+                payload = in_runs(self.session, payload);
+            }
             self.landed.insert(self.lsn, payload);
             self.lsn += 1;
         }
@@ -762,6 +936,10 @@ fn drawn(seed: u64) -> Log {
     }
     if write == BlockWrite::Sealed {
         seen.push("the sealed form of a block");
+    }
+    let mut replayed = writer.landed.range(cut..).map(|(_, payload)| payload);
+    if replayed.any(|payload| payload[8] > 0 && payload[10] == 9) {
+        seen.push("a block that opens with a run");
     }
     let units = encoded(write, &rows, writer.tails);
     Log {
@@ -987,6 +1165,7 @@ fn drawn_logs_load_the_table_that_their_records_give_one_after_another() {
         "a side list longer than the suffix's entries",
         "a side list longer than the suffix's whole records",
         "a table full to its last slot",
+        "a block that opens with a run",
         "a torn block",
         "an end inside a command",
         "an entry whose life ended between two tenures",

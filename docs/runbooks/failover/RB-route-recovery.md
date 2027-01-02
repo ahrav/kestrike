@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 143 |
+| Revision | 144 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `hold-no-holder-serving`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires `device-refused` where it is parked and refused; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it, with the ticket or read by hand. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -56,6 +56,37 @@ shard's coverage page and loses nothing by the wait. `entries.suffix.blocks` cou
 that waits beside it. `entries.publication_due` reads a publication that the tenure owes, or the signal that its last
 suffix step sampled (`Duties::publication_due`), and does not read the room at this report, so it can read true, false
 or null beside such a wait: where it reads true, read the row `publication-stuck`.
+
+**Ahead of a restart by the row `suffix-flush-lag`: an owner whose lag grows beside `entries.suffix.blocks` at 1 can
+be healthy.** The open block of the paragraph above reads 1 and waits by its rule, so restart nothing for it. One
+sealed block whose write stays open reads 1 as well. A PUT parts the two, since a record of another kind has an open
+block written: where a PUT of the shard has its answer, and a report more than a minute behind it reads 1 and a lag
+longer than the time since that answer, the block is no such open one. Take the row's act then, as at a count of 2 or
+more. The start of a checkpoint pass has such an open block written as well, and one pass runs at a time. So where
+the same lag grows on while `entries.checkpoint` names a second later checkpoint of the same `entries.tenure`, take the
+row's act too. A PUT that the owner refuses by `ObjectPressure` parts nothing, since an open block rests where the
+journal's room is short. Where neither sign comes, restart nothing, read the volume as the row states, and escalate to
+`{escalation_owner}` with the fields read while the lag stays above the row's number.
+
+**What the row `publication-stuck` leaves out: a healthy pass that still writes its units, however long that takes.**
+`entries.publication_due` reads false while a pass that can settle the publication walks, encodes or writes its units,
+where the publication keeps nothing from the shard's clients and no start was refused nor pass ended unsettled since it
+was owed (`carries` in `host/duties_capture.rs`). So six reports that read true hold an owner with no such pass: one
+that starts none, one whose start was refused or whose pass ended unsettled, one whose pass has every unit written and
+waits for the store, one whose pass outlasts the journal's room for a record of the largest size, from where PUTs begin
+to be refused, or one whose fills or restored entries wait for the Publish. A pass that stands still inside its writes
+fires `checkpoint-stale` by that row's own bound, and `command-unanswered` ahead of it where the device leaves one of
+its commands unanswered. An owner of a build ahead of this rule reads true through every pass. For such an owner compare
+`entries.checkpoint` across the six reports first. Where it names a later checkpoint of the same `entries.tenure`, a
+Publish settled, and the ticket ends with both readings recorded. Where it stands unchanged beside a count in
+`entries.suffix.blocks`, an owner that serves, and no rise of `entries.captures.refused` or
+`entries.captures.abandoned`, one pass can still be running: read each later report, and go on only where one of these
+counters rises or `checkpoint-stale` fires for the same tenure, which ends this wait by its own bound. In every other
+case go on at once.
+
+Beside the row `absent-pair`: where its count rises on each report, mend the host's clock ahead of any planned restart
+of this owner. What it publishes behind the mend keeps its deadline through a restart, and a planned restart asks
+nobody for this count.
 
 ### Step G1: Read the alarm's series
 

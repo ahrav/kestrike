@@ -1308,6 +1308,31 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The unit of a bind at boot starts in `/`, so a relative directory of another owner names another one there
+/// than in the shell that its author copied the options from. That directory holds no record, and the bind would
+/// go on beside the owner whose record the option was to read. A plain bind takes the relative path.
+#[test]
+fn a_bind_at_boot_takes_no_relative_directory_of_another_owner() {
+    let refusal = "kestrike-bind: --other-state-dir with --earlier-boot needs an absolute path;";
+    let asked = |words: &[&str]| {
+        let mut args = vec!["--wc-manifest", "/nowhere/manifest", "--volume", "vol-0a"];
+        args.extend(words);
+        let output = bind(&args.iter().map(OsStr::new).collect::<Vec<_>>());
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), stderr.starts_with(refusal), stderr)
+    };
+    let absolute = ["--other-state-dir", "/var/lib/other"];
+    for relative in [".", "other", "../other"] {
+        let both = [&absolute[..], &["--other-state-dir", relative]].concat();
+        let (code, refused, stderr) = asked(&[&["--earlier-boot"], &both[..]].concat());
+        assert_eq!((code, refused), (Some(2), true), "{relative}: {stderr}");
+        let (_, refused, stderr) = asked(&both);
+        assert!(!refused, "a plain bind, {relative}: {stderr}");
+    }
+    let (_, refused, stderr) = asked(&[&["--earlier-boot"], &absolute[..]].concat());
+    assert!(!refused, "{stderr}");
+}
+
 #[test]
 fn an_empty_state_directory_word_exits_with_usage_ahead_of_the_privilege_check() {
     let empty: [&OsStr; 3] = ["--release".as_ref(), "--state-dir".as_ref(), "".as_ref()];

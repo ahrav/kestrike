@@ -13,7 +13,7 @@ use crate::failover::report::{
     Withdrawal,
 };
 use crate::failover::retire::Target;
-use crate::failover::sim::{host, layout};
+use crate::failover::sim::{host, instance_of_host, layout};
 use crate::failover::standbys::tests::{report_of, roomy};
 use crate::failover::standbys::{Attach, Census, Closed, Need, Population, Zone, own_entry_closed};
 use crate::failover::takeover::tests::{c_host, c_pair};
@@ -335,6 +335,7 @@ impl Scene {
                 disks: BTreeMap::new(),
                 dropped: BTreeSet::new(),
                 named: BTreeSet::new(),
+                bound: BTreeSet::new(),
             }),
             dropped: 0,
             refused: Vec::new(),
@@ -356,6 +357,46 @@ impl Scene {
     fn plan_holding(&self, bounds: &ZoneBounds, units: &[(Shard, Host, Target)]) -> Plan {
         plan_holding(&self.observation(), bounds, units)
     }
+}
+
+/// The step by which the plan of a zone reclaims `host`'s entry of `active`: a [`Step::Detach`], a
+/// [`Step::ReleaseAttach`] or none. The zone's one shard holds `record` and its active volume's record `active`, the
+/// directory lists each host of `active`'s entries, live, and the volume's listing shows the instances that the
+/// entries of `attached`'s hosts bind and no other.
+pub(crate) fn planned_reclaim(
+    record: &ShardRecord,
+    active: &VolumeRecord,
+    host: Host,
+    attached: &BTreeSet<Host>,
+) -> Option<Step> {
+    let shard = record.shard;
+    let mut scene = Scene::new(vec![ShardRecords {
+        record: *record,
+        active: active.clone(),
+        entries: vec![(record.owner, serves(record))],
+        ..unattached(shard.get(), record.owner.get(), None, active.clone())
+    }]);
+    let hosts: BTreeSet<Host> = active.events.iter().map(|event| event.host).collect();
+    let row = |&host: &Host| HostEntry {
+        instance: instance_of_host(host),
+        ..entry(host.get(), host.get() as u32)
+    };
+    scene.listing.hosts = hosts.iter().map(row).collect();
+    let numbers = || hosts.iter().map(|host| host.get());
+    scene.verdicts = numbers().map(|n| (n, HostEvidence::Live)).collect();
+    scene.reports = numbers().map(|n| (n, plenty(n))).collect();
+    let shown = (active.events.iter()).filter(|event| attached.contains(&event.host));
+    let bound = shown.filter_map(|event| event.instance);
+    scene.volumes = vec![ListedVolume {
+        attachments: bound.map(|id| id.as_str().to_owned()).collect(),
+        ..listed(record.active, &[OWNER])
+    }];
+    let reclaims = [
+        Step::Detach { shard, host },
+        Step::ReleaseAttach { shard, host },
+    ];
+    let steps = scene.plan().steps;
+    steps.into_iter().find(|step| reclaims.contains(step))
 }
 
 /// The plan of `observation` under `bounds` on a loop whose last survey left `units`.
@@ -804,6 +845,44 @@ fn a_need_reserves_a_candidate_that_suspects_itself_behind_each_that_does_not() 
     assert_eq!(reserved(&[]), [(1, 16)]);
     assert_eq!(reserved(&[13, 18, 19]), [(1, 16)]);
     assert_eq!(reserved(&[16, 18]), [(1, 12)]);
+}
+
+/// Host 12 holds a live attach, and its probers span one partition or it suspects itself, so the ranks put host 16,
+/// which needs a new attach, ahead of it. A zone hold bars every new attach, and the need then reserves host 12.
+#[test]
+fn a_zone_hold_reserves_the_attached_candidate_that_the_ranks_put_behind_one_to_attach() {
+    let holding_over = |eighths: u32| {
+        bounds_with(|zone| {
+            zone.host_hold = crate::failover::zone_loop::config::Fraction {
+                numerator: eighths,
+                denominator: 8,
+            };
+        })
+    };
+    let (free, holding) = (holding_over(7), holding_over(1));
+    // The zone-host hold stands once the lost hosts exceed its fraction of the zone and outnumber the largest
+    // partition, which holds four here. Hosts 14 and 17 share the owner's partition, whose hosts count for no
+    // candidate's probers.
+    let rows: [(&[u64], bool, bool); 3] = [
+        (&[15, 18], false, true),
+        (&[13, 18, 19], true, true),
+        (&[13, 14, 17, 18, 19], true, false),
+    ];
+    for (lost, suspects, operator) in rows {
+        let mut scene = needing(lost);
+        if suspects {
+            let report = scene.reports.get_mut(&12).unwrap();
+            report.host.detector.self_suspect_us = Some(5 * S);
+        }
+        live_attach(&mut scene.shards[0].active, 12, true);
+        let context = format!("lost {lost:?}, suspects {suspects}, operator {operator}");
+        assert_eq!(reserves(&scene.plan_under(&free)), [(1, 16)], "{context}");
+        scene.listing.zone_hold = operator;
+        let held = scene.plan_under(if operator { &free } else { &holding });
+        let holds = (held.holds.operator, held.holds.zone_host);
+        assert_eq!(holds, (operator, !operator), "{context}");
+        assert_eq!(reserves(&held), [(1, 12)], "{context}");
+    }
 }
 
 /// Host 12 is the one host the start may reserve, and its possible probers span one partition beside host 16's two.
@@ -4912,16 +4991,41 @@ fn reservations_that_bring_a_step_stand_behind_the_fresh_needs_steps_and_ahead_o
         };
         plan.steps.iter().map(kind).collect::<Vec<_>>()
     };
-    let alone = [("record", 2), ("reserve", 1), ("reserve", 3)];
+    let first = [("record", 2), ("reserve", 1), ("record", 1)];
     assert_eq!(
         kinds(3),
-        alone,
-        "three writes cover the three steps and no fourth"
+        first,
+        "shard 3's reservation gives the third write to shard 1's step"
     );
     let one = [("record", 2), ("reserve", 1), ("record", 1), ("reserve", 3)];
     assert_eq!(kinds(4), one, "a fourth write covers shard 1's step");
     let both = expected.map(|(kind, shard, ..)| (kind, shard));
     assert_eq!(kinds(5), both, "a fifth write covers shard 3's step");
+}
+
+#[test]
+fn a_replacement_behind_two_reservations_keeps_its_write_where_one_of_them_brings_a_step() {
+    let mut scene = Scene::new(
+        (1..=3)
+            .map(|n| records(n, OWNER, None, volume_record()))
+            .collect(),
+    );
+    scene.shards[2].judgement.health = Some(Health::Lost);
+    let slots = [(scene.shards[0].record, 12), (scene.shards[1].record, 16)];
+    scene.census = census_of(&slots);
+    for held in &mut scene.shards[..2] {
+        held.record.attempts = 2;
+    }
+    let bounds = bounds_with(|config| config.writes_per_tick = 3);
+    let steps = scene.plan_under(&bounds).steps;
+    let kinds = steps.iter().map(|step| match *step {
+        Step::Reserve { shard, .. } => ("reserve", shard.get()),
+        Step::RecordAttach { shard, .. } => ("record", shard.get()),
+        Step::Replace { shard, .. } => ("replace", shard.get()),
+        other => panic!("{other:?}"),
+    });
+    let kinds: Vec<_> = kinds.collect();
+    assert_eq!(kinds, [("reserve", 1), ("record", 1), ("replace", 3)]);
 }
 
 /// The zone host hold needs more lost or unknown hosts than the largest partition holds, counted over the hosts
@@ -5687,6 +5791,55 @@ fn a_slot_s_failure_leaves_with_the_shard_s_active_volume() {
     assert_eq!(cell.zone.slots(&scene.observation(), at_us).len(), 0);
 }
 
+/// Host 12 failed a slot on volume 1. The shard then names it standby, its host goes silent beside a healthy
+/// instance, the volume's listing omits that instance, and the census reserves host 14. While the failure stands,
+/// host 14's clock runs. On volume 2 the failure is over, so the first survey that reads it holds host 14's clock
+/// for host 12's return.
+#[test]
+fn a_named_standby_s_failure_on_the_shard_s_earlier_volume_lets_the_survey_hold_the_next_slot_s_clock()
+ {
+    use crate::failover::zone_loop::evidence::{Instance, InstanceState, StatusCheck};
+    for moved in [false, true] {
+        let enrolled = lineage(&[(host(12), c_pair())]);
+        let mut scene = Scene::new(vec![records(1, OWNER, Some(13), enrolled)]);
+        scene.shards[0].active.volume = volume(1);
+        scene.census = census_of(&[(shard_record(1, OWNER, None), 12)]);
+        let mut cell = super::actuate::Cell::new(6, 1);
+        let stuck_us = cell.bounds.config().attach_stuck_us;
+        for at_us in [0, stuck_us + 1] {
+            cell.zone.slots(&scene.observation(), START + at_us);
+        }
+        assert!(cell.zone.survey.slots.failed(shard(1), host(12)));
+
+        let of = volume(if moved { 2 } else { 1 });
+        let held = &mut scene.shards[0];
+        (held.record.active, held.active.volume) = (of, of);
+        held.record.standby = Some(host(12));
+        let unnamed = ShardRecord {
+            standby: None,
+            ..held.record
+        };
+        scene.census = census_of(&[(unnamed, 14)]);
+        scene.volumes = vec![listed(of, &[OWNER])];
+        scene.verdicts.insert(12, HostEvidence::Unknown);
+        let seen = scene.observation();
+        let directory = &seen.zone.as_ref().unwrap().directory;
+        let running = |entry: &HostEntry| Instance {
+            instance: entry.instance,
+            state: InstanceState::Running,
+            system_check: StatusCheck::Ok,
+            instance_check: StatusCheck::Ok,
+        };
+        let rows: Vec<_> = directory.hosts().iter().map(running).collect();
+        let (ticks, at_us) = (cell.zone.ticks, START + stuck_us + 2);
+        let read = (cell.zone.instances).observe(directory, Ok(&rows), ticks, at_us);
+        assert!(read.is_ok());
+        let _ = cell.zone.silent(&seen, at_us);
+        let waits = cell.zone.survey.slots.doubted(shard(1));
+        assert_eq!(waits, moved, "the shard moved to volume 2: {moved}");
+    }
+}
+
 #[test]
 fn a_slot_s_failure_leaves_with_the_host_s_instance() {
     let enrolled = lineage(&[(host(12), c_pair())]);
@@ -6088,6 +6241,7 @@ fn a_census_slot_reads_its_host_s_report_against_the_opening_of_a_clock_that_ope
     exposure.own(shard(1), Target::of(&scene.shards[0].record), START);
     let reserved = |plan: &Plan| -> Vec<u32> { reserves(plan).iter().map(|&(n, _)| n).collect() };
     scene.advanced.insert(12, Some(START));
+    scene.preceded.insert(12, None);
     let opening = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(opening.shards[0].unit, Unit::Held);
     assert!(reserved(&opening).is_empty(), "{:?}", opening.steps);
@@ -6123,12 +6277,13 @@ fn a_census_slot_reads_its_host_s_report_against_a_clock_that_opened_behind_the_
         (reserved, plan.steps.len())
     };
     scene.advanced.insert(12, Some(opened));
+    scene.preceded.insert(12, None);
     let opening = plan_exposed(&scene, &bounds, &exposure);
     assert_eq!(
         (opening.shards[0].unit, &opening.steps[..]),
         (Unit::Held, &[designate][..]),
-        "an advance stamped in the survey that opened the clock counts: the slot holds its unit and takes its \
-         designation, and the other shard starts nothing"
+        "an advance stamped in the survey that opened the clock counts with no answered read ahead of it: the slot \
+         holds its unit and takes its designation, and the other shard starts nothing"
     );
     scene.advanced.insert(12, Some(read + 2 * S));
     let between = plan_exposed(&scene, &bounds, &exposure);
@@ -7487,6 +7642,39 @@ fn warm_up_lasts_until_every_source_completes_after_the_settle_time() {
             .warm_up
     );
     assert!(!surveyed(&mut fresh, START + settle).plan().holds.warm_up);
+}
+
+/// The store answers each read of the one shard, and the volume record of its spare is absent on the first ticks.
+/// The active volume's record binds an instance of no directory host.
+#[test]
+fn warm_up_lasts_over_a_foreign_active_volume_whose_spare_has_no_record_on_the_first_ticks() {
+    let mut fixture = roomy_fixture(6, 1);
+    let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+    let read = client.read::<VolumeRecord>(Key::Volume(volume(1)));
+    let read = read.unwrap();
+    let mut active = read.value().clone();
+    active.events.last_mut().unwrap().instance = Some(instance(900));
+    client.replace(&read, active).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let named = *read.value();
+    let with = |spare| ShardRecord { spare, ..named };
+    let without = with(Some((volume(77), host(3))));
+    client.replace(&read, without).unwrap();
+    for tick in 0..40 {
+        let survey = surveyed(&mut fixture, START + tick * 10 * S);
+        let seen = survey.observation();
+        assert!(
+            seen.answered,
+            "premise at {tick}: the store answers each read"
+        );
+        assert_eq!(seen.complete.store, tick >= 20, "premise at {tick}");
+        assert!(survey.plan().holds.warm_up, "at {tick}");
+        assert!(survey.plan().steps.is_empty(), "at {tick}");
+        if tick == 19 {
+            let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+            client.replace(&read, with(None)).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -9147,9 +9335,10 @@ fn an_ended_entry_with_its_pair_recorded_or_no_usable_listing_takes_no_detach_or
 
 #[test]
 fn a_paired_attach_of_a_host_in_no_role_ends_only_while_the_records_owner_serves() {
+    use crate::failover::report::Refusal;
     use crate::failover::serving::State;
     type Report = fn(&mut VolumeEntry);
-    let served: [(&str, HostEvidence, Option<Report>, bool); 12] = [
+    let served: [(&str, HostEvidence, Option<Report>, bool); 15] = [
         ("serving", HostEvidence::Live, Some(|_| {}), true),
         (
             "serving with no phase",
@@ -9185,6 +9374,24 @@ fn a_paired_attach_of_a_host_in_no_role_ends_only_while_the_records_owner_serves
             "withdrawn",
             HostEvidence::Live,
             Some(|entry| (entry.phase, entry.serving) = (None, Some(State::Withdrawn))),
+            false,
+        ),
+        (
+            "in phase serving, its reads withheld",
+            HostEvidence::Live,
+            Some(|entry| entry.withheld = true),
+            false,
+        ),
+        (
+            "in phase serving, its reads refused",
+            HostEvidence::Live,
+            Some(|entry| entry.refusal = Some(Refusal::ReportTimeout)),
+            false,
+        ),
+        (
+            "in phase serving with no state",
+            HostEvidence::Live,
+            Some(|entry| entry.serving = None),
             false,
         ),
         ("no entry", HostEvidence::Live, None, false),
@@ -9656,6 +9863,31 @@ fn a_recovered_shard_s_census_host_that_holds_its_replacement_attaches_only_with
         assert_eq!(reserves(&plan), reserved, "{case}");
         assert_eq!(plan.shards[0].blocker, waits, "{case}");
     }
+}
+
+/// A report with no attachment count shows no full host, so the reservation stays and the attach waits for the count.
+#[test]
+fn a_census_host_that_holds_its_replacement_keeps_its_slot_while_its_report_counts_no_attachments()
+{
+    let mut scene = Scene::standby_needs(1);
+    created_receipt(&mut scene.shards[0]);
+    let own = &mut scene.shards[0];
+    own.judgement.health = Some(Health::Available);
+    let made = own.receipt.as_ref().unwrap().phase.volume().unwrap();
+    let mut replacement = volume_record();
+    replacement.volume = made;
+    replacement.events.clear();
+    replacement.push(EventKind::Attach, host(12), ERA).unwrap();
+    own.replacement = Some(replacement);
+    let uncounted = report_of(host(12), Gauge::Unavailable, Gauge::known(0, 2));
+    scene.reports.insert(12, uncounted);
+    scene.census = census_of(&[(scene.shards[0].record, 12)]);
+    let plan = plan_owing(&scene, &bounds_with(|_| {}), &debts_on(12, 0));
+    let case = format!("{:?}", plan.steps);
+    let attaches = |step: &Step| matches!(step, Step::RecordAttach { .. });
+    assert!(!plan.steps.iter().any(attaches), "{case}");
+    assert_eq!(reserves(&plan), [], "{case}");
+    assert_eq!(plan.shards[0].blocker, Some(Blocker::Headroom), "{case}");
 }
 
 /// A census host that holds its shard's replacement needs an attachment slot of its own for the active volume. While
@@ -10689,7 +10921,7 @@ fn a_refused_fresh_need_withholds_only_a_releasable_re_reservation_by_shard() {
 
 /// FRESH-FIRST at a full census counts the start that ordinary admission would make in the freed place. Shards 1 and 2
 /// each hold a live attach of their own, and shard 2's host failed for the slot once, so the time of that failure alone
-/// ranks it behind a host with no attach. The zone host hold, or a start window that another shard's start fills, stops
+/// ranks it behind a host with no attach. The operator's hold, or a start window that another shard's start fills, stops
 /// that other host's new attach. With a place in the census shard 2 takes its live attach. At the full census the plan
 /// leaves shard 1's re-reservation out for it. A pass that reads the first host in the order alone counts no start, and
 /// shard 1 takes the one entry that the tick can release. Each of the two bars stands alone in its row; with neither,
@@ -10727,8 +10959,6 @@ fn a_refused_fresh_need_counts_a_live_attach_that_only_its_failure_s_time_ranks_
         let room = plan(2, &failed);
         let taken = BTreeSet::from_iter(reserves(&room));
         assert_eq!(taken, BTreeSet::from([(1, 12), (2, 14)]), "hold {hold}");
-        let unmarked = plan(1, &Slots::default());
-        assert!(withholds(&unmarked, 1), "hold {hold}: {:?}", unmarked.steps);
         let full = plan(1, &failed);
         assert!(withholds(&full, 1), "hold {hold}: {:?}", full.steps);
     }

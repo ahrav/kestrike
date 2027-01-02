@@ -22,6 +22,7 @@ use super::join_tests::FOLLOWERS;
 use super::lease::{Credit, CreditError, reserve_credit, reserve_shared_credits, return_credit};
 use super::lookup_tests::{lookup, samples, ticks};
 use super::owner::Storage;
+use super::owner_fixture::{held_units, units_free};
 use super::probe::{self, Event};
 use super::publication::{AFTER_BIND, CUT, Cut, INTERPOSE_BEFORE_INHIBITION, phase};
 use super::publish_tests::{
@@ -494,6 +495,47 @@ fn a_second_publication_behind_a_retried_one_answers_incomplete_and_keeps_the_ro
     assert_eq!(terminal, Some(published));
     assert_eq!(read, payload(&k, &body));
     drop(lease);
+}
+
+/// A fill that its caller refutes between a publication that a busy shard gate returned bound and the retry: the retry answers `Incomplete` and maps nothing, and the slot and its units come back.
+#[test]
+fn a_bound_fill_refuted_ahead_of_its_retry_publishes_nothing() {
+    for refuted in [false, true] {
+        let storage = ready(2);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let k = key(1);
+        let mut fill = filled(&storage, &mut dev, &k, &[3; 20]);
+        let (slot, units) = (fill.id().slot_index(), held_units(&storage, fill.id()));
+        let held = gate(&storage).lock().unwrap();
+        let mut kept = Kept::Nothing;
+        let first = (100 * SECOND, None);
+        let busy = fill
+            .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+            .err();
+        drop(held);
+        assert_eq!(busy, Some(FillPublishError::Contended));
+        assert!(kept == Kept::Fill && fill.is_bound(), "premise: bound");
+        if refuted {
+            fill.refuted();
+        }
+        let mut kept = Kept::Nothing;
+        let answer = fill
+            .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+            .err();
+        assert_eq!(answer, refuted.then_some(FillPublishError::Incomplete));
+        assert!(kept == Kept::Nothing);
+        if refuted {
+            storage.service(&mut budget()).unwrap();
+            let (state, _) = storage.slot_state(SlotIndex(slot)).unwrap();
+            assert_eq!(state, SlotState::Free, "the refused fill's slot");
+            assert!(units_free(&storage, units), "the refused fill's units");
+        }
+        drop(fill);
+        let mut reader = storage.register().unwrap();
+        ticks(&storage, &[Some(2)]);
+        assert_eq!(lookup(&mut reader, &k, RETRIES).is_err(), refuted);
+    }
 }
 
 /// A budget that pays for the completion's bind and nothing after it

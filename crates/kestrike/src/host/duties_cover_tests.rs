@@ -1056,6 +1056,52 @@ fn unknown_beside_a_commit() {
     });
 }
 
+/// A failed condition is an answer of the store. So a job of one unknown outcome and two failed conditions sets
+/// neither the wait of a view period nor the limit of one request: the next job carries both re-reads within five
+/// rounds, and every entry is acknowledged. A job behind the limit of one carries one request at most.
+#[test]
+fn a_job_of_one_unknown_outcome_and_two_failed_conditions_leaves_the_next_job_both_re_reads() {
+    crate::storage::store_tests::PAGES.with(|count| count.set(3));
+    staged(|mut stage| {
+        let (mut duties, probe) = page_duties_at(&stage, None, throttle_periods());
+        let store = stage.store.clone();
+        let (mut held, mut acknowledged) = (false, 0);
+        let mut jobs: Vec<(u64, Vec<(bool, u16)>)> = Vec::new();
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if duties.open == Open::Opened && !held {
+                    let pages = pages(owner);
+                    probe.fault(On::PageWrite, Arm::Timeout { commit: false });
+                    for page in 0..3 {
+                        if page > 0 {
+                            bump_page(&store, page);
+                        }
+                        hold(owner, entry(key_on(page, pages, 0)));
+                    }
+                    held = true;
+                }
+                let (single, before) = (duties.page_single, probe.requests());
+                let exit = duties.turn(owner, now);
+                let sent = probe.log.borrow()[before..].to_vec();
+                assert!(!single || sent.len() <= 1, "behind the limit: {sent:?}");
+                if !sent.is_empty() {
+                    jobs.push((now, sent));
+                }
+                acknowledged += duties.acknowledged().len();
+                if acknowledged == 3 {
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert_eq!((served.exit, acknowledged), (Exit::Stopped, 3));
+        assert_eq!(jobs[0].1, [(true, 0), (true, 1), (true, 2)]);
+        assert_eq!(jobs[1].1, [(false, 1), (false, 2)], "{jobs:?}");
+        assert!(jobs[1].0 - jobs[0].0 < 5 * ROUND_US, "{jobs:?}");
+    });
+}
+
 #[test]
 fn an_unknown_outcome_beside_a_commit_holds_its_own_page_alone_and_the_page_is_read_before_its_next_write()
  {

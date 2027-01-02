@@ -601,6 +601,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// them ([`Disk::admit_medium`]): the fresh fencer's before its write of
     /// the activation unit, or the volume's.
     ///
+    /// The driver reads the namespace ahead of the queue pairs and assumes that
+    /// the library's copy stays so while it makes them
+    /// ([`Native::alloc_io_qpair`]). It compares the copy again behind its next
+    /// admin poll alone, which [`Disk::service`] makes for a statistics
+    /// request, and the holder of a lent drive makes none ahead of its stop.
+    ///
     /// `metadata` confirms the instance ID and availability zone the
     /// assignment names, and that confirmation is as strong as the provider:
     /// a production caller passes the instance metadata service.
@@ -2120,6 +2126,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             .map(|ring| Ring::new(ring.as_ptr(), entries))
             .collect();
         let slots = Slots::over(records, &placed, limits.commands);
+        #[cfg(test)]
+        super::disk_tests::scripted_sector(
+            [0, records - 1].map(|index| slots.context(index).addr()),
+            limits.sector_size,
+        );
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
@@ -2835,7 +2846,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     /// Runs one native call that may invoke callbacks outside a completion
     /// poll on a running driver; a terminal staged during it, or a controller
-    /// failure flag read after it, turns the driver gone.
+    /// failure flag read after it, turns the driver gone, and so does the
+    /// event that the unsent status leaves in the cell with no terminal.
     #[inline(always)]
     fn outside_poll(&mut self, call: impl FnOnce() -> i32) -> i32 {
         debug_assert_eq!(self.state, State::Running);
@@ -2844,7 +2856,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let rc = call();
         // SAFETY: reads the controller's failure flag.
         let failed = unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-        if failed || self.staging().staged() != before {
+        let staging = self.staging();
+        if failed || staging.staged() != before || staging.event.is_some() {
             self.outside_event();
         }
         rc
@@ -3416,6 +3429,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(reason, Some(-rc))
     }
 
+    /// Sends the kept reads, the last kept first. Each has its `Ok`, so one that the library refuses stays kept, and
+    /// the refusal is treated as the controller's loss, whatever its code. Want of a request refuses none: `configure`
+    /// asks each pair for a request a command it may hold, and the library cuts no read in parts, since the attach
+    /// refuses a namespace with a boundary and `submit` a length above the largest transfer.
     fn submit_held(&mut self) {
         while let Some(read) = self.staging().held.pop() {
             if self.state == State::Running && !self.ready.get() {
@@ -4128,6 +4145,9 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     }
 
     fn ring(&mut self) -> u32 {
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         if self.state != State::Running {
             return 0;
         }

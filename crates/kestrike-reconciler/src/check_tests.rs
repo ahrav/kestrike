@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kestrike::failover::records::Host;
+use kestrike::failover::records::{Host, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use kestrike::net::ownership::Shard;
@@ -1043,6 +1043,420 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
     });
     let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
     assert_eq!(unkept(&further.unwrap_err()), both);
+}
+
+fn disk(host: u64, volume: &str, reach: &str, units: u64) -> Value {
+    json!({ "host": host, "volume": volume, "reach": reach, "units": units })
+}
+
+/// Hosts 11, 12 and 13 with one disk each, at format 3.
+fn with_disks(directory: &mut Value) {
+    third_host(directory);
+    directory["format"] = json!(3);
+    directory["disks"] = json!([
+        disk(11, "vol-0a", "instance", 8),
+        disk(12, "vol-0b", "attached", 9),
+        disk(13, "vol-0c", "instance", 10),
+    ]);
+}
+
+fn keyless(directory: &mut Value) {
+    directory["format"] = json!(2);
+    directory.as_object_mut().unwrap().remove("disks");
+}
+
+/// Over a file whose error names host 13 by its instance, a repair sets that instance right and changes no row of
+/// `disks`, host 13's own among them, and no key of another host.
+#[test]
+fn under_uncompared_a_repair_of_an_instance_keeps_every_disk_s_row_and_the_keys_beside_it() {
+    let scratch = Scratch::new("check-uncompared-disks");
+    let config = scratch.config(|_| {});
+    let volume = |name| VolumeId::new(name).unwrap();
+    let failing = scratch.directory(|d| {
+        with_disks(d);
+        d["version"] = json!(6);
+        d["hosts"][2]["instance"] = json!("i-0000000000000000b");
+    });
+    let fix = |edit: &dyn Fn(&mut Value)| {
+        let next = candidate(&scratch, |d| {
+            with_disks(d);
+            d["version"] = json!(7);
+            edit(d);
+        });
+        super::check(&config, &next, &UNCOMPARED)
+    };
+    let right = fix(&|_| {}).unwrap();
+    assert!(
+        matches!(&right.change, Change::Uncompared { fails, .. } if fails.contains("DuplicateInstance(Host(13))")),
+        "{right}"
+    );
+    let beside: [(Edit<'_>, &str, Unkept); 6] = [
+        (
+            &|d| d["disks"][0]["host"] = json!(12),
+            "it changes the host of disk vol-0a",
+            Unkept::DiskChanged(volume("vol-0a"), vec!["host"]),
+        ),
+        (
+            &|d| d["disks"][2]["host"] = json!(11),
+            "it changes the host of disk vol-0c",
+            Unkept::DiskChanged(volume("vol-0c"), vec!["host"]),
+        ),
+        (
+            &|d| d["disks"][1] = disk(12, "vol-0b", "instance", 90),
+            "it changes the reach, units of disk vol-0b",
+            Unkept::DiskChanged(volume("vol-0b"), vec!["reach", "units"]),
+        ),
+        (
+            &|d| drop(d["disks"].as_array_mut().unwrap().remove(1)),
+            "it leaves out disk vol-0b",
+            Unkept::DiskLeft(volume("vol-0b")),
+        ),
+        (
+            &|d| {
+                let fourth = disk(13, "vol-0d", "instance", 11);
+                d["disks"].as_array_mut().unwrap().push(fourth);
+            },
+            "it adds disk vol-0d",
+            Unkept::DiskAdded(volume("vol-0d")),
+        ),
+        (
+            &|d| d["request_keys"][1]["key"] = json!(NEW_KEY),
+            "it changes the request key of host 12",
+            Unkept::Changed(Host::new(12).unwrap(), vec!["request key"]),
+        ),
+    ];
+    for (edit, words, expected) in beside {
+        let refused = fix(edit).unwrap_err();
+        assert_eq!(unkept(&refused), [expected]);
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "refused: under `--uncompared` a candidate keeps every host and every shard that directory file {} \
+                 lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only \
+                 what the file's error names; {words}; the error reads: refused: DuplicateInstance(Host(13)): host \
+                 13 names the instance of a lower-numbered host",
+                failing.display()
+            )
+        );
+    }
+}
+
+/// A repair of an error of `disks` takes rows away and changes, moves and adds none: rows of the host that the error
+/// names, or behind `DuplicateDisk` each row of each volume that the file lists twice, of which none stays, and no row
+/// of a volume listed once. A list longer than the bound leaves whole: a cut to the bound is refused. A list under
+/// format 2 leaves with its key at that format: a candidate of format 3 is refused, with the list, with an empty one,
+/// and over a file whose rows do not read.
+#[test]
+fn under_uncompared_an_error_of_a_disk_or_of_the_list_lets_rows_leave_and_no_row_change() {
+    let scratch = Scratch::new("check-uncompared-disk-errors");
+    let config = scratch.config(|_| {});
+    let volume = |name| VolumeId::new(name).unwrap();
+    let listed = |d: &mut Value, version: u64, edit: Edit<'_>| {
+        with_disks(d);
+        d["version"] = json!(version);
+        edit(d);
+    };
+    let moved = Unkept::DiskChanged(volume("vol-0a"), vec!["host"]);
+    let many = |d: &mut Value, count: u64| {
+        let rows = (1..=count).map(|at| disk(11, &format!("vol-{at:08x}"), "instance", 1));
+        d["disks"] = json!(rows.collect::<Vec<_>>());
+    };
+    let take = |d: &mut Value, at: usize| drop(d["disks"].as_array_mut().unwrap().remove(at));
+    let add = |d: &mut Value, row: Value| d["disks"].as_array_mut().unwrap().push(row);
+    let kept = Unkept::DiskKept(volume("vol-0a"));
+    let raised = Unkept::Value("format");
+    // Each row: the failing file, its error, a repair of it, and another candidate with what it does beside a repair.
+    let errors: [(Edit<'_>, &str, Edit<'_>, Edit<'_>, Vec<Unkept>); 17] = [
+        (
+            &|d| d["disks"][2]["host"] = json!(14),
+            "UnlistedDisk(Host(14))",
+            &|d| take(d, 2),
+            &|d| d["disks"][0]["host"] = json!(13),
+            vec![
+                moved.clone(),
+                Unkept::DiskChanged(volume("vol-0c"), vec!["host"]),
+            ],
+        ),
+        (
+            &|d| d["disks"][2]["host"] = json!(14),
+            "UnlistedDisk(Host(14))",
+            &|d| take(d, 2),
+            &|d| {
+                take(d, 2);
+                d["hosts"].as_array_mut().unwrap().push(json!({
+                    "host": 14, "instance": "i-0000000000000000e", "zone": 1, "partition": 4, "color": 0,
+                    "state": "active"
+                }));
+                for (list, digit) in [("report_keys", "5"), ("request_keys", "6")] {
+                    let key = json!({ "host": 14, "key": digit.repeat(64) });
+                    d[list].as_array_mut().unwrap().push(key);
+                }
+            },
+            vec![Unkept::Added(Host::new(14).unwrap())],
+        ),
+        (
+            &|d| d["disks"][1]["volume"] = json!("vol-0a"),
+            "DuplicateDisk(Host(12))",
+            &|d| drop(d["disks"].as_array_mut().unwrap().drain(..2)),
+            &|d| {
+                drop(d["disks"].as_array_mut().unwrap().drain(..2));
+                d["hosts"][1]["instance"] = json!("i-0000000000000000f");
+            },
+            vec![Unkept::Changed(Host::new(12).unwrap(), vec!["instance"])],
+        ),
+        (
+            &|d| d["disks"][1]["volume"] = json!("vol-0a"),
+            "DuplicateDisk(Host(12))",
+            &|d| drop(d["disks"].as_array_mut().unwrap().drain(..2)),
+            &|d| {
+                d["disks"][0]["volume"] = json!("vol-0b");
+                d["disks"][1]["volume"] = json!("vol-0a");
+            },
+            vec![kept.clone(), Unkept::DiskAdded(volume("vol-0b"))],
+        ),
+        (
+            &|d| d["disks"][1]["volume"] = json!("vol-0a"),
+            "DuplicateDisk(Host(12))",
+            &|d| drop(d["disks"].as_array_mut().unwrap().drain(..2)),
+            &|d| take(d, 1),
+            vec![kept.clone()],
+        ),
+        (
+            &|d| {
+                add(d, disk(12, "vol-0a", "attached", 9));
+                add(d, disk(13, "vol-0d", "instance", 11));
+                add(d, disk(11, "vol-0d", "instance", 11));
+            },
+            "DuplicateDisk(Host(12))",
+            &|d| take(d, 0),
+            &|d| drop(d["disks"].as_array_mut().unwrap().drain(..2)),
+            vec![Unkept::DiskLeft(volume("vol-0b"))],
+        ),
+        (
+            &|d| d["disks"][1] = disk(11, "vol-0a", "instance", 8),
+            "DuplicateDisk(Host(11))",
+            &|d| drop(d["disks"].as_array_mut().unwrap().drain(..2)),
+            &|d| take(d, 1),
+            vec![kept.clone()],
+        ),
+        (
+            &|d| d["disks"][1]["reach"] = json!("shared"),
+            "SharedDisk(Host(12))",
+            &|d| take(d, 1),
+            &|d| {
+                d["disks"][0]["host"] = json!(12);
+                take(d, 1);
+            },
+            vec![moved],
+        ),
+        (
+            &|d| {
+                d["disks"][1]["units"] = json!(0);
+                add(d, disk(12, "vol-0d", "attached", 11));
+            },
+            "EmptyDisk(Host(12))",
+            &|d| take(d, 1),
+            &|d| {
+                take(d, 1);
+                add(d, disk(13, "vol-0d", "attached", 11));
+            },
+            vec![Unkept::DiskChanged(volume("vol-0d"), vec!["host"])],
+        ),
+        (
+            &|d| {
+                d["disks"][1]["units"] = json!(0);
+                add(d, disk(12, "vol-0d", "attached", 11));
+            },
+            "EmptyDisk(Host(12))",
+            &|d| {
+                take(d, 1);
+                add(d, disk(12, "vol-0d", "attached", 11));
+            },
+            &|d| add(d, disk(12, "vol-0d", "instance", 12)),
+            vec![
+                Unkept::DiskChanged(volume("vol-0b"), vec!["units"]),
+                Unkept::DiskChanged(volume("vol-0d"), vec!["reach", "units"]),
+            ],
+        ),
+        (
+            &|d| d["disks"][1]["units"] = json!(0),
+            "EmptyDisk(Host(12))",
+            &|d| take(d, 1),
+            &|d| {
+                take(d, 1);
+                add(d, disk(12, "vol-0d", "attached", 11));
+            },
+            vec![Unkept::DiskAdded(volume("vol-0d"))],
+        ),
+        (
+            &|d| {
+                d["disks"][0]["units"] = json!(0);
+                d["disks"][2]["host"] = json!(14);
+            },
+            "EmptyDisk(Host(11))",
+            &|d| d["disks"] = json!([]),
+            &|d| {
+                take(d, 2);
+                take(d, 0);
+            },
+            vec![Unkept::DiskLeft(volume("vol-0c"))],
+        ),
+        (
+            &|d| d["format"] = json!(2),
+            "`disks` in a file of format 2",
+            &keyless,
+            &|_| {},
+            vec![raised.clone()],
+        ),
+        (
+            &|d| d["format"] = json!(2),
+            "`disks` in a file of format 2",
+            &keyless,
+            &|d| d["disks"] = json!([]),
+            vec![raised.clone()],
+        ),
+        (
+            &|d| {
+                d["format"] = json!(2);
+                d["disks"][0]["volume"] = json!("vol-");
+            },
+            "`disks` in a file of format 2",
+            &keyless,
+            &|_| {},
+            vec![raised.clone()],
+        ),
+        (
+            &|d| {
+                many(d, 4097);
+                d["format"] = json!(2);
+            },
+            "`disks` in a file of format 2",
+            &keyless,
+            &|d| many(d, 4096),
+            vec![Unkept::DiskLeft(volume("vol-00001001")), raised],
+        ),
+        (
+            &|d| many(d, 4097),
+            "TooManyDisks",
+            &|d| d["disks"] = json!([]),
+            &|d| many(d, 4096),
+            vec![Unkept::DiskLeft(volume("vol-00001001"))],
+        ),
+    ];
+    for (fault, error, repair, further, expected) in errors {
+        scratch.directory(|d| listed(d, 6, fault));
+        let fix = |edit| {
+            let next = candidate(&scratch, |d| listed(d, 7, edit));
+            super::check(&config, &next, &UNCOMPARED)
+        };
+        let right = fix(repair).unwrap();
+        assert!(
+            matches!(&right.change, Change::Uncompared { fails, .. } if fails.contains(error)),
+            "{right}"
+        );
+        let refused = fix(further).unwrap_err();
+        assert_eq!(unkept(&refused), expected);
+        let words = refused.to_string();
+        let keeps = words.contains("; it keeps disk vol-0a, listed twice; ");
+        assert_eq!(keeps, expected.contains(&kept), "{words}");
+    }
+}
+
+/// The whole list may leave behind every error of `disks`, whichever host the error names, and behind no error of
+/// another part. There each row of the file keeps a row of its own, so one row stands for no second one of its volume.
+/// A list whose disks fail because the file is another zone's leaves behind no candidate of the configured zone; where
+/// the file fails on its zone alone, that candidate is the repair.
+#[test]
+fn under_uncompared_the_whole_list_leaves_behind_each_error_of_disks_and_no_row_leaves_behind_another()
+ {
+    let scratch = Scratch::new("check-uncompared-whole-list");
+    let config = scratch.config(|_| {});
+    let fix = |fault: Edit<'_>, repair: Edit<'_>| {
+        scratch.directory(|d| {
+            with_disks(d);
+            fault(d);
+        });
+        let next = candidate(&scratch, |d| {
+            with_disks(d);
+            d["version"] = json!(6);
+            repair(d);
+        });
+        super::check(&config, &next, &UNCOMPARED)
+    };
+    let errors: [(Edit<'_>, &str); 7] = [
+        (
+            &|d| d["disks"][0]["host"] = json!(14),
+            "UnlistedDisk(Host(14))",
+        ),
+        (
+            &|d| d["disks"][0]["reach"] = json!("shared"),
+            "SharedDisk(Host(11))",
+        ),
+        (
+            &|d| d["disks"][0]["units"] = json!(0),
+            "EmptyDisk(Host(11))",
+        ),
+        (
+            &|d| d["disks"][1]["volume"] = json!("vol-0a"),
+            "DuplicateDisk(Host(12))",
+        ),
+        (
+            &|d| {
+                let rows = (1..=4097).map(|at| disk(11, &format!("vol-{at:08x}"), "instance", 1));
+                d["disks"] = json!(rows.collect::<Vec<_>>());
+            },
+            "TooManyDisks",
+        ),
+        (&|d| d["format"] = json!(2), "`disks` in a file of format 2"),
+        (
+            &|d| d["hosts"][2]["zone"] = json!(2),
+            "ForeignDisk(Host(13))",
+        ),
+    ];
+    for (fault, error) in errors {
+        let out = |d: &mut Value| {
+            if error.starts_with("ForeignDisk") {
+                d["hosts"][2]["zone"] = json!(2);
+            }
+            d["disks"] = json!([]);
+            if error.ends_with("format 2") {
+                keyless(d);
+            }
+        };
+        let right = fix(fault, &out).unwrap();
+        assert!(
+            matches!(&right.change, Change::Uncompared { fails, .. } if fails.contains(error)),
+            "{right}"
+        );
+    }
+
+    let left = |name| Unkept::DiskLeft(VolumeId::new(name).unwrap());
+    let instance = |d: &mut Value| d["hosts"][2]["instance"] = json!("i-0000000000000000b");
+    let whole = fix(&instance, &|d| d["disks"] = json!([])).unwrap_err();
+    assert_eq!(unkept(&whole), ["vol-0a", "vol-0b", "vol-0c"].map(left));
+    let twice = |d: &mut Value| {
+        instance(d);
+        d["disks"][1] = disk(11, "vol-0a", "instance", 8);
+    };
+    let one = fix(&twice, &|d| {
+        drop(d["disks"].as_array_mut().unwrap().remove(1));
+    });
+    assert_eq!(unkept(&one.unwrap_err()), [left("vol-0a")]);
+
+    let of_zone_2 = |d: &mut Value| d["zone"] = json!(2);
+    let out = |d: &mut Value| d["disks"] = json!([]);
+    let foreign = fix(&of_zone_2, &out).unwrap_err();
+    assert!(foreign.to_string().contains("ForeignDisk"), "{foreign}");
+    assert_eq!(unkept(&foreign), [Unkept::Value("zone")]);
+    let zone_alone = |d: &mut Value| {
+        of_zone_2(d);
+        out(d);
+    };
+    let right = fix(&zone_alone, &out).unwrap();
+    assert!(
+        matches!(&right.change, Change::Uncompared { fails, .. } if fails == "zone 2, the configuration's zone is 1"),
+        "{right}"
+    );
 }
 
 #[test]

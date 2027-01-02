@@ -1522,11 +1522,17 @@ impl<'s, 'm> Scene<'s, 'm> {
     /// Every frame the owner sent toward `peer` since the last call, parsed,
     /// in send order; the link keeps none of them.
     pub(super) fn sent(&mut self, peer: usize) -> Vec<Header> {
+        let sent = self.sent_whole(peer).into_iter();
+        sent.map(|(header, _)| header).collect()
+    }
+
+    /// [`sent`](Self::sent) with the body of each frame.
+    pub(super) fn sent_whole(&mut self, peer: usize) -> Vec<(Header, Vec<u8>)> {
         let crc = Crc32c::detect();
         let mut sent = Vec::new();
         self.nets[peer].borrow_mut().retain(0, |bytes| {
             if let Ok(frame) = parse(crc, bytes, false) {
-                sent.push(frame.header());
+                sent.push((frame.header(), frame.raw_body().to_vec()));
             }
             false
         });

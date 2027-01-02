@@ -41,7 +41,9 @@ use crate::storage::AttachShape;
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
-    /// The shard record in the store.
+    /// The shard record in the store. A build whose reads hold version 8, 9 or 10 stores a record that stands in one of
+    /// them in the version it read, mark for mark, whether its writes hold that version or not: its writes name the
+    /// versions that it can bring into a store (`keeps` of the gate).
     ShardRecord,
     /// The volume record in the store.
     VolumeRecord,
@@ -124,6 +126,13 @@ const SHORT_REMOVAL_RECORD: u32 = 7;
 const SHORT_REMOVAL_READ: bool = true;
 const SHORT_REMOVAL_WRITTEN: bool = AttachShape::SHORTENS_REMOVALS;
 
+/// The version of a journal block that holds runs of packed records.
+const RUN_RECORD: u32 = 8;
+/// The version of the suffix bound of a log whose blocks hold runs.
+const RUN_BOUND: u32 = 3;
+const RUN_READ: bool = true;
+const RUN_WRITTEN: bool = false;
+
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
     "a build that writes the forms of a shared page declares that it starts over a volume that holds them"
@@ -151,6 +160,14 @@ const _: () = assert!(
 const _: () = assert!(
     SHORT_REMOVAL_RECORD == MOVED_PAGE_RECORD + 1 && (MOVED_PAGE_READ || !SHORT_REMOVAL_READ),
     "a short removal's version follows that of a MOVE, so a range that reaches it holds every version below it"
+);
+const _: () = assert!(
+    RUN_READ || !RUN_WRITTEN,
+    "a build that writes runs declares that it starts over a volume that holds them"
+);
+const _: () = assert!(
+    RUN_RECORD == SHORT_REMOVAL_RECORD + 1 && (SHORT_REMOVAL_READ || !RUN_READ),
+    "a run's version follows that of a short removal, so a range that reaches it holds every version below it"
 );
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
@@ -360,7 +377,7 @@ impl FormatSet {
             Family::ShardRecord => Versions {
                 reads: (
                     version(records::SHARD_VERSION),
-                    version(records::WIDE_SINGLE_REACH_VERSION),
+                    version(records::SHARD_KEPT_MAX),
                 ),
                 writes: (
                     version(records::SHARD_VERSION),
@@ -463,6 +480,7 @@ impl FormatSet {
         .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
         .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
         .shortening(SHORT_REMOVAL_READ, SHORT_REMOVAL_WRITTEN)
+        .packing(RUN_READ, RUN_WRITTEN)
     }
 
     pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
@@ -500,6 +518,27 @@ impl FormatSet {
         }
         if written {
             run.writes.1 = SHORT_REMOVAL_RECORD;
+        }
+        self
+    }
+
+    /// Whether a build of this set takes a suffix that a shard record marks: it reads the runs of its blocks, and its
+    /// warm start charges what such a suffix can hold.
+    pub(super) fn takes_runs(&self) -> bool {
+        let holds = |family, version| {
+            let (low, high) = self.versions(family).reads;
+            (low..=high).contains(&version)
+        };
+        holds(Family::SuffixRun, RUN_RECORD) && holds(Family::SuffixBound, RUN_BOUND)
+    }
+
+    pub(super) fn packing(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = RUN_RECORD;
+        }
+        if written {
+            run.writes.1 = RUN_RECORD;
         }
         self
     }

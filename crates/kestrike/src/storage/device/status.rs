@@ -50,6 +50,12 @@ impl DeviceStatus {
         )
     }
 
+    /// The Do Not Retry bit of an NVMe completion: the controller states that the same command would fail again.
+    pub(crate) fn for_good(self) -> bool {
+        const DO_NOT_RETRY: u16 = 1 << 15;
+        matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK != 0 && raw & DO_NOT_RETRY != 0)
+    }
+
     /// An NVMe completion signals Unrecovered Read Error with status code type 2 (media and data integrity errors) and status code 0x81.
     pub fn unrecovered_read(self) -> bool {
         matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))

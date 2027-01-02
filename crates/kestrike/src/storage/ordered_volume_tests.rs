@@ -822,6 +822,11 @@ const PACKED_UNITS: usize = 2048;
 const PACKED_FREE: usize = 40;
 
 fn packed() -> Storage<TestPlatform> {
+    packed_joining((64 * IO_UNIT) as u32)
+}
+
+/// [`packed`] on a volume that joins writes of `write_join` bytes: of none, it places by best fit.
+fn packed_joining(write_join: u32) -> Storage<TestPlatform> {
     let slots = PACKED_UNITS + 64;
     let mut config = StorageConfig {
         body_cap: BODIES[3],
@@ -829,7 +834,7 @@ fn packed() -> Storage<TestPlatform> {
         ..storage_config(slots)
     };
     config.volume = crate::storage::test_volume(PACKED_UNITS * IO_UNIT, slots);
-    config.volume.write_join = (64 * IO_UNIT) as u32;
+    config.volume.write_join = write_join;
     let charge = largest_charge(&config);
     config.volume.maintenance = Some(floor_marks(&config, 1, 4 * charge));
     let (limits, fills) = ([slots], [2usize]);
@@ -843,6 +848,47 @@ fn packed() -> Storage<TestPlatform> {
         publish(&storage, key(n), DEADLINE, &[7; 100]);
     }
     storage
+}
+
+/// One upload waits for a run on a full volume of one-unit objects that places by best fit, the low-unit mark asks for
+/// more than the units that may wait for their return, and the store has answered for no removal. The window makes the
+/// run first. A device kind that names its runs then counts it as on its way, so the same calls evict on toward the
+/// mark, up to that limit; any other kind waits for the run's units ahead of a further eviction.
+#[test]
+fn a_kind_that_names_its_runs_evicts_on_toward_the_low_unit_mark_ahead_of_the_stores_answer() {
+    for names in [true, false] {
+        let storage = packed_joining(0);
+        let start = storage.domain_report().expect("a volume with watermarks");
+        let (charge, limit) = (start.charge_units, start.retired_limit);
+        assert!(
+            !start.ordered
+                && start.placeable_units == 0
+                && start.low_units > start.free_units + limit
+                && limit > 3 * charge,
+            "premise: no whole run is free, and the mark asks for more than the removals may hold: {start:?}"
+        );
+        let live = storage.live_pool().expect("a live storage");
+        live.suffix_tail.store((1 << 16) + 1, Ordering::Release);
+        storage.names_runs(names);
+        storage.await_runs(1, charge, 0);
+        for _ in 0..2_000 {
+            maintain(&storage);
+        }
+        let asked = storage.domain_report().expect("a volume with watermarks");
+        assert_eq!(
+            asked.free_units, start.free_units,
+            "premise: the store has answered for no removal: {asked:?}"
+        );
+        let coming = asked.in_flight_units;
+        assert!(
+            match names {
+                true => coming + 1 >= limit,
+                false => (1..=charge).contains(&coming),
+            },
+            "names its runs: {names}: {coming} units are on their way, where a run is {charge} and {limit} may wait \
+             for their return: {asked:?}"
+        );
+    }
 }
 
 #[test]

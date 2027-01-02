@@ -8,7 +8,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume::Volume;
 use crate::storage::volume::metadata::survey_reads;
 use crate::storage::volume::volume_tests::CHUNK;
-use crate::storage::volume_fixture::TICK;
+use crate::storage::volume_fixture::{OfKind, TICK};
 
 /// One survey of `SMALL` takes 25 one-unit reads.
 pub(super) const READS: usize = 25;
@@ -182,8 +182,15 @@ fn a_first_start_holds_as_many_survey_reads_at_the_device_as_its_kind_s_read_and
             storage_reading(PLAN, (shape.read_commands, shape.metadata_commands)),
             arena_maintaining(buffers, len),
         );
+        let _kind = match kind {
+            DeviceKind::Hdd => OfKind::hold(|facts| facts.kind = DeviceKind::Hdd),
+            DeviceKind::Ebs => OfKind::hold(|facts| facts.kind = DeviceKind::Ebs),
+            DeviceKind::Nvme => OfKind::hold(|facts| facts.kind = DeviceKind::Nvme),
+        };
         let (disk, control) = device_of(&store, len, depth);
         let mut volume = attach_deep(&storage, &arena, disk, (PLAN, depth));
+        let attached = volume.table.attach_facts().map(|facts| facts.kind);
+        assert_eq!(attached, Some(kind), "the kind that the volume attached");
         assert_eq!(volume.metadata.commands.len(), bound.max(3), "{kind:?}");
         assert_eq!(
             size_of_val(&*volume.metadata.commands),

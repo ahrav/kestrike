@@ -299,6 +299,33 @@ fn a_later_read_s_lookup_refuses_a_hop_that_an_earlier_read_resolved() {
     }
 }
 
+/// The last read answers for every hop. The first read resolves the first
+/// hop and leaves the gateway, which is solicited; in the wait of the next
+/// read the first hop's entry turns to another MAC, and the read that
+/// resolves the gateway lists it so. A resolution that kept the MAC of its
+/// first read would publish one that its own last listing contradicts.
+#[test]
+fn a_hop_whose_entry_turns_to_another_mac_ahead_of_the_last_read_resolves_to_that_one() {
+    let [hop, ..] = HOPS;
+    let (fixture, kernel, eni) = unlisted(&[hop]);
+    (kernel.answers.borrow_mut()).insert(GATEWAY, "0a:00:00:00:01:01");
+    let table = fixture.root.join("neigh/ens6");
+    (kernel.on_settle.borrow_mut()).push(Box::new(move || {
+        let held = fs::read_to_string(&table).unwrap();
+        let turned = held.replace(&mac(hop).1, "0a:00:00:00:02:09");
+        assert_ne!(held, turned, "premise: the hop's entry stands");
+        fs::write(&table, turned).unwrap();
+    }));
+    assert_eq!(
+        fixture.host.next_hops(&kernel, &eni, &[hop, GATEWAY]),
+        Ok(vec![
+            (hop, [0x0a, 0, 0, 0, 2, 9]),
+            (GATEWAY, mac(GATEWAY).0)
+        ])
+    );
+    assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"]);
+}
+
 /// The lookup stands behind both listings. The hop's proxy entry arrives
 /// while `ip` lists the ordinary entries, behind the proxy listing, which
 /// printed none: the lookup alone can show it, and the read refuses the

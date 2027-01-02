@@ -276,3 +276,51 @@ fn the_steps_that_stand_at_the_first_reading_are_no_fills() {
     ahead.read(&at);
     assert_eq!(ahead.slots(&at), 1_320);
 }
+
+/// Behind one reading with no run kept and no upload waiting, a second one at a tail up to the one that
+/// [`Ahead::still`] names changes nothing, and one past it opens a round or ends one. The frontier of the second stands
+/// or falls, as it does between two steps of one stage.
+#[test]
+fn a_second_reading_up_to_the_tail_that_the_first_names_leaves_the_goal_and_one_past_it_does_not() {
+    let mut drawn = super::seeded::SplitMix64::new(0x5EED_0A11);
+    let (mut named, mut opened) = ([0u32; 3], 0);
+    let mut rounds = Rounds::start();
+    (rounds.at.kept, rounds.ahead) = (0, Ahead::none());
+    for _ in 0..4_000 {
+        rounds.at.now_us += drawn.below(3) * drawn.below(2_000);
+        rounds.at.filled += drawn.below(4);
+        rounds.at.taken += drawn.below(2);
+        if drawn.below(2) == 0 {
+            rounds.block += drawn.below(2);
+            rounds.at.tail = rounds.at.tail.max(position(rounds.block));
+        }
+        if drawn.below(3) == 0 {
+            rounds.at.under = rounds.at.under.max(rounds.block + drawn.below(2));
+        }
+        rounds.ahead.read(&rounds.at);
+        let still = rounds.ahead.still(&rounds.at);
+        named[match still {
+            0 => 0,
+            u64::MAX => 2,
+            _ => 1,
+        }] += 1;
+        let before = format!("{:?}", rounds.ahead);
+        let (tail, under) = (rounds.at.tail, rounds.at.under);
+        if tail <= still {
+            rounds.at.tail = tail + drawn.below(3).min(still - tail);
+            rounds.at.under = under.saturating_sub(drawn.below(2));
+            rounds.ahead.read(&rounds.at);
+            assert_eq!(format!("{:?}", rounds.ahead), before, "{:?}", rounds.at);
+            rounds.at.under = under;
+        }
+        if still != u64::MAX && drawn.below(2) == 0 {
+            rounds.at.tail = rounds.at.tail.max(still) + 1;
+            rounds.ahead.read(&rounds.at);
+            opened += u32::from(format!("{:?}", rounds.ahead) != before);
+        }
+    }
+    assert!(
+        named.iter().all(|&times| times > 100) && opened > 100,
+        "premise: each of the three answers came: {named:?}, {opened} changed"
+    );
+}

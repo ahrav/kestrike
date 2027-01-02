@@ -77,6 +77,12 @@
 //! through that descriptor, and signals by PID where that wait finds the
 //! descriptor's process running.
 //!
+//! Beside the check of `pidfd_open`'s value, the runner takes each answer as
+//! the kernel's own: a call that returns its success value has had its
+//! effect, a record that call fills is filled, and a count of ready pipes
+//! counts pipes that are ready. A filter or a tracer that answers a call
+//! with success and leaves out its effect is outside this premise.
+//!
 //! The capture of a tool's output ends for the deadline only behind one
 //! last pass over the two output pipes, made behind a reading of the clock
 //! that found the deadline reached: the runner's thread can be held

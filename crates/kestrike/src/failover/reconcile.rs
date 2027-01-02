@@ -252,6 +252,17 @@
 //!   within `g`, or finds the shard past `g`
 //!   (`OneActiveVolumePerShard`, `OneFlipPerGeneration`). A recovering request admits `E + 1` under the
 //!   STALE-REQUEST-REFUSED exception stated in [`retire`](crate::failover::retire).
+//! - ROWS-TURN-OVER: a volume's record holds `MAX_EVENTS` rows, and no kind of row that a step writes only grows. The
+//!   loss of an owner's host adds two, the next standby's entry and the mark, and a planned transfer none, so seven
+//!   such losses fill the record of an owner and its standby, and from then on it turns over. An attach entry advances
+//!   to ended and gone, and a gone one leaves at the next attach or mark that needs its row, once a listing omits its
+//!   instance. A takeover's mark leaves at a later mark over a full record, since the marks and the gone entries older
+//!   than the owner's entry stand first in it. Behind the owner's entry stand the marks of the one fence that made it
+//!   owner, at most one for each host of the set, and an ended entry stays only while a listing shows its instance.
+//!   The one row that never leaves is a gone entry that binds no instance: an older build alone can have left it, since
+//!   each end binds one (END-BINDS). So a shard with a live owner may give its last row to a standby
+//!   (`standby_successor`), and a later mark finds a row unless every other row behind the owner's entry is one that
+//!   stays.
 //! - Every write is an exact-version compare-and-swap or a conditional create through the store client, raising the
 //!   record's version. Shard creation requires no spare, no named checkpoint, no cut, no ancestry and `E = 0`, the flip clears `ck`,
 //!   and every other reconciler shard write copies the read `ck` under an exact-version compare-and-swap, so no
@@ -729,6 +740,7 @@ pub struct Deposition {
     volume: VolumeId,
     host: Host,
     entries: Vec<DeposedEntry>,
+    held: VolumeRecord,
     lapsed: Option<(Request, u32)>,
 }
 
@@ -768,6 +780,11 @@ impl Deposition {
 
     pub fn entries(&self) -> &[DeposedEntry] {
         &self.entries
+    }
+
+    /// The volume record the witness was read from.
+    pub(crate) fn record(&self) -> &VolumeRecord {
+        &self.held
     }
 
     pub fn latest(&self) -> Option<&DeposedEntry> {
@@ -1187,6 +1204,24 @@ pub struct Noted {
     pub shard: Option<Touched>,
     pub page: Option<Touched>,
     pub receipt: Option<Touched>,
+}
+
+/// What an abandon's caller read of the shard's active volume, for an exit that the abandon finds over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Active {
+    Whole,
+    /// Neither whole nor lost: impaired, unread, or a loss with no confirmation yet.
+    Unsettled,
+    Lost,
+}
+
+impl Active {
+    pub(crate) fn of(lost: bool) -> Self {
+        match lost {
+            true => Self::Lost,
+            false => Self::Whole,
+        }
+    }
 }
 
 /// Why a reconciler step refused or failed.
@@ -1934,6 +1969,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// If the witnessed host's entry binds no instance and `lookup` is an instance of another host
     /// ([`of_another`] checks the end step's volume record, `peers`, and `listing`), `end_deposed` returns
     /// [`ReconcileError::RowUnlisted`] before the end write (BIND-LISTED).
+    ///
+    /// `end_deposed_over` asks `stands` behind its reads and ahead of its first write: the volume's, or the shard's
+    /// where another writer ended the entry. `false` returns [`ReconcileError::Stale`] with no write.
     pub fn end_deposed(
         &mut self,
         gate: &StandbyGate,
@@ -2006,7 +2044,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // HOLD-UNDER-NAMED-SHARD: a fenced end and an end with no zone take no entry of a volume whose record
         // names another shard. The end that brings a zone, `end_attach_bound`, takes the shard's own candidate's.
         match (listed, &fenced) {
-            (Some((zone, ..)), None) => self.entry_exits(zone, tenure.shard, held, host)?,
+            (Some((zone, ..)), None) => drop(self.entry_exits(zone, tenure.shard, held, host)?),
             _ => nameable(held, tenure.shard)?,
         }
         let (_, event) = held
@@ -2120,7 +2158,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                     self.client.replace(&read, next)?;
                 }
             }
-            EventKind::Ended => {}
+            EventKind::Ended => {
+                // The clock admits the shard's write as well, where another writer ended the entry.
+                if fenced.is_some_and(|fenced| !(fenced.stands)()) {
+                    return Err(ReconcileError::Stale);
+                }
+            }
             _ => return Err(ReconcileError::Conflict),
         }
         (self.client.replace(&record, *tenure)).map_err(written_back)?;
@@ -2132,16 +2175,30 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
+    /// The shard write-back of an end, repeated ahead of the detach of `host`'s ended entry of the active volume: a
+    /// write of the shard record conditioned on an earlier version then fails its condition. `surveyed` is the read
+    /// that the caller judged: the one its detach was planned from, or its reread behind a refused end. Returns the
+    /// standby that a designation behind that read named, whose own ended entry this write-back leaves unconfirmed.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::Conflict`] with no write when a designation behind `surveyed` named `host` standby, when the
+    /// record names another active volume, and when it moves ahead of the write; [`ReconcileError::SingleReach`] for
+    /// a record of `Instance` or `Attached` reach; and the store client's errors.
     pub fn confirm_ends(
         &mut self,
         _gate: &StandbyGate,
-        shard: Shard,
-        volume: VolumeId,
-    ) -> Result<(), ReconcileError> {
-        let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
-        reclaims(read.value(), volume)?;
+        surveyed: &ShardRecord,
+        host: Host,
+    ) -> Result<Option<Host>, ReconcileError> {
+        let read = (self.client).read::<ShardRecord>(Key::Shard(surveyed.shard))?;
+        let named = (read.value().standby).filter(|_| read.value().standby != surveyed.standby);
+        reclaims(read.value(), surveyed.active)?;
+        if named == Some(host) {
+            return Err(ReconcileError::Conflict);
+        }
         (self.client.replace(&read, *read.value())).map_err(written_back)?;
-        Ok(())
+        Ok(named)
     }
 
     /// DETACH-AFTER-DROP: the witness a control-plane detach of `host`'s attachment of `volume` requires, from a read
@@ -2583,13 +2640,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             pair: held.pinned(host, event.seq),
         };
         let own = held.events.iter().filter(|event| event.host == host);
+        let entries = own.map(entry).collect();
         Ok(Deposition {
             shard,
             target,
             standby,
             volume,
             host,
-            entries: own.map(entry).collect(),
+            entries,
+            held: read.into_value(),
             lapsed: None,
         })
     }
@@ -2678,17 +2737,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(())
     }
 
-    pub fn settle_mark(
+    pub fn settle_mark<R: Tracked + Clone>(
         &mut self,
         _gate: &StandbyGate,
-        read: &Read<VolumeRecord>,
+        read: &Read<R>,
     ) -> Result<(), ReconcileError> {
         self.pass_version(read)
     }
 
     /// `pass_version` writes the record of `read` back unchanged. `Ok` shows that the stored version is later than the
     /// version of `read`, so every write conditioned on that version or an earlier one fails its condition.
-    fn pass_version(&mut self, read: &Read<VolumeRecord>) -> Result<(), ReconcileError> {
+    fn pass_version<R: Tracked + Clone>(&mut self, read: &Read<R>) -> Result<(), ReconcileError> {
         match (self.client.replace(read, read.value().clone())).map_err(written_back) {
             Ok(_) | Err(ReconcileError::Conflict) => Ok(()),
             Err(error) => Err(error),
@@ -2725,7 +2784,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance that the awaited standby's live entry binds ([`standby_awaited`]). `awaited` names `record`'s standby
     /// or is `None` if the caller observed that host as lost. When the write can complete the fence,
     /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
-    /// is the awaited standby.
+    /// is the awaited standby. Where the volume's record names another shard and that shard's record names the volume
+    /// active, the fence is the named shard's: its record gives the owner that the fence turns on and the awaited
+    /// standby.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2757,7 +2818,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
-        self.entry_exits(witness.zone, record.shard, held, witness.host)?;
+        let other = self.entry_exits(witness.zone, record.shard, held, witness.host)?;
         match held.latest_entry(witness.host) {
             Some((seq, event))
                 if seq == witness.seq
@@ -2800,8 +2861,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         } else {
             (record.owner, awaited)
         };
+        let fence = other.filter(|other| other.active == witness.volume);
+        let (owner, standby) = fence.map_or((owner, standby), |other| (other.owner, other.standby));
         let waits = fence_waits(held, owner, witness.host);
-        if foreign(held, record.shard) || waits {
+        if other.is_some() || waits {
             let later = if first.at > second.at { first } else { second };
             if !clear(held, peers, later.instances, instance) {
                 return Err(ReconcileError::Conflict);
@@ -2844,6 +2907,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// - The record of the shard `held` names, read here as well, names `host` neither owner, standby nor holder
     ///   of its spare ([`exit_unnamed`]).
     ///
+    /// Returns that record of the named shard, and `None` for a record of `held` that passes with no read.
+    ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::ForeignVolume`] for every other entry of such a record: one
@@ -2856,9 +2921,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         held: &VolumeRecord,
         host: Host,
-    ) -> Result<(), ReconcileError> {
+    ) -> Result<Option<ShardRecord>, ReconcileError> {
         let Some(named) = held.shard.filter(|&named| named != shard) else {
-            return Ok(());
+            return Ok(None);
         };
         if exit_entry(held, host).is_none() {
             return Err(ReconcileError::ForeignVolume);
@@ -2873,7 +2938,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::ForeignVolume);
         }
         match self.client.read::<ShardRecord>(Key::Shard(named)) {
-            Ok(other) if exit_unnamed(other.value(), host) => Ok(()),
+            Ok(other) if exit_unnamed(other.value(), host) => Ok(Some(*other.value())),
             Ok(_) | Err(StoreError::Absent) => Err(ReconcileError::ForeignVolume),
             Err(error) => Err(error.into()),
         }
@@ -3017,7 +3082,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let exits = foreign(volume.value(), shard)
             && relisted(record.value(), volume.value(), held.host)
             && match self.entry_exits(zone, shard, volume.value(), held.host) {
-                Ok(()) => true,
+                Ok(_) => true,
                 Err(ReconcileError::ForeignVolume) => false,
                 Err(error) => return Err(error),
             };
@@ -3750,6 +3815,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Held`] while a hold latched over `observed` keeps its volume;
     /// [`ReconcileError::Stale`] when `retired` is another shard's or names another volume than `observed` records, the receipt moved off `observed` otherwise, or the receipt names another generation
     /// than the one after the shard record's; [`ReconcileError::Conflict`] for an attempt at `u32::MAX`.
+    /// `Reconciler::abandon_noted` is also [`ReconcileError::Stale`] for a released exit that it finds over while its
+    /// caller read the active volume neither whole nor lost.
     pub fn abandon(
         &mut self,
         gate: &StandbyGate,
@@ -3760,7 +3827,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let noted = &mut Noted::default();
-        self.abandon_noted(gate, shard, (observed, retired), (others, hold), noted)
+        let active = Active::of(hold);
+        self.abandon_noted(gate, shard, (observed, retired), (others, active), noted)
     }
 
     pub(crate) fn abandon_noted(
@@ -3768,7 +3836,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         _gate: &StandbyGate,
         shard: Shard,
         (observed, retired): (&Receipt, &Retired),
-        counted: (usize, bool),
+        counted: (usize, Active),
         noted: &mut Noted,
     ) -> Result<Read<Receipt>, ReconcileError> {
         if retired.shard != shard {
@@ -3788,7 +3856,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         shard: Shard,
         (observed, volume): (&Receipt, VolumeId),
-        (others, hold): (usize, bool),
+        (others, active): (usize, Active),
         bars: bool,
         noted: &mut Noted,
     ) -> Result<(Read<Receipt>, Option<Receipt>), ReconcileError> {
@@ -3833,10 +3901,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 PageZero::Unjudged => return Err(ReconcileError::Conflict),
             },
         };
+        if ended && current.released && active == Active::Unsettled {
+            return Err(ReconcileError::Stale);
+        }
         let next = next_attempt(current, beside)?;
         let next = match ended {
             true => Receipt {
-                held: hold && current.released,
+                held: active == Active::Lost && current.released,
                 released: false,
                 cause: Cause::Loss,
                 ..next
@@ -6131,7 +6202,13 @@ pub(crate) fn standby_listed(
     };
     let looked_up = || states(stated, standby).or_else(row);
     let read = listing.iter().all(|id| InstanceId::new(id).is_some());
-    read && (shows(bound.or_else(looked_up)) || !shows(own))
+    read && !repeats(listing) && (shows(bound.or_else(looked_up)) || !shows(own))
+}
+
+/// Whether `listing` names one instance twice, an attachment outside the desired state
+/// ([`Mismatch::Duplicate`](crate::failover::attachments::Mismatch::Duplicate)).
+pub(crate) fn repeats(listing: &[String]) -> bool {
+    (1..listing.len()).any(|at| listing[..at].contains(&listing[at]))
 }
 
 pub(crate) fn standby_awaited(held: &VolumeRecord, standby: Host, listing: &[String]) -> bool {

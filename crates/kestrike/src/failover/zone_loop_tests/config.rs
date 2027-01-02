@@ -658,10 +658,7 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
                 c.owner.window = 300_000_000;
                 c.debt_max_us = c.detach_settle_us;
             },
-            ConfigRefusal::WindowSettle {
-                window: 300_000_000,
-                detach_settle_us: 300_000_000,
-            },
+            ConfigRefusal::WindowFloor,
         ),
         (
             |c| {
@@ -872,6 +869,23 @@ fn the_settle_floor_seam_refuses_a_settle_time_at_or_under_its_floor() {
     assert_eq!(judged(FLOOR_US + 1), Ok(FLOOR_US + 1));
 }
 
+/// WINDOW-BELOW-SETTLE under the seam, whose floor admits settle times far below the production floor. Against a
+/// settle time of 100,000 us, which times 774,000 is 77,400,000,000, a window of 63,132 us times 1,226,000 is
+/// 77,399,832,000 and passes; one of 63,133 us is 77,401,058,000 and is refused.
+#[test]
+fn the_settle_floor_seam_refuses_a_window_that_reaches_its_own_settle_time() {
+    let judged = |window_us: u64| {
+        let mut config = config_of(8);
+        config.detach_settle_us = 100_000;
+        config.owner.window = window_us;
+        (config.owner.report_deadline, config.owner.report_period) = (10_000, 10_000);
+        config.owner.clock_error = 0;
+        (config.validate_under_settle_floor(0)).map(|bounds| bounds.bounds().window())
+    };
+    assert_eq!(judged(63_132), Ok(63_132));
+    assert_eq!(judged(63_133), Err(ConfigRefusal::WindowFloor));
+}
+
 #[test]
 fn validation_refuses_a_settle_time_at_or_under_the_settle_floor_plus_a_tick_period() {
     const TICK: u64 = 30_000_000;
@@ -949,7 +963,7 @@ fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturate
 }
 
 #[test]
-fn a_window_that_reaches_the_settle_time_on_drifting_clocks_is_refused_and_one_microsecond_less_validates()
+fn a_window_that_reaches_the_settle_floor_on_drifting_clocks_is_refused_and_one_microsecond_less_validates()
  {
     const SETTLE_US: u64 = 306_500_000;
     const WINDOW_US: u64 = 193_500_000;
@@ -958,52 +972,37 @@ fn a_window_that_reaches_the_settle_time_on_drifting_clocks_is_refused_and_one_m
         (config.owner.window, config.detach_settle_us) = (window, detach_settle_us);
         config.validate().map(|bounds| bounds.bounds().window())
     };
-    let refused = |window, detach_settle_us| {
-        Err(ConfigRefusal::WindowSettle {
-            window,
-            detach_settle_us,
-        })
-    };
-    let bound = "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
-                 237,231,000,000,000 each";
-    assert_eq!(
-        judged(WINDOW_US - 1, SETTLE_US),
-        Ok(WINDOW_US - 1),
-        "{bound}"
-    );
-    assert_eq!(
-        judged(WINDOW_US, SETTLE_US),
-        refused(WINDOW_US, SETTLE_US),
-        "{bound}"
-    );
-    assert_eq!(
-        judged(WINDOW_US + 1, SETTLE_US),
-        refused(WINDOW_US + 1, SETTLE_US),
-        "{bound}"
-    );
-    assert_eq!(judged(SETTLE_US, SETTLE_US), refused(SETTLE_US, SETTLE_US));
-    assert_eq!(
-        judged(SETTLE_US - 1, SETTLE_US),
-        refused(SETTLE_US - 1, SETTLE_US)
-    );
-    let default =
-        "232,200,000,000,000 / 1,226,000 is 189,396,411.09 under the default settle time of 300 s";
-    assert_eq!(
-        judged(189_396_411, DETACH_SETTLE_US),
-        Ok(189_396_411),
-        "{default}"
-    );
-    assert_eq!(
-        judged(189_396_412, DETACH_SETTLE_US),
-        refused(189_396_412, DETACH_SETTLE_US),
-        "{default}"
-    );
+    let refused = Err(ConfigRefusal::WindowFloor);
     let least_us = DETACH_SETTLE_FLOOR_US + TICK_US + 1;
-    for settle_us in [DETACH_SETTLE_US, least_us] {
+    for settle_us in [SETTLE_US, DETACH_SETTLE_US, least_us] {
+        let bound = "75,758,564 times 1,226,000 is 92,879,999,464,000 and 75,758,565 times it is \
+                     92,880,000,690,000, against 120,000,000 times 774,000, which is 92,880,000,000,000";
+        assert_eq!(judged(75_758_564, settle_us), Ok(75_758_564), "{bound}");
+        assert_eq!(judged(75_758_565, settle_us), refused, "{bound}");
         assert_eq!(
             judged(WINDOW_MAX_US, settle_us),
             Ok(WINDOW_MAX_US),
             "a window of 10 s under a settle time of {settle_us} us"
+        );
+    }
+    for window in [
+        WINDOW_US - 1,
+        WINDOW_US,
+        WINDOW_US + 1,
+        SETTLE_US - 1,
+        SETTLE_US,
+    ] {
+        assert_eq!(
+            judged(window, SETTLE_US),
+            refused,
+            "a window of {window} us"
+        );
+    }
+    for window in [189_396_411, 189_396_412] {
+        assert_eq!(
+            judged(window, DETACH_SETTLE_US),
+            refused,
+            "a window of {window} us under the default settle time"
         );
     }
 }
@@ -1015,32 +1014,28 @@ fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
         (config.owner.window, config.owner.clock_error) = (window, 0);
         assert_eq!(
             config.validate().err(),
-            Some(ConfigRefusal::WindowSettle {
-                window,
-                detach_settle_us: DETACH_SETTLE_US,
-            }),
+            Some(ConfigRefusal::WindowFloor),
             "a window of {window} us: 15,046,283,910,041 times 1,226,000 is 2^64 + 714,384, and 714,384 is below \
-             the default settle time's 232,200,000,000,000"
+             the settle floor's 92,880,000,000,000"
         );
     }
 }
 
-/// A refusal's text is the requirement of its check and holds no value of the configuration: the two window
-/// refusals, whose variants carry the window they judged, print neither that window nor the bound or the
-/// settle time beside it. The line of a window that reaches its settle time names, behind its relation, the
-/// fields to change. The line of a window too short ends at its relation and names no field to change: the
+/// A refusal's text is the requirement of its check and holds no value of the configuration: the refusal of a
+/// window too short, which carries the window it judged, prints neither that window nor the bound beside it. The
+/// line of a window that reaches the settle floor names, behind its relation, the fields to change. The line of a window too short ends at its relation and names no field to change: the
 /// bound is summed from three other fields of `owner`, and the check cannot tell which of the four holds the
 /// wrong value.
 #[test]
 fn the_window_refusals_state_their_relation_and_no_value() {
-    let settle = ConfigRefusal::WindowSettle {
-        window: 250_000_000,
-        detach_settle_us: 300_000_000,
-    };
     assert_eq!(
-        settle.to_string(),
-        "`owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise \
-         `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+        ConfigRefusal::WindowFloor.to_string(),
+        "`owner.window` times 1226000 must be below 120000000 times 774000: lower each owner's window and \
+         `owner.window` with it, and keep it above the \
+         larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+         `owner.clock_error`; where no window holds both, first lower the larger of `owner.report_deadline` and \
+         `owner.report_period`, the deadline where they are equal, and `owner.clock_error` where the sum still \
+         leaves no window, at each owner as well"
     );
     let short = ConfigRefusal::Bounds(BoundsError::WindowTooShort {
         window: 250_000_000,

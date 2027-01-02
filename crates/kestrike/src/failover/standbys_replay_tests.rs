@@ -11,12 +11,15 @@
 //! `begin` step named. Four exceptions: the read of the operation's coverage page 0
 //! right after a shard read in `record_standby` and `enroll_standby`, and after the census read in `designate`, is
 //! answered with no model step, and any other page read fails the replay; `endRead` answers the end's shard and
-//! volume reads; `endWrite` answers the end's write, writes the owner's pair drop and runs
-//! `detachable` and `release_attach`, which the model makes one step; and a release whose census read finds a census
-//! that lists no entry for its shard returns at that read while the model goes on to read the shard and then the
-//! volume record, which the driver accepts in that order with no request. `detachable` and `release_attach` run on
-//! the replay thread over a store that logs their requests, which must be a read of the volume record, another read
-//! of it and its write.
+//! volume reads; `endWrite` answers the end's write, writes the owner's pair drop and, where the zone loop's plan
+//! reclaims the host's entry ([`planned_reclaim`]), runs `confirm_ends` ahead of a detach whose end found the shard
+//! record moved, and then `detachable` and `release_attach`, which the model makes one step; and a release whose
+//! census read finds a census that lists no entry for its shard returns at that
+//! read while the model goes on to read the shard and then the volume record, which the driver accepts in that order
+//! with no request. The plan reads the stored records and a listing of the volume that shows the instances of the
+//! hosts the model holds attached ahead of the step. `confirm_ends`, `detachable` and `release_attach` run on
+//! the replay thread over a store that logs their requests, which must be a read and a write of the shard record for
+//! `confirm_ends`, and a read of the volume record, another read of it and its write for the other two.
 //!
 //! The driver writes the environment's steps itself: `bump`, `fresh` and `takeover` through the store client,
 //! `flip` as its own write of the new volume's record and the flipped shard record, `transfer` as its own write of
@@ -40,9 +43,10 @@
 //! model's state ([`Seen`]), a census must hold no entry for a shard outside the instance, each process's slot
 //! must equal the model's `(ss, slot)`, each process must be idle or run the model's operation with the request
 //! the model's `pc` names pending ([`Replay::stands`]), and the decided end must be the one the model's
-//! `en.ending` holds ([`Replay::decided`]). A step that ends an operation must find it ended with a result [`agrees`]
-//! maps to the model's, and a step that does not end it must find it running. A
-//! `deliver` step requires the held write to be one of the record its event names.
+//! `en.ending` holds, with the versions and the standby its reads returned ([`Replay::decided`]). The attachments the
+//! model holds behind an end's write must be those it held ahead of it, less the one the plan detaches. A step that
+//! ends an operation must find it ended with a result [`agrees`] maps to the model's, and a step that does not end it
+//! must find it running. A `deliver` step requires the held write to be one of the record its event names.
 //!
 //! A write request is matched by its key alone: its condition and its value are compared through the stored records
 //! after the write commits or is delivered, and the value of a write the store loses is compared nowhere. The other
@@ -87,6 +91,8 @@ use crate::failover::standbys::tests::report_of;
 use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
 };
+use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::tests::survey::planned_reclaim;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
@@ -107,7 +113,10 @@ const WRAPPED: [(&str, &str); 9] = [
     ("hostStep", "    any {lose(h), occupy(h)}"),
     ("evidenceStep", "    any {learn(r, h), suspect(r, h)}"),
     ("attachStep", "    attachEnds(s, h, completes)"),
-    ("endStep", "    any {endRead(s, h), endWrite(s, h)}"),
+    (
+        "endStep",
+        "    any {endRead(s, h), endWrite(s, h), standbyReclaim(s, h), ownerFence(s)}",
+    ),
     (
         "tenureStep",
         "    any {bump(s), fresh(s), takeover(s), transfer(s)}",
@@ -126,7 +135,7 @@ macro_rules! fixtures {
 
 /// The traces `standbys_fixtures` writes: the directed recipes, then 32 seeded runs of 24 steps of the
 /// model's `step`, each named `step_` and its seed in hexadecimal.
-const FIXTURES: [(&str, &str); 113] = fixtures![
+const FIXTURES: [(&str, &str); 115] = fixtures![
     "recipe_conflictBeforeDesignation",
     "recipe_designationBeforeEndLands",
     "recipe_designationOvertaken",
@@ -157,6 +166,8 @@ const FIXTURES: [(&str, &str); 113] = fixtures![
     "replay_designationUnenrolled",
     "replay_endEnrolledAttach",
     "replay_endFailedAttach",
+    "replay_endedOwnerFenced",
+    "replay_endedStandbyAttachesAgain",
     "replay_endRecordedAttach",
     "replay_enrollBackHeldDelivered",
     "replay_enrollBackHeldRefused",
@@ -300,10 +311,18 @@ enum Driver {
     LateUnlistedRelease,
     /// `end_attach` is asked to end the entry after the host's latest one.
     OtherEntry,
+    /// The pair of an owner whose own attach ended is dropped with its end, as another host's is.
+    DropsOwnerPair,
     /// The end's cleanup stops after `detachable` and makes no `release_attach` call.
     SkipsGoneMark,
+    /// The end's cleanup detaches a host that the zone loop's plan leaves attached.
+    DetachesUnplanned,
+    /// The listing that the zone loop's plan reads shows the instance of every entry, attached or not.
+    ListsEveryEntry,
     /// The gone mark's write commits the volume record it read, so the entry stays ended.
     EndStaysEnded,
+    /// `confirm_ends` writes the shard record back with its page cap raised by one.
+    ConfirmPageCap,
     /// An attach record reads coverage page 0 of its shard once more, right after its volume read.
     PageAfterVolume,
     /// An attach record reads coverage page 1 of its shard right after its shard read.
@@ -409,9 +428,10 @@ fn held_slot(target: &Target, host: Host) -> Slotted {
 }
 
 /// The records the model and production are compared in, in model units: each zone's census version and entries,
-/// each shard's `(g, owner, e, standby, version)`, each shard's active volume's live hosts, enrolled hosts and
-/// version, and whether a write is held. A version is the record's commit count; a shard's volume version counts
-/// the commits of every volume record of the shard less the writes an end step merges.
+/// each shard's `(g, owner, e, standby, version)`, each shard's active volume's live hosts, hosts with a recorded pair
+/// and version, and whether a write is held. The pairs are the model's `enrolled` and that of each owner an end
+/// landed on (`en.endedOwners`), which the volume record pins. A version is the record's commit count; a shard's
+/// volume version counts the commits of every volume record of the shard less the writes an end step merges.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
     census: Vec<(u64, Vec<Slotted>)>,
@@ -420,7 +440,9 @@ struct Seen {
     held: bool,
 }
 
-fn modeled(st: &Value) -> Result<Seen, String> {
+fn modeled(state: &Value) -> Result<Seen, String> {
+    let st = &state[ST];
+    let pinned = pairs(&state[EN]["endedOwners"], "endedOwners")?;
     let shards = keys(&st["shards"], "shards")?;
     let mut census = Vec::new();
     for z in ZONES {
@@ -445,7 +467,14 @@ fn modeled(st: &Value) -> Result<Seen, String> {
         let v = at(&st["volumes"], s, "volume")?;
         volumes.push((
             members(&v["live"], "live")?,
-            members(&v["enrolled"], "enrolled")?,
+            (members(&v["enrolled"], "enrolled")?.into_iter())
+                .chain(
+                    pinned
+                        .iter()
+                        .filter(|(shard, _)| *shard == s)
+                        .map(|&(_, h)| h),
+                )
+                .collect(),
             num(&v["ver"], "volume version")?,
         ));
     }
@@ -518,32 +547,58 @@ impl Running {
     }
 }
 
-/// The store of the attach end's cleanup calls, which run on the replay thread: it passes each request on and logs
-/// its kind and key. With `keep`, an exact-version write commits the value the store holds in place of its own.
+/// The store of the attach end's cleanup calls, which run on the replay thread: it passes each request on, logs its
+/// kind and key and keeps the shard record's first write beside the last read of that record ahead of it. Under
+/// `Driver::EndStaysEnded` an exact-version write commits the value the store holds in place of its own, and under
+/// `Driver::ConfirmPageCap` a shard write raises the record's page cap by one.
 struct Recording<S> {
     store: S,
     log: Rc<RefCell<Vec<(&'static str, Key)>>>,
-    keep: bool,
+    shard: Rc<RefCell<Exchange>>,
+    driver: Driver,
+}
+
+/// A read of a shard record, and the shard write that followed it.
+#[derive(Default)]
+struct Exchange {
+    read: Option<Item>,
+    written: Option<(Key, Write)>,
 }
 
 impl<S: Store> Store for Recording<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.log.borrow_mut().push(("read", *key));
-        self.store.read(key)
+        let read = self.store.read(key);
+        let mut shard = self.shard.borrow_mut();
+        if let (Key::Shard(_), None, Ok(item)) = (key, &shard.written, &read) {
+            shard.read.clone_from(item);
+        }
+        read
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.log.borrow_mut().push(("write", *key));
-        match (write, self.store.read(key)) {
-            (Write::Exact { expect, .. }, Ok(Some(held))) if self.keep => self.store.write(
-                key,
-                &Write::Exact {
-                    expect: *expect,
-                    value: held.value,
-                },
-            ),
-            _ => self.store.write(key, write),
+        let value = match (self.driver, key, write, self.store.read(key)) {
+            (Driver::EndStaysEnded, _, _, Ok(Some(held))) => Some(held.value),
+            (Driver::ConfirmPageCap, Key::Shard(_), Write::Exact { value, .. }, _) => {
+                let mut held = ShardRecord::decode(value).expect("a shard record");
+                held.page_cap = held.page_cap.checked_add(1).expect("a page cap");
+                Some(held.encode())
+            }
+            _ => None,
+        };
+        let sent = match (write, value) {
+            (Write::Exact { expect, .. }, Some(value)) => Write::Exact {
+                expect: *expect,
+                value,
+            },
+            _ => write.clone(),
+        };
+        if matches!(key, Key::Shard(_)) {
+            let first = || (*key, sent.clone());
+            self.shard.borrow_mut().written.get_or_insert_with(first);
         }
+        self.store.write(key, &sent)
     }
 
     fn namespace(&self) -> Namespace {
@@ -875,10 +930,8 @@ impl Replay<'_> {
                 .ok_or_else(|| format!("volume record {s}"))?;
             let live = held.live_hosts().map(Host::get).collect();
             let enrolled = held.pairs.iter().map(|pair| pair.host.get()).collect();
-            let version = (1..=r.generation.get())
-                .map(|g| self.commits(Key::Volume(volume_of(s, g))))
-                .sum::<u64>()
-                - self.merged.get(&s).copied().unwrap_or(0);
+            let version = self.commits(Key::Volume(r.active));
+            let version = self.volume_version(s, r.generation.get(), version);
             volumes.push((live, enrolled, version));
         }
         let held = !self.store.0.borrow().parked().is_empty();
@@ -888,6 +941,13 @@ impl Replay<'_> {
             volumes,
             held,
         })
+    }
+
+    /// The model's version of shard `s`'s volume record where the record of generation `g` stands at `version`: the
+    /// commits of every earlier volume record of the shard and `version`, less the writes an end step merges.
+    fn volume_version(&self, s: u64, g: u64, version: u64) -> u64 {
+        let earlier = (1..g).map(|g| self.commits(Key::Volume(volume_of(s, g))));
+        earlier.sum::<u64>() + version - self.merged.get(&s).copied().unwrap_or(0)
     }
 
     /// The candidate report of process `r`'s reservation for host `h`, from the model's state at that reservation's
@@ -1180,9 +1240,9 @@ impl Replay<'_> {
                 run.op.read_of(&key)?;
                 self.requests.push((self.at, "read", key));
                 let read = inner.read(&key);
-                let binder = matches!(run.name.as_str(), "record" | "enroll");
+                let writes_back = matches!(run.name.as_str(), "record" | "enroll" | "end");
                 if let (true, Key::Shard(_), None, Ok(Some(item))) =
-                    (binder, key, &run.shard_read, &read)
+                    (writes_back, key, &run.shard_read, &read)
                 {
                     run.shard_read = Some(item.clone());
                 }
@@ -1313,17 +1373,16 @@ impl Replay<'_> {
         self.settle(r, res)
     }
 
-    /// The `record` and `enroll` operations must write back the value from their shard read at that read's version,
-    /// with the generation, owner, attempt, standby and version of the record the model's process holds ahead of
-    /// this step.
-    fn written_back(&self, r: usize, run: &Running) -> Result<(), String> {
-        if !matches!(run.name.as_str(), "record" | "enroll") {
-            return Ok(());
-        }
-        let Some((Key::Shard(_), write)) = &run.written else {
+    /// The shard write-back `written` must be an exact-version write of the value that `read`, the shard read ahead of
+    /// it, returned, at that read's version. Returns that read.
+    fn echoed<'i>(
+        read: Option<&'i Item>,
+        written: Option<&(Key, Write)>,
+    ) -> Result<&'i Item, String> {
+        let Some((Key::Shard(_), write)) = written else {
             return Err("the write-back is no shard write".into());
         };
-        let read = (run.shard_read.as_ref()).ok_or("the write-back follows no shard read")?;
+        let read = read.ok_or("the write-back follows no shard read")?;
         let Write::Exact { expect, value } = write else {
             return Err("the write-back creates the shard record".into());
         };
@@ -1339,6 +1398,17 @@ impl Replay<'_> {
                 "the write-back's value differs from the one the shard read returned".into(),
             );
         }
+        Ok(read)
+    }
+
+    /// The `record` and `enroll` operations must write back the value from their shard read at that read's version,
+    /// with the generation, owner, attempt, standby and version of the record the model's process holds ahead of
+    /// this step.
+    fn written_back(&self, r: usize, run: &Running) -> Result<(), String> {
+        if !matches!(run.name.as_str(), "record" | "enroll") {
+            return Ok(());
+        }
+        let read = Self::echoed(run.shard_read.as_ref(), run.written.as_ref())?;
         let before = (self.at.checked_sub(1))
             .and_then(|at| self.states.get(at))
             .ok_or("the write-back has no state ahead of it")?;
@@ -1350,13 +1420,13 @@ impl Replay<'_> {
             num(&rec["standby"], "rec")?,
             num(&rec["ver"], "rec")?,
         );
-        let held = ShardRecord::decode(value).map_err(|error| format!("{error:?}"))?;
+        let held = ShardRecord::decode(&read.value).map_err(|error| format!("{error:?}"))?;
         let sent = (
             held.generation.get(),
             held.owner.get(),
             held.attempts.into(),
             held.standby.map_or(0, Host::get),
-            expect.get(),
+            read.version.get(),
         );
         if sent != modeled {
             return Err(format!(
@@ -1408,32 +1478,53 @@ impl Replay<'_> {
     }
 
     /// Requires the decided end to be the one the model's `en.ending` holds at `state`, with its volume write
-    /// pending.
+    /// pending: its shard and host, the volume version that write expects, and the standby and the version of the
+    /// shard record its shard read returned.
     fn decided(&self, state: &Value) -> Result<(), String> {
         let modeled = state[EN]["ending"]["#set"]
             .as_array()
             .ok_or("model ending")?
             .iter()
-            .map(|end| match end["#tup"].as_array().map(Vec::as_slice) {
-                Some([s, h, ..]) => Ok((num(s, "ending")?, num(h, "ending")?)),
-                _ => Err(String::from("model ending")),
+            .map(|end| {
+                let end = end["#tup"].as_array().ok_or("model ending")?;
+                let end: Vec<_> = (end.iter())
+                    .map(|member| num(member, "ending"))
+                    .collect::<Result<_, _>>()?;
+                <[u64; 5]>::try_from(end).map_err(|_| String::from("model ending"))
             })
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        let held: BTreeSet<_> = self
-            .ending
-            .iter()
-            .map(|run| (run.shard, run.host))
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
+        let held = (self.ending.iter())
+            .map(|run| {
+                let s = run.shard;
+                let tenure = self.shard_record(s)?;
+                let Write::Exact { expect, .. } = run.op.write_of(&Key::Volume(tenure.active))?
+                else {
+                    return Err("the end creates the volume record".into());
+                };
+                let read = (run.shard_read.as_ref()).ok_or("the end read no shard record")?;
+                let judged = ShardRecord::decode(&read.value);
+                let judged = judged.map_err(|error| format!("{error:?}"))?;
+                Ok([
+                    s,
+                    run.host,
+                    self.volume_version(s, tenure.generation.get(), expect.get()),
+                    judged.standby.map_or(0, Host::get),
+                    read.version.get(),
+                ])
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let named =
+            |ends: &[[u64; 5]]| -> BTreeSet<_> { ends.iter().map(|&[s, h, ..]| (s, h)).collect() };
+        let (decided, expected) = (named(&held), named(&modeled));
+        if decided != expected {
+            return Err(format!(
+                "the decided end is {decided:?}, modeled {expected:?}"
+            ));
+        }
         if held != modeled {
-            return Err(format!("the decided end is {held:?}, modeled {modeled:?}"));
+            return Err(format!("the end's read is {held:?}, modeled {modeled:?}"));
         }
-        match &self.ending {
-            Some(run) => run
-                .op
-                .write_of(&Key::Volume(self.active(run.shard)?))
-                .map(drop),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     fn crash(&mut self, r: usize) {
@@ -1479,105 +1570,261 @@ impl Replay<'_> {
     fn end_write(&mut self, s: u64, h: u64, lands: bool, modeled: &str) -> Result<(), String> {
         let mut run = self.ending.take().ok_or("no end is decided")?;
         run.names("end", s, h)?;
+        let attached = |at: usize| pairs(&self.states[at][ST]["attached"], "attached");
+        let (before, after) = (attached(self.at - 1)?, attached(self.at)?);
         let volume = self.active(s)?;
         self.serve(&mut run, Key::Volume(volume), Some(Arm::Pass))?;
         if lands {
             self.serve(&mut run, Key::Shard(shard_of(s)), Some(Arm::Pass))?;
+            Self::echoed(run.shard_read.as_ref(), run.written.as_ref())?;
         }
         let result = Self::ended(&run).ok_or("the end continues")?;
         run.op.finish()?;
         let moved = match (result.as_str(), modeled) {
-            ("condition", "") => return Ok(()),
+            ("condition", "") if after == before => return Ok(()),
+            ("condition", "") => {
+                return Err(format!(
+                    "the refused end leaves {before:?} attached, modeled {after:?}"
+                ));
+            }
             ("unnamed", "ended") => false,
             ("conflict", "conflict") => true,
             _ => return Err(format!("the end ended {result}, modeled {modeled}")),
         };
-        let mut owner = client(&self.store);
-        let read = owner
-            .read::<VolumeRecord>(Key::Volume(volume))
-            .map_err(|error| format!("pair drop read {error:?}"))?;
-        let mut dropped = read.value().clone();
-        dropped.pairs.retain(|pair| pair.host != host(h));
-        owner
-            .replace(&read, dropped)
-            .map_err(|error| format!("pair drop {error:?}"))?;
-        self.merge(s);
-        if self.shard_record(s)?.owner == host(h) {
-            let kept: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
-            return match kept.latest(host(h)) {
-                Some((_, entry)) if entry.kind == EventKind::Ended => Ok(()),
-                latest => Err(format!("the owner's end left {latest:?}")),
-            };
+        let shard = shard_of(s);
+        let tenure = self.shard_record(s)?;
+        // The serving owner drops an ended pair, and an owner whose own attach ended keeps its pair pinned.
+        let owner_ended = tenure.owner == host(h);
+        if !owner_ended || self.driver == Driver::DropsOwnerPair {
+            let mut owner = client(&self.store);
+            let read = owner
+                .read::<VolumeRecord>(Key::Volume(volume))
+                .map_err(|error| format!("pair drop read {error:?}"))?;
+            let mut dropped = read.value().clone();
+            dropped.pairs.retain(|pair| pair.host != host(h));
+            owner
+                .replace(&read, dropped)
+                .map_err(|error| format!("pair drop {error:?}"))?;
+            self.merge(s);
+        }
+        let kept: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
+        let every = self.driver == Driver::ListsEveryEntry;
+        let listed = (kept.events.iter().map(|event| event.host))
+            .filter(|host| every || before.contains(&(s, host.get())))
+            .collect();
+        // The survey that plans the detach of a named standby or of an owner reads its ended entry, so the model takes
+        // each as a step of its own, `standbyReclaim` and `ownerFence`. The plan detaches an ended owner where the
+        // record names an enrolled standby and nowhere else.
+        let named = tenure.standby == Some(host(h));
+        let planned = match self.driver {
+            Driver::DetachesUnplanned => Some(Step::Detach {
+                shard,
+                host: host(h),
+            }),
+            _ if named => None,
+            _ => planned_reclaim(&tenure, &kept, host(h), &listed),
+        };
+        let planned = if owner_ended {
+            let standby = tenure.standby;
+            let fences = standby.is_some_and(|standby| kept.enrolled(standby).is_some());
+            if matches!(planned, Some(Step::Detach { .. })) != fences {
+                return Err(format!("the plan over the ended owner {h}: {planned:?}"));
+            }
+            None
+        } else {
+            planned
+        };
+        let detaches = matches!(planned, Some(Step::Detach { .. }));
+        let mut left = before;
+        if detaches {
+            left.remove(&(s, h));
+        }
+        if after != left {
+            return Err(format!(
+                "the plan detaches host {h}: {detaches}, which leaves {left:?} attached, modeled {after:?}"
+            ));
+        }
+        // An end that finds its host named standby behind the decision writes the shard record back at once.
+        let confirms = moved && (detaches || named);
+        self.cleanup((s, h), &tenure, (confirms, planned.is_some()))?;
+        if planned.is_some() {
+            self.merge(s);
+        }
+        Ok(())
+    }
+
+    /// The model's reclaim of the named standby `h`'s ended attach: the zone loop's plan over the stored records and a
+    /// listing that shows the host must detach it. The end's step has made the shard write-back.
+    fn standby_reclaim(&mut self, s: u64, h: u64) -> Result<(), String> {
+        let tenure = self.shard_record(s)?;
+        let held: VolumeRecord =
+            (self.current(Key::Volume(tenure.active))?).ok_or("volume record")?;
+        let planned = planned_reclaim(&tenure, &held, host(h), &BTreeSet::from([host(h)]));
+        if tenure.standby != Some(host(h)) || !matches!(planned, Some(Step::Detach { .. })) {
+            return Err(format!("the plan leaves the named standby {h} attached"));
+        }
+        self.cleanup((s, h), &tenure, (false, true))
+    }
+
+    /// The takeover fence over owner `h`, whose attach ended, beside an enrolled standby: the zone loop's plan detaches
+    /// the host where the listing shows the attachments the model holds, and marks its entry once the listing omits
+    /// it. Each runs as the loop runs it: the witness of the entry (`Reconciler::deposition`) ahead of the shard
+    /// write-back that a detach waits for (`confirm_ends`), and again ahead of the mark (`mark_deposed`) over two
+    /// settled listings.
+    fn owner_fence(&mut self, s: u64, h: u64) -> Result<(), String> {
+        let attached = |at: usize| pairs(&self.states[at][ST]["attached"], "attached");
+        let (before, after) = (attached(self.at - 1)?, attached(self.at)?);
+        let (tenure, shard) = (self.shard_record(s)?, shard_of(s));
+        let (key, record) = (Key::Volume(tenure.active), Key::Shard(shard));
+        let held: VolumeRecord = self.current(key)?.ok_or("volume record")?;
+        let standby = tenure.standby.ok_or("the record names no standby")?;
+        let listed = |attached: &BTreeSet<(u64, u64)>| -> BTreeSet<Host> {
+            let own = attached.iter().filter(|(shard, _)| *shard == s);
+            own.map(|(_, h)| host(*h)).collect()
+        };
+        let plan = |shown: &BTreeSet<Host>| planned_reclaim(&tenure, &held, host(h), shown);
+        let steps = (plan(&listed(&before)), plan(&listed(&after)));
+        let owner = host(h);
+        let fence = (
+            Some(Step::Detach { shard, host: owner }),
+            Some(Step::ReleaseAttach { shard, host: owner }),
+        );
+        if tenure.owner != owner || steps != fence {
+            return Err(format!("the plan over owner {h}'s ended attach: {steps:?}"));
         }
         let log = Rc::default();
         let mut reconciler = Reconciler::new(open(Recording {
             store: AsReconciler(self.store.clone()),
             log: Rc::clone(&log),
-            keep: self.driver == Driver::EndStaysEnded,
+            shard: Rc::default(),
+            driver: self.driver,
         }));
-        if moved && self.driver != Driver::SkipsConfirm {
+        let gate = StandbyGate::qualified();
+        let target = Target::of(&tenure);
+        let witness = |reconciler: &mut Reconciler<_, _>| {
             reconciler
-                .confirm_ends(&StandbyGate::qualified(), shard_of(s), volume)
-                .map_err(|error| format!("confirm_ends {error:?}"))?;
+                .deposition(&gate, shard, target, standby, owner, &[], &[])
+                .map_err(|error| format!("deposition {error:?}"))
+        };
+        witness(&mut reconciler)?;
+        reconciler
+            .confirm_ends(&gate, &tenure, owner)
+            .map_err(|error| format!("confirm_ends {error:?}"))?;
+        let marks = witness(&mut reconciler)?;
+        let shown: Vec<String> = (listed(&after).iter())
+            .map(|&host| instance_of_host(host).as_str().to_owned())
+            .collect();
+        let listings = [1, 2].map(|at| Listing {
+            at,
+            instances: &shown,
+        });
+        let timing = Settle {
+            requested: 0,
+            settle: 1,
+        };
+        let newest = || Ok(shown.clone());
+        reconciler
+            .mark_deposed(&gate, &marks, &[], &listings, &[], timing, newest)
+            .map_err(|error| format!("mark_deposed {error:?}"))?;
+        let requests = log.take();
+        let witnessed = [("read", record), ("read", key)];
+        let sent = [
+            &witnessed[..],
+            &[("read", record), ("write", record)],
+            &witnessed,
+            &witnessed,
+            &[("write", key)],
+        ]
+        .concat();
+        if requests != sent {
+            return Err(format!("the fence's requests {requests:?}"));
         }
-        let tenure = self.shard_record(s)?;
-        let held: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
-        let others = held.events.iter().map(|event| event.host);
-        let others = others.filter(|&other| other != host(h) && !held.fenced(other));
-        let open: BTreeSet<Host> = others.collect();
-        let witness = reconciler
-            .detachable(Zone(ZONES[0]), &tenure, volume, host(h), &[], &[])
-            .map_err(|error| format!("detachable {error:?}"))?;
-        let listings = [
-            Listing {
-                at: 1,
-                instances: &[],
-            },
-            Listing {
-                at: 2,
-                instances: &[],
-            },
-        ];
-        if self.driver != Driver::SkipsGoneMark {
+        (self.requests).extend(requests.into_iter().map(|(act, key)| (self.at, act, key)));
+        let marked: VolumeRecord = self.current(key)?.ok_or("volume record")?;
+        match marked.deposed(owner) {
+            Some(_) => Ok(()),
+            None => Err(format!("owner {h}'s entry carries no mark")),
+        }
+    }
+
+    /// The zone loop's calls behind the end of host `h`'s attach, over the shard record `tenure` it read:
+    /// `confirm_ends` where `confirms`, and `detachable` and `release_attach` where the plan `reclaims` the entry.
+    fn cleanup(
+        &mut self,
+        (s, h): (u64, u64),
+        tenure: &ShardRecord,
+        (confirms, reclaims): (bool, bool),
+    ) -> Result<(), String> {
+        let (key, confirmed) = (Key::Volume(tenure.active), Key::Shard(shard_of(s)));
+        let ended: VolumeRecord = self.current(key)?.ok_or("volume record")?;
+        let log = Rc::default();
+        let exchanged = Rc::<RefCell<Exchange>>::default();
+        let mut reconciler = Reconciler::new(open(Recording {
+            store: AsReconciler(self.store.clone()),
+            log: Rc::clone(&log),
+            shard: Rc::clone(&exchanged),
+            driver: self.driver,
+        }));
+        let mut requests = Vec::new();
+        if confirms {
+            requests.extend([("read", confirmed), ("write", confirmed)]);
+        }
+        if confirms && self.driver != Driver::SkipsConfirm {
             reconciler
-                .release_attach(
-                    &StandbyGate::qualified(),
-                    &tenure,
-                    tenure.standby,
-                    &witness,
-                    &listings,
-                    Settle {
-                        requested: 0,
-                        settle: 1,
-                    },
-                    &[],
-                    &[],
-                    || Err(crate::failover::attachments::Unlisted),
-                )
-                .map_err(|error| format!("release_attach {error:?}"))?;
+                .confirm_ends(&StandbyGate::qualified(), tenure, host(h))
+                .map_err(|error| format!("confirm_ends {error:?}"))?;
+            let sent = exchanged.take();
+            Self::echoed(sent.read.as_ref(), sent.written.as_ref())
+                .map_err(|error| format!("confirm_ends: {error}"))?;
+        }
+        if reclaims {
+            let others = ended.events.iter().map(|event| event.host);
+            let others = others.filter(|&other| other != host(h) && !ended.fenced(other));
+            let open: BTreeSet<Host> = others.collect();
+            requests.extend([("read", key), ("read", key)]);
+            if open.len() < 2 {
+                requests.push(("read", confirmed));
+            }
+            requests.push(("write", key));
+            let witness = reconciler
+                .detachable(Zone(ZONES[0]), tenure, tenure.active, host(h), &[], &[])
+                .map_err(|error| format!("detachable {error:?}"))?;
+            let listings = [1, 2].map(|at| Listing { at, instances: &[] });
+            if self.driver != Driver::SkipsGoneMark {
+                reconciler
+                    .release_attach(
+                        &StandbyGate::qualified(),
+                        tenure,
+                        tenure.standby,
+                        &witness,
+                        &listings,
+                        Settle {
+                            requested: 0,
+                            settle: 1,
+                        },
+                        &[],
+                        &[],
+                        || Err(crate::failover::attachments::Unlisted),
+                    )
+                    .map_err(|error| format!("release_attach {error:?}"))?;
+            }
         }
         let cleanup = log.take();
-        let key = Key::Volume(volume);
-        let confirmed = Key::Shard(shard_of(s));
-        let confirms = [("read", confirmed), ("write", confirmed)];
-        let mut requests = Vec::from(if moved { &confirms[..] } else { &[] });
-        requests.extend([("read", key), ("read", key)]);
-        if open.len() < 2 {
-            requests.push(("read", confirmed));
-        }
-        requests.push(("write", key));
         if cleanup != requests {
             return Err(format!("the end's cleanup requests {cleanup:?}"));
         }
         self.requests
             .extend(cleanup.into_iter().map(|(act, key)| (self.at, act, key)));
-        let gone: VolumeRecord = self.current(Key::Volume(volume))?.ok_or("volume record")?;
-        match gone.latest(host(h)) {
-            Some((seq, entry)) if seq == witness.seq() && entry.kind == EventKind::Gone => {}
-            latest => return Err(format!("release_attach left {latest:?}")),
+        let (kind, step) = match reclaims {
+            true => (EventKind::Gone, "release_attach"),
+            false => (EventKind::Ended, "the end of an attach no plan reclaims"),
+        };
+        let seq = ended.latest(host(h)).map(|(seq, _)| seq);
+        let held: VolumeRecord = self.current(key)?.ok_or("volume record")?;
+        match held.latest(host(h)) {
+            Some((left, entry)) if Some(left) == seq && entry.kind == kind => Ok(()),
+            latest => Err(format!("{step} left {latest:?}")),
         }
-        self.merge(s);
-        Ok(())
     }
 
     /// Counts one commit of shard `s`'s volume record that the model's end step holds within its one version: the
@@ -1672,6 +1919,8 @@ fn leaf(act: &str, taken: &str) -> Option<&'static str> {
         ("attachEnds", "attachEnds" | "attachStep") => "attachEnds",
         ("endRead", "endRead") => "endRead",
         ("endWrite" | "endRefused", "endWrite") => "endWrite",
+        ("standbyReclaim", "standbyReclaim") => "standbyReclaim",
+        ("ownerFence", "ownerFence") => "ownerFence",
         ("bump", "bump") => "bump",
         ("fresh", "fresh") => "fresh",
         ("takeover", "takeover") => "takeover",
@@ -1844,6 +2093,8 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
                     .end_write(s, h, act == "endWrite", res)
                     .map_err(fail)?;
             }
+            "standbyReclaim" => replay.standby_reclaim(s, h).map_err(fail)?,
+            "ownerFence" => replay.owner_fence(s, h).map_err(fail)?,
             "flip" => {
                 if replay.ending.as_ref().is_some_and(|run| run.shard == s) {
                     replay.ending = None;
@@ -1862,7 +2113,7 @@ fn replay(json: &str, driver: Driver) -> Result<Replayed, String> {
             leaf => return Err(fail(format!("{leaf} has no step here"))),
         }
         let seen = replay.seen().map_err(fail)?;
-        let model = modeled(&state[ST]).map_err(fail)?;
+        let model = modeled(state).map_err(fail)?;
         if seen != model {
             return Err(fail(format!("stored {seen:?}, modeled {model:?}")));
         }
@@ -1968,9 +2219,11 @@ fn committed_standbys_traces_replay_and_reach_every_step_choice() {
             ("lose", "lose"),
             ("lost", "unknown"),
             ("occupy", "occupy"),
+            ("ownerFence", "ownerFence"),
             ("plan", "begin"),
             ("read", "begin"),
             ("read", "request"),
+            ("standbyReclaim", "standbyReclaim"),
             ("suspect", "suspect"),
             ("takeover", "takeover"),
             ("transfer", "transfer"),
@@ -2219,18 +2472,25 @@ fn negative_control_a_write_back_off_its_shard_read_fails_the_standbys_replay() 
             failed("replay_recordBackUnknownLost", Driver::BackVersion),
             failed("replay_endRecordedAttach", Driver::BackPageCap),
             failed("replay_endEnrolledAttach", Driver::BackPageCap),
+            failed("recipe_designationRacesEnd", Driver::BackPageCap),
+            failed("run_designationBehindRivalRacesEnd", Driver::ConfirmPageCap,),
         ],
         [
             "write at 9: the write-back expects version 3, the shard read returned version 1",
             "lost at 8: the write-back expects version 3, the shard read returned version 1",
             "write at 8: the write-back's value differs from the one the shard read returned",
             "write at 8: the write-back's value differs from the one the shard read returned",
+            "endWrite at 7: the write-back's value differs from the one the shard read returned",
+            "endWrite at 16: confirm_ends: the write-back's value differs from the one the shard read returned",
         ]
     );
 }
 
 /// Each wrong driver breaks one fact the replay compares, and the replay refuses it at the step that shows it: a
-/// release that returns `unlisted` at its census read while the census lists its shard; a census write that holds an entry outside the instance; a
+/// release that returns `unlisted` at its census read while the census lists its shard; a detach behind a refused
+/// write-back with no `confirm_ends`; a detach of the named standby, which the plan leaves attached; a detach of a
+/// host that never attached, planned over a listing that shows it; a pair drop of the owner that an end landed on,
+/// which leaves the takeover fence nothing to detach; a census write that holds an entry outside the instance; a
 /// volume write that holds a live attach outside the instance.
 #[test]
 fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_replay() {
@@ -2243,17 +2503,58 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
         .err(),
         Some("read at 11: the operation ended unlisted".into())
     );
+    // replay_endedOwnerFenced: the end lands on owner 2 at state 19, beside the enrolled standby 3.
+    assert_eq!(
+        replay(fixture("replay_endedOwnerFenced"), Driver::DropsOwnerPair).err(),
+        Some("endWrite at 19: the plan over the ended owner 2: None".into())
+    );
+    // run_designationBehindRivalRacesEnd: host 3's designation moves the shard record ahead of the end of host 2,
+    // which the record names nowhere, so the plan detaches host 2 behind the refused write-back at state 16.
     let volume = Key::Volume(volume_of(1, 1));
+    assert_eq!(
+        replay(
+            fixture("run_designationBehindRivalRacesEnd"),
+            Driver::SkipsConfirm
+        )
+        .err(),
+        Some(format!(
+            "endWrite at 16: the end's cleanup requests {:?}",
+            [("read", volume), ("read", volume), ("write", volume)]
+        ))
+    );
+    // recipe_designationBeforeEndLands: the end of host 2 lands at state 10, behind the designation that names it.
     assert_eq!(
         replay(
             fixture("recipe_designationBeforeEndLands"),
             Driver::SkipsConfirm
         )
         .err(),
-        Some(format!(
-            "endWrite at 10: the end's cleanup requests {:?}",
-            [("read", volume), ("read", volume), ("write", volume)]
-        ))
+        Some("endWrite at 10: the end's cleanup requests []".into())
+    );
+    assert_eq!(
+        replay(
+            fixture("recipe_designationBeforeEndLands"),
+            Driver::DetachesUnplanned
+        )
+        .err(),
+        Some(
+            "endWrite at 10: the plan detaches host 2: true, which leaves {(1, 1), (1, 3), (2, 2), (2, 3)} \
+             attached, modeled {(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)}"
+                .into()
+        )
+    );
+    // replay_endFailedAttach: host 3's attach failed for good, and the owner's bump moves the shard record ahead of
+    // its end at state 12. The plan releases the entry with no write of the shard record; over a listing that shows
+    // host 3 it detaches, and `confirm_ends` then commits a version the model's step does not hold.
+    let confirmed = replay(fixture("replay_endFailedAttach"), Driver::ListsEveryEntry)
+        .err()
+        .unwrap_or_default();
+    let (stored, modeled) = confirmed.split_once("modeled ").unwrap_or_default();
+    assert!(
+        stored.starts_with("endWrite at 12: stored ")
+            && stored.contains("shards: [(1, 1, 2, 0, 4), (1, 2, 1, 0, 1)]")
+            && modeled.contains("shards: [(1, 1, 2, 0, 3), (1, 2, 1, 0, 1)]"),
+        "{confirmed}"
     );
     assert_eq!(
         replay(fixture("run_enrollOne"), Driver::ExtraCensusEntry).err(),
@@ -2330,7 +2631,7 @@ fn negative_control_an_altered_standbys_trace_fails_at_the_altered_state() {
             serde_json::from_str::<Value>(fixture(name)).unwrap()["states"][at].take();
         edit(&mut state);
         super::replay_driver::plain(&mut state).unwrap();
-        modeled(&state[ST]).unwrap()
+        modeled(&state).unwrap()
     };
     let number = |value: u64| serde_json::json!({ "#bigint": value.to_string() });
     let stored = |act: &str, name: &str, at: usize, edit: &dyn Fn(&mut Value)| {
@@ -2514,6 +2815,69 @@ fn negative_control_an_altered_standbys_trace_fails_at_the_altered_state() {
         }),
         format!("endRead at {decided}: the decided end is {{(1, 3)}}, modeled {{}}")
     );
+    // Each of the five members of the end's read: the shard, the host, the volume version, the standby and the
+    // version of the shard record.
+    for (member, value, error) in [
+        (0, 2, "the decided end is {(1, 3)}, modeled {(2, 3)}"),
+        (1, 2, "the decided end is {(1, 3)}, modeled {(1, 2)}"),
+        (
+            2,
+            9,
+            "the end's read is [[1, 3, 3, 0, 3]], modeled [[1, 3, 9, 0, 3]]",
+        ),
+        (
+            3,
+            2,
+            "the end's read is [[1, 3, 3, 0, 3]], modeled [[1, 3, 3, 2, 3]]",
+        ),
+        (
+            4,
+            9,
+            "the end's read is [[1, 3, 3, 0, 3]], modeled [[1, 3, 3, 0, 9]]",
+        ),
+    ] {
+        assert_eq!(
+            altered("replay_endEnrolledAttach", decided, &|state| {
+                state[EN]["ending"]["#set"][0]["#tup"][member] = number(value);
+            }),
+            format!("endRead at {decided}: {error}")
+        );
+    }
+    // The attachments behind an end's write, in a trace whose plan detaches no host, in one whose plan detaches host 2
+    // of shard 1 and in one whose end is refused: each drops shard 2's attachment of its owner as well.
+    let drops = |state: &mut Value| {
+        let held = state[ST]["attached"]["#set"].as_array_mut().unwrap();
+        let other = serde_json::json!({ "#tup": [number(2), number(2)] });
+        let ahead = held.len();
+        held.retain(|pair| *pair != other);
+        assert_eq!(held.len() + 1, ahead);
+    };
+    for (name, at, error) in [
+        (
+            "recipe_designationBeforeEndLands",
+            10,
+            "the plan detaches host 2: false, which leaves {(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)} attached, \
+             modeled {(1, 1), (1, 2), (1, 3), (2, 3)}",
+        ),
+        (
+            "recipe_designationRacesEnd",
+            7,
+            "the plan detaches host 2: true, which leaves {(1, 1), (1, 3), (2, 2), (2, 3)} attached, \
+             modeled {(1, 1), (1, 3), (2, 3)}",
+        ),
+        (
+            "recipe_endRefusedOnMovedVolume",
+            10,
+            "the refused end leaves {(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)} attached, \
+             modeled {(1, 1), (1, 2), (1, 3), (2, 3)}",
+        ),
+    ] {
+        let failed = altered(name, at, &drops);
+        assert!(
+            failed.ends_with(&format!(" at {at}: {error}")),
+            "{name}: {failed}"
+        );
+    }
     let mut wrapped: Value = serde_json::from_str(fixture("replay_enrollUnknownLost")).unwrap();
     wrapped["states"][attach]["mbt::actionTaken"] = "attachStep".into();
     assert!(replay(&wrapped.to_string(), Driver::Faithful).is_ok());
@@ -2557,7 +2921,7 @@ fn negative_control_each_compared_field_altered_fails_the_standbys_replay() {
         let mut state = trace["states"][at].clone();
         edit(&mut state);
         super::replay_driver::plain(&mut state).unwrap();
-        modeled(&state[ST]).unwrap()
+        modeled(&state).unwrap()
     };
     let replayed = |edit: &dyn Fn(&mut Value)| {
         let mut trace = trace.clone();

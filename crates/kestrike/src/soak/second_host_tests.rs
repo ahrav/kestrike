@@ -452,6 +452,39 @@ fn a_second_host_s_soak_over_an_st1_volume_that_holds_one_root_of_a_first_host_s
     assert_eq!(finished.record.label, label, "{finished:?}");
 }
 
+/// The creator's own cut: its first root landed, its second did not, and its store holds the label `Pending`. A
+/// second host refuses that volume with nothing written. The creator's next run finishes the format under the
+/// same ID and serves.
+#[test]
+fn a_creator_cut_between_its_two_roots_finishes_its_own_format_and_a_second_host_refuses_it_ahead_of_that()
+ {
+    let _unit = Unit::hold(ST1_UNIT);
+    let (mut first, mut second) = (host("0000:5f:07.0"), host("0000:5f:07.1"));
+    let device = media(MEDIA);
+    let blank = device.borrow().clone();
+    let unit = ST1_UNIT as usize;
+    let written = |media: &Media| {
+        let media = media.borrow();
+        [0..unit, unit..2 * unit].map(|slot| media[slot.clone()] != blank[slot])
+    };
+    attached_over(&mut first, &device, |mut scene, _, _| {
+        scene.until(|_| written(&device)[0]);
+    });
+    assert_eq!(
+        written(&device),
+        [true, false],
+        "premise: the first root landed and the second slot is unwritten"
+    );
+    let label = pending(&first);
+    let case = "the creator's first root beside an unwritten slot";
+    refused_with_nothing_written(&mut second, &device, None, case);
+    let finished = run_over(&mut first, &device);
+    assert_eq!(finished.failure, None, "{finished:?}");
+    assert!(finished.served && finished.drained(), "{finished:?}");
+    assert_eq!(finished.format, Some(label.id), "{finished:?}");
+    assert_eq!(finished.record.label, committed(&finished), "{finished:?}");
+}
+
 fn the_second_host_s_run_at_a_session_above_the_first_host_s(functions: [u8; 2], plant: bool) {
     let _unit = Unit::hold(ST1_UNIT);
     let [mut first, mut second] = functions.map(|function| host(&format!("0000:5f:04.{function}")));

@@ -152,11 +152,11 @@ impl Kind {
     /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the receipt, the census and
     /// the serving tenure, and writes the shard record; `End` reads and writes the shard record and the volume
-    /// record; `Detach` reads the volume record for its witness; `ReleaseAttach`
-    /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
-    /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, 21 rounds in a
-    /// fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends none of its row on a tick where it waits
-    /// for them and all of it on the tick where it runs.
+    /// record; `Detach` reads the volume record for its witness, and [`Tick::unconfirmed`] adds the write-back that
+    /// some of them make first; `ReleaseAttach` reads it for its witness and reads and writes it to record the entry
+    /// gone, and [`Tick::reread`] adds the shard record's read that some of them make. `None` for `Replace`, whose effects this table does not hold. A release waits for two listings
+    /// `detach_settle_us` apart, 21 rounds in a fleet run (`reconcile::zone_config`): a `ReleaseAttach` step sends
+    /// none of its row on a tick where it waits for them and all of it on the tick where it runs.
     fn footprint(self) -> Option<[(u64, u64); 5]> {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
@@ -186,6 +186,143 @@ impl Kind {
     }
 }
 
+/// The ended entries whose shard record an incarnation of a loop wrote back behind their end, each as the shard, the
+/// volume and the entry's number. The incarnation's own end of an entry that returned did so, whether or not the
+/// record named the entry's host by then. An end refused for a host the record named standby did so where the store
+/// acknowledged its second write-back, and not by its outcome alone, which also stands for a write a peer refused. An
+/// acknowledged confirmation ahead of a detach, or at the opening of a release, did so for every entry its survey
+/// shows ended or gone. A confirmation whose reply was lost leaves its entries out, so the loop writes it
+/// again. A restarted loop knows of none, so its first detach of an entry writes the record back again (SHARD-BARRIER
+/// in `failover::reconcile`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Confirmed(BTreeSet<(Shard, VolumeId, u32)>);
+
+/// The requests a tick's own outcomes add to the rows of its steps: [`Tick::unconfirmed`], [`Tick::reread`] and
+/// [`Tick::judged`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) unconfirmed: Vec<(u32, bool)>,
+    pub(crate) reread: Vec<u32>,
+    pub(crate) judged: Vec<u32>,
+}
+
+impl Confirmed {
+    /// Takes the loop's own `outcomes` of its actuation of `survey` and the `confirmations` it wrote inside it
+    /// (`Effected::confirmations`), and returns each `Detach` of the plan, and each `ReleaseAttach` of the record's
+    /// own standby, that found its entry's end unconfirmed: its shard and whether it wrote a confirmation. An outcome
+    /// behind those of the plan's steps reports a step that did not run, and counts for nothing here. Beside them it
+    /// returns the shard of each `ReleaseAttach`, a fence's mark left out, behind which fewer than two other hosts of
+    /// the volume record stand open: `Reconciler::release_attach` reads the shard record there and nowhere else. A host
+    /// stands open until its latest entry is gone or marked. The record is the surveyed one, with the releases, the
+    /// marks and the attach records of the earlier steps in it. Where another loop writes the volume record between the
+    /// survey and the release, this count can differ from the one the release makes.
+    ///
+    /// An unfenced `End` the store refused rereads the shard record for its host's role. Where that names the host
+    /// standby it reads the volume record too, and over an ended entry it confirms the end as a detach does.
+    ///
+    /// The loop forgets, as it actuates a survey, each entry whose shard the survey omits, whose shard's active volume
+    /// is another one, or whose volume record holds the entry no more.
+    pub(crate) fn owed(
+        &mut self,
+        survey: &Survey,
+        outcomes: &[crate::failover::zone_loop::actuate::Outcome],
+        mut confirmations: Vec<(Shard, VolumeId, bool)>,
+    ) -> Owed {
+        use crate::failover::records::{EventKind, Host};
+        use crate::failover::zone_loop::actuate::{Reason, Reclaim, Verdict};
+        let mut owed = Owed::default();
+        let Ok(view) = &survey.observation().zone else {
+            return owed;
+        };
+        let listed = |shard: Shard| view.shards.iter().find(|held| held.shard == shard);
+        let records = |shard: Shard| listed(shard)?.records.as_ref().ok()?.as_ref();
+        let read = |shard: Shard| Some(&records(shard)?.active);
+        (self.0).retain(|(shard, volume, seq)| match read(*shard) {
+            Some(active) => active.volume == *volume && active.event(*seq).is_some(),
+            None => listed(*shard).is_some(),
+        });
+        let mut stepped: Vec<(Shard, Host, bool)> = Vec::new();
+        for outcome in &outcomes[..survey.plan().steps.len().min(outcomes.len())] {
+            let shard = outcome.step.shard();
+            let Some(active) = read(shard) else {
+                continue;
+            };
+            let entry = |host| {
+                let (seq, _) = active.latest_entry(host)?;
+                Some((shard, active.volume, seq))
+            };
+            let own = |of: &(Shard, VolumeId, bool)| (of.0, of.1) == (shard, active.volume);
+            let ended = || {
+                let kinds = |kind| matches!(kind, EventKind::Ended | EventKind::Gone);
+                let ended = active.events.iter().filter(move |event| kinds(event.kind));
+                ended.map(|event| (shard, active.volume, event.seq))
+            };
+            let standby = records(shard).and_then(|held| held.record.standby);
+            let confirming = match outcome.step {
+                Step::Detach { host, .. } => Some(host),
+                Step::ReleaseAttach { host, .. } => (standby == Some(host)).then_some(host),
+                _ => None,
+            };
+            let confirming = confirming.and_then(entry);
+            if confirming.is_some_and(|entry| !self.0.contains(&entry)) {
+                let wrote = confirmations.iter().position(own);
+                let wrote = wrote.map(|at| confirmations.remove(at));
+                (owed.unconfirmed).push((shard.get(), wrote.is_some()));
+                if let Some((.., true)) = wrote {
+                    self.0.extend(ended());
+                }
+            }
+            match outcome.step {
+                Step::End { host, fenced, .. } => match outcome.reclaim {
+                    Some(Reclaim::Ended | Reclaim::EndedNamed) => self.0.extend(entry(host)),
+                    Some(Reclaim::RefusedStandby) => {
+                        owed.reread.push(shard.get());
+                        owed.judged.push(shard.get());
+                        let wrote = confirmations.iter().position(own);
+                        let wrote = wrote.map(|at| confirmations.remove(at));
+                        let moved = Verdict::Wait(Reason::Moved);
+                        let quiet = [moved, Verdict::Wait(Reason::Budget)];
+                        if wrote.is_some() || !quiet.contains(&outcome.verdict) {
+                            (owed.unconfirmed).push((shard.get(), wrote.is_some()));
+                        }
+                        if let Some((.., true)) = wrote {
+                            self.0.extend(ended().chain(entry(host)));
+                        }
+                    }
+                    _ if !fenced && outcome.verdict == Verdict::Wait(Reason::Moved) => {
+                        owed.reread.push(shard.get());
+                    }
+                    _ => {}
+                },
+                Step::ReleaseAttach { host, .. }
+                    if records(shard).is_some_and(|held| !takes_mark(held, host)) =>
+                {
+                    let hosts = active.events.iter().map(|event| event.host);
+                    let mut open: BTreeSet<Host> =
+                        hosts.filter(|&other| !active.fenced(other)).collect();
+                    for &(_, other, opens) in stepped.iter().filter(|(of, ..)| *of == shard) {
+                        match opens {
+                            true => open.insert(other),
+                            false => open.remove(&other),
+                        };
+                    }
+                    open.remove(&host);
+                    owed.reread.extend((open.len() < 2).then_some(shard.get()));
+                }
+                _ => {}
+            }
+            if outcome.verdict == Verdict::Advance {
+                match outcome.step {
+                    Step::ReleaseAttach { host, .. } => stepped.push((shard, host, false)),
+                    Step::RecordAttach { host, .. } => stepped.push((shard, host, true)),
+                    _ => {}
+                }
+            }
+        }
+        owed
+    }
+}
+
 /// What a tick logs of the plan its survey made: the kind and shard of each of the plan's steps and, apart from
 /// them, of each `End` the plan refused (`Plan::refused`), each list in the plan's order. `ZoneLoop::actuate`
 /// returns one outcome for each step, in that order, and one for each refused `End` behind them.
@@ -197,6 +334,7 @@ pub(crate) struct Logged {
     pub(crate) refused: Vec<(Kind, u32)>,
     pub(crate) overdue: Vec<Step>,
     pub(crate) fenced: Vec<(Kind, u32)>,
+    pub(crate) owed: Owed,
 }
 
 impl Logged {
@@ -220,6 +358,7 @@ impl Logged {
             refused: (plan.unrun()).map(|(step, _)| logged(&step)).collect(),
             overdue: Vec::new(),
             fenced: plan.steps.iter().filter(fenced).map(logged).collect(),
+            owed: Owed::default(),
         }
     }
 
@@ -468,6 +607,16 @@ pub(crate) struct Tick {
     /// The kind and shard of each `End`, `Detach` or `ReleaseAttach` of `steps` whose host matches the surveyed
     /// shard record's owner ([`Logged::fenced`]).
     pub(crate) fenced: Vec<(Kind, u32)>,
+    /// The shard of each step of `steps` that reads its shard's record to confirm an end, and whether it wrote the
+    /// record back: a `Detach`, or a `ReleaseAttach` of the record's own standby, that the loop's incarnation ran with
+    /// the entry's end unconfirmed, and an `End` refused for a host the record names standby ([`Confirmed::owed`]).
+    pub(crate) unconfirmed: Vec<(u32, bool)>,
+    /// The shard of each `ReleaseAttach` of `steps` that reads the shard record for the hosts it finds open, and of
+    /// each refused `End` that rereads it for its host's role ([`Confirmed::owed`]).
+    pub(crate) reread: Vec<u32>,
+    /// The shard of each refused `End` of `steps` that reads the volume record again, to see its entry ended
+    /// ([`Confirmed::owed`]).
+    pub(crate) judged: Vec<u32>,
     pub(crate) sent: Vec<(Key, Sent)>,
 }
 
@@ -488,6 +637,9 @@ impl std::fmt::Debug for Tick {
             refused,
             overdue,
             fenced,
+            unconfirmed,
+            reread,
+            judged,
             sent,
         } = self;
         let mut tick = f.debug_struct("Tick");
@@ -507,6 +659,15 @@ impl std::fmt::Debug for Tick {
         if !fenced.is_empty() {
             tick.field("fenced", fenced);
         }
+        if !unconfirmed.is_empty() {
+            tick.field("unconfirmed", unconfirmed);
+        }
+        if !reread.is_empty() {
+            tick.field("reread", reread);
+        }
+        if !judged.is_empty() {
+            tick.field("judged", judged);
+        }
         tick.field("sent", sent).finish()
     }
 }
@@ -518,7 +679,9 @@ impl Tick {
     /// do not name allows nothing, and so does an `End` the plan refused ([`Tick::refused`]), which is no step.
     /// `None` when the plan holds a step with no footprint.
     /// Each entry of `fenced` gives its [`Kind::fence_footprint`] to the first step of its kind and shard that no
-    /// earlier entry took.
+    /// earlier entry took. Each entry of `unconfirmed` adds the read of its shard's record that opens the
+    /// confirmation ahead of its detach and, where the step wrote one, that one write. Each entry of `reread` adds one
+    /// read of its shard's record, and each of `judged` one read of its active volume's record.
     pub(crate) fn allowed(&self, key: &Key) -> Option<(u64, u64)> {
         let mut fenced = self.fenced.clone();
         let footprints: Option<Vec<_>> = (self.steps.iter())
@@ -557,7 +720,18 @@ impl Tick {
         let (reads, writes) = naming.fold((0u64, 0u64), |(reads, writes), (footprint, _)| {
             (reads + footprint[class].0, writes + footprint[class].1)
         });
-        Some((reads + u64::from(class != 4), writes))
+        let owed = (self.unconfirmed.iter()).filter(|(of, _)| class == 1 && shard == Some(*of));
+        let (confirms, wrote) = owed.fold((0, 0), |(confirms, wrote), (_, written)| {
+            (confirms + 1, wrote + u64::from(*written))
+        });
+        let again = match class {
+            1 => &self.reread[..],
+            2 => &self.judged[..],
+            _ => &[],
+        };
+        let again = again.iter().filter(|of| shard == Some(**of)).count() as u64;
+        let reads = reads + confirms + again;
+        Some((reads + u64::from(class != 4), writes + wrote))
     }
 
     /// The first key on which the tick sent more reads or writes than [`Tick::allowed`], with what it sent on the
@@ -1091,6 +1265,9 @@ impl Fleet<'_> {
             refused: plan.map_or_else(Vec::new, |plan| plan.refused.clone()),
             overdue: plan.map_or_else(Vec::new, |plan| plan.overdue.clone()),
             fenced: plan.map_or_else(Vec::new, |plan| plan.fenced.clone()),
+            unconfirmed: plan.map_or_else(Vec::new, |plan| plan.owed.unconfirmed.clone()),
+            reread: plan.map_or_else(Vec::new, |plan| plan.owed.reread.clone()),
+            judged: plan.map_or_else(Vec::new, |plan| plan.owed.judged.clone()),
             sent: sent.collect(),
         };
         self.degraded.ticks.push(tick);

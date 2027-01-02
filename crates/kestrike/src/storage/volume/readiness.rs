@@ -10,6 +10,7 @@ use super::super::readiness::{Event, ReadinessError, State};
 use super::attach::Volume;
 use super::report::{FillHold, HeldCause, RecoveryPhase};
 use crate::failover::records::{Label, LabelState, ShardRecord};
+use crate::failover::serving;
 use crate::storage::store::Read;
 use std::sync::atomic::Ordering;
 
@@ -99,7 +100,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `begin_replay` checks for latched device loss before applying `BeginReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
+    /// `begin_replay` checks for latched device loss and for an ended serving authority before applying `BeginReplay`. Either yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`. Otherwise, `begin_replay` returns `NotReady` while the load is incomplete, `AlreadyLive` after replay begins, or `Ended` when readiness is withheld or closed.
     /// Labeled volumes begin replay through [`begin_replay_under`](Self::begin_replay_under). For these volumes, `begin_replay` preserves the volume state and returns `Err(ReadinessError::NotReady)`.
     pub(crate) fn begin_replay(
         &mut self,
@@ -128,8 +129,20 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+    /// A replay step is a grant, so each asks here first: a lost device, and a serving authority that withdrew or
+    /// closed, end the attempt ahead of the step.
+    fn observe_ended(&mut self) {
         self.observe_loss_between_ticks();
+        if matches!(
+            self.authority_state(),
+            serving::State::Withdrawn | serving::State::Closed
+        ) {
+            let _ = self.storage.readiness.apply(Event::Withdraw);
+        }
+    }
+
+    fn replay_from(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError> {
+        self.observe_ended();
         let rows = self.restored_rows();
         let matches = feed == self.storage.feed && from == 0;
         let began = self
@@ -155,10 +168,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `complete_replay` checks for latched device loss before applying `CompleteReplay`. A latched loss yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`.
+    /// `complete_replay` checks for latched device loss and for an ended serving authority before applying `CompleteReplay`. Either yields `Ended(Withheld)` unless readiness is closed, in which case it yields `Ended(Closed)`.
     /// `NotReady` before replay began, `AlreadyLive` once live, `Ended` once withheld or closed.
     pub fn complete_replay(&mut self) -> Result<State, ReadinessError> {
-        self.observe_loss_between_ticks();
+        self.observe_ended();
         let completed = self.storage.readiness.apply(Event::CompleteReplay);
         if completed == Ok(State::Live) {
             self.authority_ready();

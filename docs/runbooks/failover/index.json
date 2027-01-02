@@ -3427,6 +3427,11 @@
      "path": "crates/kestrike-aws/src/wire.rs",
      "symbol": "pub enum Step",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/floor.rs",
+     "symbol": "pub(super) fn record_behind",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3434,7 +3439,8 @@
     "store-refused-rate",
     "store-unavailable-rate",
     "store-unknown-rate",
-    "store-unknown-rate-reconciler"
+    "store-unknown-rate-reconciler",
+    "store-went-back"
    ],
    "status": "DRAFT",
    "verified_sha256": null,

@@ -134,17 +134,21 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 }
 
 /// `others_keep_owner` checks each shard the target owns in none of its reference versions: each later
-/// version names the owner of the last reference version, and names the target as standby only where
-/// the last reference version does. A shard has several reference versions only
-/// under a roles read at or after the stop; an owner change among them reads neither a finding nor an
-/// unknown, since the later versions compare with the last reference alone. The guardrail is met where a
-/// shard whose owner changed names the target as standby in none of its reference versions and stands
-/// outside [`Facts::unplaced`]; a later version that names the target as standby meets none. The rule
-/// reads `facts`
-/// alone. Several reference versions mean the roles read was at or after the stop, which the caller
-/// grades through the reach.
+/// version names the owner of the last reference version, and names the target as standby only where the
+/// last reference version does or where the version behind it stands surely no later than the stop. A shard
+/// has several reference versions only under a roles read at or after the stop; an owner change among them
+/// reads neither a finding nor an unknown, since the later versions compare with the last reference alone.
+/// The guardrail is met where a shard whose owner changed names the target as standby in none of its
+/// reference versions and stands outside [`Facts::unplaced`]; a later version that names the target as
+/// standby meets none. The rule reads `facts` alone. Several reference versions mean the roles read was at
+/// or after the stop, which the caller grades through the reach.
 pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let target = Value::String(facts.target().clone());
+    let ended_ahead_of_the_stop = |next: Option<&Value>| {
+        next.zip(facts.stop()).is_some_and(|(next, stop)| {
+            later(stop, checked_field(next, "time"), facts.error()) == Some(true)
+        })
+    };
     let mut changed = Vec::new();
     for (s, history) in facts.history() {
         let refs = history.refs();
@@ -155,7 +159,8 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
             && !facts.unplaced().contains(s);
         let last = refs.last().expect("a history holds a reference");
         let (owner, standby) = (checked_field(last, "owner"), checked_field(last, "standby"));
-        for v in history.after() {
+        let after = history.after();
+        for (i, v) in after.iter().enumerate() {
             if checked_field(v, "owner") != owner {
                 let detail = said!(
                     s,
@@ -168,7 +173,10 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
                 );
                 changed.push((roleless, detail));
             }
-            if *standby != target && *checked_field(v, "standby") == target {
+            if *standby != target
+                && *checked_field(v, "standby") == target
+                && !ended_ahead_of_the_stop(after.get(i + 1))
+            {
                 let detail = said!(
                     s,
                     " names standby ",

@@ -414,15 +414,15 @@ const HOLDERS: [(&str, &str); 18] = [
     ),
     (
         "host/duties_capture_tests.rs",
-        "a_late_tail_block_is_read_by_no_load_behind_a_publication_over_a_full_region",
-    ),
-    (
-        "host/duties_capture_tests.rs",
         "a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost",
     ),
     (
         "host/duties_capture_tests.rs",
         "an_expired_omitted_entry_a_later_load_keeps_reads_expired_and_its_retirement_frees_its_run_once",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "late_tail_behind_a_publication_over_a_full_region",
     ),
     (
         "host/duties_power_cut_tests.rs",
@@ -926,7 +926,7 @@ fn lent_at_loss<'s, 'a>(
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
     lent: Lent,
 ) {
-    use super::super::super::owner_fixture::write_tokens;
+    use super::super::super::owner_fixture::{at_rest, write_tokens};
     use super::super::super::publication_tests::DEADLINE;
     use super::super::super::volume_fixture::{ample_io, step};
     dev.volume.lend_ahead(true);
@@ -943,6 +943,7 @@ fn lent_at_loss<'s, 'a>(
     let first = fill.lends(&dev.volume).expect("the fill lends");
     let crc = Crc32c::detect();
     let before = write_tokens(&dev.control).len();
+    let medium = dev.control.shared_media().borrow().clone();
     let (mut packets, mut at) = (Vec::new(), 0);
     while at < len {
         let end = (at + if at == 0 { first } else { 8192 }).min(len);
@@ -1000,7 +1001,22 @@ fn lent_at_loss<'s, 'a>(
         Err(super::super::super::FillPublishError::Incomplete),
         "{lent:?}: the publication is refused"
     );
-    let _cut = dev.control.cut(u64::from(LENT));
+    dev.control.drop_pending();
+    let cut = dev.control.cut(u64::from(LENT));
+    assert_eq!(
+        cut.sectors, [0_u64; 0],
+        "{lent:?}: the cut leaves the segments that landed ahead of it and no other"
+    );
+    let stand = match ours[..] {
+        [_, _] => vec![lent != Lent::Page, lent != Lent::Payload],
+        _ => vec![true],
+    };
+    let header = storage.record.layout(0, len as u32).header_bytes();
+    assert_eq!(
+        at_rest(&dev.control, &medium, (header, &body), &ours),
+        stand,
+        "{lent:?}: the fill's segments on the medium"
+    );
     std::mem::forget(packets);
 }
 

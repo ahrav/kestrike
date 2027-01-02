@@ -1,6 +1,8 @@
 use super::*;
 
+use super::super::super::super::super::observe::condition;
 use crate::failover::records::VolumeState;
+use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
@@ -181,6 +183,58 @@ fn a_rejected_spare_of_a_lost_host_waits_for_an_operator_also_where_a_report_sta
         let alarm = Some(Verdict::Alarm(Reason::Foreign));
         assert_eq!(verdict(&turn(&mut cell)), alarm, "stated {stated}");
     }
+}
+
+/// The loop that rejected the spare has ended, so the row of the spare is the one evidence of its stray attachment. A
+/// row in use that names no attachment tells nothing of it, and an available one shows that it left.
+#[test]
+fn a_rejected_spare_of_a_lost_host_keeps_its_attempt_behind_a_start_until_its_row_reads_free() {
+    let (mut cell, _, _) = barrier_due();
+    let (spare, attacher) = cell.shard(1).spare.unwrap();
+    cell.fixture.world.attach(spare, foreign_instance());
+    turn(&mut cell);
+    assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+    cell.lose(attacher.get());
+    cell.restart();
+    let row = |cell: &mut Cell, condition| {
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == spare).unwrap();
+        (row.condition, row.attachments) = (condition, Vec::new());
+    };
+    row(&mut cell, in_use());
+    for tick in 0..ROUNDS / 7 {
+        let read = verdict(&turn(&mut cell));
+        assert_eq!(attempt(&cell), 1, "tick {tick}, {read:?}");
+    }
+    let free = condition(ListedVolumeState::Available, VolumeStatus::Ok);
+    row(&mut cell, free);
+    turn(&mut cell);
+    assert_eq!(attempt(&cell), 2, "the row reads free");
+}
+
+/// The receipt names one replacement and the shard's record another spare, and the volume that was lost recovers.
+#[test]
+fn an_attempt_beside_another_named_spare_ends_over_a_recovered_volume_and_frees_its_unit() {
+    let (mut cell, lost) = lost_zone();
+    let made = super::super::super::super::attached(&mut cell);
+    let host = record_of(&cell, made).events[0].host;
+    let other = super::super::super::super::own_spare_on(&cell, host);
+    assert_ne!(other, made);
+    cell.fixture.world.volume(other, in_use());
+    cell.fixture.world.volume(lost.active, in_use());
+    let (ticks, _) = ticks_to_the_next_attempt(&mut cell);
+    assert!((ticks as u64) < 3 * SETTLE_US / TICK_US + 4, "{ticks}");
+    assert_eq!(record_of(&cell, made).state, VolumeState::Retired);
+    assert_eq!(cell.shard(1).spare, Some((other, host)), "the named spare");
+    let next = cell.shard(2);
+    cell.fixture.world.volume(next.active, error());
+    for _ in 0..ROUNDS {
+        if cell.shard(2).generation > next.generation {
+            return;
+        }
+        turn(&mut cell);
+    }
+    panic!("the other shard's loss finds no unit");
 }
 
 #[test]
@@ -531,6 +585,7 @@ enum Reading {
     NoStatus,
     NoRecord,
     NoDirectory,
+    ObservedNoDirectory,
 }
 
 fn reads(cell: &mut Cell, lost: &Lost, reading: Reading) {
@@ -545,8 +600,14 @@ fn reads(cell: &mut Cell, lost: &Lost, reading: Reading) {
     if reading == Reading::NoRecord {
         cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
     }
+    let unreachable = crate::failover::zone_loop::sources::Unreachable;
+    if reading == Reading::ObservedNoDirectory {
+        let world = &mut cell.fixture.world;
+        drop(cell.zone.observe(Err(unreachable), world, cell.now_us));
+        return;
+    }
     let directory = match reading {
-        Reading::NoDirectory => Err(crate::failover::zone_loop::sources::Unreachable),
+        Reading::NoDirectory => Err(unreachable),
         _ => Ok(cell.fixture.directory()),
     };
     let survey = (cell.zone).survey(directory, &mut cell.fixture.world, cell.now_us);
@@ -556,8 +617,8 @@ fn reads(cell: &mut Cell, lost: &Lost, reading: Reading) {
 
 #[test]
 fn a_tick_that_read_as_failed_or_read_no_record_breaks_the_healthy_run_of_a_withdrawal() {
-    use Reading::{Healthy, NoDirectory, NoRecord, NoStatus};
-    let runs: [(&str, &[&[Reading]], usize); 6] = [
+    use Reading::{Healthy, NoDirectory, NoRecord, NoStatus, ObservedNoDirectory};
+    let runs: [(&str, &[&[Reading]], usize); 7] = [
         ("two healthy ticks", &[&[Healthy], &[Healthy]], 2),
         (
             "no status, then healthy",
@@ -573,6 +634,16 @@ fn a_tick_that_read_as_failed_or_read_no_record_breaks_the_healthy_run_of_a_with
             "no directory, then healthy",
             &[&[NoDirectory, Healthy], &[Healthy], &[Healthy]],
             3,
+        ),
+        (
+            "an observation alone with no directory, then healthy",
+            &[
+                &[Healthy],
+                &[ObservedNoDirectory, Healthy],
+                &[Healthy],
+                &[Healthy],
+            ],
+            4,
         ),
         (
             "a tick with no record",

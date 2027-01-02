@@ -876,6 +876,59 @@ fn short_gets_are_refused_once_their_own_frames_pass_their_deadline() {
     core.check_indexes();
 }
 
+/// An object with no bytes takes one frame of 234 bytes, all headers, and the frame counts from the GET's admission to its first send: at the bound the read was admitted with, behind the manifest and behind a send that left the frame. A frame that left gives its place back, and its repeat takes none.
+#[test]
+fn a_hit_with_no_bytes_counts_its_frame_s_headers_until_their_first_send() {
+    let mut core = floor_core_of(256);
+    for slot in 0..59 {
+        assert!(asked(&mut core, (0, slot), (u64::from(FRAGMENT_LEN), 1)).2);
+    }
+    let mut slots = 0..;
+    let mut ask = |core: &mut Core<Chunk>| asked(core, (1, slots.next().unwrap()), (0, 1));
+    let empty: Vec<RequestId> = (0..12)
+        .map(|_| ask(&mut core))
+        .map(|(id, _, fits)| {
+            assert!(
+                fits,
+                "59 frames are 497,134 bytes and 12 more are 499,942 of 500,000"
+            );
+            id
+        })
+        .collect();
+    assert!(!ask(&mut core).2, "a 13th makes 500,176");
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    for id in empty {
+        core.read_started(id);
+        core.read_done(id, ReadEnd::Complete(manifest), AT);
+    }
+    core.check_indexes();
+    assert!(!ask(&mut core).2, "behind the manifests");
+    core.poll(AT, 128, |_| 0);
+    core.check_indexes();
+    assert!(!ask(&mut core).2, "behind a send that took no frame");
+    let first = |core: &mut Core<Chunk>, now_us| {
+        let mut left = 0;
+        core.poll(now_us, 128, |frames| {
+            left = frames
+                .take_while(|out| out.header.kind != Kind::Data)
+                .count();
+            left + 1
+        });
+    };
+    first(&mut core, AT);
+    core.check_indexes();
+    assert!(ask(&mut core).2, "the frame that left gave its place back");
+    assert!(!ask(&mut core).2);
+    let repeat = AT + CONFIG.retry_us;
+    core.tick(repeat);
+    first(&mut core, repeat);
+    core.check_indexes();
+}
+
 #[test]
 fn a_longer_get_is_asked_against_every_unsent_byte_and_a_short_one_against_the_short_ones() {
     let mut core = floor_core_of(64);

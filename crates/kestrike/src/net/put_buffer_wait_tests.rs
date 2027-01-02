@@ -1,15 +1,19 @@
-use crate::storage::owner_fixture::{TestPlatform, storage_joining};
-use crate::storage::volume_fixture::BUFFER;
+use crate::storage::device::{PoolSpec, SMALL_EXTENT};
+use crate::storage::owner_fixture::{
+    Device, TestPlatform, reserve_at, storage_for_puts, storage_joining,
+};
+use crate::storage::volume_fixture::{BUFFER, arena_of, attach_with, maintenance_len, specs_with};
 use crate::storage::{
     CacheVersion, IO_UNIT, PoolKind, ReceiveError, RefusalReason, SubmitRefusal, WorkBudget,
     WritableFill,
 };
 
 use super::geometry::FragmentGeometry;
+use super::link::{Faults, network};
 use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, drive, key, payload, pool};
 use super::put::PutConfig;
-use super::put_tests::{Scene, error, ready_upload_from, request, scene_over};
+use super::put_tests::{Scene, error, ready_upload_from, request, scene_over, start_on};
 
 const UNIT: u32 = IO_UNIT as u32;
 
@@ -258,4 +262,98 @@ fn an_upload_whose_segment_the_device_queue_refuses_holds_a_local_fill_back() {
 )]
 fn negative_control_an_upload_s_wait_for_a_command_fails_the_check_of_a_buffer_wait() {
     refused_submits(true);
+}
+
+/// The start takes three receive-write buffers beside four fill records, of which two are for small PUTs: its rule
+/// counts the large fills that the PUT caps leave, and one buffer more. Local fills stand outside those caps. Two of
+/// two segments each keep their first buffer until their last byte came, and the first bytes of a third arrive ahead
+/// of the rest of theirs. With budget to spare and the writes driven, they take no byte of their second segment while
+/// the third holds a receive-write buffer. A third of two segments stands as they do, until it is aborted. A third
+/// whose one segment is too long for a receive-small buffer goes on taking bytes into the buffer it has, and gives it
+/// back behind its last byte. One that fits a receive-small buffer holds them back at no time.
+#[test]
+fn local_fills_that_hold_every_receive_write_buffer_wait_until_one_of_them_ends() {
+    const SEGMENT: u32 = 2 * BUFFER;
+    let long = payload(SEGMENT as usize + 10_000, 43);
+    for (third, holds, aborted) in [
+        (long.len(), true, true),
+        (SMALL_EXTENT as usize + 1, true, false),
+        (10_000, false, false),
+    ] {
+        let mut pools = specs_with((8, SEGMENT), (3, SEGMENT), maintenance_len(), 0);
+        pools.push(PoolSpec {
+            kind: PoolKind::ReceiveSmall,
+            count: 2,
+            buffer_len: SMALL_EXTENT,
+        });
+        let buffers = arena_of(TestPlatform::heap(4096), &pools);
+        let (storage, receive) = (storage_for_puts(4, 4), pool());
+        let (_end, first, near) = network(64, 8384, 92, [Faults::default(); 2]);
+        let (_other, second, far) = network(64, 8384, 93, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                puts: 4,
+                peer_puts: 2,
+                small_puts: 2,
+                peer_small_puts: 1,
+                ..OWNER.put
+            },
+            ..FOUR_SLOTS
+        };
+        let (ends, nonce) = (vec![first, second], super::auth::os_entropy);
+        let (volume, control) = attach_with(&storage, &buffers, SEGMENT);
+        let (device, served) = (Device { volume, control }, (config, &PRINCIPALS[..]));
+        let started = start_on(device, &storage, &receive, ends, served, nonce);
+        let (mut owner, control) = started.map_err(|(error, _)| error).expect("the layout");
+        let mut fills: Vec<_> = [(5, long.len()), (6, long.len()), (7, third)]
+            .map(|(n, len)| {
+                let fill = reserve_at(&storage, &key(n), CacheVersion(4), 0, len);
+                (fill.expect("a record"), len, 0)
+            })
+            .into();
+        let (mut turn, mut seen) = (0, Vec::new());
+        for stage in 0..2 {
+            if stage == 1 && aborted {
+                fills.pop().expect("the third fill").0.abort();
+            }
+            let mut last = Vec::new();
+            for _ in 0..50 {
+                last.clear();
+                for (at, (fill, len, taken)) in fills.iter_mut().enumerate() {
+                    let mut ample = WorkBudget::with_io(1 << 16, 16, usize::MAX);
+                    // The third fill's bytes come a hundred at a call until the second stage.
+                    let end = match (stage, at, *taken) {
+                        (0, _, 0) => 1_000,
+                        (0, 2, _) if !aborted => *taken + 100,
+                        _ => *len,
+                    };
+                    let offer = owner.receive_fill(fill, &long[*taken..end], &mut ample);
+                    *taken += offer.as_ref().map_or(0, |count| *count);
+                    last.push((offer, *taken));
+                }
+                let nets = [near.clone(), far.clone()];
+                turn = drive(&mut [], &mut owner, &control, &nets, turn, 1, |_| false);
+            }
+            seen.push((last, buffers.pools().pool(PoolKind::ReceiveWrite).held()));
+        }
+        let (held, count) = &seen[0];
+        let waits = (Err(ReceiveError::PoolExhausted), held[0].1);
+        let done = (Ok(0), long.len());
+        if holds {
+            assert!(
+                (1_000..SEGMENT as usize).contains(&held[0].1),
+                "{third}: {held:?}"
+            );
+            assert_eq!((&held[..2], *count), (&[waits, waits][..], 3), "{third}");
+        } else {
+            assert_eq!((&held[..2], *count), (&[done, done][..], 0), "{third}");
+        }
+        let slow = match aborted {
+            true => waits,
+            false => (Ok(100), 1_000 + 49 * 100),
+        };
+        assert_eq!(held[2], slow, "the third fill of {third} bytes");
+        let ended = [done, done, (Ok(0), third)];
+        assert_eq!(seen[1], (ended[..fills.len()].to_vec(), 0), "{third}");
+    }
 }

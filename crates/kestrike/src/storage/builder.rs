@@ -109,11 +109,12 @@ impl<P: Platform> Storage<P> {
     /// A live pool run bound below `units` proves that every free run a
     /// reservation can take is shorter than `units` units. A bound at or above
     /// `units` proves no fit: behind an index drop on a volume of several parts
-    /// it can count a stretch across a part's edge.
+    /// it can count a stretch across a part's edge. A pool whose fills are stopped proves nothing, so a waiter asks
+    /// again and ends on the stop's own cause in place of its deadline.
     #[inline]
     pub(crate) fn proves_no_run(&self, units: u64) -> bool {
         self.live_pool()
-            .is_some_and(|live| live.telemetry().run_bound() < units)
+            .is_some_and(|live| !live.fills_stopped() && live.telemetry().run_bound() < units)
     }
 
     /// Promises the whole charge of an object of `metadata_len` and

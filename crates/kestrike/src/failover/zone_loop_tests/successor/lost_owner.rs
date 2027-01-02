@@ -1,6 +1,6 @@
 use super::*;
 
-use super::super::takeover_fence::{advanced_end, first_at};
+use super::super::takeover_fence::{advanced_end, first_at, nomination};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -10,6 +10,20 @@ enum Beside {
     LostTogether,
     Recorded,
     AgeGone,
+}
+
+/// A tick under a nomination with an age whose end of the reserved host's attach is not sent.
+fn owner_end_alone(cell: &mut Cell, standby: Host, reserved: Host) -> Vec<Outcome> {
+    let entry = nomination(cell, FRESH_US);
+    let mut survey = cell.survey_of(|number| {
+        let nominates = number == standby.get();
+        nominates.then_some(entry).into_iter().collect()
+    });
+    let kept = |step: &Step| !matches!(step, Step::End { host, .. } if *host == reserved);
+    survey.edit().plan.steps.retain(kept);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    outcomes
 }
 
 fn taken_over_behind(beside: Beside) -> (Cell, Host, Host, Vec<(u64, Vec<Outcome>)>) {
@@ -45,16 +59,26 @@ fn taken_over_behind(beside: Beside) -> (Cell, Host, Host, Vec<(u64, Vec<Outcome
     let config = cell.bounds.config();
     let bound = (cell.bounds.fence_us() / config.tick_us) as usize;
     let mut seen = Vec::new();
+    let mut left = false;
     for _ in 0..bound {
         let aged = beside == Beside::AgeGone && cell.volume(1).ended(owner);
-        let age_us = if aged { None } else { FRESH_US };
+        left |= aged && cell.volume(1).live(reserved).is_some();
         let at = cell.now_us;
-        let (_, outcomes) = nominated_tick(&mut cell, standby, age_us);
+        let outcomes = match beside {
+            Beside::AgeGone if !aged => owner_end_alone(&mut cell, standby, reserved),
+            Beside::AgeGone => nominated_tick(&mut cell, standby, None).1,
+            _ => nominated_tick(&mut cell, standby, FRESH_US).1,
+        };
         seen.push((at, outcomes));
         if cell.volume(1).fenced_beside(standby).is_ok() {
             break;
         }
     }
+    assert_eq!(
+        left,
+        beside == Beside::AgeGone,
+        "{beside:?}: the reserved host's attach outlives the owner's under a nomination with no age"
+    );
     (cell, standby, reserved, seen)
 }
 

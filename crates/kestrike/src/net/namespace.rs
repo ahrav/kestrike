@@ -516,6 +516,26 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         })
     }
 
+    /// What [`vacancy`](Self::vacancy) would answer for `wire` once the request that its slot binds has left the
+    /// binding. It reads no share and no table, whose room that request's end changes.
+    ///
+    /// # Errors
+    ///
+    /// `Outside`, `Stale` or `Exhausted`, as [`admit`](Self::admit) states them; a generation refused under the binding
+    /// is stale.
+    pub(super) fn vacancy_behind_binding(
+        &self,
+        peer: PeerId,
+        wire: RequestId,
+    ) -> Result<(), Refusal> {
+        let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
+        match wire.generation() {
+            generation if self.settled(at, generation) => Err(Refusal::Stale),
+            GENERATION_LIMIT => Err(Refusal::Exhausted),
+            _ => Ok(()),
+        }
+    }
+
     /// Admits a fresh wire identity and returns its table handle for per-request work.
     /// Success raises the wire watermark, binds the handle and clears the retained row.
     ///
