@@ -96,24 +96,6 @@ fn status(output: &Output) -> Option<i32> {
     output.status.code()
 }
 
-/// The premise of a case at the file size limit: under a limit of zero, a write to `file` ends a process that
-/// keeps the signal's default disposition, as a shell does. A case whose own process ignored the signal would
-/// hand that to its children, and a word that never took the signal as an error would pass there.
-fn the_limit_s_signal_ends_a_write_to(file: fs::File) {
-    use std::os::unix::process::ExitStatusExt;
-    let premise = Command::new("/bin/sh")
-        .env_clear()
-        .args(["-c", "ulimit -f 0; echo report"])
-        .stdout(file)
-        .output()
-        .unwrap();
-    assert_eq!(
-        premise.status.signal(),
-        Some(libc::SIGXFSZ),
-        "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
-    );
-}
-
 /// The arguments that scan the whole of `image`.
 fn scan(image: &Path) -> Output {
     inspect(&["--image".as_ref(), image.as_os_str()])
@@ -5471,7 +5453,7 @@ mod formats {
     use std::time::{Duration, Instant};
 
     use super::clock_probe::listing;
-    use super::{ended, fifo, programs, scratch, status, the_limit_s_signal_ends_a_write_to};
+    use super::{ended, fifo, limit_s_signal, limited, programs, scratch, status};
 
     /// The most bytes of a file the words read, written out: 4,097 sets of 2 KiB each, one for each of the
     /// 4,096 hosts a directory lists and one for a release's target, the most format sets a release lists.
@@ -6425,8 +6407,10 @@ family=SuffixBound reads=1-2 writes=2-2
 
     /// A report that cannot be written ends 2 and not by its verdict: on a device that takes no byte, on a
     /// descriptor opened for reading alone, on a regular file at the process's file size limit, where the
-    /// word takes the limit's signal as the write's error, and on a pipe whose reader has gone. A shell sets
-    /// that limit to zero and becomes the program, so a word that kept the signal's default disposition would
+    /// word takes the limit's signal as the write's error, and on a pipe whose reader has gone. The run at
+    /// the limit sets it to zero between fork and exec, with the signal's default action and the signal
+    /// unblocked, and the premise's shell starts the same way, so a runner that ignores or blocks the signal
+    /// hands neither down: a word that kept the signal's default disposition would
     /// end by the signal, with no status, as the premise's shell does. Each run's standard error is the one
     /// line that names the write with the kernel's error for that stream: a word that took a refused write
     /// for a written report would end by its verdict, and one that named the write and no cause would print
@@ -6453,52 +6437,37 @@ family=SuffixBound reads=1-2 writes=2-2
             .unwrap();
         let unwritable = fs::File::open(files.0.join("whole")).unwrap();
         let report = files.0.join("report");
-        the_limit_s_signal_ends_a_write_to(fs::File::create(&report).unwrap());
-        let limited = fs::OpenOptions::new().write(true).open(&report).unwrap();
-        let shell = ["-c", "ulimit -f 0; exec \"$@\"", "sh", PROGRAM];
+        assert_eq!(
+            limit_s_signal(fs::File::create(&report).unwrap()),
+            Some(libc::SIGXFSZ),
+            "premise: a write at the limit ends a process by the limit's signal"
+        );
+        let at_limit = fs::OpenOptions::new().write(true).open(&report).unwrap();
         let runs = [
             (&["compare".as_ref(), whole, whole][..], 0),
             (&["compare".as_ref(), whole, lacking], 1),
             (&["listed".as_ref(), whole], 0),
         ];
-        for (program, ahead, out, cause) in [
-            (
-                PROGRAM,
-                &shell[..0],
-                full,
-                "No space left on device (os error 28)",
-            ),
-            (
-                PROGRAM,
-                &shell[..0],
-                unwritable,
-                "Bad file descriptor (os error 9)",
-            ),
-            (
-                "/bin/sh",
-                &shell[..],
-                limited,
-                "File too large (os error 27)",
-            ),
-            (
-                PROGRAM,
-                &shell[..0],
-                super::closed_pipe(),
-                "Broken pipe (os error 32)",
-            ),
+        for (out, limit, cause) in [
+            (full, None, "No space left on device (os error 28)"),
+            (unwritable, None, "Bad file descriptor (os error 9)"),
+            (at_limit, Some(0), "File too large (os error 27)"),
+            (super::closed_pipe(), None, "Broken pipe (os error 32)"),
         ] {
             for (words, _) in runs {
                 let before = listing(&files.0);
-                let output = Command::new(program)
+                let mut command = Command::new(PROGRAM);
+                command
                     .env_clear()
                     .current_dir(&files.0)
-                    .args(ahead)
                     .arg("formats")
                     .args(words)
                     .stdin(Stdio::null())
-                    .stdout(out.try_clone().unwrap())
-                    .output()
-                    .unwrap();
+                    .stdout(out.try_clone().unwrap());
+                let output = match limit {
+                    Some(bytes) => limited(&mut command, bytes),
+                    None => command.output().unwrap(),
+                };
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(
                     status(&output),
