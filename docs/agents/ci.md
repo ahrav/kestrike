@@ -2024,13 +2024,17 @@ the table's order, and the suite's status. Where the output of a stream that
 is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
-starts at a line's start. Where a call of a stream or of a listing has ended and
-the file it shares with the next call of the same stream or listing holds a byte
-and ends at no line feed, the tool writes one line feed into that file ahead of
-the next call's start, so each call's first line starts at a line's start there
-as well. The join of the build step's two calls, which the judge does not read,
-stays as they wrote it, and a process that an ended call left running can still
-write to the file behind the tool's look at its last byte. A listing holds the targets of
+starts at a line's start; the joins between the calls of one stream and the
+joins inside each listing's file stay as the calls wrote them, so a call's
+open last line there stands on one line with the next call's first bytes. A run
+with such a join is not judged: bytes that the call wrote can be missing there,
+and what is left can read as another run. The tool runs and prints every call all
+the same, writes no report, names the stream or the listing, the call and the
+file in one line on standard error, and ends above 0, with the suite's or a
+listing's status where one is above 0 and else with 4. The build step's two
+calls, which the judge does not read, are not looked at, and a process that an
+ended call left running can still write to the file behind the tool's look at its
+last byte. A listing holds the targets of
 `kestrike-tools` first. Where every stream passes and the judge credits the
 run, its report is one command's, and the closing line is where the two
 listings' statuses are too. A run that the judge refuses is refused under
