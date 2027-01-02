@@ -385,12 +385,12 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
 }
 
 /// B is lost wherever the end read its second, and with seven samples to place as with four.
-/// So it is where A was never published, and the end fails. In the last two histories seven
+/// So it is where A was never published, and the end fails. In the last three histories seven
 /// samples give more ways to place them than the check reads, and an order bears each out with
 /// each sample read wherever the end asks for it. That proves no pass, and it proves no
 /// failure. In the second of them the restored attempt can only have landed where second 10
-/// was read in the other tenure. In the one ahead of the two the cut can lose the plain attempt,
-/// which no sample keeps from landing for certain.
+/// was read in the other tenure. In the third the attempt that the cut can lose can only have
+/// landed there.
 #[test]
 fn a_key_with_more_samples_to_place_than_the_check_reads_is_undecided() {
     let never_held = "a removal of a label the key never held";
@@ -402,9 +402,9 @@ fn a_key_with_more_samples_to_place_than_the_check_reads_is_undecided() {
         (format!("B1 0<B T<0 A1<5{seven} nxA"), Some(LOST)),
         (format!("B1 0<B T<0{ten} nxA"), Some(never_held)),
         (format!("B1 0<B T<0{seven} nxA"), Some(never_held)),
-        (format!("T A1<5{mixed} nxA B4w? B5?<9 0<B T<0"), Some(LOST)),
         (format!("B1w 0<B (1C3?~@10 T<0 A4?<9{behind} nxA )1"), None),
         (format!("T B2<5{mixed} nxB A4?<9 0<A T<0 rA"), None),
+        (format!("T A1<5{mixed} nxA B4w? B5?<9 0<B T<0"), None),
     ] {
         let said = check(&stored(&rows(&steps(&history)).expect(&history)));
         let fails = match said {
