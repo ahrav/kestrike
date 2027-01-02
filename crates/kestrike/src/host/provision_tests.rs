@@ -741,11 +741,14 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
 /// to a supervisor's file, a regular file with one link that is no kept file: under a file of another maker
 /// at the record's name beside a supervisor's open file, under the key file's own file at the open file's
-/// name, under a record that has a second name, and under a directory at the record's name, the reset ends
+/// name, under a record that has a second name, with a record's first line and then with a first line
+/// that has not a record's form, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
-/// links, one that emptied a file with a second name would lose the bytes that name holds, and one that
-/// judged the two names behind the store's removals would remove the store's entry ahead of its refusal.
+/// links, one that emptied a file with a second name would lose the bytes that name holds, one that
+/// judged the two names behind the store's removals would remove the store's entry ahead of its refusal,
+/// and one that judged a file's form ahead of its links would name the form of a file that a second
+/// name holds.
 #[test]
 fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
  {
@@ -828,6 +831,18 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(rig.entries(), before, "nothing is removed or emptied");
     assert_eq!(fs::read(&copy).unwrap(), end);
+    // The same file of two names with a first line that has not a record's form: the reset names the
+    // second link and not the form, and both names keep the bytes.
+    let cut = b"end volume=vol-0a\n";
+    fs::write(&record, cut).unwrap();
+    let before = rig.entries();
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(rig.entries(), before, "nothing is removed or emptied");
+    assert_eq!(
+        [fs::read(&record).unwrap(), fs::read(&copy).unwrap()],
+        [cut.to_vec(), cut.to_vec()],
+        "both names keep the bytes"
+    );
     fs::remove_file(&copy).unwrap();
 
     fs::remove_file(&record).unwrap();
