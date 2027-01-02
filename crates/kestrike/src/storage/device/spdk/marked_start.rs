@@ -6,7 +6,7 @@
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
 //! - ENDS-BEHIND-THE-LIFT: after the proof removes the mark, [`under_mark`] returns `Err` with the lift's line. The caller ends the start with that line, and the next start finds no mark.
-//! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. If a release and a bind map another volume during the same boot, that volume's proof can clear the mark.
+//! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. That is the entry of the process that left the mark: beside a mark of the running boot the binder makes no release and no bind, in the directory and below it ([`BindError::Marked`](crate::bind::BindError::Marked)). A record that another writer changed in this boot can name another volume, whose proof then clears the mark.
 //! - STANDING-READS: mapping reads and controller calls require a mark matching the running boot's id.
 
 use std::cell::Cell;

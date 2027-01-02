@@ -150,8 +150,9 @@ fewer, or a largest transfer below the Report's bytes. That refusal reads
 `kestrike-soak: attach: SpdkAttachError::ReservationLimits` and exits 2
 once the attach's rollback has disabled and detached the controller; where
 the rollback leaves the controller attached, the process parks. A run
-attaches once where the driver's largest usable transfer is 262,144 bytes
-or more. Under a smaller transfer whose buffer holds the record chunk it
+attaches once where the driver's largest usable transfer holds the buffer
+of the volume's kind: 131,072 bytes on `nvme`, 262,144 on `ebs` and `hdd`.
+Under a smaller transfer whose buffer holds the record chunk it
 stops its first controller, attaches a second time under the selected
 shape, and serves under that attach. A line that starts
 `kestrike-soak: identity: ` says that the second attach did not name the

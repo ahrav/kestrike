@@ -3139,16 +3139,21 @@ fn a_refused_watch_that_owns_the_standing_watch_s_guard_drops_with_the_slot_free
 #[test]
 fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of_both_ends() {
     use super::instants::Tries;
-    use crate::storage::attempt_tests::shard_control;
+    use crate::index::ShardIndex;
+    use crate::storage::attempt_tests::shard_control_of;
+    use crate::storage::owner_fixture::{FIXTURE, PUTS, two_shard_sequence_storage};
     let setup = owner_setup();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
-    let storage = crate::storage::owner_fixture::storage(8);
+    let storage = two_shard_sequence_storage(64, FIXTURE, (PUTS, 4));
     assert_eq!(storage.with_suffix(opened), Ok(true), "the journal is open");
-    // The two gates' counts are written where they stand, as two distinct values, so a record that crossed them
-    // or read another counter fails the case.
+    // Each gate's count is written where it stands, as a value of its own, so a record that crossed two of them,
+    // read another counter or took one shard's count for the sum fails the case.
     let pool = storage.pool().telemetry();
     pool.failed_tries.store(3, Ordering::Relaxed);
-    (shard_control(&storage).failed_tries).store(5, Ordering::Relaxed);
+    for (shard, count) in [(0, 5), (1, 11)] {
+        let control = shard_control_of(&storage, ShardIndex(shard));
+        control.failed_tries.store(count, Ordering::Relaxed);
+    }
     let mut watch = Watch::of(&dir, &base, (1, 2), None, Box::new(|| ())).unwrap();
     let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
     let lane = LostTries {
@@ -3187,7 +3192,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
     let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
     let stated = Tries {
         pool_gate: 3,
-        shard_gates: 5,
+        shard_gates: 16,
         capture_owner: 7,
         capture_lane: LostTries {
             sample: 1,

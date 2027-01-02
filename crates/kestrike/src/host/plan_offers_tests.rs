@@ -161,9 +161,14 @@ fn one_offer_above_the_places(
 /// The large PUT places of one client of the `hdd` owner.
 const HELD: usize = 16;
 
-/// Whether each of the 32 fragments of an upload of the largest body is supplied.
+/// Whether the largest body is supplied whole. An owner that lends no fragment cuts a body of 253,888 bytes at
+/// fragments of 8,192: 30 whole ones, which are 245,760 bytes, and one of the 8,128 that are left. The tenure's view
+/// leaves 16 packets in reserve where the plan leaves 600, so its data packets say nothing of a planned owner's
+/// lending: the cases behind this hold the order of the offers.
 fn whole(upload: &Upload) -> bool {
-    matches!(upload, Some((_, true, 32)))
+    const FRAGMENTS: u32 = 31;
+    const { assert!(LARGEST == 30 * 8_192 + 8_128) };
+    matches!(upload, Some((_, true, FRAGMENTS)))
 }
 
 /// Advances each of `held`, one upload of `object` a key, until it ends.

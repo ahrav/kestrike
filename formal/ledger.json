@@ -51,9 +51,9 @@
         "kind": "owner",
         "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariants 2 and 5"
       },
-      "status": "held-bounded",
-      "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps from the initial state; Quint 0.33.0 made the text tla/suffixClosed/suffixClosed.tla from that module of quint/suffix.qnt, TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
-      "check": "r20270101T014244Z/search-d-closed-release-model",
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
       "statement": null
     },
     {
@@ -65,9 +65,9 @@
         "kind": "owner",
         "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariants 1 and 5"
       },
-      "status": "held-bounded",
-      "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
-      "check": "r20270101T014244Z/search-d-stale-payload-attempt-model",
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
       "statement": null
     }
   ],

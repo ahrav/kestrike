@@ -54,28 +54,27 @@ struct Reading {
     key: Option<u32>,
 }
 
-/// Advances one round of a GET of `key` on `fetch`. Returns true in the round the client holds the GET's outcome
+/// Advances one round of a GET of `key` on `fetch`. Returns the GET's outcome in the round the client holds it
 /// and retires its request, which leaves `fetch` empty.
 fn fetched<'m>(
     client: &mut Client<'m, LinkEnd<'m>>,
     fetch: &mut Option<(RequestId, Option<Fetched>)>,
     key: [u8; 32],
     now: u64,
-) -> bool {
+) -> Option<Fetched> {
     let Some((id, ended)) = fetch else {
         let sent = client.get(key, 1 << 16, 1 << 20, now, 2_000_000);
         *fetch = sent.ok().map(|id| (id, None));
-        return false;
+        return None;
     };
     while client.take(*id).is_some() {}
     if ended.is_none() {
         *ended = client.outcome(*id);
     }
     if ended.is_none() || !client.retire(*id) {
-        return false;
+        return None;
     }
-    *fetch = None;
-    true
+    fetch.take().and_then(|(_, ended)| ended)
 }
 
 /// Runs a fresh `nvme` owner tenure with `units` payload units and [`KEYS`] keys. Returns per-second PUT
@@ -126,6 +125,8 @@ fn four_sizes_behind(first: usize, units: u64, gets: usize) -> Vec<Second> {
     let mut reading: Vec<Reading> = (0..2 * gets).map(lane).collect();
     let (mut rounds, mut next, mut switched) = (0_u64, 0_u32, None::<u64>);
     let (mut seconds, mut current) = (Vec::new(), Second::default());
+    // The GETs that ended whole ahead of the switch, and all that ended by then.
+    let mut read = (0_u64, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if switched.is_none() && round.storage.maintain_totals().evicted >= EVICTIONS {
@@ -166,8 +167,12 @@ fn four_sizes_behind(first: usize, units: u64, gets: usize) -> Vec<Second> {
             let index = *lane
                 .key
                 .get_or_insert_with(|| next - 1 - stream.below(laid) as u32);
-            if fetched(client, &mut lane.fetch, turning_key(index), round.now) {
+            if let Some(end) = fetched(client, &mut lane.fetch, turning_key(index), round.now) {
                 lane.key = None;
+                if switched.is_none() {
+                    read.0 += u64::from(end == Fetched::Complete);
+                    read.1 += 1;
+                }
             }
         }
     };
@@ -177,6 +182,13 @@ fn four_sizes_behind(first: usize, units: u64, gets: usize) -> Vec<Second> {
     WINDOW.set(None);
     SOURCES.set(None);
     assert_eq!(exit, Exit::Stopped);
+    println!("reads ahead of the switch: {read:?}");
+    assert!(
+        gets == 0 || (read.0 >= units / 4 && 2 * read.0 >= read.1),
+        "premise: the objects of the one size were read ahead of the switch, {} of {} GETs whole",
+        read.0,
+        read.1
+    );
     seconds
 }
 

@@ -603,6 +603,8 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     assert_eq!(first.generation, Some(3));
     assert_eq!(first.session.map(|session| session >> 32), Some(3));
     assert_eq!(owner::warm_reads_peak(&first, Some(&tenure)), None);
+    let row = owner::opened_row(&first, Some(&tenure));
+    assert_eq!((row.get("installed"), row.get("omitted")), (None, None));
     assert_eq!(
         first.row(None),
         serde_json::json!({
@@ -657,6 +659,8 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
         stated["warm_reads_peak"] = peak.into();
     }
     assert_eq!(second.row(peak), stated);
+    (stated["installed"], stated["omitted"]) = (KEYS.into(), 0.into());
+    assert_eq!(owner::opened_row(&second, Some(&tenure)), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),

@@ -345,15 +345,14 @@ impl fmt::Display for ConfigError {
 }
 
 /// Writes the name of `refusal`'s check: the names of its variants and none of the numbers a variant carries.
-/// The `Debug` text of the two window refusals prints the window the file gave and the bound or the settle
-/// time beside it; every other variant holds names alone and prints as its `Debug` text. The match names
+/// The `Debug` text of a window too short prints the window the file gave and the bound beside it; every other
+/// variant holds names alone and prints as its `Debug` text. The match names
 /// every variant, so a new one does not compile until it is placed.
 fn kind(refusal: &ConfigRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match refusal {
         ConfigRefusal::Bounds(BoundsError::WindowTooShort { .. }) => {
             f.write_str("Bounds(WindowTooShort)")
         }
-        ConfigRefusal::WindowSettle { .. } => f.write_str("WindowSettle"),
         ConfigRefusal::Bounds(BoundsError::Zero(_) | BoundsError::Overflow)
         | ConfigRefusal::Name
         | ConfigRefusal::Directory
@@ -370,6 +369,7 @@ fn kind(refusal: &ConfigRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         | ConfigRefusal::DetachSettle
         | ConfigRefusal::EnrollStuck
         | ConfigRefusal::FenceBound
+        | ConfigRefusal::WindowFloor
         | ConfigRefusal::DebtMax
         | ConfigRefusal::Backoff
         | ConfigRefusal::CreateAttempts

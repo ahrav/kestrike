@@ -501,19 +501,27 @@ pub(crate) fn judge(
         (None, None) => (configured, Change::First(change::listing(&next)), None),
         (None, Some(Err(error))) if words.uncompared => {
             let fails = error.to_string();
-            if let Some(rows) = &rows {
-                let named = match &error {
-                    Unread::File(DirectoryError::Refused(refusal)) => directory::named(refusal),
-                    Unread::File(_) | Unread::Zone { .. } => None,
-                };
-                let unkept = change::unkept(&next, rows, named);
-                if !unkept.is_empty() {
-                    return Err(Refused::Unkept {
-                        compared: configured,
-                        fails,
-                        unkept,
-                    });
-                }
+            let named = match &error {
+                Unread::File(error) => directory::named(error),
+                Unread::Zone { .. } => None,
+            };
+            let kept = |rows| change::unkept(&next, rows, named);
+            let mut unkept = rows.as_ref().map_or_else(Vec::new, kept);
+            if matches!(error, Unread::File(_)) && rows.is_some_and(|rows| rows.zone != zone) {
+                unkept.push(Unkept::Value("zone"));
+            }
+            // A loop of a build that reads the lower format alone refuses every file of a higher one.
+            if let Unread::File(DirectoryError::Disks(format)) = &error
+                && file::format(candidate).ok() != Some(*format)
+            {
+                unkept.push(Unkept::Value("format"));
+            }
+            if !unkept.is_empty() {
+                return Err(Refused::Unkept {
+                    compared: configured,
+                    fails,
+                    unkept,
+                });
             }
             let listing = change::listing(&next);
             (configured, Change::Uncompared { fails, listing }, None)

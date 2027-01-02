@@ -1361,9 +1361,11 @@ later record that closed either. With no such record, or where one of the reads 
   is that host's by its own report: detach nothing and escalate to `{escalation_owner}` with the report, except,
   behind step F1 alone, where that host is a displaced host whose latest entry on that record reads ended, whose
   mark or gone entry the fence waits for, and where its own instance, the one the directory lists for it, and the
-  attachment's instance each read `stopped` or `terminated`, or are absent, in the reply of
+  attachment's instance each read `stopped` or `terminated` in the reply of
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id>` for that
-  instance. A host
+  instance. A reply with no row of an instance shows neither: it can be a late view, another account or another
+  region, and the attachment listing below still names that instance. Read both again, and where the row stays
+  absent detach nothing and escalate to `{escalation_owner}` with the two replies. A host
   whose latest entry reads live states its own attachment, and its statement stops the detach whatever the fence
   waits for. A fence
   that the standby's report alone shows, over a live entry of the owner, is a candidate, as step F1 states: detach

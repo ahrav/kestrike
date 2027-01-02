@@ -584,6 +584,19 @@ const PANICKED: &str = "the run panicked at ";
 /// A panic key uses this marker for message values.
 const VALUE: char = '#';
 
+/// The first line of a panic's `message`. The worker writes the whole message on one line, with each control
+/// character and each backslash as Rust escapes it, so a line of it ends at an escaped newline.
+fn head_line(message: &str) -> &str {
+    let mut escaped = false;
+    for (at, character) in message.char_indices() {
+        if escaped && character == 'n' {
+            return &message[..at - 1];
+        }
+        escaped = !escaped && character == '\\';
+    }
+    message
+}
+
 /// For a claim of the form `the run panicked at FILE:LINE:COLUMN:
 /// MESSAGE`, the key preserves the location and normalizes only the
 /// first line of `MESSAGE`.
@@ -601,7 +614,7 @@ fn sited(claim: &str) -> Cow<'_, str> {
         return claim.into();
     }
     let mut key = claim[..claim.len() - message.len()].to_owned();
-    let mut rest = message.lines().next().unwrap_or_default();
+    let mut rest = head_line(message);
     let mut valued = None;
     while let Some(first) = rest.chars().next() {
         let word = first.is_alphanumeric();

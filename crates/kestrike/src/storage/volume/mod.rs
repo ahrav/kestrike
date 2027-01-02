@@ -118,6 +118,7 @@ pub(crate) use label_tests::place_lower_root;
 test_module! { mod fenced_invalidation_tests; }
 #[cfg(test)]
 test_module! { mod fold_tests; }
+mod floor;
 mod following;
 #[cfg(test)]
 mod following_tests;

@@ -12,8 +12,7 @@ use super::capture_tests::{
 use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
-use crate::failover::records::NamedCheckpoint;
-use crate::failover::records::{Record, ShardRecord};
+use crate::failover::records::{Ancestry, NamedCheckpoint, Record, ShardRecord, Suffix};
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::bounds;
@@ -39,7 +38,9 @@ use crate::storage::store::{
 };
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{PlanReserve, layout, object_key, plan_reserve, region};
+use crate::storage::warm_sim::{
+    PlanReserve, checkpoint_entries, layout, object_key, plan_reserve, region,
+};
 use crate::storage::{
     CacheVersion, CapturePolicy, EngineBudget, FillPublishError, InvalidateError, Storage,
     SuffixRefusal, SuffixShort, WorkBudget,
@@ -2105,7 +2106,7 @@ pub(super) struct Reached {
     pub(super) checks: u64,
     /// The cycles whose stop left the record a certified suffix block above its cut that the next cycle loaded.
     pub(super) suffix_loads: u64,
-    /// Counts cycles that stop with a durable suffix end that the shard record has yet to certify.
+    /// Counts the cycles whose stop leaves a tail ([`leaves_tail`]).
     pub(super) tails: u64,
     pub(super) identity: u64,
 }
@@ -2390,7 +2391,11 @@ pub(super) fn run_cycle_as(
                     return Some(Exit::Rerun(crate::host::Rerun::Planned));
                 }
                 let stopped = roll.is_none() && finished && settled_end(storage).is_some();
-                if stopped && !ended.get() && !certified(&store) {
+                let tenure = owner.tenure().get();
+                if stopped
+                    && !ended.get()
+                    && leaves_tail(&shard_record(&store), tenure, settled_end(storage))
+                {
                     reached.tails += 1;
                 }
                 ended.set(stopped);
@@ -2458,6 +2463,52 @@ pub(super) fn run_cycle_as(
             suffixed,
         ))
     })
+}
+
+/// Whether a stop of `tenure` at the durable end `durable` leaves a block that only a replay past the certified end
+/// reads: a block of the tenure's own reserved range at or above the range's start, the published cut and the
+/// certified end. A block under the cut is in the checkpoint, so a load that leaves the tail out serves its objects. A
+/// replay stops at the reserved end.
+fn leaves_tail(record: &ShardRecord, tenure: u64, durable: Option<u64>) -> bool {
+    let own = (record.ancestry.as_slice().last()).filter(|suffix| suffix.session == tenure);
+    own.zip(durable).is_some_and(|(own, durable)| {
+        own.start.max(own.certified).max(record.cut) < durable.min(own.end)
+    })
+}
+
+/// The rows are `(start, certified, end)` of the tenure's suffix, the cut and the durable end.
+#[test]
+fn a_stop_leaves_a_tail_only_where_a_block_stands_above_the_cut_and_the_certified_end() {
+    let rows = [
+        ((30, 40, 45), 20, 41, true),
+        ((30, 40, 45), 40, 41, true),
+        ((30, 40, 45), 41, 41, false),
+        ((30, 41, 45), 20, 41, false),
+        ((41, 41, 45), 20, 41, false),
+        ((20, 40, 45), 41, 42, true),
+        ((30, 40, 41), 20, 42, true),
+        ((20, 45, 45), 0, 46, false),
+    ];
+    for ((start, certified, end), cut, durable, leaves) in rows {
+        let own = Suffix {
+            session: 9,
+            start,
+            certified,
+            end,
+        };
+        let record = ShardRecord {
+            cut,
+            ancestry: Ancestry::new(&[own]).expect("one suffix"),
+            ..crate::failover::restart::tests::shard_record(3)
+        };
+        let row = format!("{own:?}, cut {cut}, durable end {durable}");
+        assert_eq!(leaves_tail(&record, 9, Some(durable)), leaves, "{row}");
+        assert!(
+            !leaves_tail(&record, 8, Some(durable)),
+            "{row}: another tenure"
+        );
+        assert!(!leaves_tail(&record, 9, None), "{row}: a log at work");
+    }
 }
 
 /// The objects the warm volume holds: 1 to 4, object 2 as the predecessor's suffix replaced it.
@@ -3578,10 +3629,12 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
 /// A removal behind the tenure's first Publish starts a second pass at the next time ceiling. When the second
 /// Publish times out before commit, the first checkpoint's cut still precedes the removal's log record, so the
 /// following ceiling starts a third pass with the membership unchanged, and that pass publishes. Each of the three
-/// passes starts after a view submitted after its due turn completes.
+/// passes starts after a view submitted after its due turn completes. The third checkpoint holds no row of the removed
+/// object, and a start over it serves the other three and misses that one: its cut lies past the removal's record, so
+/// no replay would take the row out.
 #[test]
 fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
-    staged_over(warm_volume_certified(0), |mut stage| {
+    let volume = staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
         let armed = Rc::clone(&store.armed);
         let policy = Some(policy_every(CEILING_US * 1_000));
@@ -3657,7 +3710,34 @@ fn a_pass_whose_publish_is_lost_leaves_its_change_to_the_next_ceiling_s_pass() {
             cut_covers_the_log(&shared, storage),
             "the third pass's cut covers the removal's record"
         );
+        let named = shard_record(&shared)
+            .checkpoint
+            .expect("a named checkpoint");
+        let rows = checkpoint_entries(storage, &stage.media, (shard(), named));
+        let held = |n: &u8| rows.iter().any(|row| row.key == object_key(*n));
+        assert_eq!(
+            (KEYS.filter(held).collect::<Vec<_>>(), rows.len()),
+            (vec![1, 2, 3], 3),
+            "the third checkpoint holds the warm objects but the removed one"
+        );
+        (shared, stage.media.clone())
     });
+    let mut held = warm_objects();
+    held.remove(&4);
+    let next = crate::host::serve::tests::inline(|| {
+        cycle(
+            volume,
+            &mut held,
+            &mut Choices::of(1),
+            &mut Reached::default(),
+        )
+        .map(drop)
+    });
+    assert_eq!(
+        next,
+        Ok(()),
+        "the next start serves what the third checkpoint holds"
+    );
 }
 
 #[test]
@@ -4171,7 +4251,6 @@ fn floor_zero_log(
     write: crate::storage::device::BlockWrite,
     end: u64,
 ) -> (Storage<TestPlatform>, Shared, u64) {
-    use crate::failover::records::{Ancestry, Suffix};
     use crate::failover::restart::tests as restart_tests;
     let session = crate::storage::session_at(3, 3).get();
     let mine = Suffix {

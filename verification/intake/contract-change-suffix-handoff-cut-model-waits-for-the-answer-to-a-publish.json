@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-handoff-cut-model-waits-for-the-answer-to-a-publish",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-handoff-cut-model says that TransferNamesOwnCheckpoint holds at every transfer with no pass under way and no Publish that the store has not answered, where it said with no pass under way.",
+  "property_action": {
+    "action": "none",
+    "reason": "The planned exit asks for the answer to a sent Publish ahead of its transfer, as the code does. The sentence asks more of a transfer than it did."
+  }
+}

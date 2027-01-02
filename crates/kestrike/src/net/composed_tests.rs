@@ -1086,6 +1086,30 @@ fn one_dead_flow_of_eight_costs_each_of_its_fragments_one_resend_and_ends_no_get
     );
 }
 
+/// The one frame of an empty object first leaves from the port its wire slot selects. Where the path loses every frame of that port, the frame's repeat leaves from the port behind it and completes the GET, for an owner of two ports and of eight.
+#[test]
+fn a_dead_flow_costs_an_empty_object_one_repeat_from_the_next_port_and_ends_no_get() {
+    for ports in [2, 8] {
+        let storage = storage(4);
+        let mut c = composed_at(
+            Station { ports, ..LOCAL },
+            &storage,
+            &[(key(1), 0, &[])],
+            |_| {},
+            std::slice::from_ref(&PEER),
+        );
+        c.flows = Some(dead_flows(&[0]));
+        c.tap();
+        let (_, wire) = get_whole(&mut c, &[]);
+        assert_eq!(
+            data_frames(&c.tapped_chains()),
+            [(wire, 0, 0), (wire, 0, 1)],
+            "{ports} ports: the lost first send and its repeat"
+        );
+        assert_eq!(c.flows.as_ref().map(|flows| flows.lost), Some(1));
+    }
+}
+
 #[test]
 fn two_dead_flows_side_by_side_cost_each_lost_fragment_one_resend_and_end_no_get() {
     let storage = storage_of_31_fragments();

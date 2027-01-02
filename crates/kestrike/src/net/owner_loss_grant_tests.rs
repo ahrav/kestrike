@@ -1632,21 +1632,26 @@ impl crate::storage::ServingClock for Expiring {
     }
 }
 
+/// What one round of [`WINDOWED`] comes to: the count the send returns, each call's frames with the sequences they were
+/// offered under, the frames taken, the sends counted failed, the serving-clock readings and the session's next
+/// sequence.
 type Windowed = (
     usize,
-    Vec<usize>,
-    usize,
+    Vec<Vec<(Seen, u64)>>,
+    Vec<Seen>,
     u64,
     usize,
     Result<u64, SessionReject>,
 );
+
+const WINDOWED: [Kind; 2] = [Kind::Data, Kind::Parked];
 
 fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
         ran = (|| {
             let token = token(&scene);
-            let frames = frames_of(&scene, &[Kind::Data, Kind::Parked].map(on))?;
+            let frames = frames_of(&scene, &WINDOWED.map(on))?;
             scene.owner.sessions.set_send(PeerId(0), FIRST);
             let readings = Rc::new(Cell::new(0));
             scene.owner.set_serving_clock(Box::new(Expiring {
@@ -1679,12 +1684,13 @@ fn sent_within(within: usize, script: &[Step]) -> Result<Windowed, String> {
                 denied: None,
             };
             let consumed = sender.send(&mut Whole(frames.into_iter()));
-            let offered = transport.offered.iter().map(Vec::len).collect();
-            let taken = transport.taken.len();
+            let offered = (transport.offered.into_iter().zip(transport.sequences))
+                .map(|(call, sequences)| call.into_iter().zip(sequences).collect())
+                .collect();
             Ok((
                 consumed,
                 offered,
-                taken,
+                transport.taken,
                 scene.owner.report.failed - failed,
                 readings.get(),
                 scene.owner.sessions.next_sequence(PeerId(0)),
@@ -1701,22 +1707,24 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
             (consumed, offered, taken, failed, next)
         });
     let mut departures: Vec<String> = Vec::new();
-    if control != Ok((2, vec![2], 2, 0, Ok(FIRST + 2))) {
+    let frames = numbered(&WINDOWED.map(on), &[1, 2]);
+    let both: Vec<(Seen, u64)> = frames.iter().copied().zip(FIRST..).collect();
+    if control != Ok((2, vec![both.clone()], frames.clone(), 0, Ok(FIRST + 2))) {
         departures.push(format!(
-            "control: inside the window the transport is offered both frames and takes them: (consumed, offered a call, taken, failed, the session's next sequence) = {control:?}"
+            "control: inside the window the transport is offered both frames and takes them: (consumed, the frames and sequences offered a call, the frames taken, failed, the session's next sequence) = {control:?}"
         ));
     }
     let rows: [(usize, &[Step], Windowed, &str); 3] = [
         (
             usize::MAX,
             &[],
-            (2, vec![2], 2, 0, 1, Ok(FIRST + 2)),
+            (2, vec![both.clone()], frames, 0, 1, Ok(FIRST + 2)),
             "inside the window the round takes one serving-clock reading, ahead of its transport call",
         ),
         (
             0,
             &[],
-            (0, Vec::new(), 0, 0, 1, Ok(FIRST)),
+            (0, Vec::new(), Vec::new(), 0, 1, Ok(FIRST)),
             "witness: a window that ends behind the latest deadline sample, which grants the round its staging, is \
              read ahead of the transport call: the transport is offered nothing, the transfer core is credited \
              no frame and their sequences go back to the session",
@@ -1724,7 +1732,7 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
         (
             1,
             &[Step::Fail],
-            (1, vec![2], 0, 1, 2, Ok(FIRST + 2)),
+            (1, vec![both], Vec::new(), 1, 2, Ok(FIRST + 2)),
             "witness: a window that ends behind a failed datagram denies the retry: the first batch alone was \
              offered, the transport took nothing, one failure is charged, the transfer core is credited the \
              failed datagram alone, and the frame behind it keeps the sequence its offer took",
@@ -1735,7 +1743,7 @@ fn a_send_round_reads_the_serving_window_immediately_ahead_of_each_transport_cal
             let found = sent_within(within, script);
             (found.as_ref() != Ok(&expected)).then(|| {
                 format!(
-                    "{row}: (consumed, offered a call, taken, failed, readings, the session's next sequence) = {expected:?}: {found:?}"
+                    "{row}: (consumed, the frames and sequences offered a call, the frames taken, failed, readings, the session's next sequence) = {expected:?}: {found:?}"
                 )
             })
         },
@@ -1809,6 +1817,12 @@ const QUIET: Trial<'static> = Trial {
     moves_at_pull: false,
 };
 
+/// The outcome of `trial`'s round, whose offers name each frame by its request.
+///
+/// # Errors
+///
+/// A premise the scene fails, and a frame the transport was offered that is not the one `trial` numbers with that
+/// request.
 fn settled(trial: Trial<'_>) -> Result<Settled, String> {
     let mut ran = Err("premise: the scene ran".to_owned());
     scene(&PRINCIPALS, |mut scene| {
@@ -1860,6 +1874,11 @@ fn settled(trial: Trial<'_>) -> Result<Settled, String> {
             };
             let pull = trial.moves_at_pull;
             let consumed = sender.send(&mut Whole(frames.into_iter().inspect(|_| moved.set(pull))));
+            let given = numbered(trial.specs, &every(trial.specs));
+            let strange = |seen: &&Seen| !given.contains(seen);
+            if let Some(seen) = transport.offered.iter().flatten().find(strange) {
+                return Err(format!("the transport was offered {seen:?} of {given:?}"));
+            }
             let offered = (transport.offered.iter().zip(&transport.sequences))
                 .map(|(call, sequences)| {
                     (call.iter().zip(sequences))

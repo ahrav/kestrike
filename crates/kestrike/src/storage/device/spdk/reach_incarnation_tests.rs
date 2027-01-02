@@ -23,10 +23,12 @@ use crate::host::incarnation::{Opening, Single};
 use crate::host::serve::tests::content;
 use crate::host::{Exit, Rerun};
 use crate::net::Outcome;
-use crate::storage::SpdkConfig;
+use crate::storage::record::Crc32c;
+use crate::storage::recovery::{FormatId, RootRead, roots};
 use crate::storage::store::sim::Shared;
 use crate::storage::volume_fixture::{BUFFER, pools_maintained};
 use crate::storage::warm_sim::layout;
+use crate::storage::{IO_UNIT, SpdkConfig};
 
 #[path = "reach_history_tests.rs"]
 mod history;
@@ -97,6 +99,8 @@ struct Device {
     setup: Setup,
     kind: DeviceKind,
     reach: Reach,
+    /// The maintenance buffers of each start's arena.
+    maintenance: u32,
     config: SpdkConfig,
     bdf: String,
     store: Shared,
@@ -131,6 +135,7 @@ impl Device {
             setup,
             kind,
             reach,
+            maintenance: 1,
             config: CONFIG,
             bdf: bdf.to_owned(),
             store,
@@ -144,7 +149,8 @@ impl Device {
         let (setup, reach) = (&self.setup, self.reach);
         let env = Environment::detached();
         let heap = crate::storage::test_platform::TestPlatform::heap(4096);
-        let arena = pools_maintained(heap, (16, BUFFER), (9, BUFFER), (1, 16384), 2);
+        let maintenance = (self.maintenance, 16384);
+        let arena = pools_maintained(heap, (16, BUFFER), (9, BUFFER), maintenance, 2);
         let mut registration = registration_tests::registered(&env, &arena);
         let withheld = (self.attaches == Attaches::AheadOfTheRecords).then(|| {
             self.withheld(&mut registration)
@@ -283,13 +289,22 @@ fn no_reservation(arm: &str) {
     assert!(!reserved, "{arm}: a reservation command was issued");
 }
 
+/// The cold tenure writes one root to each slot. Over one maintenance buffer the warm tenures write none. Over four the
+/// one that records a change writes exactly one, over slot A, one of two equal ones, and the one behind it, which serves
+/// hits alone, writes none. Both slots then hold whole roots of the format that the record's label names.
 fn opens_cold_then_warm_twice(
     kind: (usize, DeviceKind),
     bdf: &str,
-    (attaches, keeps): (Attaches, bool),
+    (attaches, keeps, maintenance): (Attaches, bool, u32),
 ) {
-    let device = Device::blank(kind, bdf, attaches);
-    let (arm, store) = (format!("{kind:?}, {attaches:?}"), &device.store);
+    let device = Device {
+        maintenance,
+        ..Device::blank(kind, bdf, attaches)
+    };
+    let (arm, store) = (
+        format!("{kind:?}, {attaches:?}, {maintenance} maintenance buffers"),
+        &device.store,
+    );
     let root = || {
         SCRIPT.with_borrow(|script| {
             let sector = u64::from(script.facts.as_ref().unwrap().sector_size);
@@ -313,6 +328,12 @@ fn opens_cold_then_warm_twice(
     assert_eq!(cold.custody, Some("driver"), "{arm}");
     wrote_nothing_behind(&cold, store, &format!("{arm}: the stop"));
     let (formatted, first) = (root(), shard_now(store));
+    // Slot B is the second block of the recorded persistence unit: 4,096 bytes on the nvme, 32 sectors of 512 on the hdd.
+    let slot_b = match kind.1 {
+        DeviceKind::Hdd => 16_384,
+        _ => 4_096,
+    };
+    assert_eq!(root_writes(), [0, slot_b], "{arm}: the cold tenure's roots");
     assert!(!formatted.is_empty(), "{arm}: the open formats the disk");
     assert!(first.checkpoint.is_some(), "{arm}: a checkpoint is named");
     assert!(
@@ -348,6 +369,11 @@ fn opens_cold_then_warm_twice(
     assert_eq!(connects, RESTARTED, "{arm}");
     wrote_nothing_behind(&behind_stop, store, &format!("{arm}: the drop"));
     let second = shard_now(store);
+    let (owed, behind) = match maintenance {
+        1 => (vec![0, slot_b], 2),
+        _ => (vec![0, slot_b, 0], 4),
+    };
+    assert_eq!(root_writes(), owed, "{arm}: the tenure that records");
     assert_eq!(
         second.checkpoint, first.checkpoint,
         "{arm}: the open suffix"
@@ -371,10 +397,49 @@ fn opens_cold_then_warm_twice(
         [hit(9), hit(10), missing],
         "{arm}: the suffix's insert hits and its invalidated key misses"
     );
-    assert_eq!(root(), formatted, "{arm}: the warm starts format nothing");
+    assert_eq!(root_writes(), owed, "{arm}: the tenure that serves hits");
+    let id = first.label.expect("a committed label").id;
+    let under = |epoch: u64| Some((id, (1 << 32) + epoch));
+    assert_eq!(
+        whole_roots(),
+        [under(behind), under(2)],
+        "{arm}: the warm starts keep the format"
+    );
+    if maintenance == 1 {
+        assert_eq!(root(), formatted, "{arm}: the warm starts format nothing");
+    }
     let third = shard_now(store);
     assert_eq!((third.label, third.attempts), (first.label, 3), "{arm}");
     no_reservation(&arm);
+}
+
+/// The byte that each write of the device into the root area began at, in the order of the writes and over every tenure
+/// so far.
+fn root_writes() -> Vec<u64> {
+    SCRIPT.with_borrow(|script| {
+        let sector = u64::from(script.facts.as_ref().unwrap().sector_size);
+        let writes = script.submits.iter().filter(|sent| sent.write);
+        let starts = writes.map(|sent| sent.lba * sector);
+        starts.filter(|at| *at < ROOT_BYTES).collect()
+    })
+}
+
+/// The format ID and the session of the whole root in slot A and of the one in slot B, each block decoded with its
+/// checksum over every byte.
+fn whole_roots() -> [Option<(FormatId, u64)>; 2] {
+    let mut area = [0; ROOT_BYTES as usize];
+    SCRIPT.with_borrow(|script| {
+        let sector = script.facts.as_ref().unwrap().sector_size as usize;
+        for (lba, bytes) in script.media.range(..(ROOT_BYTES as usize / sector) as u64) {
+            area[*lba as usize * sector..][..sector].copy_from_slice(bytes);
+        }
+    });
+    let roots = roots(Crc32c::detect(), &area);
+    let whole = |read: RootRead| read.ok().map(|(format, session, _)| (format, session));
+    [
+        whole(roots.a),
+        roots.b.into_iter().flatten().find_map(whole),
+    ]
 }
 
 fn warm(ran: &Ran, epoch: u32, arm: &str) {
@@ -387,15 +452,22 @@ fn warm(ran: &Ran, epoch: u32, arm: &str) {
 
 #[test]
 fn an_incarnation_opens_a_blank_nvme_or_hdd_cold_and_warm_behind_a_stop_and_a_dropped_owner() {
-    let kept = (Attaches::AtTheConnect, true);
+    let kept = (Attaches::AtTheConnect, true, 1);
     opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.0", kept);
     opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:00.1", kept);
 }
 
 #[test]
+fn an_incarnation_with_maintenance_buffers_to_spare_keeps_the_format_under_its_warm_tenure_s_root()
+{
+    let kept = (Attaches::AtTheConnect, true, 4);
+    opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.7", kept);
+}
+
+#[test]
 fn an_owner_that_attached_its_nvme_or_hdd_ahead_of_its_records_serves_fresh_and_behind_each_restart()
  {
-    let kept = (Attaches::AheadOfTheRecords, true);
+    let kept = (Attaches::AheadOfTheRecords, true, 1);
     opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:03.0", kept);
     opens_cold_then_warm_twice((3, DeviceKind::Hdd), "0000:6b:03.1", kept);
 }
@@ -427,7 +499,7 @@ fn each_start_s_bump_records_the_execution_of_its_own_run() {
 #[test]
 #[should_panic(expected = "the filled key hits behind the stop")]
 fn negative_control_a_disk_that_loses_its_bytes_behind_the_stop_gives_no_warm_hit() {
-    let lost = (Attaches::AtTheConnect, false);
+    let lost = (Attaches::AtTheConnect, false, 1);
     opens_cold_then_warm_twice((1, DeviceKind::Nvme), "0000:6b:00.6", lost);
 }
 

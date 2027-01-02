@@ -220,7 +220,7 @@
 //!   entry with a matching instance or `None` passes.
 //!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
 //!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
-//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)` and `Alarm(Binding)`.
+//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)`, `Wait(Settling)` and `Alarm(Binding)`.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
@@ -239,6 +239,10 @@
 //!   `detach_settle_us` after the return (REQUEST-RETURNED) of this loop's last detach request for that volume and
 //!   instance, whatever the reply, and `attach` sends no request for an entry recorded meanwhile, as by a write
 //!   whose outcome was unknown, so an attach request follows the return of that detach by the settle time.
+//!   A detach that another loop sent counts as well: `record` and `designate` wait `tick_us + detach_settle_us` from
+//!   the survey behind the one that finds the instance's entry closed, lists the instance of a closed entry or finds
+//!   an entry removed that no survey of this loop read (`ZoneLoop::detach_reaches`). A survey that lists the
+//!   instance and reads no records of the shard counts like one that reads them.
 //! - ATTACH-SETTLE: the loop spaces requests for one entry by at least `attach_settle_us` between the `now_us`
 //!   values of the calls that made them, doubles the wait after each refusal up to `attach_stuck_us`, and requests
 //!   only while the volume's listing omits the instance.
@@ -302,7 +306,8 @@ pub enum Discard {
     Unread,
 }
 
-/// LATE-RUN: `run` counts late ticks since the last reset.
+/// LATE-RUN: `run` is the length of the run of consecutive late ticks that `tick`, the last late one, ends. The
+/// survey behind a refused act still reads that run, and a later late tick begins a new one.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct LateRun {
     run: u32,
@@ -335,7 +340,11 @@ impl LateRun {
 
     fn count(&mut self, tick: u64) {
         if self.tick != tick {
-            (self.run, self.tick) = (self.run.saturating_add(1), tick);
+            let ahead = match tick.checked_sub(1) == Some(self.tick) {
+                true => self.run,
+                false => 0,
+            };
+            (self.run, self.tick) = (ahead.saturating_add(1), tick);
         }
     }
 }
@@ -343,8 +352,8 @@ impl LateRun {
 /// The condition a step's `Wait` or `Alarm` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The step's write or attach request returned an unknown outcome, or `ZoneLoop::designate` found the shard's
-    /// active volume in `doubts`.
+    /// The step's write or attach request returned an unknown outcome, `ZoneLoop::designate` found the shard's
+    /// active volume in `doubts`, or `ZoneLoop::end` found the shard there.
     Unknown,
     /// The records moved off the step's reads: a lost version condition, another target or active volume, or a
     /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
@@ -371,7 +380,8 @@ pub enum Reason {
     Unlisted,
     /// A timer of the step is running: the entry's last attach request is younger than its wait,
     /// the entry's last detach request is younger than `detach_settle_us`, the release holds fewer
-    /// than two listings `detach_settle_us` apart that follow the last request's return by `detach_settle_us`, a
+    /// than two listings `detach_settle_us` apart that follow the last request's return by `detach_settle_us`, the
+    /// owner's fenced `End` holds fewer than the two listings of OMITTED-OWNER in `zone_loop::reclaim`, a
     /// new attach entry or its attach request waits for a detach request of its volume and instance to settle
     /// (RECORD-SETTLED), or this loop's last create of the shard's replacement is younger than its wait.
     Settling,
@@ -897,7 +907,7 @@ fn fresh(survey: &Survey, shard: Shard) -> bool {
 }
 
 /// Whether `step` is charged against `writes_per_tick`.
-fn writes(step: &Step) -> bool {
+pub(super) fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
 }
 
@@ -1006,7 +1016,8 @@ impl Budget<'_> {
     }
 
     /// `behind` timestamps a request's return: the clock's reading when it is at least `ahead_us`, the reading
-    /// that admitted the request's spend, and `ends_us` otherwise.
+    /// that admitted the request's spend. Any other reading leaves the request `undated` at `ahead_us`, and the
+    /// next survey's time dates it (REQUEST-RETURNED, `ZoneLoop::returned`).
     pub(super) fn behind(&mut self, ahead_us: u64) -> Sent {
         let read = self.clock.elapsed_us();
         let floor_us = ahead_us.max(self.read_us);
@@ -1155,8 +1166,9 @@ impl Tick<'_> {
 impl Plan {
     /// For each reporting-only step, [`ZoneLoop::actuate`] maps `Some(reason)` to `Verdict::Alarm(reason)` and `None`
     /// to the verdict of `ZoneLoop::failed` for [`ReconcileError::Conflict`]. The order is `Plan::refused`,
-    /// `Plan::capped`, `Plan::relisted`, `Plan::deferred`, `Plan::mismatched`, then `Plan::parked`, each list in its
-    /// own order. An enrollment step in `Plan::refused` carries `None`. A step in two lists yields one pair for each.
+    /// `Plan::capped`, `Plan::strays`, `Plan::relisted`, `Plan::deferred`, `Plan::mismatched`, then `Plan::parked`,
+    /// each list in its own order. An enrollment step in `Plan::refused` carries `None`. A step in two lists yields
+    /// one pair for each.
     /// `ZoneLoop::actuate` returns one outcome per pair, in iterator order, after the outcomes for `Plan::steps`.
     pub(crate) fn unrun(&self) -> impl Iterator<Item = (Step, Option<Reason>)> + '_ {
         let refused = self.refused.iter().map(|&step| match step {
@@ -1164,11 +1176,13 @@ impl Plan {
             _ => (step, None),
         });
         let capped = (self.capped.iter()).map(|&step| (step, Some(Reason::EntryCap)));
+        let strays = (self.strays.iter()).map(|&step| (step, Some(Reason::Foreign)));
         let relisted = (self.relisted.iter()).map(|&step| (step, Some(Reason::Fence)));
         let mismatched = (self.mismatched.iter()).map(|&step| (step, Some(Reason::RowMismatch)));
         let parked = (self.parked.iter()).map(|&step| (step, Some(Reason::Binding)));
         let deferred = (self.deferred.iter()).map(|&step| (step, Some(Reason::Fence)));
-        let lines = refused.chain(capped).chain(relisted).chain(deferred);
+        let lines = refused.chain(capped).chain(strays).chain(relisted);
+        let lines = lines.chain(deferred);
         lines.chain(mismatched).chain(parked)
     }
 }
@@ -1177,10 +1191,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan and returns each step's outcome in plan order,
     /// followed by an `Alarm(Binding)` for each `End` or `Detach` in `Plan::refused`, the verdict of a
     /// [`ReconcileError::Conflict`] for each enrollment step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
-    /// `Plan::capped`, an `Alarm(Fence)` for each `Detach` in `Plan::relisted`, an `Alarm(RowMismatch)` for each step
-    /// in `Plan::mismatched`, an `Alarm(Binding)` for each `RecordAttach` in `Plan::parked`, and an `Alarm(Fence)` for
-    /// each host of `Plan::awaited` whose wait reaches the fence's bound (`ZoneLoop::overdue_steps`). An earlier
-    /// `Alarm(Fence)` of the call counts as that host's outcome.
+    /// `Plan::capped`, an `Alarm(Foreign)` for each `End` in `Plan::strays`, an `Alarm(Fence)` for each `Detach` in
+    /// `Plan::relisted`, an `Alarm(RowMismatch)` for each step in `Plan::mismatched`, an `Alarm(Binding)` for each
+    /// `RecordAttach` in `Plan::parked`, and an `Alarm(Fence)` for each host of `Plan::awaited` whose wait reaches the
+    /// fence's bound (`ZoneLoop::overdue_steps`). An earlier `Alarm(Fence)` of the call counts as that host's outcome.
     /// `actuate` takes `now_us` from `clock` on entry and checks `clock` again before each call spend.
     ///
     /// # Errors
@@ -2171,7 +2185,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// last request's return (REQUEST-RETURNED), so a shard that returns to the directory still settles its last
     /// detach request from that return (RELEASE-SETTLED).
     /// Drops the kept listing when `view` omits the shard, reports a different active volume, or reports an active
-    /// volume whose record marks the entry gone or omits it.
+    /// volume whose record omits the entry or holds it at another kind than the listing was kept under.
     /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     /// `forget` drops a witnessless owed abandon when the survey reads the record of the entry's volume short of
@@ -2207,8 +2221,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
         );
         self.clean
-            .retain(|(shard, volume, seq), _| match by_shard.get(shard) {
-                Some(held) => held.volume == *volume && kept(held, *seq),
+            .retain(|(shard, volume, seq), first| match by_shard.get(shard) {
+                Some(held) => held.volume == *volume && first.serves(held.event(*seq)),
                 None => listed.contains(shard),
             });
         (self.confirmed).retain(|(shard, volume, seq)| match by_shard.get(shard) {
@@ -2400,12 +2414,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 fenced,
             } => {
                 budget.writes -= 1;
-                let (verdict, reclaim) = self.end(gate, tick, (shard, host), fenced, budget);
+                let at = (shard, host);
+                let (verdict, reclaim) = self.end(gate, tick, at, fenced, budget, effects);
                 // `ZoneLoop::end` returns these verdicts before writing to the store, so the tick can reuse the
                 // reserved write.
                 if matches!(
                     verdict,
-                    Verdict::Wait(Reason::Unlisted | Reason::Overrun)
+                    Verdict::Wait(Reason::Unlisted | Reason::Overrun | Reason::Settling)
                         | Verdict::Alarm(Reason::Binding | Reason::RowMismatch)
                 ) {
                     budget.return_write();
@@ -2464,8 +2479,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for sent in self.deposing.values_mut() {
             sent.returned_at(now_us);
         }
+        let settle_us = self.bounds.config().detach_settle_us;
         for kept in self.clean.values_mut() {
-            kept.date(now_us);
+            kept.date(now_us, settle_us);
         }
     }
 
@@ -2710,7 +2726,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return Verdict::Wait(Reason::Unreported);
         };
         let volume = records.record.active;
-        if self.doubts.volumes.contains(&volume) {
+        if self.doubts.volumes.contains_key(&volume) {
             return Verdict::Wait(Reason::Unknown);
         }
         let slot = match self.slot(shard, host, target) {
@@ -2739,7 +2755,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let surveyed = SurveyedReceipt(records.receipt_version);
         match (self.reconciler).designate_over(gate, &slot, volume, Some(surveyed)) {
             Ok(_) => Verdict::Advance,
-            Err(error) => self.failed(error),
+            Err(error) => {
+                if error.may_commit() {
+                    self.doubts.shards.insert(shard);
+                }
+                self.failed(error)
+            }
         }
     }
 }

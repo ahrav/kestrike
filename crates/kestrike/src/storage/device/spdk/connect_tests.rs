@@ -33,7 +33,7 @@ use crate::storage::store_tests::{client, shard};
 const ATTACHED_WITHIN: Duration = Duration::from_secs(60);
 
 /// The park case waits `PARKED_FOR` after attachment before checking whether the connects returned.
-const PARKED_FOR: Duration = Duration::from_secs(1);
+pub(super) const PARKED_FOR: Duration = Duration::from_secs(1);
 
 /// Each child has at most this long to finish.
 const DEADLINE: Duration = Duration::from_secs(120);

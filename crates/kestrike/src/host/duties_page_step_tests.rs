@@ -112,6 +112,8 @@ struct Joined {
     all: Vec<Vec<Key>>,
     reads: usize,
     commits: (usize, usize),
+    /// The record's commits by the end of the job's own turn.
+    committed: usize,
     exit: Exit,
 }
 
@@ -178,6 +180,7 @@ fn joined_over(
                         all: Vec::new(),
                         reads,
                         commits: (0, 0),
+                        committed: record_commits() - from.2,
                         exit: Exit::Stopped,
                     });
                     return exit;
@@ -296,6 +299,10 @@ fn a_lost_step_answer_beside_a_page_that_commits_acknowledges_the_page_and_the_n
         "{joined:?}"
     );
     assert_eq!(joined.versions.1, None, "{joined:?}");
+    assert_eq!(
+        joined.committed, 1,
+        "the step whose answer was lost is the one that committed: {joined:?}"
+    );
     assert!(joined.last >= joined.versions.0.next(), "{joined:?}");
     assert_eq!(joined.exit, Exit::Stopped, "{joined:?}");
 }

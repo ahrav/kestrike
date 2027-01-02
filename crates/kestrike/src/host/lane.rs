@@ -401,7 +401,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             reached(|| Some(Point::PublishSubmitted));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => client.again(holds, |client| {
+                false => client.again_until_lost(holds, loss, |client| {
                     checkpoint::publish(
                         client,
                         &mut possible,
@@ -588,7 +588,7 @@ pub struct Publish {
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
     pub holds: (u64, u64),
-    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true` ahead of the first ask, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged. The lane looks again ahead of each further ask of a throttled write, and a loss there ends the job with [`StoreError::Unknown`](crate::storage::store::StoreError::Unknown), the stage's reservation consumed and its slot in `possible`. A loss that is told behind a look lets that one ask go out; it does no harm, as [`WriteRefused::Lost`] states.
     pub loss: Option<crate::storage::LossWord>,
 }
 

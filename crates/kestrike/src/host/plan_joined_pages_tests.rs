@@ -136,8 +136,13 @@ fn of_256_offered_puts_of_1_000_bytes_the_32_in_flight_join_three_pages_a_comman
         load.refused
     );
     assert!(
-        pages >= 3 * commands,
+        commands > 0 && pages >= 3 * commands,
         "{pages} pages in {commands} commands"
+    );
+    assert!(
+        pages >= load.published,
+        "premise: the capture holds a page for each PUT: {pages} for {}",
+        load.published
     );
 }
 
@@ -151,6 +156,12 @@ fn a_lone_fill_of_one_page_reaches_the_device_in_the_round_that_one_of_two_pages
             .collect::<Vec<_>>()
     };
     assert!(one.published > 20, "{one:?}");
+    assert_eq!(
+        (one.commands.len() as u64, two.commands.len() as u64),
+        (one.published, two.published),
+        "premise: the capture holds one write for each PUT: {one:?} {two:?}"
+    );
+    assert!(two.commands.iter().all(|command| command.2 == 2), "{two:?}");
     assert_eq!(rounds(&one), rounds(&two));
     assert!(one.commands.iter().all(|command| command.2 == 1), "{one:?}");
 }

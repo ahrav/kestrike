@@ -2218,7 +2218,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(object) = record.right else {
             return;
         };
-        if !(self.one_copy || failed.crc.is_some()) || !failed.ends(&command, status, first) {
+        if !(self.one_copy || failed.read.is_some()) || !failed.ends(&command, status, first) {
             return;
         }
         let Some(span) = command.span() else {
@@ -2614,6 +2614,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.apply(terminal, u64::MAX);
         }
         self.fail_unwound_writes();
+        self.rewrites_released();
         for slot in 0..self.reads.len() {
             if let Some((_, record)) = self.reads.slot_mut(slot) {
                 record.unmapped = false;
@@ -2786,6 +2787,24 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn report_timeout(&self) -> Option<u64> {
         (self.table.reservation_limits()).map(|limits| limits.report_timeout())
+    }
+
+    /// Ends the tenure's periodic Reports for good: none is due from here on. A Report that is out at the call still
+    /// ends, or is given up at its deadline, and its terminal is judged, so it can move the window's end once more.
+    ///
+    /// The call leaves the authority's promise alone, that a volume serves only inside a window a certified Report
+    /// opened: the last window runs out at its own time and no later one follows it. It costs availability alone. A
+    /// caller that still serves must not call it.
+    ///
+    /// The end of a preempt makes the next Report due at once, so the call takes a volume with no preempt out. Only
+    /// [`owner_reclaim`](Self::owner_reclaim) sends one, behind an owner's poll, and the soak makes no such poll.
+    ///
+    /// # Panics
+    ///
+    /// While a preempt is out.
+    pub(crate) fn end_reports(&mut self) {
+        assert!(self.authority.preempt.is_none(), "a preempt is out");
+        self.authority.next_report = u64::MAX;
     }
 }
 

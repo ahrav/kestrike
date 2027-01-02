@@ -336,6 +336,54 @@ fn a_refused_submit_fails_the_fill_and_frees_its_extent_for_the_next_fill() {
     );
 }
 
+/// One payload write leaves in three parts, and the first posts an error. The device takes the third part or refuses
+/// it, and either way bytes of the first can still land, so the fill's place is held and the next fill lies elsewhere.
+#[test]
+fn a_fill_whose_first_part_posts_an_error_keeps_its_place_also_where_a_later_part_was_refused() {
+    let body = 2 * IO_UNIT + 100;
+    for refused in [false, true] {
+        let storage = wide_over(2, 8, 256);
+        let buffers = arena_with(4, 9);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.control.set_part(IO_UNIT as u32);
+        if refused {
+            let full = SubmitRefusal {
+                reason: RefusalReason::QueueFull,
+                code: None,
+            };
+            dev.control.refuse_part(2, full);
+        }
+        let mut fill = reserve(&storage, &key(1), 0, body).expect("premise: the reservation");
+        let (start, len) = held_units(&storage, fill.id());
+        assert_eq!(len, 3, "premise: the fill takes three units");
+        let taken = fill.receive(&mut dev.volume, &bytes(body, 1), &mut ample_io());
+        assert_eq!(taken, Ok(body), "premise: the fill takes its whole payload");
+        let parts = dev.control.long_parts();
+        let counts: Vec<_> = parts.iter().map(Vec::len).collect();
+        assert_eq!(
+            counts,
+            [if refused { 2 } else { 3 }],
+            "premise: one write, and the parts of it that the device took"
+        );
+        dev.control.fault(parts[0][0], Fault::Status(EIO));
+        settle(&mut dev.volume, &dev.control);
+        fill.abort();
+        let _ = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_eq!(
+            write_holds(&storage),
+            (vec![(start, 3)], 3),
+            "refused {refused}: the place of the failed fill"
+        );
+        let next = reserve(&storage, &key(2), 0, body).expect("premise: room for the next fill");
+        let (next_start, next_len) = held_units(&storage, next.id());
+        assert!(
+            next_start + u64::from(next_len) <= start || start + 3 <= next_start,
+            "refused {refused}: the next fill takes ({next_start}, {next_len}) of ({start}, 3)"
+        );
+        next.abort();
+    }
+}
+
 #[test]
 fn a_hold_that_would_take_the_largest_record_s_room_above_the_clean_reserve_keeps_its_extent() {
     let units = 256;

@@ -153,8 +153,13 @@ pub(super) struct Capture {
     /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
     /// left out stay held until one settles ([`Duties::start`]), or the start's reading
     /// of the log ahead found one due while the set held a spare slot ([`Duties::publish_ahead`]). The tenure's
-    /// entry reports it as `publication_due`.
+    /// entry reports it as `publication_due`, except while a pass carries it ([`Capture::carries`]).
     pub(super) publish_due: bool,
+    /// The owed publication keeps something from the tenure's clients until a Publish settles, or a start was refused
+    /// or a pass ended unsettled while it was owed. A settled Publish clears it.
+    pub(super) presses: bool,
+    /// The last status turn found no room in the suffix log for a widest record, so PUTs wait for the Publish.
+    pub(super) room_out: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
     /// `looked` records how many views had been submitted when a start held by `StartBehindView` first read the
@@ -455,6 +460,22 @@ impl Capture {
         if self.outcome == Err(Unpublished::Stopped) {
             self.outcome = Err(why);
         }
+        self.presses |= self.publish_due;
+    }
+
+    /// Whether a pass that can settle the owed publication walks, encodes or writes its units, with nothing kept from
+    /// the tenure's clients for it and no start refused nor pass ended unsettled since it was owed. A pass with every
+    /// unit written is no such pass: its Publish waits for a view of the store or for the store's answer, and neither
+    /// need ever come. Nor is one that outlasts the suffix log's room.
+    pub(super) fn carries(&self) -> bool {
+        let ahead = matches!(
+            self.pass,
+            Pass::Walking { .. }
+                | Pass::Walked { .. }
+                | Pass::Encoding { .. }
+                | Pass::Writing { .. }
+        );
+        ahead && !self.presses && !self.room_out
     }
 }
 
@@ -713,6 +734,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             refusal: None,
             landed: false,
             publish_due: false,
+            presses: false,
+            room_out: false,
             serving_due: false,
             ceiling_ends_hold: false,
             waits_ceiling: false,
@@ -1001,7 +1024,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) -> Result<Pass, Exit> {
         let planned = self.roll_asks_start();
         if owner.replacing() || owner.awaits_publish() {
-            self.counts().publish_due = true;
+            let withheld = owner.replacing() || owner.holds_every_fill();
+            let capture = self.counts();
+            capture.publish_due = true;
+            capture.presses |= withheld;
         }
         // Most turns end here: no start is due until the policy's triggers, a due publication or the roll say so.
         if !planned {
@@ -1161,6 +1187,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             Err(refusal) => {
                 capture.refused += 1;
+                capture.presses |= capture.publish_due;
                 capture.start_at = now.saturating_add(view_us);
                 capture.ceiling_ends_hold = false;
                 let slot = refusal == CaptureError::NoFreeCheckpointSlot;
@@ -1235,7 +1262,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             capture.turn_us = spent_us / capture.turns.max(1);
             capture.turns = 0;
         }
-        let halves = capture.policy.presses() && log.reach >= SUFFIX_REGION / 2;
+        // A policy that spreads its passes starts each timed one by the blocks that it lets in. A start at half of the
+        // region begins more passes, and the kind whose passes spread pays the most for each.
+        let halves =
+            capture.policy.presses() && !capture.policy.spreads() && log.reach >= SUFFIX_REGION / 2;
         let asked = Asked {
             log,
             record,

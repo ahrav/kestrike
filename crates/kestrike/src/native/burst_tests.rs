@@ -1361,7 +1361,7 @@ fn byte_refusals_between_accepted_frames_leave_the_leases_contiguous() {
     rx_drawn_stands(&mut f.burst, f.receive, 6);
 }
 
-/// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call: no lease, and metadata no receive writes. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing.
+/// A receive that is offered more slots than the burst's batch takes one batch and no more, and writes what it took into the leading slots. Over a burst whose batch is two, with three frames at the port and four slots offered, the first call leases the first two frames in arrival order into slots 0 and 1, each with the metadata of a whole frame of the peer, and leaves the third with the port; the next call leases the third into slot 0. On both calls each slot past the returned count stands as the case set it ahead of the call, with metadata no receive writes: on the first call no lease, and on the second the second frame's lease, which the caller keeps in slot 1. Once the leases drop every receive buffer is back on its free stack. The burst's own receive array holds one batch, so a receive that asked the port for as many frames as its caller offered slots would index past that array; a receive that wrote its frames into other slots than the leading ones would hand a caller that reads the leading slots nothing; a receive that emptied every slot it was offered would drop the lease the caller keeps.
 #[test]
 fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_rest() {
     /// Metadata no receive of this scene writes: a peer it has none of, on a datagram cut short.
@@ -1391,28 +1391,38 @@ fn a_receive_offered_more_slots_than_its_batch_takes_one_batch_and_leaves_the_re
         Ok(2),
         "four slots offered to a batch of two"
     );
-    // Each leading slot holds its frame's payload and metadata, and each slot behind them stands as the case set it.
-    let held = |leases: &[Option<PacketLease<'_>>; 4], meta: &[Received; 4], frames: &[&[u8]]| {
+    let held = |leases: &[Option<PacketLease<'_>>; 4],
+                meta: &[Received; 4],
+                frames: [Option<&[u8]>; 4],
+                written: usize| {
         for (at, slot) in leases.iter().enumerate() {
             let leased = slot.as_ref().map(PacketLease::bytes);
-            let (frame, written) = match frames.get(at) {
-                Some(frame) => (Some(*frame), WHOLE),
-                None => (None, UNWRITTEN),
-            };
-            assert_eq!(leased, frame, "the lease of slot {at}");
-            assert_eq!(meta[at], written, "the metadata of slot {at}");
+            let expected = if at < written { WHOLE } else { UNWRITTEN };
+            assert_eq!(leased, frames[at], "the lease of slot {at}");
+            assert_eq!(meta[at], expected, "the metadata of slot {at}");
         }
     };
-    held(&leases, &meta, &payloads[..2]);
+    let [first, second, third] = payloads.map(Some);
+    held(&leases, &meta, [first, second, None, None], 2);
     assert_eq!(
         f.burst.port_mut().arriving,
         arriving[2..],
         "the third frame stays with the port"
     );
-    leases = std::array::from_fn(|_| None);
+    leases[0] = None;
+    let kept = leases[1].as_ref().map(|lease| lease.bytes().as_ptr());
     meta = [UNWRITTEN; 4];
     assert_eq!(f.burst.receive(f.receive, &mut leases, &mut meta), Ok(1));
-    held(&leases, &meta, &payloads[2..]);
+    held(&leases, &meta, [third, second, None, None], 1);
+    assert_eq!(
+        (
+            leases[1].as_ref().map(|lease| lease.bytes().as_ptr()),
+            f.arena.report(PoolKind::PacketReceive).application
+        ),
+        (kept, 2),
+        "the kept lease reads the buffer it read ahead of the receive, and that buffer and the third \
+         frame's are the two the application holds"
+    );
     drop(leases);
     assert_eq!(f.burst.report().received, 3);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT);

@@ -1,5 +1,7 @@
 //! The capability catalog names exactly the profiles admission accepts.
 
+use std::path::Path;
+
 use super::super::bundle::{HELD, Refusal, TOPOLOGY, admit, held_by, named};
 use super::{Class, FIXED, SETTLED, class, listed, listing};
 use crate::sim::manifest::{Form, KEYS, Manifest, ManifestError, form};
@@ -45,6 +47,24 @@ fn settled_names() -> impl Iterator<Item = String> {
             format!("settled-{}", words.join("-"))
         }
     })
+}
+
+/// A planted fault's record names the profiles that catch it, and the plant runner sweeps them in one request. That
+/// request is refused whole where one name is not listed, and the fault then has no verdict.
+#[test]
+fn every_profile_that_a_plant_expects_is_listed() {
+    let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/plants");
+    let mut names = 0;
+    for plant in std::fs::read_dir(store).unwrap() {
+        let record = std::fs::read(plant.unwrap().path().join("plant.json")).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+        for name in record["expected"].as_array().unwrap() {
+            let name = name.as_str().unwrap();
+            assert!(listed(name), "{} expects {name}", record["id"]);
+            names += 1;
+        }
+    }
+    assert!(names > 0, "premise: a plant expects a profile");
 }
 
 /// A name outside the catalog refuses as an unknown profile, a `settled-`

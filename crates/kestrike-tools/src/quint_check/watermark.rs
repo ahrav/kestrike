@@ -205,6 +205,14 @@ const DROP_TIMEOUT_OUTCOME: &str = concat!(
     "and logFloor == floor and pres == {ck: {at: 1, n: 1}, e: 2} and obs"
 );
 
+/// A process with a mark and no observation reads a named record at that mark, and the record of its first
+/// observation fails at the sync. The next one starts from the slot that the write left.
+#[rustfmt::skip]
+const UNSYNCED_OBSERVATION: &[&str] = &[
+    "otherPublishes", "readPass", "restartUnobserved", "syncBreak", "readPass", "logMend", "restart",
+    "otherClearsEarly", "readPass",
+];
+
 /// A `Run` lists the run name, recipe, outcome, and mutations of its model copy.
 type Run = (
     &'static str,
@@ -214,7 +222,7 @@ type Run = (
 );
 
 #[rustfmt::skip]
-const RUNS: [Run; 33] = [
+const RUNS: [Run; 35] = [
     ("watermark-run-restart-keeps-the-mark", &["readPass", "bumpPass", "restart", "readStale", "readPass"],
         r#"ev.res == "Withdrawn" and withdrawn and mark == {ver: 2, e: 1}"#, &[]),
     ("watermark-run-lost-write", &["readPass", "bumpLost", "readPass", "restart", "readPass"],
@@ -250,6 +258,12 @@ const RUNS: [Run; 33] = [
     ("watermark-run-first-observation-at-the-mark-is-logged",
         &["otherPublishes", "readPass", "restartUnobserved", "readPass", "restart", "otherClearsEarly", "readPass"],
         EARLY_CLEAR_OUTCOME, &[]),
+    ("watermark-run-first-observation-behind-a-failed-sync-refuses-the-early-clear", UNSYNCED_OBSERVATION,
+        EARLY_CLEAR_OUTCOME, &[]),
+    ("watermark-run-first-observation-lost-with-its-slot-admits-the-early-clear",
+        &["otherPublishes", "readPass", "restartUnobserved", "logBreak", "readPass", "logMend", "restart",
+          "otherClearsEarly", "readPass"],
+        r#"ev.res == "Ok" and floor == NOFLOOR and mark == {ver: 3, e: 0} and not(had)"#, &[]),
     ("watermark-run-restarted-reader-admits-the-stepped-clear",
         &["other", "otherPublishes", "readPass", "restart", "other", "otherDrops", "readPass"],
         concat!(r#"ev.res == "Ok" and seen == {ver: 5, e: 2, ck: UNNAMED} and was == {ck: {at: 1, n: 1}, e: 1} and "#,
@@ -411,7 +425,7 @@ type OutcomeMutant = (
 );
 
 #[rustfmt::skip]
-const OUTCOME_MUTANTS: [OutcomeMutant; 7] = [
+const OUTCOME_MUTANTS: [OutcomeMutant; 8] = [
     ("floor-ignores-unnamed", Holds::Safety, BENEATH_FLOOR, BENEATH_FLOOR_OUTCOME, &[FLOOR_IGNORES_UNNAMED]),
     ("unnamed-floor-alone-refuses-the-renaming", Holds::Outcome, RENAMED_BEHIND_FLIP, RENAMED_BEHIND_FLIP_OUTCOME,
         &[UNNAMED_FLOOR]),
@@ -425,6 +439,8 @@ const OUTCOME_MUTANTS: [OutcomeMutant; 7] = [
         &[FLOOR_IGNORES_FLIPS_ZERO]),
     ("drop-timeout-commits-at-any-version", Holds::Safety, DROP_TIMEOUT, DROP_TIMEOUT_OUTCOME,
         &[SIX_VERSIONS, DROP_TIMEOUT_COMMITS]),
+    ("failed-sync-always-leaves-the-old-slot", Holds::Outcome, UNSYNCED_OBSERVATION, EARLY_CLEAR_OUTCOME,
+        &[("val logged = synced or unsynced", "val logged = synced")]),
 ];
 
 /// The mutation of `watermark-uncommitted-timeout-is-unwitnessed`: a timeout that never commits.

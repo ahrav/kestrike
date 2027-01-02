@@ -3,6 +3,9 @@ Description=Kestrike zone reconciler (survey only)
 Wants=network-online.target
 After=network-online.target local-fs.target
 RequiresMountsFor=/var/lib/kestrike-reconciler
+# A run whose store client withdrew (exit 3) leaves this entry. A boot and a start by hand are refused until a person
+# who has read the cause removes it.
+AssertPathExists=!/var/lib/kestrike-reconciler/withdrawn
 
 [Service]
 Type=exec

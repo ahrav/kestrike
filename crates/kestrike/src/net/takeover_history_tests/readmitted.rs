@@ -405,17 +405,19 @@ pub(super) fn filled_as(
 }
 
 /// The device units of the media whose bytes differ from `before`, as counts: checkpoint slot units, delta blocks
-/// and payload units.
-fn changed(world: &World, before: &[u8]) -> (usize, usize, usize) {
+/// and payload units, and apart from them the root units.
+fn changed(world: &World, before: &[u8]) -> ((usize, usize, usize), usize) {
     let media = world.a.media.borrow();
     let journal = block_unit(0) as usize;
     let prefix = layout().units as usize;
-    let (mut slots, mut blocks, mut payload) = (0, 0, 0);
+    let (mut roots, mut slots, mut blocks, mut payload) = (0, 0, 0, 0);
     for (unit, (now, was)) in (media.chunks(IO_UNIT).zip(before.chunks(IO_UNIT))).enumerate() {
         if now == was {
             continue;
         }
-        if unit < journal {
+        if unit < crate::failover::records::ROOT_UNITS as usize {
+            roots += 1;
+        } else if unit < journal {
             slots += 1;
         } else if unit < prefix {
             blocks += 1;
@@ -423,7 +425,7 @@ fn changed(world: &World, before: &[u8]) -> (usize, usize, usize) {
             payload += 1;
         }
     }
-    (slots, blocks, payload)
+    ((slots, blocks, payload), roots)
 }
 
 /// Seals the tenure's suffix records by a capture pass and serves 400 rounds. Returns whether the pass ran whole.
@@ -559,6 +561,8 @@ struct Shown {
     state: String,
     /// The slot units, delta blocks and payload units C's acts changed on the media.
     changed: (usize, usize, usize),
+    /// The root units C's acts changed on the media.
+    roots: usize,
     /// The write commands C's device accepted in the interval.
     writes: usize,
     /// The slot of the checkpoint the record named ahead of D's takeover, and at the history's end with its session.
@@ -718,7 +722,7 @@ fn run(row: Row) -> Shown {
             acts.push(format!("seal: {}", seal(c)));
         }
         let state = format!("{:?}", c.owner.authority_report().state);
-        let changed = changed(world, &media);
+        let (changed, roots) = changed(world, &media);
         let writes = c.control.accepted(Operation::Write) - writes;
         // D's pair stands registered and holding again, the table behind a Register and an Acquire. C's commands
         // conflict from here on.
@@ -728,9 +732,9 @@ fn run(row: Row) -> Shown {
             reservation.rtype = 2;
         }
         c.scripts_conflict = true;
-        (seen, d, acts, state, changed, writes, known)
+        (seen, d, acts, state, (changed, roots), writes, known)
     };
-    let (c, d, acts, state, changed, writes, known) =
+    let (c, d, acts, state, (changed, roots), writes, known) =
         serve(&mut world, taken, Source::Named, owner);
     let mut again = Vec::new();
     let mut logs = Vec::new();
@@ -786,6 +790,7 @@ fn run(row: Row) -> Shown {
         acts,
         state,
         changed,
+        roots,
         writes,
         known,
         named,
@@ -909,7 +914,7 @@ fn seen(row: Row) -> (String, Shown) {
             "the second recovery reads what the first read: {name}"
         );
     }
-    let deposed = (shown.changed != (0, 0, 0)).then(|| DEPOSED.to_string());
+    let deposed = ((shown.changed, shown.roots) != ((0, 0, 0), 0)).then(|| DEPOSED.to_string());
     assert_eq!(
         shown.ownership.clone().err(),
         deposed,
@@ -1065,6 +1070,8 @@ fn installs_no_fill_of_the_interval(acts: &'static [Act]) {
 
 #[test]
 fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recovery_reads_none() {
+    // Four buffers, so that C owes its tenure's root.
+    super::MAINTENANCE.set(4);
     let _never = crate::storage::warm_sim::caller_never_maintains(
         "C's suffix refuses fill 10 at the reservation it recorded before any slot returned",
     );
@@ -1101,13 +1108,13 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         (
             &shown.acts[2],
             &shown.acts[4],
-            shown.changed,
+            (shown.changed, shown.roots),
             moved(&name, &shown)
         ),
         (
             &"fill 10: Ok(())".to_string(),
             &"fill 11: Err(Publish(History(Room)))".to_string(),
-            (0, 2, 3),
+            ((0, 2, 3), 1),
             (Vec::new(), Vec::new())
         ),
         "both reserved blocks are left where C wrote none ahead of the takeover, so fill 10 publishes and C's \
@@ -1421,6 +1428,8 @@ fn idle_owner() -> Row {
 
 #[test]
 fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writes_no_slot_unit() {
+    // Four buffers, so that C owes its tenure's root.
+    super::MAINTENANCE.set(4);
     let (name, shown) = seen(idle_owner());
     assert_eq!(
         (shown.known, shown.named.map(|named| named.0)),
@@ -1430,14 +1439,14 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
     assert_eq!(
         (
             shown.acts[1].as_str(),
-            shown.changed,
+            (shown.changed, shown.roots),
             moved(&name, &shown),
             &swept(&name, &shown).missed,
             &shown.history
         ),
         (
             "clocked: 133 turns, exit Some(Deposed)",
-            (0, 1, 1),
+            ((0, 1, 1), 1),
             (Vec::new(), Vec::new()),
             &vec![9],
             &Ok(4)
@@ -1457,6 +1466,8 @@ fn young_owner() -> Row {
 #[test]
 fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_writes_no_slot_unit()
 {
+    // Four buffers, so that C owes its tenure's root.
+    super::MAINTENANCE.set(4);
     let (name, shown) = seen(young_owner());
     assert_eq!(
         (shown.known, shown.named.map(|named| named.0)),
@@ -1466,12 +1477,18 @@ fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_wr
     assert_eq!(
         (
             shown.acts[1].ends_with("exit Some(Deposed)"),
-            shown.changed,
+            (shown.changed, shown.roots),
             moved(&name, &shown),
             &swept(&name, &shown).missed,
             &shown.history
         ),
-        (true, (0, 1, 1), (Vec::new(), Vec::new()), &vec![9], &Ok(4)),
+        (
+            true,
+            ((0, 1, 1), 1),
+            (Vec::new(), Vec::new()),
+            &vec![9],
+            &Ok(4)
+        ),
         "the start C's first time ceiling behind its publication asks waits for a record view, that view ends \
          C, and the recovery loads D's checkpoint and serves what D served: {name}"
     );

@@ -229,11 +229,19 @@ fn a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip(
 
 #[test]
 fn a_second_relisting_under_an_operator_hold_writes_the_barrier_again_ahead_of_a_parked_flip() {
+    relisted_twice_under_a_hold(TICK_US, 2 * TICK_US);
+}
+
+/// The survey with no sighting follows the barrier by less than half a tick, so the two share a tick.
+#[test]
+fn an_empty_survey_inside_a_barrier_s_own_tick_parts_two_sightings() {
+    relisted_twice_under_a_hold(S, TICK_US);
+}
+
+/// The times of the empty survey and of the second sighting stand behind the survey of the first barrier.
+fn relisted_twice_under_a_hold(empty_us: u64, again_us: u64) {
     let (mut cell, lost) = flip_tick();
-    let mut held = cell.fixture.listing.clone().unwrap();
-    held.version += 1;
-    held.zone_hold = true;
-    cell.fixture.listing = Some(held);
+    operator_holds(&mut cell);
     let owner = instance(lost.owner.get());
     let before = shard_commits(&cell);
     cell.fixture.world.attach(lost.active, owner);
@@ -241,10 +249,12 @@ fn a_second_relisting_under_an_operator_hold_writes_the_barrier_again_ahead_of_a
     assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
     assert_eq!(shard_commits(&cell), before + 1, "the first relisting");
     cell.fixture.world.detach(lost.active, owner);
+    cell.now_us = barred.at + empty_us;
     turn(&mut cell);
     assert_eq!(shard_commits(&cell), before + 1, "a tick with no sighting");
     parked_shard_write(cell.store().clone());
     cell.fixture.world.attach(lost.active, owner);
+    cell.now_us = barred.at + again_us;
     let again = turn(&mut cell);
     assert_eq!(verdict(&again), None, "the hold schedules no Replace step");
     assert_eq!(shard_commits(&cell), before + 2, "the second relisting");
@@ -1439,11 +1449,15 @@ fn relisting_behind_a_shed_gone_row(stated: bool) {
             cell.fixture.stated.insert(other.get(), listed);
         }
         cell.fixture.world.attach(lost.active, listed);
-        turn(&mut cell);
+        let barred = turn(&mut cell);
+        let case = format!("peer {peer}, stated {stated}");
+        let foreign = Some(Verdict::Alarm(Reason::Foreign));
+        assert_eq!(verdict(&barred), foreign, "{case}");
+        assert_eq!(barred.detaches, [], "{case}");
         assert_eq!(
             cell.store().release(),
             [Written::NotCommitted(Refusal::Condition)],
-            "peer {peer}, stated {stated}: the parked flip commits behind the relisting of the instance whose \
+            "{case}: the parked flip commits behind the relisting of the instance whose \
              gone row its mark shed, or of the instance that the host of that row states"
         );
         assert!(!flipped(&cell, &lost), "peer {peer}");
@@ -1751,6 +1765,70 @@ fn the_write_back_after_a_detach_s_return_refuses_a_flip_parked_over_the_first_b
     assert!(!flipped(&cell, &lost));
     turns_to_flip(&mut cell, &lost);
     flipped_once(&cell, &lost);
+}
+
+/// A loop sends the detach of the relisted owner behind its barrier and ends, so no write-back follows the detach's
+/// return. The peer's flip, parked at its shard commit, stands on the version that barrier wrote. The peer's fence
+/// starts its two listings behind that version: the flip follows the detach by two settle times, and the displaced
+/// volume lists no attachment in between. A fence that takes one clean listing for both, and one that keeps the
+/// listing it took ahead of the barrier, each send the flip a settle time earlier.
+#[test]
+fn a_flip_over_the_barrier_of_a_loop_that_ended_behind_its_detach_follows_the_detach_by_two_settle_times()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut sender = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        let directory = Ok(cell.fixture.directory());
+        let theirs = sender.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        sender.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        turn(&mut cell);
+    }
+    let kept = cell.zone.fence_kept(shard(1));
+    assert!(kept.is_some(), "the peer's fence keeps a first listing");
+    cell.fixture.world.attach(lost.active, owner);
+    let (detached, from) = (cell.now_us, cell.fixture.world.events().len());
+    let directory = Ok(cell.fixture.directory());
+    let theirs = sender.survey(directory, &mut cell.fixture.world, detached);
+    let world = &mut cell.fixture.world;
+    sender.actuate(&gate, &theirs, detached, world).unwrap();
+    let sent = &cell.fixture.world.events()[from..];
+    assert!(sent.contains(&Event::Detach(lost.active, owner)));
+    drop(sender);
+
+    let barred = shard_commits(&cell);
+    park(&cell, Key::Shard(shard(1)));
+    let mut parked = None;
+    for _ in 0..FLIP_TICKS {
+        assert_eq!(attached(&cell, lost.active), []);
+        let turn = turn(&mut cell);
+        if !cell.store().0.borrow().parked().is_empty() {
+            parked = Some(turn.at);
+            break;
+        }
+    }
+    let flip_at = parked.expect("the peer sends its flip");
+    assert_eq!(
+        shard_commits(&cell),
+        barred,
+        "no write-back behind the return"
+    );
+    assert!(
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the detach",
+        flip_at.saturating_sub(detached)
+    );
+    let landed = cell.store().release();
+    assert!(matches!(landed[..], [Written::Committed(_)]), "{landed:?}");
+    assert!(flipped(&cell, &lost));
 }
 
 #[test]
@@ -3153,6 +3231,41 @@ fn a_restarted_loop_whose_calls_are_spent_retires_the_volume_behind_a_committed_
         detaches.extend(turn(&mut cell).detaches);
     }
     assert_eq!(detaches, [(lost.active, owner)]);
+}
+
+/// One call is left for two listed attachments of a retired volume. The first detach spends it. The pass goes on
+/// with the later volume, which a committed flip displaced and no loop retired, and queues its retirement without a
+/// further call. A pass that ends with the spent call leaves that retirement to a later tick.
+#[test]
+fn a_spent_call_inside_one_retired_volume_leaves_the_pass_to_find_a_later_unretired_one() {
+    let (mut cell, lost, _) = restarted_behind_a_committed_flip();
+    let retired = VolumeId::new("vol-00").unwrap();
+    assert!(retired < lost.active);
+    let mut record = record_of(&cell, lost.active);
+    (record.volume, record.state) = (retired, VolumeState::Retired);
+    record.pairs.clear();
+    let bound: Vec<InstanceId> = record
+        .events
+        .iter()
+        .filter_map(|event| event.instance)
+        .collect();
+    assert!(bound.len() >= 2, "{bound:?}");
+    let mut store = cell.store().clone();
+    let planted = store.write(
+        &Key::Volume(retired),
+        &Write::Create(crate::failover::records::Record::encode(&record)),
+    );
+    assert!(matches!(planted, Written::Committed(_)), "{planted:?}");
+    cell.fixture.world.volume(retired, in_use());
+    for &instance in &bound {
+        cell.fixture.world.attach(retired, instance);
+    }
+    let bounds = cell.bounds.clone().with_calls(1);
+    (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
+    let first = turn(&mut cell);
+    assert_eq!(first.detaches.len(), 1, "{:?}", first.detaches);
+    assert_eq!(first.detaches[0].0, retired);
+    assert!(cell.zone.displaced.contains_key(&(shard(1), lost.active)));
 }
 
 #[test]
@@ -4759,6 +4872,53 @@ fn a_sighting_of_an_unbound_entry_s_instance_beside_unread_records_writes_the_ba
             "restaged {restaged}: the barrier commits the shard record and the parked write refuses"
         );
     }
+}
+
+/// The fence's witness predates the directory row of a host whose live entry binds no instance. Behind that row a
+/// peer parks a flip, and the host's instance lists again beside a failed read of the spare's record. The kept
+/// witness binds no such instance, so the loop reads the witness again and writes the barrier: the parked flip loses
+/// its condition. A pass that returns on the kept witness leaves it to commit.
+#[test]
+fn a_relisting_that_only_a_later_directory_row_binds_bars_a_parked_flip_beside_unread_records() {
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    plant_record(&cell, lost.active, |held| {
+        let era = held.events[0].era;
+        held.push(EventKind::Attach, third, era).unwrap();
+    });
+    let whole = super::super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+    let mut without = whole.clone();
+    without.hosts.retain(|entry| entry.host != third);
+    cell.fixture.listing = Some(without.clone());
+    cell.silent.push(third.get());
+    cell.restart();
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let listed = instance(third.get());
+    let kept = cell.zone.fence_witness(shard(1), None);
+    let kept = kept.expect("the fence keeps its witness");
+    assert!(kept.bound(listed.as_str()).is_none());
+    let mut whole = whole;
+    whole.version = without.version + 1;
+    cell.fixture.listing = Some(whole);
+    parked_shard_write(cell.store().clone());
+    cell.fixture.world.attach(lost.active, listed);
+    let spare = cell.shard(1).spare.unwrap();
+    cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+    let before = shard_commits(&cell);
+    let unread = turn(&mut cell);
+    assert_eq!(verdict(&unread), None);
+    let written = shard_commits(&cell) - before;
+    assert_eq!(
+        (written, cell.store().release()),
+        (1, vec![Written::NotCommitted(Refusal::Condition)])
+    );
+    assert!(!flipped(&cell, &lost));
 }
 
 #[path = "replace_order.rs"]

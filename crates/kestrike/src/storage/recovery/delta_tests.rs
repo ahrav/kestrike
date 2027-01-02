@@ -46,8 +46,8 @@ pub(crate) fn fed(assembler: &mut Assembler, part: Part) -> Result<Option<Record
     let Some(body) = assembler.feed(part)? else {
         return Ok(None);
     };
-    Record::decode(part.0.kind, &body)
-        .map(Some)
+    Record::read(&part.0, &body)
+        .map(|(record, _)| Some(record))
         .ok_or(BlockHole::Content)
 }
 

@@ -287,6 +287,13 @@ pub(super) fn configure_within<'l>(
     configure_binding_within(&binding(bdf), registration, config, limits, Some(deadline))
 }
 
+/// Scripts the recorded local drive at `bdf`, as [`script_recorded`] does, and returns its entry.
+pub(super) fn local_drive(bdf: &str) -> NvmeBinding {
+    let [_, nvme, ..] = RECORDED;
+    script_recorded(bdf, &nvme, 1 << 21);
+    nvme.binding(bdf, 1 << 30)
+}
+
 /// The caller must supply a `binding` with a recorded identity, script the controller, and mark `binding.bdf`
 /// attached before calling `configure_binding`.
 pub(super) fn configure_binding<'l>(
@@ -1578,6 +1585,151 @@ fn an_authority_attaches_no_nvme_or_hdd_device_and_with_none_the_nvme_and_st1_re
         Vec::<String>::new(),
         "an admission that follows the table attaches nvme under an authority and confirms nothing of its owner, and one that refuses behind the device lock reads the lock the case holds"
     );
+}
+
+/// The supply check requires a root span of 524,288 bytes. The attach of a single-reach disk one sector short of
+/// it returns `Unsupplied` with `BelowRootSpan` before queue allocation or command submission, detaches the
+/// controller, and frees the address and the device lock. A disk of exactly 524,288 bytes passes the supply check.
+#[test]
+fn the_attach_of_a_single_reach_disk_one_sector_below_524288_bytes_ends_unsupplied_ahead_of_a_queue_pair()
+ {
+    let connect = [Call::ConnectOptions, Call::Connect];
+    for (row, recorded) in [(1, RECORDED[1]), (3, RECORDED[3])] {
+        for (short, sectors) in [(true, 1023u64), (false, 1024)] {
+            let case = format!("{} of {sectors} sectors", recorded.kind);
+            let bdf = format!("0000:b5:0{row}.{}", u8::from(short));
+            let setup = recorded_setup(&recorded, &bdf);
+            let mut mappings = setup.lock.mappings().unwrap();
+            mappings.nvme.as_mut().unwrap().capacity = sectors * 512;
+            mappings.write(&setup.state.join("mappings")).unwrap();
+            let host = setup.host().clone();
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            SCRIPT.take();
+            script_recorded(&bdf, &recorded, sectors);
+            assert!(attached().remove(&bdf));
+            let limits = crate::storage::ReservationLimits::new(2048, 2, 10, 10).unwrap();
+            let ended = SpdkDisk::<Scripted>::attach_without_authority(
+                &host,
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                own(),
+                limits,
+            );
+            let order = calls();
+            match (short, ended) {
+                (true, Err(SpdkAttachError::Unsupplied(record))) => {
+                    let sector = u64::from(record.identity().sector_size);
+                    let below = SupplyRefusal::BelowRootSpan {
+                        capacity: 524_288 - sector,
+                        least: 524_288,
+                    };
+                    assert_eq!(
+                        record.atomic().verdict(),
+                        SupplyVerdict::Refused(below),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        order,
+                        [&connect[..], &EARLY_DETACH].concat(),
+                        "{case}: the refusal allocates no queue pair, submits no command and detaches"
+                    );
+                    assert!(!attached().contains(&bdf), "{case}: the address is free");
+                    let locks = host.under_root(Path::new(DEVICE_LOCKS));
+                    assert!(
+                        device_acquired_once_free(&locks, &bdf).is_ok(),
+                        "{case}: the device lock is free"
+                    );
+                }
+                (false, Ok(disk)) => {
+                    assert!(disk.acceptance().accepted(), "{case}");
+                    assert_eq!(
+                        order,
+                        [&connect[..], &ATTACHED_UNIDENTIFIED].concat(),
+                        "{case}: the attach passes the supply check and allocates its queue pair"
+                    );
+                    stop(disk, registration);
+                }
+                (true, Ok(disk)) => {
+                    stop(disk, registration);
+                    panic!("{case}: the attach passed the supply check: {order:?}");
+                }
+                (_, Err(refused)) => panic!("{case}: {refused:?} {order:?}"),
+            }
+        }
+    }
+}
+
+/// The scripted device uses the submitting driver's sector size to determine how many bytes to fill.
+#[test]
+fn a_scripted_read_fills_its_own_driver_s_sectors_by_turns_over_two_attaches_and_behind_a_detach() {
+    SCRIPT.take();
+    let env = Environment::detached();
+    let arenas = [(); 3].map(|()| registration_tests::new_arena());
+    let mut page = [0u8; 3 * 4096];
+    let backing = NonNull::from(&mut page).cast::<u8>();
+    let memory = |len: u32| DmaRange::new(backing, 0, len);
+    let attached = |bdf: &str, lbads: u32, registration: &mut ArenaRegistration<'_>| {
+        script(bdf, SERIAL, lbads);
+        SCRIPT.with_borrow_mut(|script| {
+            script.facts = Some(NamespaceFacts {
+                sector_size: 1 << lbads,
+                sectors: 1 << (30 - lbads),
+                ..facts()
+            });
+        });
+        let recorded = NvmeBinding {
+            sector_size: 1 << lbads,
+            ..binding(bdf)
+        };
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let mut disk = configure_binding(&recorded, registration, CONFIG, limits).unwrap();
+        disk.mark_verified(memory(4096));
+        disk
+    };
+    let filled = |disk: &mut SpdkDisk<'_, Scripted>, len: u32| {
+        let before = SCRIPT.with_borrow(|script| script.fills.len());
+        let (token, device) = (CommandToken::from_raw(0), DeviceRange::new(0, len).unwrap());
+        // SAFETY: `page` outlives the command and holds 12,288 bytes, the most that three sectors of 4,096 bytes fill.
+        unsafe { disk.submit_read(token, device, memory(len)) }.unwrap();
+        let mut out = Vec::with_capacity(1);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
+        assert_eq!(out.len(), 1, "premise: the read of {len} bytes ended");
+        SCRIPT.with_borrow(|script| script.fills[before..].to_vec())
+    };
+    let mut first = registration_tests::ready(&env, &arenas[0]);
+    let mut second = registration_tests::ready(&env, &arenas[1]);
+    let mut narrow = attached("scripted:fills-512", 9, &mut first);
+    let mut wide = attached("scripted:fills-4096", 12, &mut second);
+    let by_turns = [
+        filled(&mut narrow, 512),
+        filled(&mut wide, 4096),
+        filled(&mut narrow, 1536),
+        filled(&mut wide, 8192),
+        filled(&mut narrow, 512),
+    ];
+    assert_eq!(
+        by_turns,
+        [[512], [4096], [1536], [8192], [512]].map(Vec::from),
+        "each read fills the bytes its own driver asked for"
+    );
+    stop(narrow, first);
+    let mut third = registration_tests::ready(&env, &arenas[2]);
+    let mut later = attached("scripted:fills-512-later", 9, &mut third);
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
+    let behind = [
+        filled(&mut later, 1024),
+        filled(&mut wide, 4096),
+        filled(&mut later, 512),
+    ];
+    assert_eq!(
+        behind,
+        [[1024], [4096], [512]].map(Vec::from),
+        "a driver attached behind a detach fills its own sectors from the modeled medium"
+    );
+    stop(wide, second);
+    stop(later, third);
 }
 
 #[test]

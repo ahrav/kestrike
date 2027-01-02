@@ -1341,6 +1341,10 @@ fn a_single_reach_restart_over_a_chain_past_the_last_lsn_parks_with_no_write_and
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
     let (recovery, control) = recovered(&store, (&device, true), &arena);
+    assert!(
+        matches!(&recovery, Recovery::Ended(ended) if matches!(ended.device, Release::Unconnected)),
+        "the restart refuses ahead of its connect"
+    );
     let exit = ended(recovery);
     assert_eq!(
         exit,

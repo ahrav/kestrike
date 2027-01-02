@@ -548,6 +548,51 @@ fn the_next_request_takes_a_waiting_receipt_s_slot_past_one_word_of_wire_slots()
     }
 }
 
+/// A wire slot keeps one receipt, and [`ClientNamespace::receipt`] gives it to the request that received it alone. The slot of a completed request goes to a second request while the first receipt is kept; once the second request is received whole, the slot holds the second receipt under the second name.
+#[test]
+fn a_receipt_kept_on_a_reused_wire_slot_answers_for_the_request_that_received_it() {
+    let peer = PeerId(0);
+    let of = |allocation, grant| Receipt {
+        manifest: Manifest {
+            allocation,
+            metadata_len: 0,
+            body_len: 1,
+        },
+        grant,
+    };
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(2, 1, 2));
+    let (first, wire) = admit(&mut requests, Operation::Get, peer, 1).unwrap();
+    let earlier = left(0, wire, Operation::Get);
+    requests.leave_received(earlier, of(1, 10), 500);
+    assert!(requests.release(first));
+    let (_, wire) = admit(&mut requests, Operation::Get, peer, 1).unwrap();
+    let later = left(0, wire, Operation::Get);
+    assert_eq!(
+        (requests.receipt(&earlier), requests.receipt(&later)),
+        (Some(of(1, 10)), None),
+        "the slot's first receipt waits while the second request runs"
+    );
+    requests.leave_received(later, of(2, 20), 900);
+    assert_eq!(
+        (requests.receipt(&earlier), requests.receipt(&later)),
+        (None, Some(of(2, 20))),
+        "the slot's second receipt under the second request's name"
+    );
+    requests.ripen(899);
+    assert_eq!(
+        requests.take_left(),
+        None,
+        "the first receipt's time went with it"
+    );
+    requests.ripen(900);
+    assert_eq!(
+        (requests.take_left(), requests.take_left()),
+        (Some(later), None),
+        "one final ACK is due, and it names the second request"
+    );
+}
+
 fn fragment(wire: u64) -> Header {
     header(Kind::Data, wire, [7; 32])
 }

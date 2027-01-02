@@ -1,6 +1,6 @@
 use super::rules::handoff;
 use super::*;
-use crate::failover::records::Reach;
+use crate::failover::records::{Reach, Record as _};
 use crate::storage::store_tests::ending_at;
 
 const NARROW_END: u64 = 0xFFFF_FFFF;
@@ -336,7 +336,18 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
         [Decision::Refused(Reason::Incompatible)],
         "the host's build writes formats 2 to 7 and the release's target 2 to 4"
     );
-    world.hosts.get_mut(&host(4)).unwrap().digest = Some(NEW);
+    for (digest, fresh, build) in [
+        (None, true, "a fresh report that names no build"),
+        (Some(NEW), false, "a build that an old report names"),
+    ] {
+        let hosted = world.hosts.get_mut(&host(4)).unwrap();
+        (hosted.digest, hosted.fresh) = (digest, fresh);
+        world.later(1);
+        let unnamed = tick(&mut gate, &mut world, vec![moved.clone()]);
+        let stale = [Decision::Refused(Reason::Stale)];
+        assert_eq!(unnamed.decisions, stale, "{build}");
+    }
+    world.hosts.get_mut(&host(4)).unwrap().fresh = true;
     world.later(1);
     let accepted = tick(&mut gate, &mut world, vec![moved]);
     assert_eq!(
@@ -364,5 +375,234 @@ fn a_transfer_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_
         }
         let unreleased = gate.unreleased().any(|held| held.id == action.id);
         assert_eq!(!unreleased, released, "end {end:#x}");
+    }
+}
+
+/// `record` with a mark on its last suffix, by its stored bytes: the chain's count stands at byte 130 with the marks
+/// in its high four bits, and a marked record's version lies 6 above the narrow one of its length.
+fn marked(record: ShardRecord) -> ShardRecord {
+    let record = ending_at(record, 160);
+    let last = record.ancestry.as_slice().len() - 1;
+    let mut bytes = record.encode();
+    bytes[4..6].copy_from_slice(&(record.version() + 6).to_be_bytes());
+    bytes[130] |= 1 << (4 + last);
+    let record = ShardRecord::decode(&bytes).expect("the marked bytes decode");
+    assert!(record.ancestry.packs(last));
+    record
+}
+
+fn mark(world: &mut World, at: u32) {
+    let record = world.records.get_mut(&shard(at)).unwrap();
+    *record = marked(*record);
+}
+
+/// A build by its shard rows and by what it writes of runs, beside reads of every version of both rows of a suffix.
+fn mark_build(shard: [(u32, u32); 2], runs: bool) -> FormatSet {
+    let set = with_shard(shard[0], shard[1]);
+    let (run, bound) = if runs { (8, 3) } else { (3, 2) };
+    let row = |reads, writes| Versions { reads, writes };
+    let set = with_row(set, Family::SuffixRun, row((0, 8), (2, run)));
+    with_row(set, Family::SuffixBound, row((1, 3), (bound, bound)))
+}
+
+/// The writer of marks, the build before it that keeps them and declares no write of them, one whose reads of the
+/// shard record end below them, and one that reads them and writes no wide end.
+fn mark_builds() -> [FormatSet; 4] {
+    [
+        mark_build([(2, 10), (2, 10)], true),
+        mark_build([(2, 10), (2, 7)], false),
+        mark_build([(2, 7), (2, 7)], false),
+        mark_build([(2, 10), (2, 4)], false),
+    ]
+}
+
+/// Two builds with the shard rows of the one that keeps marks: the first reads no run, and the second reads runs and
+/// charges a start less than a suffix of them can hold.
+fn half_readers() -> [(&'static str, FormatSet); 2] {
+    let [_, keeper, ..] = mark_builds();
+    let row = |reads, writes| Versions { reads, writes };
+    [
+        (
+            "no run",
+            with_row(keeper, Family::SuffixRun, row((0, 7), (2, 3))),
+        ),
+        (
+            "no bound",
+            with_row(keeper, Family::SuffixBound, row((1, 2), (2, 2))),
+        ),
+    ]
+}
+
+fn back_to(present: FormatSet, target: FormatSet) -> Release {
+    Release {
+        formats: vec![(OLD, present), (NEW, target)],
+        ..release(1, NEW)
+    }
+}
+
+#[test]
+fn a_return_to_the_build_that_keeps_a_mark_restarts_the_owner_and_the_standby_of_a_marked_record() {
+    let [writer, keeper, ..] = mark_builds();
+    for at in [1, 3] {
+        let mut world = solo();
+        let mut gate = gate();
+        mark(&mut world, at);
+        let back = back_to(writer, keeper);
+        let first = tick(&mut gate, &mut world, vec![start(A, back)]);
+        assert_eq!(first.decisions, [Decision::Accepted], "shard {at}");
+        assert_eq!(
+            admitted_pairs(&first),
+            [(1, 1)],
+            "shard {at}: {:?}",
+            held(&first)
+        );
+        let action = first.admitted[0];
+        assert_eq!(gate.unwritten(&action, &world.observation()), None);
+        assert_eq!(gate.deliverable(action.id, &world.observation()), Ok(()));
+    }
+}
+
+/// A record without a standby is refused behind the stored-version check, for its standby.
+#[test]
+fn a_return_over_each_marked_version_passes_the_stored_version_check_of_a_build_that_keeps_marks_alone()
+ {
+    type Shape = fn(&mut ShardRecord);
+    let shapes: [(u16, Shape, Option<Reason>); 3] = [
+        (8, |record| record.standby = None, Some(Reason::NoStandby)),
+        (9, |_| {}, None),
+        (
+            10,
+            |record| {
+                record.standby = None;
+                record.reach = Reach::Instance;
+            },
+            Some(Reason::NoStandby),
+        ),
+    ];
+    let [writer, keeper, blind, short] = mark_builds();
+    for (format, shape, behind) in shapes {
+        for (present, target, kept) in [
+            (writer, keeper, true),
+            (keeper, blind, false),
+            (writer, short, false),
+        ] {
+            let case = format!(
+                "format {format}, {:?}",
+                target.versions(Family::ShardRecord)
+            );
+            let mut world = solo();
+            mark(&mut world, 1);
+            shape(world.records.get_mut(&shard(1)).unwrap());
+            assert_eq!(world.records[&shard(1)].version(), format);
+            let mut gate = gate();
+            let back = back_to(present, target);
+            let first = tick(&mut gate, &mut world, vec![start(A, back)]);
+            assert_eq!(first.decisions, [Decision::Accepted], "{case}");
+            match (kept, behind) {
+                (true, None) => assert_eq!(admitted_pairs(&first), [(1, 1)], "{case}"),
+                (_, reason) => {
+                    let reason = reason.filter(|_| kept).unwrap_or(Reason::Incompatible);
+                    assert_eq!(held(&first), (State::Held, Some(reason), 0), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wave_to_the_writer_of_marks_is_verified_beside_a_standby_that_keeps_them_and_beside_no_build_that_reads_none()
+ {
+    let [writer, keeper, blind, short] = mark_builds();
+    let [(_, no_run), (_, no_bound)] = half_readers();
+    for (standby_build, released) in [
+        (writer, true),
+        (keeper, true),
+        (blind, false),
+        (short, false),
+        (no_run, false),
+        (no_bound, false),
+    ] {
+        let rows = [Family::ShardRecord, Family::SuffixRun, Family::SuffixBound];
+        let case = format!("{:?}", rows.map(|family| standby_build.versions(family)));
+        let forward = Release {
+            formats: vec![(OLD, keeper), (NEW, writer), (THIRD, standby_build)],
+            ..release(1, NEW)
+        };
+        let mut world = solo();
+        let mut gate = gate();
+        world.hosts.get_mut(&host(3)).unwrap().digest = Some(OLD);
+        let first = tick(&mut gate, &mut world, vec![start(A, forward)]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{case}");
+        let action = first.admitted[0];
+        world.later(20);
+        world.complete(&action);
+        world.hosts.get_mut(&host(3)).unwrap().digest = Some(THIRD);
+        mark(&mut world, 1);
+        tick(&mut gate, &mut world, Vec::new());
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(!unreleased, released, "{case}");
+    }
+}
+
+#[test]
+fn a_return_to_a_build_that_reads_no_mark_restarts_no_owner_of_a_marked_record() {
+    let [_, keeper, blind, _] = mark_builds();
+    let mut world = solo();
+    let mut gate = gate();
+    mark(&mut world, 1);
+    let back = back_to(keeper, blind);
+    let first = tick(&mut gate, &mut world, vec![start(A, back)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    assert_eq!(held(&first), (State::Held, Some(Reason::Incompatible), 0));
+    end_at(&mut world, 1, 160);
+    world.later(1);
+    let cleared = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&cleared),
+        [(1, 1)],
+        "behind the checkpoint that passes the mark"
+    );
+}
+
+/// Behind a return from the writer of marks to the build that keeps them no host runs the writer, so no pair of sets
+/// names what a marked record's blocks hold. A build that does not take them gets no owner, no standby and no marked
+/// record of a wave beside it.
+#[test]
+fn a_build_that_reads_a_marked_record_and_not_its_runs_or_their_bound_takes_none() {
+    let [writer, keeper, ..] = mark_builds();
+    for (what, half) in half_readers() {
+        for (format, single) in [(8, None), (9, Some(false)), (10, Some(true))] {
+            let mut world = solo();
+            mark(&mut world, 1);
+            let record = world.records.get_mut(&shard(1)).unwrap();
+            if single != Some(false) {
+                record.standby = None;
+            }
+            if single == Some(true) {
+                record.reach = Reach::Instance;
+            }
+            assert_eq!(record.version(), format, "{what}");
+            let mut gate = gate();
+            let onward = vec![start(A, back_to(keeper, half))];
+            let first = tick(&mut gate, &mut world, onward);
+            assert_eq!(first.decisions, [Decision::Accepted], "{what}, {format}");
+            let refused = (State::Held, Some(Reason::Incompatible), 0);
+            assert_eq!(held(&first), refused, "{what}, {format}: the owner");
+        }
+
+        let mut world = solo();
+        mark(&mut world, 3);
+        let mut gate = gate();
+        let onward = vec![start(A, back_to(keeper, half))];
+        let first = tick(&mut gate, &mut world, onward);
+        let refused = (State::Held, Some(Reason::Incompatible), 0);
+        assert_eq!(held(&first), refused, "{what}: the host that stands by");
+
+        let mut world = solo();
+        let mut gate = super::gate();
+        let back = vec![start(A, back_to(writer, half))];
+        let first = tick(&mut gate, &mut world, back);
+        let refused = [Decision::Refused(Reason::Incompatible)];
+        assert_eq!(first.decisions, refused, "{what}: from the writer itself");
     }
 }

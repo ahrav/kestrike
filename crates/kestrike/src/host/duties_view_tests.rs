@@ -1038,6 +1038,62 @@ fn a_view_submitted_a_listing_period_behind_the_adoption_carries_no_listing() {
     });
 }
 
+#[test]
+fn the_polls_between_two_listings_judge_by_one_listing_and_the_provider_is_asked_once_a_listing_period()
+ {
+    const LISTING_PERIOD_US: u64 = 50 * TEST_VIEW_US;
+    const LISTING_DEADLINE_US: u64 = 1_000;
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing.clone()));
+        let mut first = None;
+        let mut seen = 0;
+        let (mut polls, mut next) = (Vec::new(), None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if next.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                let exit = duties.turn(owner, now);
+                let Some((adopted, stamp, calls)) = first else {
+                    if duties.open == Open::Opened
+                        && let Some((_, at, stamp)) = duties.listed.as_ref()
+                    {
+                        first = Some((*at, *stamp, listing.calls()));
+                        seen = duties.stamp;
+                    }
+                    return exit;
+                };
+                if listing.calls() > calls {
+                    let spaced = now + LISTING_DEADLINE_US >= adopted + LISTING_PERIOD_US;
+                    next = Some((spaced, listing.calls() - calls));
+                } else if let Some((_, listed, view)) = duties.viewing.as_ref()
+                    && *view != seen
+                {
+                    seen = *view;
+                    polls.push(listed.as_ref().map(|(.., of)| *of == stamp));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let strayed = (polls.iter())
+            .filter(|carried| **carried != Some(true))
+            .count();
+        assert_eq!(
+            (polls.len() >= 2, strayed, next),
+            (true, 0, Some((true, 1))),
+            "(two polls or more stand between the first listing and the provider's next call, the polls among \
+             them that carry another listing than the first or none, (whether that next call came one listing \
+             period of {LISTING_PERIOD_US} behind the first listing's request or later, where the request \
+             stands at most one listing deadline of {LISTING_DEADLINE_US} ahead of the adoption, the calls the \
+             provider took there)): {} polls",
+            polls.len()
+        );
+    });
+}
+
 /// The view's snapshot takes the last listing only while that listing is at most one listing period old at the
 /// view's submission. The first view here whose turn samples the clock in the second half of the period pauses
 /// for one whole period between that sample and its steps, and the next turn samples the clock behind the pause:

@@ -13,7 +13,7 @@ use crate::storage::{
     AttachFacts, BufferArena, Classification, CommandTable, CommandToken, CompletionSink,
     DeviceGeometry, DeviceRange, Disk, DmaRange, EngineBudget, LossWord, Native, Platform,
     QuiesceProgress, QuiesceStatus, Quiesced, RefusalReason, ReportError, ReservationCommand,
-    ReservationLimits, SpdkDisk, SubmitRefusal, Terminal,
+    ReservationLimits, SpdkDisk, SubmitRefusal, Terminal, clock_ticks,
 };
 
 /// Only this module and its descendants can construct the token that authorizes one call to
@@ -205,17 +205,24 @@ struct Release<'a, 'l, N: Native> {
     own: Pair,
     limits: ReservationLimits,
     ordinal: u64,
+    /// The host's boot time in nanoseconds ahead of the last submit. It counts the time the host sleeps as well.
+    asked: Option<u64>,
 }
 
 impl<'l, N: Native> Release<'_, 'l, N> {
     fn submit(&mut self, command: ReservationCommand) -> Result<CommandToken, String> {
         let ordinal = self.ordinal;
         self.ordinal += 1;
+        self.asked = clock_ticks(libc::CLOCK_BOOTTIME);
         self.table
             .submit_reservation(command, ordinal)
             .map_err(|refusal| format!("was refused at its submit: {refusal:?}"))
     }
 
+    /// Waits for the end of `token`'s `command`, the last one submitted, inside the command's bound, which begins
+    /// ahead of its submit. The clock is asked between the poll that takes an end and the judgment of it, as a tick of
+    /// the volume asks it: an end of success first seen past the bound shows nothing and counts as no answer, and so
+    /// does one behind a clock that gave no reading. An end of another status is told by that status, late or not.
     fn answered(&mut self, token: CommandToken, command: ReservationCommand) -> Result<(), String> {
         let timeout = if command.is_report() {
             self.limits.report_timeout()
@@ -223,10 +230,13 @@ impl<'l, N: Native> Release<'_, 'l, N> {
             self.limits.preempt_timeout()
         };
         let requested = command.len(self.limits);
-        let sent = Instant::now();
+        let unanswered_in_time = || format!("had no answer within {timeout} us");
         let mut out = Vec::with_capacity(usize::from(self.table.report().depth));
         loop {
             self.table.poll(&mut out);
+            let taken = (self.asked.zip(clock_ticks(libc::CLOCK_BOOTTIME)))
+                .map(|(asked, now)| now.saturating_sub(asked));
+            let late = taken.is_none_or(|ns| ns > timeout.saturating_mul(1_000));
             let ended = out.drain(..).find(|terminal| terminal.token() == token);
             let unanswered = if self.table.recorded_loss() {
                 "met a device loss".to_owned()
@@ -236,7 +246,9 @@ impl<'l, N: Native> Release<'_, 'l, N> {
                         status: Some(status),
                         report_error: None,
                         ..
-                    } if status.classify(requested) == Classification::Success => Ok(()),
+                    } if status.classify(requested) == Classification::Success => {
+                        (!late).then_some(()).ok_or_else(unanswered_in_time)
+                    }
                     Terminal::Reservation {
                         status,
                         report_error,
@@ -246,8 +258,8 @@ impl<'l, N: Native> Release<'_, 'l, N> {
                     )),
                     _ => Err("ended as a medium command".to_owned()),
                 };
-            } else if sent.elapsed() > Duration::from_micros(timeout) {
-                format!("had no answer within {timeout} us")
+            } else if late {
+                unanswered_in_time()
             } else {
                 continue;
             };
@@ -334,6 +346,7 @@ pub(super) fn released<'l, N: Native, P: Platform>(
         own,
         limits,
         ordinal: 0,
+        asked: None,
     };
     let outcome = (release.run().map(|()| None)).map_err(|kept| kept.line(own));
     parks_behind(&outcome, true, park_act(arena));
