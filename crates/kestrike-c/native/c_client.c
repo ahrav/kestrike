@@ -29,7 +29,8 @@
  * on `requests`, prints its `READY` line and, where NOTIFY_SOCKET names the
  * service manager's socket, sends `READY=1` there; it reads no other
  * variable. It then answers the request words of `kestrike-client` (`fill`,
- * `put`, `get`, `miss`, `concurrent-gets`, `status`), one line each way for
+ * `put`, `replace`, `purge-replace`, `get`, `miss`, `concurrent-gets`,
+ * `status`), one line each way for
  * each connection, until SIGTERM or SIGINT, stops the runtime, reads the free
  * hugepages a third time, publishes `end` and prints its `END` line. It ends
  * at 0 only where it reported ready, its listener did not fail, the stop held
@@ -116,6 +117,29 @@
  * that ended stopped or contained or had no completion, or where the clock
  * gave no leave for a further attempt.
  *
+ * The steps `replace` and `purge-replace` put a key a second time, as the
+ * hosted program's do: each names an object that a `put` of this start
+ * published and that it has not replaced, and puts the object's later bytes,
+ * the generator's bytes behind those of its first write, under the same key
+ * at the cache version LATER, through the loop of the step `put`.
+ * `purge-replace` first invalidates the key's version VERSION and puts only
+ * behind an acknowledged invalidate. For any other object the step submits
+ * nothing and its reply's code is `check:object`. Its code is `check:purge`
+ * for a purge that was not acknowledged, `check:replace` for a put that did
+ * not end published, and `check:owner` for a put that another owner
+ * published than the start's last `put`: neither step feeds the facts an
+ * owner change is read from, so each belongs ahead of a change. The step
+ * `get` reads a replaced key once, at the place of its first put, holds it
+ * to its later bytes and names what came back behind the key's fact:
+ * `:later`, `:earlier` for the bytes of the first write, or `:missing`; its
+ * reply and the status count the three as the pair `replaced`, three zeroes
+ * where no key was replaced. The first bytes fail the step, with
+ * `check:purged` behind a purge under every word, and with `check:earlier`
+ * behind a replace unless the start saw an owner change behind that replace
+ * and the step's word `--ended killed` says that the earlier owner was
+ * killed; a miss passes where the start passes one for a put, and only
+ * where the replace too stood ahead of the change.
+ *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted
  * program's `check requests` reads of an owner change: `session`, the owners
@@ -197,6 +221,8 @@ static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
 #define AGAIN_US 1000
 /* How long a `put` rests between one attempt and the next. */
 #define REST_US 5000
+/* The cache version at which `replace` and `purge-replace` put an object's later bytes. */
+#define LATER 2
 
 /* SHA-256 (FIPS 180-4), for the digest a get's fact carries. */
 struct sha256 {
@@ -323,6 +349,29 @@ static uint64_t keyed(struct object object, uint8_t *key)
 	return stream;
 }
 
+/*
+ * THE SEED GIVES EVERY BYTE: the stream `count` bytes behind `stream`. The
+ * later bytes of an object, which a replace puts, stand behind its first
+ * write's, so at the first write's length behind the key.
+ */
+static uint64_t behind(uint64_t stream, uint32_t count)
+{
+	while (count-- > 0)
+		(void)generated(&stream);
+	return stream;
+}
+
+/* Whether the `count` bytes at `bytes` are the generator's from `stream` on. */
+static int generated_at(const uint8_t *bytes, uint32_t count, uint64_t stream)
+{
+	uint32_t at;
+
+	for (at = 0; at < count; at++)
+		if (bytes[at] != generated(&stream))
+			return 0;
+	return 1;
+}
+
 /* Object `place` of the fill set of `seed`, from 0. */
 static struct object filled(uint32_t seed, unsigned place)
 {
@@ -333,7 +382,10 @@ static struct object filled(uint32_t seed, unsigned place)
  * How one request ended: its completion's outcome, or the cause that refused
  * its submit, or neither for a request with no completion to read, as one
  * whose call the library did not answer. `exact` marks a complete get that
- * returned its object's exact bytes, `us` runs between the two instants the
+ * returned the exact bytes of the write it was held to, an object's first or
+ * a replaced key's later one, and `earlier` a complete get of a replaced key
+ * that returned the bytes of the key's first write; `us` runs between the two
+ * instants the
  * runtime stamped on the completion, its first attempt and its end, so it
  * leaves out the C call, the wait's return, the comparison and the release,
  * `end_us` is the second of those instants, and `digest` is `-` but for a
@@ -344,7 +396,7 @@ static struct object filled(uint32_t seed, unsigned place)
 struct ended {
 	uint8_t outcome;
 	uint8_t cause;
-	int exact, endpoint_read, status_read;
+	int exact, earlier, endpoint_read, status_read;
 	uint32_t endpoint;
 	uint16_t status;
 	uint64_t us, end_us;
@@ -364,20 +416,27 @@ static const char *const CAUSE[] = {
 #define READING 104
 
 /*
+ * How `ended` reads in a fact: the outcome's name, `Refused` with the cause's
+ * name, or `Gone`.
+ */
+static const char *ending(const struct ended *ended)
+{
+	if (ended->outcome != 0 && ended->outcome < sizeof OUTCOME / sizeof *OUTCOME)
+		return OUTCOME[ended->outcome];
+	if (ended->outcome == 0 && ended->cause < sizeof CAUSE / sizeof *CAUSE)
+		return CAUSE[ended->cause];
+	return "Gone";
+}
+
+/*
  * Writes the fact of `object`'s request into `fact`: the object's name,
- * `<number>.<generation>`, then the outcome's name, `Refused` with the cause's
- * name, or `Gone`, and behind that, where `digest` is set, the get's digest.
+ * `<number>.<generation>`, then the ending's name, and behind that, where
+ * `digest` is set, the get's digest.
  */
 static void stated(struct object object, const struct ended *ended, int digest, char *fact)
 {
-	const char *how = "Gone";
-
-	if (ended->outcome != 0 && ended->outcome < sizeof OUTCOME / sizeof *OUTCOME)
-		how = OUTCOME[ended->outcome];
-	else if (ended->outcome == 0 && ended->cause < sizeof CAUSE / sizeof *CAUSE)
-		how = CAUSE[ended->cause];
-	snprintf(fact, READING, "%u.%" PRIu32 ":%s%s%s", object.number, object.generation, how,
-		 digest ? ":" : "", digest ? ended->digest : "");
+	snprintf(fact, READING, "%u.%" PRIu32 ":%s%s%s", object.number, object.generation,
+		 ending(ended), digest ? ":" : "", digest ? ended->digest : "");
 }
 
 /*
@@ -386,14 +445,16 @@ static void stated(struct object object, const struct ended *ended, int digest, 
  * get, the digest of what it returned, the SHA-256 over the metadata's length
  * as four big-endian bytes and then the bytes, and whether those are the exact
  * bytes of `object`, whose stream stands at `stream`, behind its metadata's
- * length. The bytes are read through the completion's pointer, ahead of the
- * completion's release.
+ * length: those of its first write or, under `later`, those of the write that
+ * replaced it, and then also whether they are the first write's. The bytes
+ * are read through the completion's pointer, ahead of the completion's
+ * release.
  */
 static void completed(const kestrike_completion *completion, struct object object,
-		      uint64_t stream, struct ended *ended)
+		      uint64_t stream, int later, struct ended *ended)
 {
 	uint32_t metadata = completion->metadata_len;
-	uint32_t count = metadata + completion->body_len, at;
+	uint32_t count = metadata + completion->body_len;
 	uint8_t length[4] = { (uint8_t)(metadata >> 24), (uint8_t)(metadata >> 16),
 			      (uint8_t)(metadata >> 8), (uint8_t)metadata };
 	struct sha256 hash = SHA256_INITIAL;
@@ -411,20 +472,27 @@ static void completed(const kestrike_completion *completion, struct object objec
 	sha256_update(&hash, length, sizeof length);
 	sha256_update(&hash, completion->bytes, count);
 	sha256_digits(&hash, ended->digest);
-	ended->exact = metadata == METADATA && completion->body_len == object.body;
-	for (at = 0; ended->exact && at < count; at++)
-		ended->exact = completion->bytes[at] == generated(&stream);
+	if (metadata != METADATA || completion->body_len != object.body)
+		return;
+	if (!later) {
+		ended->exact = generated_at(completion->bytes, count, stream);
+		return;
+	}
+	ended->exact = generated_at(completion->bytes, count, behind(stream, count));
+	ended->earlier = !ended->exact && generated_at(completion->bytes, count, stream);
 }
 
 /*
  * A put through `handle`: a lend, its write of the `METADATA + body` bytes at
- * `bytes` and its put under `key`. Returns what the lend, the clock's read or
+ * `bytes` and its put under `key` at the cache version `version`. Returns
+ * what the lend, the clock's read or
  * the put returned where one did not answer KESTRIKE_OK, the write's answer
  * unread, or KESTRIKE_OK with the put's answer in `submitted`, where a refused
  * lend reads as its cause.
  */
 static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const uint8_t *bytes,
-			uint32_t body, uint64_t deadline_us, kestrike_submit_result *submitted)
+			uint32_t body, uint64_t version, uint64_t deadline_us,
+			kestrike_submit_result *submitted)
 {
 	kestrike_put put = { .key = key, .version = VERSION, .deadline_us = deadline_us,
 			     .metadata_len = METADATA, .body_len = body, .ttl_ms = TTL_MS };
@@ -432,6 +500,7 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
 	uint64_t written;
 	int32_t answer = kestrike_lend(handle, &lent);
 
+	put.version = version;
 	if (answer != KESTRIKE_OK)
 		return answer;
 	if (lent.loan_present != KESTRIKE_PRESENT) {
@@ -508,26 +577,33 @@ static void rowed(kestrike_handle_token handle, struct rows *rows)
 	rows->count = (int)count;
 }
 
+/* The requests a step submits: a get, a put, and the invalidate of a key's first version. */
+enum { REQUEST_GET, REQUEST_PUT, REQUEST_PURGE };
+
 /*
  * Submits one request of `object` through `handle` and reads how it ended into
- * `ended`: a lend, its write and its put where `put` is set, else a get; then
- * a wait, the read of the completion and one release. THE WORDS HOLD NO
+ * `ended`: as `what` names it, a lend, its write and its put, a get, or an
+ * invalidate of the cache version VERSION alone; then
+ * a wait, the read of the completion and one release. Under `later` the
+ * request holds the write that replaces the object: a put writes the later
+ * bytes at the version LATER, and a get is held to them. THE WORDS HOLD NO
  * REQUEST LOGIC: the request driver behind the handle decides each outcome. A
  * request that did not start, by a table with no free entry or an owner that
  * is unavailable, is submitted again while that leaves time ahead of
  * `deadline_us`. Where `ahead` is set, the rows are read into it ahead of each
  * submit, so it holds the reading ahead of the submit that was sent.
  */
-static void settled(kestrike_handle_token handle, struct object object, int put,
+static void settled(kestrike_handle_token handle, struct object object, int what, int later,
 		    uint64_t deadline_us, struct ended *ended, struct rows *ahead)
 {
 	/* The bytes of a put, which the service's one thread alone makes. */
 	static uint8_t bytes[METADATA + BODY_CAP];
 	uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
-	uint64_t stream = keyed(object, key), written = stream;
+	uint64_t stream = keyed(object, key);
+	uint64_t written = later ? behind(stream, METADATA + object.body) : stream;
 	uint32_t at;
 
-	for (at = 0; put && at < METADATA + object.body; at++)
+	for (at = 0; what == REQUEST_PUT && at < METADATA + object.body; at++)
 		bytes[at] = generated(&written);
 	do {
 		kestrike_submit_result submitted;
@@ -540,8 +616,12 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 		answer = kestrike_now_us(handle, &now_us);
 		if (ahead != NULL)
 			rowed(handle, ahead);
-		if (answer == KESTRIKE_OK && put)
-			answer = lent_put(handle, key, bytes, object.body, deadline_us, &submitted);
+		if (answer == KESTRIKE_OK && what == REQUEST_PUT)
+			answer = lent_put(handle, key, bytes, object.body, later ? LATER : VERSION,
+					  deadline_us, &submitted);
+		else if (answer == KESTRIKE_OK && what == REQUEST_PURGE)
+			answer = kestrike_invalidate(handle, key, VERSION, VERSION, now_us,
+						     deadline_us, &submitted);
 		else if (answer == KESTRIKE_OK)
 			answer = kestrike_get(handle, key, now_us, deadline_us, &submitted);
 		if (answer != KESTRIKE_OK)
@@ -556,7 +636,7 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 		} else if (taken.state != KESTRIKE_TAKEN_DONE) {
 			return;
 		} else {
-			completed(&taken.completion, object, stream, ended);
+			completed(&taken.completion, object, stream, later, ended);
 			/* A completion the library did not release reads as none, as a request with no completion. */
 			if (kestrike_completion_release(handle, submitted.ticket) != KESTRIKE_OK)
 				*ended = (struct ended){ .digest = "-" };
@@ -593,12 +673,13 @@ static void add(struct line *line, const char *format, ...)
 
 /*
  * The closed table of a request line: the words a step takes beside its name,
- * each with the most its number reads, and the six steps, each with its words
+ * each with the most its number reads, and the eight steps, each with its words
  * as bits. A line is its step and then each of that step's words once, in any
  * order, with its value, a space apart, as the asking word's command line gave
- * them.
+ * them. One word reads no number and can be left out: `--ended`, which takes
+ * `killed` alone and tells the step `get` that the earlier owner was killed.
  */
-enum { SEED, CYCLE, PLACE, THREADS, GETS, LIMIT_MS, ASKS };
+enum { SEED, CYCLE, PLACE, THREADS, GETS, LIMIT_MS, ENDED, ASKS };
 static const struct {
 	const char *name;
 	uint64_t most;
@@ -609,15 +690,18 @@ static const struct {
 	[THREADS] = { "--threads", ENTRIES },
 	[GETS] = { "--gets", UINT32_MAX },
 	[LIMIT_MS] = { "--limit-ms", UINT64_MAX },
+	[ENDED] = { "--ended", 1 },
 };
-enum { FILL_SET, PUT_ONE, GET_ALL, MISS, CONCURRENT_GETS, STATUS, STEPS };
+enum { FILL_SET, PUT_ONE, REPLACE, PURGE_REPLACE, GET_ALL, MISS, CONCURRENT_GETS, STATUS, STEPS };
 static const struct {
 	const char *name;
 	unsigned words;
 } STEP[STEPS] = {
 	[FILL_SET] = { "fill", 1 << SEED | 1 << LIMIT_MS },
 	[PUT_ONE] = { "put", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
-	[GET_ALL] = { "get", 1 << SEED | 1 << LIMIT_MS },
+	[REPLACE] = { "replace", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
+	[PURGE_REPLACE] = { "purge-replace", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
+	[GET_ALL] = { "get", 1 << SEED | 1 << LIMIT_MS | 1 << ENDED },
 	[MISS] = { "miss", 1 << SEED | 1 << LIMIT_MS },
 	[CONCURRENT_GETS] = { "concurrent-gets",
 			      1 << SEED | 1 << THREADS | 1 << GETS | 1 << LIMIT_MS },
@@ -630,7 +714,8 @@ static const struct {
  * refuses: a step or a word outside the table, a word of another step, a word
  * given twice, left out or with no value, or a number outside its range. The
  * threaded step takes one thread or more and no fewer gets than threads, and
- * a limit is above zero.
+ * a limit is above zero. The word `--ended` reads as 1 where it stands with
+ * `killed` and as 0 where it was left out; any other value of it is refused.
  */
 static int asked(char *line, uint64_t *value)
 {
@@ -661,10 +746,15 @@ static int asked(char *line, uint64_t *value)
 			return -1;
 		text[word] = given;
 	}
-	for (word = 0; word < ASKS; word++)
-		if ((STEP[step].words >> word & 1) &&
-		    (text[word] == NULL || !number(text[word], ASK[word].most, &value[word])))
+	for (word = 0; word < ASKS; word++) {
+		if (!(STEP[step].words >> word & 1))
+			continue;
+		if (word == ENDED && (text[word] == NULL || strcmp(text[word], "killed") == 0))
+			value[word] = text[word] != NULL;
+		else if (word == ENDED || text[word] == NULL ||
+			 !number(text[word], ASK[word].most, &value[word]))
 			return -1;
+	}
 	if (((STEP[step].words >> LIMIT_MS & 1) && value[LIMIT_MS] == 0) ||
 	    (step == CONCURRENT_GETS && (value[THREADS] == 0 || value[GETS] < value[THREADS])))
 		return -1;
@@ -674,23 +764,38 @@ static int asked(char *line, uint64_t *value)
 /*
  * What a served start keeps of the steps it answered, by the facts' keys in
  * their byte order: each step's fact as its last run left it, a start's puts
- * in one fact, and the two facts an owner change is read from, `first_hit_us`
+ * in one fact, with each replace of a key behind the put it names, the count
+ * `replaced` of what the last `get` returned of the replaced keys, and the
+ * two facts an owner change is read from, `first_hit_us`
  * and `session`. A fact that would pass a frame is kept as `over`, and every
  * line that would hold it is answered by the frame's code.
  */
-enum { CONCURRENT, FILLED, FIRST_HIT, GOT, MISSED, PUTS, SESSION, FACTS };
+enum { CONCURRENT, FILLED, FIRST_HIT, GOT, MISSED, PUTS, REPLACED, SESSION, FACTS };
 static const char *const FACT[FACTS] = {
-	"concurrent", "fill", "first_hit_us", "get", "miss", "put", "session",
+	"concurrent", "fill", "first_hit_us", "get", "miss", "put", "replaced", "session",
 };
 static struct line facts[FACTS];
 /*
  * The objects this start's puts published, in their order. The puts' fact
  * holds at most 256 of them below a frame's length, 15 bytes or more each and
  * a comma between two; the put that takes the fact `over` stands here alone,
- * and no put runs behind it.
+ * and no put runs behind it. A replace's entry stands in that fact too and
+ * adds no object here.
  */
 static struct object published[FRAME / 16 + 1];
 static unsigned publishes;
+/*
+ * The keys a `replace` or a `purge-replace` of this start put at the later
+ * version, each at the place among `published` of its object's first put:
+ * `word` is 0 for a key that was not replaced and else the step that
+ * replaced it, REPLACE or PURGE_REPLACE, and `puts` is the count of the puts
+ * the start had published by then, which says on which side of an owner
+ * change the replace stands.
+ */
+static struct {
+	int word;
+	unsigned puts;
+} replaced[sizeof published / sizeof *published];
 /* The facts a step has left so far, as bits: an empty fact is one too. */
 static unsigned kept;
 
@@ -773,7 +878,9 @@ static struct publisher published_by(const struct ended *ended, const struct row
  * puts it again, the same key, version and bytes, behind each attempt that
  * ended otherwise than published, stopped or contained and behind each
  * attempt that ended published under a session that `published_by` did not
- * read, where `again` gives leave. THE WORDS HOLD NO REQUEST LOGIC: a runtime
+ * read, where `again` gives leave. The steps `replace` and `purge-replace`
+ * put through this loop as well: under `later` each attempt holds the write
+ * that replaces the object. THE WORDS HOLD NO REQUEST LOGIC: a runtime
  * that stopped or was contained takes no further request; behind every
  * other ending this program, the library's caller, decides on a new write,
  * and the library sends no put again.
@@ -807,7 +914,7 @@ static struct publisher published_by(const struct ended *ended, const struct row
  * ended failed with one, or -1 where none did; the step states it beside no
  * put that published.
  */
-static struct ended put_again(kestrike_handle_token handle, struct object object,
+static struct ended put_again(kestrike_handle_token handle, struct object object, int later,
 			      uint64_t deadline_us, struct publisher *by, uint32_t *attempts,
 			      int *refused)
 {
@@ -819,7 +926,7 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 	*refused = -1;
 	for (;;) {
 		*attempts += *attempts < UINT32_MAX;
-		settled(handle, object, 1, deadline_us, &ended, &ahead);
+		settled(handle, object, REQUEST_PUT, later, deadline_us, &ended, &ahead);
 		if (ended.outcome == KESTRIKE_OUTCOME_PUBLISHED) {
 			rowed(handle, &behind);
 			*by = published_by(&ended, &ahead, &behind);
@@ -837,26 +944,35 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 }
 
 /*
+ * Whether `by`, the owner that published a put, shows an owner change against
+ * `was`, the owner that published the put ahead of it: two endpoints that
+ * were both read and differ, whatever was read of their sessions, or two
+ * sessions that were both read and differ in owner boot nonce or tenure. A
+ * restart whose session was not read stays unseen: its endpoint does not
+ * differ.
+ */
+static int moved(const struct publisher *was, const struct publisher *by)
+{
+	return (was->endpoint_read && by->endpoint_read && was->endpoint != by->endpoint) ||
+	       (was->session_read && by->session_read &&
+		(was->generation != by->generation || was->epoch != by->epoch ||
+		 memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0));
+}
+
+/*
  * Keeps `object`, which a put of this start published at `by`, the put's step
  * taken at `took_us`: the object joins the published ones and the last two
  * puts the fact `session` states. Where `by` shows an owner change against
- * the owner that published the put before it, this object is the first put
- * from an owner change on, and the time to the first hit counts from
- * `took_us`. A change is two endpoints that were both read and differ,
- * whatever was read of their sessions, or two sessions that were both read
- * and differ in owner boot nonce or tenure. A restart whose session was not
- * read stays unseen: its endpoint does not differ.
+ * the owner that published the put before it (`moved`), this object is the
+ * first put from an owner change on, and the time to the first hit counts
+ * from `took_us`.
  */
 static void keep(struct object object, const struct publisher *by, uint64_t took_us)
 {
 	const struct publisher *was = lasts > 0 ? &last[lasts - 1].by : NULL;
 	unsigned at, byte;
 
-	if (was != NULL &&
-	    ((was->endpoint_read && by->endpoint_read && was->endpoint != by->endpoint) ||
-	     (was->session_read && by->session_read &&
-	      (was->generation != by->generation || was->epoch != by->epoch ||
-	       memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)))) {
+	if (was != NULL && moved(was, by)) {
 		changed = (int)publishes;
 		met_us = took_us;
 		met = 1;
@@ -913,6 +1029,35 @@ static int missable(unsigned place)
 	return 1;
 }
 
+/*
+ * The place among `published` of the first put of `object`, or -1 for an
+ * object that no put of this start published.
+ */
+static int placed(struct object object)
+{
+	unsigned at;
+
+	for (at = 0; at < publishes; at++)
+		if (published[at].number == object.number &&
+		    published[at].generation == object.generation)
+			return (int)at;
+	return -1;
+}
+
+/*
+ * Whether a get at `place` of the walk may read what a cold owner gives
+ * behind the owner change the start saw: `missable` names the place, and a
+ * replace of its key stood ahead of that change as well. A key that was put
+ * at the later version from the change on is one the owner behind the change
+ * published, so its get returns those bytes. The walk reads a replaced key at
+ * the place of its first put alone, which is where `replaced` marks it.
+ */
+static int cold(unsigned place)
+{
+	return missable(place) && (place < 4 || replaced[place - 4].word == 0 ||
+				   replaced[place - 4].puts <= (unsigned)changed);
+}
+
 /* The instant `limit_ms` from now on the runtime's clock: a step's deadline. */
 static uint64_t deadline(kestrike_handle_token handle, uint64_t limit_ms)
 {
@@ -943,25 +1088,37 @@ static void noted(struct object object, const struct ended *ended, int digest,
 
 /*
  * Runs one request of `object` for `step`, a put for the fill and else a get,
- * and notes its fact and its time in `text` and `us`.
+ * and notes its fact and its time in `text` and `us`. Under `later` a get of
+ * the step `get` is held to the write that replaced the object, and its fact
+ * then ends in the name of what it returned: `:later` for the later bytes,
+ * `:earlier` for those of the key's first write and `:missing` for a get
+ * that ended missing, and in no name for any other ending and for other
+ * bytes.
  */
-static struct ended ran(kestrike_handle_token handle, struct object object, int step,
+static struct ended ran(kestrike_handle_token handle, struct object object, int step, int later,
 			uint64_t deadline_us, struct line *text, struct line *us)
 {
 	struct ended ended;
 
-	settled(handle, object, step == FILL_SET, deadline_us, &ended, NULL);
+	settled(handle, object, step == FILL_SET ? REQUEST_PUT : REQUEST_GET, later, deadline_us,
+		&ended, NULL);
 	noted(object, &ended, step == GET_ALL, text, us);
+	if (later)
+		add(text, "%s",
+		    ended.exact ? ":later" :
+		    ended.earlier ? ":earlier" :
+		    ended.outcome == KESTRIKE_OUTCOME_MISSING ? ":missing" : "");
 	return ended;
 }
 
 /*
  * Keeps a step's fact and forms its reply: `ok` and its pairs where the step
- * passed, else `failed`, the code `check:` with the fact's name, and the
- * pairs: the fact and the times. A start's puts join in one fact, a comma
- * apart; every other fact is as its last run left it.
+ * passed, which a null `failed` says, else `failed`, the code `check:` with
+ * the name `failed`, and the pairs: the fact and the times. A start's puts
+ * join in one fact, a comma apart; every other fact is as its last run left
+ * it.
  */
-static void answered(struct line *reply, int passed, int fact, const struct line *text,
+static void answered(struct line *reply, const char *failed, int fact, const struct line *text,
 		     const struct line *us)
 {
 	if (fact == PUTS)
@@ -969,10 +1126,10 @@ static void answered(struct line *reply, int passed, int fact, const struct line
 	else
 		facts[fact] = *text;
 	kept |= 1u << fact;
-	if (passed)
+	if (failed == NULL)
 		add(reply, "ok");
 	else
-		add(reply, "failed code=check:%s", FACT[fact]);
+		add(reply, "failed code=check:%s", failed);
 	add(reply, " %s=%s us=%s", FACT[fact], text->text, us->text);
 	reply->over |= text->over | us->over;
 }
@@ -1026,7 +1183,7 @@ static void *worked(void *given)
 		if (kestrike_now_us(tally.handle, &now_us) != KESTRIKE_OK ||
 		    now_us >= tally.deadline_us)
 			break;
-		settled(tally.handle, object, 0, tally.deadline_us, &ended, NULL);
+		settled(tally.handle, object, REQUEST_GET, 0, tally.deadline_us, &ended, NULL);
 		stated(object, &ended, 1, fact);
 		pthread_mutex_lock(&tallying);
 		tally.exact += (uint32_t)ended.exact;
@@ -1096,7 +1253,7 @@ static void concurrent(kestrike_handle_token handle, const uint64_t *value, uint
 	for (at = 0; at < tally.readings; at++)
 		add(text, "%s%s:%" PRIu32, at > 0 ? "," : "", tally.reading[at].fact,
 		    tally.reading[at].count);
-	answered(reply, tally.exact == tally.gets, CONCURRENT, text, us);
+	answered(reply, tally.exact == tally.gets ? NULL : FACT[CONCURRENT], CONCURRENT, text, us);
 }
 
 /*
@@ -1138,25 +1295,111 @@ static int peered(kestrike_handle_token handle, struct line *text)
 }
 
 /*
+ * The steps `replace` and `purge-replace`, whichever `step` is, into `reply`:
+ * puts the later bytes of `object` under its key at the version LATER, through
+ * the loop of the step `put`; `purge-replace` first invalidates the key's
+ * version VERSION, and puts only behind an acknowledged invalidate. The step
+ * names an object that a `put` of this start published and that it has not
+ * replaced: for any other it submits nothing and keeps nothing, and the
+ * reply's code is `check:object`.
+ *
+ * The step passes where the purge, if one was asked, was acknowledged and the
+ * put ended published at the owner of the put ahead of it. Its code names the
+ * first of these that does not hold: `purge`, `replace`, or `owner` for a put
+ * that another owner published than the start's last `put` (`moved`). The
+ * step belongs ahead of an owner change: it feeds neither the fact `session`
+ * nor the time to the first hit, so the reading of a change stays with the
+ * step `put`, and a start that met one here would see none. Only a step that
+ * passed replaces the key in the start's books.
+ *
+ * The reply's pair is the step's own: the object's name, the purge's ending
+ * where one was asked, and the put's, `-` for a put that was not submitted
+ * and `OwnerChanged` for one that ended published at another owner. The puts'
+ * fact takes the same entry with the step's name behind the object's, so a
+ * status states each write in its order. `us` holds the time of each request,
+ * and `attempts` and `refused` are the put's, as the step `put` states them.
+ */
+static void replace(kestrike_handle_token handle, int step, struct object object,
+		    uint64_t deadline_us, struct line *reply)
+{
+	struct line endings = { 0 }, us = { 0 };
+	const char *failed = NULL;
+	int first = placed(object), refused = -1, put_published = 0;
+	uint32_t attempts = 0;
+	struct publisher by;
+	struct ended ended;
+
+	if (first < 0 || replaced[first].word != 0) {
+		add(reply, "failed code=check:object");
+		return;
+	}
+	if (step == PURGE_REPLACE) {
+		settled(handle, object, REQUEST_PURGE, 0, deadline_us, &ended, NULL);
+		add(&endings, "%s:", ending(&ended));
+		add(&us, "%" PRIu64, ended.us);
+		if (ended.outcome != KESTRIKE_OUTCOME_ACKNOWLEDGED)
+			failed = "purge";
+	}
+	if (failed == NULL) {
+		ended = put_again(handle, object, 1, deadline_us, &by, &attempts, &refused);
+		put_published = ended.outcome == KESTRIKE_OUTCOME_PUBLISHED;
+		/* The object's put was kept, so a last put stands. */
+		if (!put_published)
+			failed = "replace";
+		else if (moved(&last[lasts - 1].by, &by))
+			failed = "owner";
+		add(&endings, "%s", put_published && failed != NULL ? "OwnerChanged" : ending(&ended));
+		add(&us, "%s%" PRIu64, us.length > 0 ? "," : "", ended.us);
+	} else {
+		add(&endings, "-");
+	}
+	if (failed == NULL) {
+		replaced[first].word = step;
+		replaced[first].puts = publishes;
+	}
+	/* The object's put stands in the puts' fact, so this entry stands behind a comma. */
+	add(&facts[PUTS], ",%u.%" PRIu32 ":%s:%s", object.number, object.generation,
+	    STEP[step].name, endings.text);
+	if (failed == NULL)
+		add(reply, "ok");
+	else
+		add(reply, "failed code=check:%s", failed);
+	add(reply, " %s=%u.%" PRIu32 ":%s us=%s attempts=%" PRIu32, STEP[step].name, object.number,
+	    object.generation, endings.text, us.text, attempts);
+	if (failed != NULL && !put_published && refused >= 0)
+		add(reply, " refused=%d", refused);
+}
+
+/*
  * Answers `line`, a request's line, through `handle` into `reply`. WHAT A STEP
  * PASSES ON: a put passes only as published, a get only as complete with its
  * object's exact bytes, and a miss only as missing, which the owner decided.
  * One miss passes a `get`: once the start saw an owner change, an object
- * that `missable` names may read missing, since a cache's owner that starts
- * cold holds nothing an earlier tenure held. A
+ * that `cold` names may read missing, since a cache's owner that starts
+ * cold holds nothing an earlier tenure held. A replaced key stands once in
+ * the walk, at the place of its first put, and its get is held to its later
+ * bytes; its fact names what came back, and the step counts the names in the
+ * fact `replaced`, three zeroes where no key was replaced. The first bytes of
+ * a replaced key fail the step: with the code `check:purged` behind a purge,
+ * under every word, since an acknowledged invalidate ends the service of its
+ * version for good, and with `check:earlier` behind a replace, unless the
+ * place is cold and the step was told that the earlier owner was killed.
+ * The code of a failed `get` is the first of `get`, `purged` and `earlier`
+ * that one of its gets gives. A
  * walk of gets starts no read at or behind the step's deadline, and a walk the
  * deadline cut fails its step. `status` answers the facts kept and, behind
  * them, the peers' rows, or the code `check:peers` where their read failed. A
  * line the table refuses reads the code
- * `check:words`, a put behind a puts' fact of a frame's length the code
- * `check:frame`, with nothing submitted, and so does every reply that would
- * pass a frame.
+ * `check:words`, a put or a replace behind a puts' fact of a frame's length
+ * the code `check:frame`, with nothing submitted, and so does every reply
+ * that would pass a frame.
  */
 static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 {
 	struct line text = { 0 }, us = { 0 };
 	uint64_t value[ASKS] = { 0 }, deadline_us, now_us, took_us = 0;
 	int step = asked(line, value), passed = 1, refused;
+	int writes = step == PUT_ONE || step == REPLACE || step == PURGE_REPLACE;
 	uint32_t seed = (uint32_t)value[SEED], attempts;
 	struct object object = { ABSENT, seed, 0 };
 	struct publisher by;
@@ -1165,20 +1408,24 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 
 	memset(reply, 0, sizeof *reply);
 	deadline_us = step < 0 ? 0 : deadline(handle, value[LIMIT_MS]);
+	if (writes) {
+		object.number = (uint8_t)(PUT_FIRST + value[PLACE]);
+		object.generation = (uint32_t)(value[SEED] + value[CYCLE]);
+		object.body = PUT;
+	}
 	if (step < 0) {
 		add(reply, "failed code=check:words");
 	} else if (step == FILL_SET) {
 		for (at = 0; at < 4; at++)
-			passed &= ran(handle, filled(seed, at), step, deadline_us, &text, &us).outcome ==
-				  KESTRIKE_OUTCOME_PUBLISHED;
-		answered(reply, passed, FILLED, &text, &us);
-	} else if (step == PUT_ONE &&
+			passed &= ran(handle, filled(seed, at), step, 0, deadline_us, &text, &us)
+					  .outcome == KESTRIKE_OUTCOME_PUBLISHED;
+		answered(reply, passed ? NULL : FACT[FILLED], FILLED, &text, &us);
+	} else if (writes &&
 		   (facts[PUTS].over || publishes == sizeof published / sizeof *published)) {
 		reply->over = 1;
+	} else if (step == REPLACE || step == PURGE_REPLACE) {
+		replace(handle, step, object, deadline_us, reply);
 	} else if (step == PUT_ONE) {
-		object.number = (uint8_t)(PUT_FIRST + value[PLACE]);
-		object.generation = (uint32_t)(value[SEED] + value[CYCLE]);
-		object.body = PUT;
 		/*
 		 * The step's own instant, ahead of its first submit: where its put
 		 * meets an owner change, the time to the first hit counts from
@@ -1188,24 +1435,44 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		(void)kestrike_now_us(handle, &took_us);
 		kept &= ~(1u << FIRST_HIT);
 		met = 0;
-		ended = put_again(handle, object, deadline_us, &by, &attempts, &refused);
+		ended = put_again(handle, object, 0, deadline_us, &by, &attempts, &refused);
 		passed = ended.outcome == KESTRIKE_OUTCOME_PUBLISHED;
 		if (passed)
 			keep(object, &by, took_us);
 		noted(object, &ended, 0, &text, &us);
-		answered(reply, passed, PUTS, &text, &us);
+		answered(reply, passed ? NULL : FACT[PUTS], PUTS, &text, &us);
 		add(reply, " attempts=%" PRIu32, attempts);
 		/* The owner's status of the latest attempt that ended failed with one, which the put fact does not hold. */
 		if (!passed && refused >= 0)
 			add(reply, " refused=%d", refused);
 	} else if (step == GET_ALL) {
+		unsigned later = 0, earlier = 0, missing = 0;
+		int purged = 0, stale = 0;
+
 		for (at = 0; at < 4 + publishes; at++) {
+			/* A replaced key stands once in the walk, at the place of its first put. */
+			int first = at < 4 ? -1 : placed(published[at - 4]);
+			int twice = first >= 0 && replaced[first].word != 0;
+
+			if (twice && (unsigned)first != at - 4)
+				continue;
 			if (kestrike_now_us(handle, &now_us) != KESTRIKE_OK || now_us >= deadline_us)
 				break;
 			object = at < 4 ? filled(seed, at) : published[at - 4];
-			ended = ran(handle, object, step, deadline_us, &text, &us);
-			passed &= ended.exact ||
-				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at));
+			ended = ran(handle, object, step, twice, deadline_us, &text, &us);
+			if (twice) {
+				later += (unsigned)ended.exact;
+				earlier += (unsigned)ended.earlier;
+				missing += ended.outcome == KESTRIKE_OUTCOME_MISSING;
+			}
+			/* WHAT A STEP PASSES ON, for this place: the fact its get does not hold. */
+			if (ended.earlier && replaced[first].word == PURGE_REPLACE)
+				purged = 1;
+			else if (ended.earlier && (!cold(at) || !value[ENDED]))
+				stale = 1;
+			else if (!ended.earlier && !ended.exact &&
+				 !(ended.outcome == KESTRIKE_OUTCOME_MISSING && cold(at)))
+				passed = 0;
 			/*
 			 * The time to the first hit behind an owner change: from the
 			 * `put` that met the change to the end of this step's first
@@ -1221,11 +1488,17 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		}
 		/* The step takes the put's instant, with a complete get or none. */
 		met = 0;
-		answered(reply, passed && at == 4 + publishes, GOT, &text, &us);
+		passed &= at == 4 + publishes;
+		facts[REPLACED] = (struct line){ 0 };
+		add(&facts[REPLACED], "later:%u,earlier:%u,missing:%u", later, earlier, missing);
+		kept |= 1u << REPLACED;
+		answered(reply, !passed ? FACT[GOT] : purged ? "purged" : stale ? "earlier" : NULL,
+			 GOT, &text, &us);
+		add(reply, " replaced=%s", facts[REPLACED].text);
 	} else if (step == MISS) {
-		passed = ran(handle, object, step, deadline_us, &text, &us).outcome ==
+		passed = ran(handle, object, step, 0, deadline_us, &text, &us).outcome ==
 			 KESTRIKE_OUTCOME_MISSING;
-		answered(reply, passed, MISSED, &text, &us);
+		answered(reply, passed ? NULL : FACT[MISSED], MISSED, &text, &us);
 	} else if (step == CONCURRENT_GETS) {
 		concurrent(handle, value, deadline_us, &text, &us, reply);
 	} else if (!peered(handle, &text)) {

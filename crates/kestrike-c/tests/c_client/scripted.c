@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * A stand-in for the library, for the cases that run a `serve` to its end:
- * the thirteen calls the service makes, with no runtime behind them, and
+ * the fourteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
  * again. A case builds it under the library's file name and links the
@@ -18,7 +18,7 @@
  * what the service set and nothing that the process was started with.
  *
  * The start, the handle and the stop answer as a runtime does that came up
- * and stopped with nothing held. With no owner's script the nine calls of a
+ * and stopped with nothing held. With no owner's script the ten calls of a
  * request refuse: the cases then ask `status` and, in one run, a `miss`,
  * which fails by them. Under
  * the script `told`, the
@@ -46,10 +46,18 @@
  * THE SCRIPTED OWNER. Where KESTRIKE_SCRIPT_OWNER names a file, the acts'
  * file, the calls of a request answer as a runtime does whose slot an owner
  * serves, and the rows' call gives that owner's rows, one for each peer of
- * the start's record. The owner keeps each object a put published, its key
- * and its bytes, and a get returns the bytes of its key or ends missing. Its
+ * the start's record. The owner keeps each object a put published, its key,
+ * its version and its bytes, and a get returns the bytes of its key or ends
+ * missing. A put the owner publishes takes the place of the key's object
+ * whatever version that object carries, and an invalidate the owner
+ * acknowledges removes the key's object where its version stands at or below
+ * the invalidate's high end; the owner keeps no fence, and no case puts a
+ * version it invalidated. Where a put replaces an object by other bytes, or
+ * an invalidate removes one, the owner keeps the bytes that went as the
+ * key's earlier publication, for the act `earlier`. Its
  * clock stands at a number of microseconds and moves at two places alone: by
- * OWNER_STEP_US at each put and each get that is submitted, between the
+ * OWNER_STEP_US at each put, each get and each invalidate that is submitted,
+ * between the
  * request's first attempt and its end, and by as much again at a put whose
  * ending is `slow`; and by the time asked at each `nanosleep` of the
  * service, and by the act `late`'s time more at the one wait that act
@@ -66,7 +74,8 @@
  * - `restart`: the owner at the serving endpoint was started again and kept
  *   its objects. Its row holds a new session, one activation more, the next
  *   boot of its nonce and the next epoch of its tenure, and the next request
- *   meets the owner that is gone: a put ends unknown and a get failed.
+ *   meets the owner that is gone: a put ends unknown, and a get and an
+ *   invalidate failed.
  * - `takeover`: the other endpoint of a start of two peers took the shard
  *   over and holds no object. Its row holds a session at the next generation
  *   of the tenure, epoch 1, the former owner's row holds none, and the next
@@ -104,6 +113,20 @@
  * - `gets:<endings>`: the endings of the gets from here on, in the same
  *   form: `missing`, `unavailable`, or `read`, which is the owner's own
  *   answer.
+ * - `purges:<endings>`: the endings of the invalidates from here on, in the
+ *   same form: `failed`, `expired`, `unavailable`, `refused`, or
+ *   `acknowledged`, which is the owner's own answer.
+ * - `earlier:<n>`: the owner at the serving endpoint holds, under its key,
+ *   the `n`th earlier publication it kept, counted from 1 in the order in
+ *   which it first kept one for a key: the bytes a later put replaced or an
+ *   invalidate removed, as an owner whose recovery retained them. Named
+ *   behind `takeover` or `cold` in one file, it leaves the owner with that
+ *   object alone. A number of no kept publication ends the process.
+ * - `none`: no request may be submitted until the next acts' file is taken:
+ *   a lend, a get or an invalidate there ends the process behind a word on
+ *   the error stream.
+ * - `unlent`: no put may be submitted until the next acts' file is taken: a
+ *   lend there ends the process behind a word on the error stream.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -150,6 +173,8 @@
 #define OWNER_REFUSAL 25
 /* The objects the scripted owner keeps, at the most. */
 #define OWNER_OBJECTS 16
+/* The earlier publications the scripted owner keeps, at the most. */
+#define OWNER_EARLIER 4
 /* The most bytes of one object: the service's metadata and its body cap. */
 #define OWNER_ROOM (48 + (1 << 18))
 
@@ -211,30 +236,36 @@ static void told(const kestrike_config *config)
  * stands ends the process. `acts` is the acts' file, null with no script;
  * `row` holds the rows of the start's `peers` peers and `serving` the
  * endpoint that serves; `gone` marks an act the next request meets, `moving`
- * counts the acts `moved` that no put has met, and `puts` and `gets` hold
- * the lists of the acts of those names, of which `putting` and `getting` are
+ * counts the acts `moved` that no put has met, and `puts`, `gets` and
+ * `purges` hold
+ * the lists of the acts of those names, of which `putting`, `getting` and
+ * `purging` are
  * the next request's endings; `same` marks the act of that name, 1 until a
  * put is submitted behind it and 2 from there on, and `first` holds what
- * that put held; `late_us` is the time of the act `late` until a wait takes
+ * that put held; `none` and `unlent` mark the acts of those names; `earlier`
+ * holds the
+ * `earliers` earlier publications; `late_us` is the time of the act `late`
+ * until a wait takes
  * it, and `woke_late` marks that wait's end;
  * `refusals` counts the puts that ended failed with a status; `lent` holds
  * the bytes of the loan under way; and `standing` marks the request that
  * stands, whose completion is `completion`.
  */
 static struct {
-	const char *acts, *putting, *getting;
-	char puts[64], gets[64];
+	const char *acts, *putting, *getting, *purging;
+	char puts[64], gets[64], purges[64];
 	uint32_t peers, serving, lent_len;
-	int gone, moving, standing, same, woke_late;
+	int gone, moving, standing, same, woke_late, none, unlent;
 	uint16_t refusals;
 	uint64_t now_us, late_us;
 	kestrike_peer_row row[2];
 	struct {
 		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
+		uint64_t version;
 		uint32_t metadata, body;
 		uint8_t bytes[OWNER_ROOM];
-	} object[OWNER_OBJECTS];
-	unsigned objects;
+	} object[OWNER_OBJECTS], earlier[OWNER_EARLIER];
+	unsigned objects, earliers;
 	uint8_t lent[OWNER_ROOM];
 	struct {
 		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
@@ -311,6 +342,47 @@ static void owner_started(const char *acts, uint32_t peers)
 	owner_session(0, 1, 1, 8);
 }
 
+static unsigned owner_found(const uint8_t *key);
+
+/*
+ * Keeps object `at` of the owner as its key's earlier publication, in the
+ * place of one kept for that key before: the bytes that a put is about to
+ * replace or an invalidate to remove. A key beyond OWNER_EARLIER ends the
+ * process.
+ */
+static void owner_keeps_earlier(unsigned at)
+{
+	unsigned kept = 0;
+
+	while (kept < owner.earliers &&
+	       memcmp(owner.earlier[kept].key, owner.object[at].key, sizeof owner.object[at].key) != 0)
+		kept++;
+	if (kept == OWNER_EARLIER)
+		abort();
+	if (kept == owner.earliers)
+		owner.earliers++;
+	owner.earlier[kept] = owner.object[at];
+}
+
+/*
+ * The act `earlier`: the owner holds the earlier publication `kept`, counted
+ * from 1, under its key, in the place of any object it holds there. A number
+ * of no kept publication ends the process.
+ */
+static void owner_earlier(unsigned long kept)
+{
+	unsigned at;
+
+	if (kept == 0 || kept > owner.earliers)
+		abort();
+	at = owner_found(owner.earlier[kept - 1].key);
+	if (at == OWNER_OBJECTS)
+		abort();
+	if (at == owner.objects)
+		owner.objects++;
+	owner.object[at] = owner.earlier[kept - 1];
+}
+
 /*
  * Takes each act the acts' file names, where the file stands, in the file's
  * order, and removes the file, as the head of this file states the acts. A
@@ -325,6 +397,8 @@ static void owner_acted(void)
 		return;
 	owner.same = 0;
 	owner.woke_late = 0;
+	owner.none = 0;
+	owner.unlent = 0;
 	while (fscanf(file, "%63s", word) == 1) {
 		kestrike_peer_row *row = &owner.row[owner.serving];
 		uint8_t boot = row->owner_nonce[15];
@@ -358,6 +432,14 @@ static void owner_acted(void)
 			owner.putting = strcpy(owner.puts, word + 5);
 		} else if (strncmp(word, "gets:", 5) == 0) {
 			owner.getting = strcpy(owner.gets, word + 5);
+		} else if (strncmp(word, "purges:", 7) == 0) {
+			owner.purging = strcpy(owner.purges, word + 7);
+		} else if (strncmp(word, "earlier:", 8) == 0) {
+			owner_earlier(strtoul(word + 8, NULL, 10));
+		} else if (strcmp(word, "none") == 0) {
+			owner.none = 1;
+		} else if (strcmp(word, "unlent") == 0) {
+			owner.unlent = 1;
 		} else {
 			abort();
 		}
@@ -387,11 +469,13 @@ static uint8_t owner_ending(const char **next)
 	static const struct {
 		const char *name;
 		uint8_t ending;
-	} ENDING[11] = {
+	} ENDING[13] = {
 		{ "published", 0 },
 		{ "slow", OWNER_PUBLISHED_SLOW },
 		{ "read", 0 },
+		{ "acknowledged", 0 },
 		{ "failed", KESTRIKE_OUTCOME_FAILED },
+		{ "expired", KESTRIKE_OUTCOME_EXPIRED },
 		{ "unstated", OWNER_FAILED_UNSTATED },
 		{ "unknown", KESTRIKE_OUTCOME_UNKNOWN },
 		{ "unavailable", KESTRIKE_OUTCOME_OWNER_UNAVAILABLE },
@@ -410,7 +494,7 @@ static uint8_t owner_ending(const char **next)
 	length = end == NULL ? strlen(word) : (size_t)(end - word);
 	if (end != NULL)
 		*next = end + 1;
-	for (at = 0; at < 11; at++)
+	for (at = 0; at < 13; at++)
 		if (strlen(ENDING[at].name) == length && strncmp(word, ENDING[at].name, length) == 0)
 			return ENDING[at].ending;
 	abort();
@@ -618,6 +702,8 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 	(void)deadline_us;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
+	if (owner.none)
+		owner_ended("a get under the act none");
 	ending = owner.gone ? KESTRIKE_OUTCOME_FAILED : owner_ending(&owner.getting);
 	owner.gone = 0;
 	at = owner_found(key);
@@ -644,6 +730,8 @@ int32_t kestrike_lend(kestrike_handle_token handle,
 		return KESTRIKE_REFUSED;
 	if (owner.woke_late)
 		owner_ended("a lend behind a wait that ended late");
+	if (owner.none || owner.unlent)
+		owner_ended("a lend under the act none or unlent");
 	owner.lent_len = 0;
 	result->loan.slot = 0;
 	result->loan.generation = 1;
@@ -703,8 +791,10 @@ static void owner_same(const kestrike_put *put)
  * Behind a put that ends
  * unavailable a session is activated at the serving endpoint, as where an
  * owner's session comes up while a put waits. The owner's own answer is
- * published: it keeps the loan's bytes under the put's key, in the place of
- * any it kept there, in one step of its clock, or in two under the ending
+ * published: it keeps the loan's bytes under the put's key at the put's
+ * version, in the place of
+ * any it kept there, which it keeps as the key's earlier publication where
+ * the bytes differ, in one step of its clock, or in two under the ending
  * `slow`, and under the act `moved` a session is activated at the
  * serving endpoint behind the publication. An object beyond OWNER_OBJECTS
  * ends the process, and so does a put that the act `same` rules out.
@@ -756,7 +846,12 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 			abort();
 		if (at == owner.objects)
 			owner.objects++;
+		else if (owner.object[at].metadata != put->metadata_len ||
+			 owner.object[at].body != put->body_len ||
+			 memcmp(owner.object[at].bytes, owner.lent, owner.lent_len) != 0)
+			owner_keeps_earlier(at);
 		memcpy(owner.object[at].key, put->key, sizeof owner.object[at].key);
+		owner.object[at].version = put->version;
 		owner.object[at].metadata = put->metadata_len;
 		owner.object[at].body = put->body_len;
 		memcpy(owner.object[at].bytes, owner.lent, owner.lent_len);
@@ -780,6 +875,45 @@ int32_t kestrike_lent_release(kestrike_handle_token handle,
 	(void)handle;
 	(void)loan;
 	return KESTRIKE_REFUSED;
+}
+
+/*
+ * An invalidate of THE SCRIPTED OWNER: failed where it meets an owner that is
+ * gone, else ended as the act `purges` says. A submit that is refused gives
+ * no ticket and the cause of an invalid request. The owner's own answer is
+ * acknowledged: it removes the object it keeps under `key` where that
+ * object's version stands at or below `high`, and keeps the object's bytes
+ * as the key's earlier publication.
+ */
+int32_t kestrike_invalidate(kestrike_handle_token handle, const uint8_t *key,
+			    uint64_t low, uint64_t high, uint64_t intended_us,
+			    uint64_t deadline_us, kestrike_submit_result *result)
+{
+	uint8_t ending;
+	unsigned at;
+
+	(void)handle;
+	(void)low;
+	(void)intended_us;
+	(void)deadline_us;
+	if (owner.acts == NULL)
+		return KESTRIKE_REFUSED;
+	if (owner.none)
+		owner_ended("an invalidate under the act none");
+	ending = owner.gone ? KESTRIKE_OUTCOME_FAILED : owner_ending(&owner.purging);
+	owner.gone = 0;
+	if (ending == OWNER_SUBMIT_REFUSED) {
+		result->ticket_present = KESTRIKE_ABSENT;
+		result->cause = KESTRIKE_CAUSE_INVALID;
+		return KESTRIKE_OK;
+	}
+	at = owner_found(key);
+	if (ending == 0 && at < owner.objects && owner.object[at].version <= high) {
+		owner_keeps_earlier(at);
+		owner.object[at] = owner.object[--owner.objects];
+	}
+	(void)owner_submitted(ending == 0 ? KESTRIKE_OUTCOME_ACKNOWLEDGED : ending, result);
+	return KESTRIKE_OK;
 }
 
 /* A wait of THE SCRIPTED OWNER: the completion of the request that stands. */
