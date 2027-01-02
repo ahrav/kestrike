@@ -37,6 +37,9 @@ fn lease(file: &std::fs::File) {
     assert_eq!(leased, 0, "F_SETLEASE: {}", std::io::Error::last_os_error());
 }
 
+/// The name of the row whose kind the control's plant changes.
+const EXCHANGED: &str = "an exchanged function";
+
 /// The refusal of a start that was refused as the configuration's own under its mappings: the kind and the sentence a caller holds.
 fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
     match started.err() {
@@ -45,16 +48,87 @@ fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
     }
 }
 
+/// Which of the two a refusal does not hold of its row: the kind, or with the kind held the sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Differs {
+    Kind,
+    Sentence,
+}
+
+/// A row that a refusal does not hold, as the comparison gives it back: the row's name and which of the two differs, and beside them the place of the comparison and both sides of it, which an ordinary case prints.
+#[derive(Debug)]
+struct Unheld {
+    what: String,
+    differs: Differs,
+    at: &'static std::panic::Location<'static>,
+    refusal: MappingsRefusal,
+    kind: MappingsKind,
+    sentence: String,
+}
+
+impl Unheld {
+    /// Fails the case as an ordinary case fails on a row: by the assertion of the kind, and then by the one of the whole sentence, two assertions with two messages, so a failure says which of the two differs and prints both sides of it. The row's own place and both of its members, as held and as wanted, are printed ahead of them.
+    #[track_caller]
+    fn fail(self) -> ! {
+        let (what, refusal) = (self.what, self.refusal);
+        // Both members of the row are shown whichever differs: a kind that differs does not hide the sentence beside it.
+        eprintln!("the row compared at {}", self.at);
+        eprintln!("held: {:?}: {:?}", refusal.kind(), refusal.sentence());
+        eprintln!("wanted: {:?}: {:?}", self.kind, self.sentence);
+        assert_eq!(refusal.kind(), self.kind, "the kind of {what}");
+        assert_eq!(refusal.sentence(), self.sentence, "the sentence of {what}");
+        unreachable!(
+            "{:?}: a row that differs fails one of the two",
+            self.differs
+        )
+    }
+}
+
+/// Compares `refusal` with `kind`, and then with the whole of `sentence`, and gives a mismatch back as a value: the row `what`, and whether the kind differs or, with the kind held, the sentence.
+#[track_caller]
+fn compared(
+    refusal: &MappingsRefusal,
+    kind: MappingsKind,
+    sentence: &str,
+    what: &str,
+) -> Result<(), Unheld> {
+    let differs = match (refusal.kind() == kind, refusal.sentence() == sentence) {
+        (false, _) => Differs::Kind,
+        (true, false) => Differs::Sentence,
+        (true, true) => return Ok(()),
+    };
+    Err(Unheld {
+        what: what.to_owned(),
+        differs,
+        at: std::panic::Location::caller(),
+        refusal: refusal.clone(),
+        kind,
+        sentence: sentence.to_owned(),
+    })
+}
+
 /// Asserts that `refusal` holds `kind`, and then that it holds the whole of `sentence`: two assertions with two messages, so a failure says which of the two differs.
 #[track_caller]
 fn holds(refusal: &MappingsRefusal, kind: MappingsKind, sentence: &str, what: &str) {
-    assert_eq!(refusal.kind(), kind, "the kind of {what}");
-    assert_eq!(refusal.sentence(), sentence, "the sentence of {what}");
+    if let Err(unheld) = compared(refusal, kind, sentence, what) {
+        unheld.fail();
+    }
 }
 
 /// Asserts of each row, a state's name, the refusal a start made in it, and the kind and the sentence the case holds it to, that the refusal holds that kind, and then that it holds the whole of that sentence. The kinds are compared as one table and the sentences as another, so a failure says which of the two differs and shows each row that does.
 #[track_caller]
 fn hold(rows: &[(&str, MappingsRefusal, MappingsKind, String)]) {
+    // Both members of each row are shown where a row differs: a kind that differs does not hide the sentences beside it.
+    let differs =
+        |(what, refusal, kind, sentence): &(&str, MappingsRefusal, MappingsKind, String)| {
+            compared(refusal, *kind, sentence, what).is_err()
+        };
+    if rows.iter().any(differs) {
+        for (what, refusal, kind, sentence) in rows {
+            let (held, said) = (refusal.kind(), refusal.sentence());
+            eprintln!("{what}: held: {held:?}: {said:?}; wanted: {kind:?}: {sentence:?}");
+        }
+    }
     let held = rows.iter();
     let held = held.map(|(what, refusal, ..)| (*what, refusal.kind()));
     let wanted = rows.iter().map(|(what, _, kind, _)| (*what, *kind));
@@ -325,8 +399,8 @@ fn claimed(
     refusal(started)
 }
 
-/// Asserts, for states in which the public start refuses its mappings at its function's claim, at the mark of the boot or behind its bring-up's check of the host, that the refusal holds the kind of that state beside its whole sentence, with `plant` as the defect planted on each start's polling thread. A record written on another instance and one that names another boot, by a well-formed identity or by other text, are `NotCurrent`; a function that does not show the mark its record states is `OtherFunction`; a function on its kernel driver is `Claim`; a host whose boot ID does not read is `HostUnread`; a mark that holds the running boot's ID is `Marked`; and a mark's name that links a directory is `MarkStep`.
-fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
+/// Compares, for states in which the public start refuses its mappings at its function's claim, at the mark of the boot or behind its bring-up's check of the host, the refusal with the kind of that state and its whole sentence, with `plant` as the defect planted on each start's polling thread, and gives back the first row that the refusal does not hold. A record written on another instance and one that names another boot, by a well-formed identity or by other text, are `NotCurrent`; a function that does not show the mark its record states is `OtherFunction`; a function on its kernel driver is `Claim`; a host whose boot ID does not read is `HostUnread`; a mark that holds the running boot's ID is `Marked`; and a mark's name that links a directory is `MarkStep`.
+fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) -> Result<(), Unheld> {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("kinds-claimed");
@@ -363,7 +437,7 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
             differs.to_owned(),
         ),
         (
-            "an exchanged function",
+            EXCHANGED,
             exchanged,
             MappingsKind::OtherFunction,
             "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned(),
@@ -372,7 +446,7 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
     for (what, inventory, kind, sentence) in records {
         inventory.write(&file).expect("the case's own inventory");
         let refusal = claimed(&scene, &bound, plant, |_| {});
-        holds(&refusal, kind, &format!("{file:?}: {sentence}"), what);
+        compared(&refusal, kind, &format!("{file:?}: {sentence}"), what)?;
     }
     let written = mappings(false).write(&file);
     written.expect("the case's own inventory");
@@ -382,7 +456,7 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
     });
     let sentence = format!("{file:?}: Inventory(\"binding\")");
     let what = "a function on its kernel driver";
-    holds(&unbound, MappingsKind::Claim, &sentence, what);
+    compared(&unbound, MappingsKind::Claim, &sentence, what)?;
 
     let unread = claimed(&scene, &bound, plant, |script| {
         script.plant.set(Some(bringup_tests::Plant::Unidentified));
@@ -391,7 +465,7 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
         "{file:?}: the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot"
     );
     let what = "a host whose boot ID does not read";
-    holds(&unread, MappingsKind::HostUnread, &sentence, what);
+    compared(&unread, MappingsKind::HostUnread, &sentence, what)?;
 
     let mark = bound.root.join(MARK);
     std::fs::write(&mark, BOOT).expect("the case's own directory");
@@ -399,12 +473,8 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
     let sentence = format!(
         "{file:?}: {MARK} holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start"
     );
-    holds(
-        &marked,
-        MappingsKind::Marked,
-        &sentence,
-        "a mark of this boot",
-    );
+    let what = "a mark of this boot";
+    compared(&marked, MappingsKind::Marked, &sentence, what)?;
     std::fs::remove_file(&mark).expect("the case's own mark");
 
     // A directory at the mark's name: the admission's read of the mark refuses an entry that is no regular file as invalid data, ahead of the entry's bytes, and says nothing of a boot.
@@ -412,7 +482,7 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
     let unjudged = claimed(&scene, &bound, plant, |_| {});
     let sentence = format!("{file:?}: {MARK}: read: invalid data");
     let what = "a mark's name that links a directory";
-    holds(&unjudged, MappingsKind::MarkStep, &sentence, what);
+    compared(&unjudged, MappingsKind::MarkStep, &sentence, what)
 }
 
 /// States a start meets at its function's claim, at the mark of the boot and behind its bring-up's check of the host are refused under their own kinds, each beside its whole sentence.
@@ -424,10 +494,12 @@ fn states_at_and_behind_the_claim_name_their_kinds(plant: Option<Plant>) {
 )]
 #[test]
 fn states_the_start_refuses_at_and_behind_its_claim_name_their_kinds() {
-    states_at_and_behind_the_claim_name_their_kinds(None);
+    if let Err(unheld) = states_at_and_behind_the_claim_name_their_kinds(None) {
+        unheld.fail();
+    }
 }
 
-/// The control of `hosted-start-names-the-kind-of-its-refused-mappings-path`: a start whose refusals of an inventory all name the kind of a record that is not current refuses an exchanged function as `NotCurrent`. The case fails at the assertion of that row's kind, whose message is the kind's alone: a start that kept the kind and changed the sentence would fail the sentence's assertion and not earn the control.
+/// The control of `hosted-start-names-the-kind-of-its-refused-mappings-path`: a start whose refusals of an inventory all name the kind of a record that is not current refuses an exchanged function as `NotCurrent`. The control panics with its one text where the comparison gives back the planted mismatch and no other: the row of the exchanged function holds its own whole sentence, unchanged, beside `NotCurrent` in the place of `OtherFunction`. The comparison's answer is a value, and a panic of the case's own body is caught here, so no text that a path, a sentence or a fixture prints reaches the text the control is held to. Every other end is the text below, which holds neither the control's text nor a path nor a sentence: a sentence that differs in that row, with its kind held or beside `NotCurrent`; another kind in that row, as of a check ahead of the claim that refused the start there; a row ahead of it that differs; a body that panics; and a start that holds every row.
 #[cfg_attr(
     miri,
     ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
@@ -436,7 +508,23 @@ fn states_the_start_refuses_at_and_behind_its_claim_name_their_kinds() {
 #[should_panic(expected = "the kind of an exchanged function")]
 fn negative_control_a_start_that_names_every_refused_inventory_not_current_misnames_an_exchanged_function()
  {
-    states_at_and_behind_the_claim_name_their_kinds(Some(Plant::EveryInventoryNotCurrent));
+    let planted =
+        || states_at_and_behind_the_claim_name_their_kinds(Some(Plant::EveryInventoryNotCurrent));
+    match std::panic::catch_unwind(planted) {
+        // The planted mismatch and no other: the row of the exchanged function holds its own whole sentence, unchanged, beside `NotCurrent` in the place of `OtherFunction`. Another kind in that row, as of a check ahead of the claim that refused the start there, is none of it.
+        Ok(Err(unheld))
+            if unheld.what == EXCHANGED
+                && unheld.differs == Differs::Kind
+                && unheld.kind == MappingsKind::OtherFunction
+                && unheld.refusal.kind() == MappingsKind::NotCurrent
+                && unheld.refusal.sentence() == unheld.sentence =>
+        {
+            panic!("the kind of an exchanged function")
+        }
+        _ => panic!(
+            "the planted start ended otherwise than in the one mismatch the control is held to"
+        ),
+    }
 }
 
 /// The refusal of the walk, from which the start makes its sentence of a refused directory, prints as its sentence prints: under a precision and under a width it is cut and padded as the sentence as a string is.
