@@ -117,3 +117,47 @@ stays blocked.
 This replaces no decision. The entry of 2026-12-24 in
 [Decisions](../DECISIONS.md) that opens "A takeover on the retained volume
 makes no write" states the fence that these texts now follow.
+
+## Superseded
+
+These are the former texts, whole, each with its place. Each is superseded by
+the text that stands at that place now.
+
+- `verification/readiness/failover.json`, the `meaning` of
+  `control-plane-outage`: "a control-plane outage, a denied call included, is
+  never read as volume or host loss: the reconciler defers and provisions
+  nothing, and a standby takeover proceeds without it"
+- The same file, the `meaning` of `reconciler-stop`: "with the zone reconciler
+  stopped, each named standby still takes its shard over on the surviving volume
+  and no volume is created; a predecessor that observes its deposition
+  withdraws, no acknowledged invalidation is lost, and standby repair resumes
+  when the reconciler returns"
+- The same file, the `criterion` of `control-plane-outage-staging`: "a staged
+  control-plane deny provisions nothing and is never read as host or volume
+  loss, a host stop under it ends in its standby's takeover, and standby repair
+  resumes once the deny lifts"
+- The same file, the `criterion` of `reconciler-stop-staging`: "with the
+  reconciler stopped in staging, a host stop ends in its standbys' takeovers,
+  and standby repair resumes when it returns"
+- `verification/readiness/gamedays.json`, the `claim` of GD-7: "a control-plane
+  deny and a stopped reconciler change no ownership, and with either in place
+  one host stop still ends in its standby's takeover"
+- The same package, a clause of its `hypothesis`: "with the control-plane calls
+  denied, the stopped host's standby takes each of its shards over"
+- The same package, a clause of its `hypothesis`: "with the reconciler stopped,
+  the stopped host's standby takes each of its shards over"
+- The same package, a clause of its `oracle.expected`: "each shard of the
+  stopped host is served by its standby by the window's end, a shard its standby
+  has not taken over by then being a disproof"
+
+Two cases show them false. In the first, a host is lost inside a control-plane
+outage, and no takeover of its shards returns a session ahead of the heal. In
+the second, the standby's takeover refuses `Unfenced` while the lost owner's
+attach stands live in the volume's record, and a stopped loop ends no attach:
+
+- `net::takeover_history_tests::fleet::degraded_tests::a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal`
+- `failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach`
+
+What is lost against the former texts: while the deny stands or the reconciler
+is stopped, a user of a shard of such a host gets no answer from the cache and
+reads the origin, and nothing bounds that time.
