@@ -25,7 +25,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use unicode_ident::is_xid_continue;
@@ -398,14 +399,13 @@ pub(crate) fn starts_item(before: &str) -> bool {
 }
 
 impl Generated {
-    /// The package directory of `path` where `path` is this file's includer in a tools package.
-    fn package<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+    /// The directory that holds this file's includer at `path`, as the path writes it:
+    /// the package's, where the path's last names are the includer's.
+    fn holder<'a>(&self, path: &'a Path) -> Option<&'a Path> {
         let above = Path::new(self.includer).components().count();
-        let package = path
-            .ends_with(self.includer)
+        path.ends_with(self.includer)
             .then(|| path.ancestors().nth(above))
-            .flatten()?;
-        package.ends_with(PACKAGE).then_some(package)
+            .flatten()
     }
 
     /// The declarations this file's include stands for in `package`: for each module of the
@@ -514,6 +514,64 @@ impl Generated {
     }
 }
 
+/// An including file of a tools package, by its place: the list it includes, the directory
+/// of its package, and whether the file's path writes that place.
+struct Includer {
+    generated: &'static Generated,
+    package: PathBuf,
+    /// Whether the path itself ends in the includer's name below a directory named as a
+    /// tools package. Where it does not, the system resolves the path to such a place:
+    /// through `..`, or through a link on the way to the file's directory.
+    written: bool,
+}
+
+impl Includer {
+    /// The including file at `path`, where the path names one: as the path writes it, or
+    /// else as the system resolves the file's directory. A directory that does not resolve
+    /// holds no file that a reader has opened, and gives none.
+    fn at(path: &Path) -> Option<Self> {
+        let placed = |path: &Path| {
+            GENERATED.iter().find_map(|generated| {
+                let package = generated.holder(path)?;
+                package
+                    .ends_with(PACKAGE)
+                    .then(|| (generated, package.to_owned()))
+            })
+        };
+        if let Some((generated, package)) = placed(path) {
+            return Some(Self {
+                generated,
+                package,
+                written: true,
+            });
+        }
+        let resolved = fs::canonicalize(path.parent()?)
+            .ok()?
+            .join(path.file_name()?);
+        let (generated, package) = placed(&resolved)?;
+        Some(Self {
+            generated,
+            package,
+            written: false,
+        })
+    }
+}
+
+/// Whether `one` and `other` name one directory, as the system resolves each: the same
+/// path, or two paths to one entry of one file system. A path with `..` in it, and one
+/// through a link, names the directory it leads to.
+///
+/// # Errors
+///
+/// The system's error for a status that fails.
+fn same_directory(one: &Path, other: &Path) -> io::Result<bool> {
+    if one == other {
+        return Ok(true);
+    }
+    let (one, other) = (fs::metadata(one)?, fs::metadata(other)?);
+    Ok(one.dev() == other.dev() && one.ino() == other.ino())
+}
+
 /// `spliced` returns `text`, the source of the file at `path`, with each include of a file the
 /// tools crate's build script generates replaced by a declaration of each module the script
 /// writes there. An include counts where it stands in code at a line's start, is the file's
@@ -565,7 +623,10 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
 /// The errors of [`spliced`], and `InvalidData` with `path`, ahead of the listing, for an
 /// including file of a tools package that is not `package`: a root of another package
 /// reaches it, as by a `path` attribute, and compiles it against its own script's output,
-/// which the reader does not restate.
+/// which the reader does not restate. The two packages are compared as directories, as the
+/// system resolves them ([`same_directory`]), and the refusal names the path as written:
+/// a path of another package's root that climbs to the tools package is refused, and a
+/// path of the tools package's own root that climbs out and back is read.
 pub(super) fn spliced_for(text: String, path: &Path, package: &Path) -> Result<String, PathError> {
     spliced_with(text, path, Some(package), nested)
 }
@@ -580,15 +641,13 @@ fn spliced_with(
     compiled: Option<&Path>,
     groups: impl FnOnce(&str) -> Vec<Range<usize>>,
 ) -> Result<String, PathError> {
-    let includer = GENERATED
-        .iter()
-        .find_map(|generated| Some((generated, generated.package(path)?)));
-    let Some((generated, package)) = includer else {
-        return Ok(text);
-    };
     if !text.contains("OUT_DIR") {
         return Ok(text);
     }
+    let Some(includer) = Includer::at(path) else {
+        return Ok(text);
+    };
+    let (generated, package) = (includer.generated, &*includer.package);
     let masked = code(&text);
     let groups = LazyCell::new(|| groups(&masked));
     let aliased = LazyCell::new(|| ALIASING.is_match(&masked));
@@ -615,6 +674,32 @@ fn spliced_with(
             gates.push(gated);
         }
     }
+    // Which package compiles the file is asked of the two directories, and of no spelling.
+    let foreign = || -> Result<Option<PathError>, PathError> {
+        let Some(other) = compiled else {
+            return Ok(None);
+        };
+        let same = same_directory(other, package).map_err(|error| PathError::new(path, error))?;
+        Ok((!same).then(|| {
+            let reason = format!(
+                "the file includes the module list of {}, which the build script of its own \
+                 package writes, and the lookup reads it for the build of another package, \
+                 at {}, whose script writes the list that build includes",
+                generated.directory,
+                other.display()
+            );
+            refused(path, reason)
+        }))
+    };
+    if !includer.written {
+        // The path does not write the file's place in its package, so the file stays as
+        // written, as it did before the packages were compared as directories. A call of
+        // the list in it is refused for the root of another package all the same.
+        if calls.is_empty() {
+            return Ok(text);
+        }
+        return foreign()?.map_or(Ok(text), Err);
+    }
     let mut spliced = String::new();
     let mut kept = 0;
     let mut declared: Option<String> = None;
@@ -634,16 +719,8 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
-                if let Some(other) = compiled.filter(|compiled| *compiled != package) {
-                    let reason = format!(
-                        "the file includes the module list of {}, which the build script of \
-                         its own package writes, and the lookup reads it for the build of \
-                         another package, at {}, whose script writes the list that build \
-                         includes",
-                        generated.directory,
-                        other.display()
-                    );
-                    return Err(refused(path, reason));
+                if let Some(refusal) = foreign()? {
+                    return Err(refusal);
                 }
                 generated.standard(&text, &masked, &calls, &groups, path)?;
                 generated.supplied(package, path)?;
