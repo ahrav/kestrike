@@ -4198,10 +4198,26 @@ struct Keyed {
     /// The get's ticket, whose entry and generation are its start's key.
     ticket: Ticket,
     outcome: Outcome,
-    /// The count of refused reports, a start the table would not take back among them, and each report the table handed back from a publication, in the table's order, by its variant and the whole key it was made under ([`Runtime::refused_as`]).
+    /// The count of refused reports, a start the table would not take back among them, and each report that stood in the polling thread's list behind a publication, noted whatever that count says, in the list's order, by its variant and the whole key it was made under ([`Runtime::refused_as`]). A right table leaves the reports it handed back there and no other, so the count of a publication's refusals is the length of what it left.
     refused: (u64, Vec<(&'static str, Started)>),
     /// The starts the table took back from the polling side.
     returned: u64,
+    /// The entries the table counted in use, read with the two counts above.
+    in_use: u64,
+}
+
+/// The tickets of gets of [`KEY`] submitted until the table answers `Busy`: one for each entry on the table's list of free ones. AN ENTRY OUT OF USE IS ONE THAT TAKES A REQUEST: the table counts its entries in use and lists its free ones apart, so a case that says an entry is free, or that one stays occupied, asks the list here. The polling thread stands at the shut gate, so the gets stay queued and end with the runtime's stop.
+fn refilled(handle: &Handle) -> Vec<Ticket> {
+    let deadline_us = handle.now_us() + FAR_US;
+    let asked = 0..=link_config().entries;
+    let taken = asked.map_while(|_| match handle.get(KEY, 0, deadline_us) {
+        Ok(submitted) => Some(submitted.ticket),
+        Err(refused) => {
+            assert_eq!(refused.cause, Refusal::Busy);
+            None
+        }
+    });
+    taken.collect()
 }
 
 /// One get over the link under `plant`, read as [`keyed_get_until`] states: without a plant behind no refused report, and under one behind the two reports the table refuses.
@@ -4213,9 +4229,9 @@ fn keyed_get(plant: Option<Plant>) -> Keyed {
 ///
 /// Two bounds of the host's clock stand over the get, and neither is the other's. The submission's bound is [`FAR_US`]: the get's deadline stands that far behind the read of the clock that forms it, and a host that stalls longer between that read and the table's taking of the get has the get refused `Invalid`, which fails the case at the submit. The progress bound is [`PROMPT`]: a wait on the polling thread that passes it, for a pass, for a refused report or for the stop, fails the case there, and so does the waiter's return below. ONE BOUND A GROUP: the wait for the refused reports, the wait for the free entry and each group of turns stand under one reading of the host's clock each, asked also where the wait has succeeded, so a group of turns that each stay inside the bound and together pass it fails.
 ///
-/// With no report to refuse, the gate is shut and the clock held ahead of the submission, and the get is read through a waiter parked on its entry ([`Held::waited`]). A WAITER IS PARKED WHERE THE TERMINAL IS PUBLISHED: the polling thread's first turn behind the submission waits until that caller is parked, so the publication of the driver's terminal finds a parked caller and owes it a wake, and the waiter's return is held to [`PROMPT`] from outside its thread. A terminal whose publication woke no waiter leaves it parked to the get's deadline, [`FAR_US`] of the host's clock behind its park and so past that bound, whatever the host stalled ahead of the park. Behind the completion's drop the entry is free again inside the same bound, with the runtime still serving: the polling side reported the retirement and the table took it, which the stop's discharge would hide. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there, on the clock the gate holds.
+/// With no report to refuse, the gate is shut and the clock held ahead of the submission, and the get is read through a waiter parked on its entry ([`Held::waited`]). A WAITER IS PARKED WHERE THE TERMINAL IS PUBLISHED: the polling thread's first turn behind the submission waits until that caller is parked, so the publication of the driver's terminal finds a parked caller and owes it a wake, and the waiter's return is held to [`PROMPT`] from outside its thread. A terminal whose publication woke no waiter leaves it parked to the get's deadline, [`FAR_US`] of the host's clock behind its park and so past that bound, whatever the host stalled ahead of the park. Behind the completion's drop the entry is free again inside the same bound, with the runtime still serving: the polling side reported the retirement and the table took it, which the stop's discharge would hide; the case then asks the table for that entry again ([`refilled`]). With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there, on the clock the gate holds.
 ///
-/// THE DROP, THEN FOUR TURNS, THEN THE COUNTS: the get's completion goes back to the table first, with the clock still held where the gate holds it; the polling thread then makes four turns, behind the deadline where the get ended there, each at a later reading and the four under one bound ([`Held::turns`]); and the counts are read behind those. So a report the polling side makes behind the get's end, or behind the return of its completion, stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, whose completion is returned or whose deadline has passed, which a right polling side does not make.
+/// THE DROP, THEN FOUR TURNS, THEN THE COUNTS: the get's completion goes back to the table first, with the clock still held where the gate holds it; the polling thread then makes four turns, behind the deadline where the get ended there, each at a later reading and the four under one bound ([`Held::turns`]); and the counts are read behind those. So a report the polling side makes behind the get's end, or behind the return of its completion, stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, whose completion is returned or whose deadline has passed, which a right polling side does not make. A report of that kind that the table took is in no count of refusals: it shows in the entry, which a refused get's debt keeps occupied and off the list of free ones.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
@@ -4253,12 +4269,31 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
         };
         // The polling side reports what it still holds of the get within a few turns of the get's end.
         held.turns(4);
-        Keyed {
+        let keyed = Keyed {
             ticket,
             outcome,
             refused: (runtime.refused_reports(), runtime.refused_as()),
             returned: runtime.returned_starts(),
-        }
+            in_use: handle.counters().entries_in_use,
+        };
+        // The list of free entries agrees with the count, and it holds the get's own entry where no report was refused and not where one was.
+        let again = refilled(&handle);
+        assert_eq!(
+            again.len() as u64 + keyed.in_use,
+            u64::from(link_config().entries),
+            "each entry the table counts out of use takes a request: {again:?}"
+        );
+        let named = again.iter().find(|again| again.entry == ticket.entry);
+        let freed = Ticket {
+            entry: ticket.entry,
+            generation: ticket.generation + 1,
+        };
+        let expected = (refusals == 0).then_some(&freed);
+        assert_eq!(
+            named, expected,
+            "the get's entry takes a request again, at its next generation, only where the polling side owes it nothing"
+        );
+        keyed
     });
     assert_eq!(report.outcome, Outcome::Stopped);
     keyed
@@ -4331,9 +4366,13 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
     let lost = keyed_get_until(Some(Plant::UntakenStale), 1);
     assert_eq!(lost.outcome, Outcome::Expired);
     assert_eq!((lost.refused, lost.returned), ((1, Vec::new()), 0));
+    assert_eq!(
+        lost.in_use, 1,
+        "the entry of the start the table refused stays occupied"
+    );
 }
 
-/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on, on the clock the gate holds from that expiry: each further get is waited for to its completion and holds the contract's order of instants ([`Held::fetched`]), a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
+/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on, on the clock the gate holds from that expiry: each further get is waited for to its completion and holds the contract's order of instants ([`Held::fetched`]), a get on another entry reads the owner's answer, that entry is free again behind it, as every entry but the lost one is by the table's own list ([`refilled`]), and no further report is refused.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4381,6 +4420,17 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
             "no other entry is lost"
         );
         assert_eq!(runtime.refused_reports(), 1, "and no other report refused");
+        // The list of free entries agrees with the count: each other entry takes a request again, and the lost one takes none.
+        let again = refilled(&handle);
+        assert_eq!(
+            again.len() as u64 + 1,
+            u64::from(link_config().entries),
+            "each other entry takes a request again: {again:?}"
+        );
+        assert!(
+            again.iter().all(|again| again.entry != lost.entry),
+            "the entry of the start the table refused takes no request: {again:?}"
+        );
     });
     assert_eq!(report.outcome, Outcome::Stopped);
 }
@@ -4408,6 +4458,10 @@ fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_c
         lost.refused,
         (2, both),
         "the terminal the table handed back and then the retirement it refused"
+    );
+    assert_eq!(
+        lost.in_use, 1,
+        "the table took no later report of the get: its entry stays occupied"
     );
 }
 
@@ -4487,6 +4541,10 @@ fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_co
         lost.refused,
         (2, both),
         "the terminal the table handed back and then the retirement it refused"
+    );
+    assert_eq!(
+        lost.in_use, 1,
+        "the table took no later report of the get: its entry stays occupied"
     );
 }
 

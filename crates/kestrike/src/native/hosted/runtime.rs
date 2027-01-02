@@ -289,7 +289,7 @@ impl Runtime {
         self.shell.refused_reports()
     }
 
-    /// Each report the table handed back from a publication of the polling thread's, in the table's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch. A start the table would not take back is counted with the refused reports and is none of these.
+    /// Each report that stood in the polling thread's list behind a publication, whatever count that publication answered, in the list's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch. A start the table would not take back is counted with the refused reports and is none of these.
     #[cfg(test)]
     pub(crate) fn refused_as(&self) -> Vec<(&'static str, Started)> {
         self.shell.refused_kinds()
@@ -2334,8 +2334,9 @@ impl Polling {
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied until a proven stop discharges it.
+        // The cases' build notes what the table handed back by the list itself, whatever the count says: each report that stands in the turn's list behind the publication.
         #[cfg(test)]
-        if refused > 0 {
+        if !self.reports.is_empty() {
             let kind = |report: &Report| match report {
                 Report::Admitted { started, .. } => ("Admitted", *started),
                 Report::Ended { started, .. } => ("Ended", *started),

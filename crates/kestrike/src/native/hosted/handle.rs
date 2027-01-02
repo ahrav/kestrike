@@ -94,7 +94,7 @@ struct Turns {
     span_first: u64,
     /// The longest turn of the span, in microseconds, among its turns that returned; zero in a span of which none has.
     longest_us: u64,
-    /// Each report the table handed back from a turn's publication, in the table's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch.
+    /// Each report that stood in a turn's list behind its publication, which a right table leaves holding the reports it handed back and no other, in the list's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch.
     #[cfg(test)]
     refused_as: Vec<(&'static str, table::Started)>,
     /// The starts the polling side's driver did not take and the table took back.
@@ -255,7 +255,7 @@ impl Shell {
         turns.refused_reports
     }
 
-    /// Notes `refused`, the reports the table handed back from a turn's publication: each by its kind and by the whole key it was made under, in the table's order.
+    /// Notes `refused`, the reports that stand in a turn's list behind its publication, whatever count the publication answered: each by its kind and by the whole key it was made under, in the list's order.
     #[cfg(test)]
     pub(crate) fn refused_as(&self, refused: impl Iterator<Item = (&'static str, table::Started)>) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
