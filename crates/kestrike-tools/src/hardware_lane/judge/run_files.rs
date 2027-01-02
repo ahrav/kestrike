@@ -807,7 +807,12 @@ impl Judgment {
     ///    where the other attempt was refused ahead of its first start and left no start and
     ///    no exit event, or it is a copy that ends the role otherwise than the role's own log
     ///    does. Events that equal that event, as a repeated line does, are one
-    ///    attempt, and one that differs in a clock reading alone is another.
+    ///    attempt, and one that differs in a clock reading alone is another. Or, where the log
+    ///    holds no such other `end` event, a log that does not hold that `end` event itself
+    ///    behind the first line that holds the exit event the last case of that receipt
+    ///    records: one run appends a role's `end` event behind the role's last exit event, so
+    ///    a log that lacks it, or holds it ahead of that exit event alone, is no log of the
+    ///    run.
     /// 7. An event that a recorded case of any such receipt holds and that the log does not hold,
     ///    equal in every member: its acknowledgement and its start event, where it records one,
     ///    and each event of its entry that the order judge reads. Or, where the log holds each
@@ -1012,7 +1017,29 @@ impl Judgment {
                     ends.any(|event| !copied(event, &other.end))
                 };
                 let Some(ended) = whole.iter().find(again) else {
-                    return ordered(held);
+                    // One run appends a role's `end` event behind the role's last exit event,
+                    // and each log of the judgment holds the run's events: a log that lacks a
+                    // judged role's `end` event, or holds it ahead of that exit event, is no
+                    // log of the run.
+                    let unended = |other: &&&Whole| {
+                        let last = other.cases.last();
+                        let last = last.and_then(|case| held.events.place(&case.end));
+                        let (own, others) =
+                            (held.events.of("end", true), held.events.of("end", false));
+                        let behind = |at: usize| last.is_some_and(|last| last < at);
+                        !own.chain(others)
+                            .any(|(at, event)| behind(at) && copied(event, &other.end))
+                    };
+                    let Some(unended) = whole.iter().find(unended) else {
+                        return ordered(held);
+                    };
+                    return Some(text!(
+                        "the observer's log ",
+                        log,
+                        " does not hold the end event of role ",
+                        unended.role,
+                        " behind the exit event of that role's last case"
+                    ));
                 };
                 let role = &ended.role;
                 return Some(text!(

@@ -4014,7 +4014,11 @@ fn ended_otherwise(role: &str, receipt: &Path, other: &str) -> String {
 /// ends the owner with 0, and the pair is refused in both orders of the receipts by one reason,
 /// the client's: its log holds an `end` event of the owner's role other than the one the
 /// owner's receipt is held to. A judge that compares the `end` events of a role within one log
-/// alone credits the pair, since each log holds one.
+/// alone credits the pair, since each log holds one. With the owner's `end` event gone from the
+/// client's log alone, and then with that event ahead of the owner's exit event there, every
+/// other line as the run left it, the pair is refused in both orders by the client's one
+/// reason: its log does not hold the owner's `end` event behind the owner's last exit event. A
+/// judge that asks a peer's log only for no other `end` event of the role credits both logs.
 #[test]
 fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
     let (_written, head, [[owner, _], [_, client]]) = laid_twice([pair(), pair()]);
@@ -4043,6 +4047,38 @@ fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
         refused,
         "the client's receipt first"
     );
+    let exit = owner_exit(&events);
+    let without = events.replacen(&format!("{ended}\n"), "", 1);
+    let ahead = without.replacen(exit, &format!("{ended}\n{exit}"), 1);
+    let place = |events: &str, line: &str| events.lines().position(|held| held == line);
+    assert_eq!(place(&without, ended), None, "the end event is gone");
+    assert!(
+        place(&ahead, ended) < place(&ahead, exit) && place(&events, exit) < place(&events, ended),
+        "the end event stands ahead of the owner's exit event, and stood behind it"
+    );
+    let unended = refused_by(&[format!(
+        "role client uncredited by its run's files: the observer's log {} does not hold the end \
+         event of role owner behind the exit event of that role's last case",
+        shown(&log)
+    )]);
+    for (what, told) in [
+        (
+            "the owner's end event is gone from the client's log",
+            without,
+        ),
+        (
+            "the owner's end event stands ahead of its exit event there",
+            ahead,
+        ),
+    ] {
+        fs::write(&log, told).expect("the log is written");
+        assert_eq!(judged_over(&head, [&owner, &client]), unended, "{what}");
+        assert_eq!(
+            judged_over(&head, [&client, &owner]),
+            unended,
+            "{what}, the client's receipt first"
+        );
+    }
 }
 
 /// One run's pair under two artifacts directories credits. With the owner's log then kept to the
