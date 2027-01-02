@@ -18,10 +18,13 @@ use super::agent::Sealer;
 use super::keyed::{KEPT, Refused, read};
 use super::report::REPORT_NAME;
 use super::shell::{PLANT, Plant};
-use super::tests::{CHILD_DEADLINE, Stage, fixture_pair, instance, supervised_with, until};
+use super::tests::{
+    CHILD_DEADLINE, Stage, fixture_pair, instance, supervised_over, supervised_with, until,
+};
 use crate::exact_child;
 use crate::failover::assignment::{Assignment, AuthenticatedAssignment};
 use crate::failover::assignment_tests::{HOST_KEY, sample};
+use crate::failover::records::VolumeId;
 use crate::host::time_namespace::Source;
 
 /// A key the stage's assignment was not signed under.
@@ -124,19 +127,22 @@ fn control_a_read_that_keeps_its_guard_fails_the_owner_lock_is_free_behind_the_r
 type Fault<'a> = &'a dyn Fn(&Path) -> Option<OwnerLock>;
 
 /// The faults of a state directory, each with the class the read refuses it as and that class's word: a lock
-/// another holder has, an absent and a short host key, an absent assignment, another key than the one the
+/// another holder has, an absent host key, a short one, one that is a link to nothing and one that its group
+/// can read, an absent assignment and a short one, another key than the one the
 /// assignment was signed under, a changed byte of the assignment's tag, a signed assignment of another
 /// instance than the supervision names, a signed assignment of another volume than the mappings record
 /// binds, an assignment and a mappings record that agree on another volume than the supervision names, a
 /// mappings record that alone binds another volume than the assignment and the supervision name, an
 /// absent mappings record, a mappings record that binds a network interface and no volume, and a directory
-/// its group and others can read.
-fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 13] {
+/// its group and others can read. The lock that another holder has and the two absent files are refusals of
+/// their own under their class's word (ABSENT-NAMED): a key and an assignment that stand and do not read are
+/// the class's.
+fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 16] {
     [
         (
             "a lock another holder has",
             &|state| Some(OwnerLock::acquire(state).expect("the holder's lock")),
-            Refused::Lock,
+            Refused::Held,
             "lock",
         ),
         (
@@ -145,7 +151,7 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 13] {
                 fs::remove_file(state.join("host.key")).unwrap();
                 None
             },
-            Refused::Key,
+            Refused::NoKey,
             "host key",
         ),
         (
@@ -158,9 +164,40 @@ fn faults() -> [(&'static str, Fault<'static>, Refused, &'static str); 13] {
             "host key",
         ),
         (
+            "a host key that is a link to nothing",
+            &|state| {
+                fs::remove_file(state.join("host.key")).unwrap();
+                std::os::unix::fs::symlink("gone", state.join("host.key")).unwrap();
+                None
+            },
+            Refused::Key,
+            "host key",
+        ),
+        (
+            "a host key its group can read",
+            &|state| {
+                use std::os::unix::fs::PermissionsExt;
+                let open = fs::Permissions::from_mode(0o640);
+                fs::set_permissions(state.join("host.key"), open).unwrap();
+                None
+            },
+            Refused::Key,
+            "host key",
+        ),
+        (
             "no assignment",
             &|state| {
                 fs::remove_file(state.join("assignment")).unwrap();
+                None
+            },
+            Refused::NoAssignment,
+            "assignment",
+        ),
+        (
+            "an assignment one byte short",
+            &|state| {
+                let signed = sample().sign(&HOST_KEY).unwrap();
+                replaced(state, "assignment", &signed[1..]);
                 None
             },
             Refused::Assignment,
@@ -297,15 +334,19 @@ fn each_fault_of_the_state_directory_refuses_the_read_as_its_class() {
     );
 }
 
-/// The faults a supervision is run behind: a wrong key, a changed tag, an absent key, an absent assignment
-/// and a held lock, by their rows of [`faults`].
-const SUPERVISED: [&str; 5] = [
+/// The faults a supervision is run behind: a wrong key, a changed tag, and a host key and an assignment
+/// that stand and are one byte short, by their rows of [`faults`].
+const SUPERVISED: [&str; 4] = [
     "another key than the assignment's",
     "a changed tag",
-    "no host key",
-    "no assignment",
-    "a lock another holder has",
+    "a host key one byte short",
+    "an assignment one byte short",
 ];
+
+/// The faults that end a supervision that names no range ahead of its first child, and that a supervision
+/// that names ranges is run behind: an absent key, an absent assignment and a lock another holder has, by
+/// their rows of [`faults`].
+const UNASSIGNED: [&str; 3] = ["no host key", "no assignment", "a lock another holder has"];
 
 /// One supervision over a keyed stage behind the fault `row` of [`faults`]: the first child exits, the
 /// second serves, and the supervision stops at the second start. Returns the stage, what the shell said,
@@ -349,8 +390,9 @@ fn no_report_stands(stage: &Stage) -> Result<(), String> {
     }
 }
 
-/// A refused read changes nothing of a supervision but one line: for a wrong key, a changed tag, an absent
-/// key, an absent assignment and a held lock, the shell says `agent none:` with the refusal's class once,
+/// A refused read changes nothing of a supervision but one line: for a wrong key, a changed tag, and a host
+/// key and an assignment that stand and do not read, the shell says `agent none:` with the refusal's class
+/// once,
 /// starts its child, restarts behind that child's end, forwards the stop and ends as asked, with the two
 /// starts and the two ends in its record and no report file in the state directory, and the two files'
 /// read counts stand at the supervision's end as they stood when the shell asked for its first start's
@@ -393,7 +435,7 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
 
 /// The control of the judge above: a shell that builds its agent ahead of the verification, from a key and
 /// an assignment the state directory's files did not give it, says no refusal, seals at its first turn and
-/// writes the report file, behind each of the five faults.
+/// writes the report file, behind each of the four faults.
 #[test]
 fn control_a_shell_that_builds_its_agent_ahead_of_the_verification_fails_no_report_stands() {
     exact_child::run(
@@ -411,6 +453,184 @@ fn control_a_shell_that_builds_its_agent_ahead_of_the_verification_fails_no_repo
                     "{row}: {stands}"
                 );
             }
+        },
+    );
+}
+
+/// The end of a supervision whose state directory holds no `file` at the shell's one read, in the words of its
+/// failure.
+fn ends_absent(file: &str) -> String {
+    format!(
+        "the state directory holds no {file}: the supervisor starts no child and ends, and its next start \
+         reads again"
+    )
+}
+
+/// The judge of STARTS-ASSIGNED behind a supervision that ended on its read: the stage's file holds no start
+/// of a child and the supervisor's record no line.
+fn no_child_started(stage: &Stage) -> Result<(), String> {
+    match (stage.starts().len(), stage.record().len()) {
+        (0, 0) => Ok(()),
+        (starts, lines) => Err(format!(
+            "a supervision that its read ends started {starts} children and wrote {lines} lines into its \
+             record"
+        )),
+    }
+}
+
+/// A supervision whose state directory holds no host key or no assignment at the shell's one read ends there
+/// (STARTS-ASSIGNED): for an absent key, an absent assignment and both absent it returns the failure that
+/// names the absent file, the key where both are absent, says no line of its own, starts no child, writes no
+/// line into its record, leaves no report file and leaves the owner lock free. A shell that said `agent none:`
+/// there and went on returns a carried-out stop here, and its child's start stands in the stage's file and in
+/// the record.
+#[test]
+fn a_supervision_ends_ahead_of_its_first_child_where_the_host_key_or_the_assignment_is_absent() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::a_supervision_ends_ahead_of_its_first_child_where_the_host_key_or_the_assignment_is_absent",
+        CHILD_DEADLINE,
+        || {
+            let rows: [(&[&str], &str); 3] = [
+                (&["host.key"], "host key"),
+                (&["assignment"], "assignment"),
+                (&["host.key", "assignment"], "host key"),
+            ];
+            for (absent, named) in rows {
+                let stage = Stage::keyed("read-absent");
+                for name in absent {
+                    fs::remove_file(stage.state.join(name)).unwrap();
+                }
+                let (ended, said) = supervised_with(&stage, &["serve"], &|_| (), |_| ());
+                let ended = ended.map_err(|failed| failed.to_string());
+                assert_eq!(ended, Err(ends_absent(named)), "{absent:?}");
+                assert_eq!(said, "", "{absent:?}");
+                assert_eq!(no_child_started(&stage), Ok(()), "{absent:?}");
+                assert_eq!(no_report_stands(&stage), Ok(()), "{absent:?}");
+                assert_eq!(free_behind_the_read(&stage.state), Ok(()), "{absent:?}");
+            }
+        },
+    );
+}
+
+/// The control of the judge above: a shell that goes on over an absent host key says the refused read's
+/// line, starts its child and writes that start into its record, and the supervision ends only on its stop
+/// request.
+#[test]
+fn control_a_shell_that_goes_on_over_an_absent_host_key_fails_no_child_started() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::control_a_shell_that_goes_on_over_an_absent_host_key_fails_no_child_started",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("read-absent-planted");
+            fs::remove_file(stage.state.join("host.key")).unwrap();
+            PLANT.set(Some(Plant::GoesOnUnassigned));
+            let (ended, said) = supervised_with(&stage, &["serve"], &|_| (), |stage| {
+                until("the first start", || stage.starts().first().cloned());
+            });
+            PLANT.set(None);
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "kestrike-owner: supervise: agent none: host key\n");
+            let started = no_child_started(&stage).expect_err("a start of a child");
+            assert!(
+                started
+                    .starts_with("a supervision that its read ends started 1 children and wrote "),
+                "{started}"
+            );
+        },
+    );
+}
+
+/// A supervision whose owner lock another holder has at the shell's one read ends there (STARTS-ASSIGNED): it
+/// returns the failure that names the held lock, says no line of its own, starts no child, writes no line
+/// into its record and leaves no report file, and the lock is free once its holder is gone. A shell that said
+/// `agent none: lock` there and went on returns a carried-out stop here, with no agent to the supervision's
+/// end though the holder lets the lock go.
+#[test]
+fn a_supervision_ends_ahead_of_its_first_child_where_another_holder_has_the_owner_lock() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::a_supervision_ends_ahead_of_its_first_child_where_another_holder_has_the_owner_lock",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("read-held");
+            let holder = OwnerLock::acquire(&stage.state).expect("the holder's lock");
+            let (ended, said) = supervised_with(&stage, &["serve"], &|_| (), |_| ());
+            let ended = ended.map_err(|failed| failed.to_string());
+            let held = "the state directory's lock is held: the supervisor starts no child and ends, and its \
+                        next start reads again";
+            assert_eq!(ended, Err(held.to_owned()));
+            assert_eq!(said, "");
+            assert_eq!(no_child_started(&stage), Ok(()));
+            assert_eq!(no_report_stands(&stage), Ok(()));
+            drop(holder);
+            assert_eq!(free_behind_the_read(&stage.state), Ok(()));
+        },
+    );
+}
+
+/// A supervision that names ranges keeps its line and its children behind each of the three refusals that
+/// end one that names none (STARTS-ASSIGNED): for an absent key, an absent assignment and a lock another
+/// holder has it says `agent none:` with the class's word once, starts its child, restarts behind that
+/// child's end and ends as asked, with no report file. A shell that ended such a supervision on the state
+/// directory's own two files would start no child of a drive whose ranges hold their own.
+#[test]
+fn a_supervision_that_names_ranges_says_each_of_the_three_refusals_in_one_line_and_supervises() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::a_supervision_that_names_ranges_says_each_of_the_three_refusals_in_one_line_and_supervises",
+        CHILD_DEADLINE,
+        || {
+            let ranges = ["vol-0a20", "vol-0a21"].map(|range| VolumeId::new(range).unwrap());
+            for row in UNASSIGNED {
+                let rows = faults();
+                let (_, fault, _, word) = (rows.iter())
+                    .find(|(name, ..)| *name == row)
+                    .expect("a row of the faults");
+                let stage = Stage::keyed("read-ranges");
+                let held = fault(&stage.state);
+                let acts = ["exit-1", "serve"];
+                let (ended, said) = supervised_over(&stage, &acts, &ranges, |stage| {
+                    until("the second start", || stage.starts().get(1).cloned());
+                });
+                drop(held);
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
+                let line = format!("kestrike-owner: supervise: agent none: {word}\n");
+                assert!(said.starts_with(&line), "{row}: {said}");
+                assert_eq!(said.matches("agent none:").count(), 1, "{row}: {said}");
+                assert_eq!(stage.starts().len(), 2, "{row}");
+                assert_eq!(no_report_stands(&stage), Ok(()), "{row}");
+            }
+        },
+    );
+}
+
+/// A key and an assignment that leave behind the shell's one read end no supervision and stop no child
+/// (ONE-READ): both files are removed when the shell asks for its first start's words, which is behind its
+/// read; the first child exits, the second serves until the stop, the supervision ends as asked with its two
+/// starts, says nothing, and its agent's report stands. A shell that read either file again at a start would
+/// end here on the absent file or say a refusal.
+#[test]
+fn a_key_and_an_assignment_that_leave_behind_the_read_end_no_supervision_and_stop_no_child() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::a_key_and_an_assignment_that_leave_behind_the_read_end_no_supervision_and_stop_no_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("read-left");
+            let ahead = |starts: usize| {
+                if starts == 0 {
+                    fs::remove_file(stage.state.join("host.key")).unwrap();
+                    fs::remove_file(stage.state.join("assignment")).unwrap();
+                }
+            };
+            let acts = ["exit-1", "serve"];
+            let (ended, said) = supervised_with(&stage, &acts, &ahead, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+                until("the report", || {
+                    fs::symlink_metadata(stage.state.join(REPORT_NAME)).ok()
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            assert_eq!(stage.starts().len(), 2);
+            assert!(no_report_stands(&stage).is_err(), "the agent's report");
         },
     );
 }

@@ -34,12 +34,27 @@
 //!   is the prefix of every line of the shell, `agent none:` and the class's word, closed by one line feed
 //!   as each line of the shell is. A class's word holds no line feed and no carriage return, so the refusal
 //!   is one line to a reader that splits at the line feed alone.
+//! - ABSENT-NAMED: three refusals name what a later start can find otherwise, each apart from the refusal of
+//!   its class and under that class's word. [`Refused::Held`] is the lock that another holder has, the
+//!   acquisition's `WouldBlock` and no other failure of it. [`Refused::NoKey`] and [`Refused::NoAssignment`]
+//!   are a `host.key` and an `assignment` at whose name no entry stands. The read's own refusal does not
+//!   tell an absent file from one that stands and does not read, so behind a refusal of the class `host key`
+//!   or `assignment`, which the lock's reader gives only once its directory check has passed, and under
+//!   the same lock, the read looks once at that entry's own metadata in the held directory
+//!   (`HeldDirectory::link_metadata`): the look opens nothing for data, follows no link and is no second
+//!   read of the file. `NotFound` alone is absent. An entry of any kind that stands, a dangling link among
+//!   them, and a look that fails otherwise keep the class's own refusal. A file that arrives between the
+//!   read and the look reads as standing and keeps its class. What the shell does with the three is
+//!   STARTS-ASSIGNED of `shell`.
 
+use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::path::Path;
 
 use super::super::OwnerLock;
 use super::super::held_directory::HeldDirectory;
+use super::super::{ASSIGNMENT_NAME, HOST_KEY_NAME};
 use crate::failover::admission::AdmissionError;
 use crate::failover::assignment::{AssignmentError, AuthenticatedAssignment};
 use crate::failover::attachments::InstanceId;
@@ -49,15 +64,22 @@ use crate::failover::records::VolumeId;
 /// a read that passed, a step of the agent's construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refused {
-    /// The owner lock was not taken: another process holds it, its acquisition failed, or the state
+    /// The owner lock was not taken: its acquisition failed otherwise than on another holder, or the state
     /// directory's path names another directory than the supervisor's record holds.
     Lock,
+    /// Another holder has the owner lock (ABSENT-NAMED).
+    Held,
     /// The state directory failed the lock's directory check.
     Directory,
-    /// `host.key` did not read as a private file of the directory's owner that holds a key.
+    /// `host.key` stands and did not read as a private file of the directory's owner that holds a key.
     Key,
-    /// `assignment` did not read as a private file of the directory's owner at an assignment's length.
+    /// No entry stands at the name `host.key` (ABSENT-NAMED).
+    NoKey,
+    /// `assignment` stands and did not read as a private file of the directory's owner at an assignment's
+    /// length.
     Assignment,
+    /// No entry stands at the name `assignment` (ABSENT-NAMED).
+    NoAssignment,
     /// The assignment's bytes were refused behind their read: by their version, by their tag under the host
     /// key, or by a field behind a tag that verified.
     Verification,
@@ -77,10 +99,10 @@ pub(super) enum Refused {
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Lock => "lock",
+            Self::Lock | Self::Held => "lock",
             Self::Directory => "state directory",
-            Self::Key => "host key",
-            Self::Assignment => "assignment",
+            Self::Key | Self::NoKey => "host key",
+            Self::Assignment | Self::NoAssignment => "assignment",
             Self::Verification => "verification",
             Self::Instance => "instance",
             Self::Volume => "volume",
@@ -100,6 +122,20 @@ fn keyed_refusal(refused: AdmissionError) -> Refused {
         AdmissionError::Assignment(AssignmentError::Length) => Refused::Assignment,
         AdmissionError::Assignment(_) => Refused::Verification,
         _ => Refused::Directory,
+    }
+}
+
+/// The refusal of the keyed read under `lock` as ABSENT-NAMED names it: `refused` itself, but for a refusal
+/// of the class `host key` or `assignment` over a name at which the one look finds no entry.
+fn by_its_entry(lock: &OwnerLock, refused: Refused) -> Refused {
+    let (name, absent) = match refused {
+        Refused::Key => (HOST_KEY_NAME, Refused::NoKey),
+        Refused::Assignment => (ASSIGNMENT_NAME, Refused::NoAssignment),
+        other => return other,
+    };
+    match lock.directory().link_metadata(OsStr::new(name)) {
+        Err(looked) if looked.kind() == io::ErrorKind::NotFound => absent,
+        _ => refused,
     }
 }
 
@@ -123,7 +159,10 @@ pub(super) fn read(
     state: &Path,
     (instance, volume): (InstanceId, VolumeId),
 ) -> Result<([u8; 32], AuthenticatedAssignment), Refused> {
-    let lock = OwnerLock::acquire_held(held, state).map_err(|_| Refused::Lock)?;
+    let lock = OwnerLock::acquire_held(held, state).map_err(|refused| match refused.kind() {
+        io::ErrorKind::WouldBlock => Refused::Held,
+        _ => Refused::Lock,
+    })?;
     let read = intended(&lock, instance, volume);
     #[cfg(test)]
     if super::shell::PLANT.get() == Some(super::shell::Plant::KeepsTheGuard) {
@@ -141,7 +180,8 @@ fn intended(
     instance: InstanceId,
     volume: VolumeId,
 ) -> Result<([u8; 32], AuthenticatedAssignment), Refused> {
-    let (key, assignment) = lock.keyed_assignment().map_err(keyed_refusal)?;
+    let keyed = lock.keyed_assignment().map_err(keyed_refusal);
+    let (key, assignment) = keyed.map_err(|refused| by_its_entry(lock, refused))?;
     let named = assignment.fields();
     if named.instance != instance.as_str() {
         return Err(Refused::Instance);

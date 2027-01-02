@@ -61,9 +61,28 @@ use crate::supervise::{
 /// The unit file of the supervisor, beside the binary's crate.
 const UNIT: &str = include_str!("../../../kestrike-owner@.service");
 
-/// The one line the shell says over a lab host's state directory that holds the mappings alone: its one
-/// read refuses for the host key, and the supervision builds no agent.
+/// The one line the shell says over a lab host's state directory that holds the mappings and a host key
+/// that stands and is no key ([`short_key`]): its one read refuses for the host key, and the supervision
+/// builds no agent.
 const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
+
+/// Lays a host key that stands and is no key in `state`: a private file one byte short of a key. The shell's
+/// one read refuses over it as the class `host key`, and the supervision goes on with no agent
+/// ([`NO_AGENT`]). Over a state directory with no host key at all the word starts no child and ends.
+fn short_key(state: &Path) {
+    let key = state.join("host.key");
+    std::fs::write(&key, [7; 31]).expect("the short host key");
+    let private = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(&key, private).expect("the key's mode");
+}
+
+/// The line of a supervision whose state directory holds no `file` at the shell's one read.
+fn ends_absent(file: &str) -> String {
+    format!(
+        "kestrike-owner: supervise: the state directory holds no {file}: the supervisor starts no child and \
+         ends, and its next start reads again\n"
+    )
+}
 
 /// Only a refusal and the cycle's end suppress the next child start.
 #[test]
@@ -365,11 +384,19 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
 /// state directory whose lock another supervisor holds ends with status 1 and the line that says so: neither
 /// starts a child, so the program, which does not exist, is never started, and the record holds no line.
 /// The first has taken the supervisor's lock, so it makes its one read ahead of the stop: over a state
-/// directory with no host key it says the refused read's line and leaves the owner lock's file. The second
-/// is refused ahead of the read and says its refusal alone.
+/// directory whose host key stands and is no key it says the refused read's line and leaves the owner lock's
+/// file. The second is refused ahead of the read and says its refusal alone.
 /// The case holds the directory's lock as a supervisor does, on a descriptor of the directory, and the
 /// supervision behind the held lock has its stop asked as well: a word that went on behind a held lock would
 /// find the stop, end with status 0 and say the read's line.
+///
+/// Ahead of both, the state directory holds what a bind leaves, the mappings alone, then the mappings and
+/// a host key with no assignment, and then an owner lock that another holder has: over each the word ends
+/// with status 1 and the line that names the absent file or the held lock, whether its stop is asked or
+/// not, starts no child and writes no line into its record
+/// (STARTS-ASSIGNED of the shell). A word that said `agent none:` there and went on would end the first at
+/// status 0 on its stop request and would start the program that does not exist for the others, with no
+/// end.
 #[test]
 fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahead_of_its_first_start()
  {
@@ -386,9 +413,25 @@ fn supervise_starts_no_child_behind_a_held_state_directory_or_a_stop_request_ahe
         let ended = word.run(&config, &loaded);
         (ended, String::from_utf8(err).expect("lines of text"))
     };
+    let record = state.join(RECORD_NAME);
+    assert_eq!(supervised(true), (1, ends_absent("host key")));
+    assert_eq!(std::fs::read(&record).expect("the record"), b"");
+    let key = state.join("host.key");
+    std::fs::write(&key, [7; 32]).expect("a host key");
+    let private = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(&key, private).expect("the key's mode");
+    assert_eq!(supervised(false), (1, ends_absent("assignment")));
+    assert_eq!(std::fs::read(&record).expect("the record"), b"");
+    assert!(!state.join(REPORT_NAME).exists(), "a report file");
+    let holder = OwnerLock::acquire(&state).expect("another holder of the owner lock");
+    let held = "kestrike-owner: supervise: the state directory's lock is held: the supervisor starts no \
+                child and ends, and its next start reads again\n";
+    assert_eq!(supervised(false), (1, held.to_owned()));
+    assert_eq!(std::fs::read(&record).expect("the record"), b"");
+    drop(holder);
+    short_key(&state);
     assert_eq!(supervised(true), (0, NO_AGENT.to_owned()));
     assert!(state.join(LOCK_NAME).exists(), "the owner lock's file");
-    let record = state.join(RECORD_NAME);
     let made = std::fs::read(&record).expect("the record the first supervision made");
     assert_eq!(made, b"");
     let held = std::fs::File::open(&state).expect("the state directory");
@@ -410,14 +453,16 @@ fn supervise_refuses_a_mappings_record_that_other_users_can_write_ahead_of_its_r
         let bits = std::fs::Permissions::from_mode(bits);
         std::fs::set_permissions(path, bits).expect("the entry's mode");
     };
-    // The line the shell says over each row's directory, which holds the mappings alone: its one read
-    // refuses, for a state directory that others can read or for the host key, and builds no agent.
+    // The line the shell says over each row's directory, which holds the mappings and a host key that is
+    // no key: its one read refuses, for a state directory that others can read or for the host key, and
+    // builds no agent.
     let open = "kestrike-owner: supervise: agent none: state directory\n";
     for (row, directory, said) in [
         ("supervise-ruled-0755", 0o755, open),
         ("supervise-ruled-0700", 0o700, NO_AGENT),
     ] {
         let (files, state, config) = lab_host(row, None);
+        short_key(&state);
         let loaded = Config::load(&config).expect("the configuration");
         let supervised = || {
             let (stop, mut err) = (AtomicBool::new(true), Vec::new());
@@ -491,6 +536,7 @@ fn stub(files: &Path, name: &str, statuses: &str) -> PathBuf {
 /// mappings.
 fn tabled() {
     let (files, state, config) = lab_host("supervise-table", None);
+    short_key(&state);
     let loaded = Config::load(&config).expect("the configuration");
     let supervised = |name: &str, statuses: &str| {
         let program = stub(&files, name, statuses);
@@ -503,8 +549,8 @@ fn tabled() {
         let ended = word.run(&config, &loaded);
         let written = format!("{}.words", program.display());
         let written = std::fs::read_to_string(written).expect("the stub's words");
-        // The state directory holds no host key, so the shell's first line is the refused read's, whole and
-        // once, and the case is handed what the word said behind it.
+        // The state directory's host key is no key, so the shell's first line is the refused read's, whole
+        // and once, and the case is handed what the word said behind it.
         let said = String::from_utf8(err).expect("a line of text");
         let behind = said.strip_prefix(NO_AGENT).map(str::to_owned);
         let behind =
@@ -620,6 +666,7 @@ fn child_signal() -> (libc::sighandler_t, bool) {
 fn limited() {
     exposed_to_the_size_signal();
     let (files, state, config) = lab_host("supervise-limit", None);
+    short_key(&state);
     let config = config.to_str().expect("a path of text");
     let record = state.join(RECORD_NAME);
     let (path, file, size) = file_at_its_limit("supervise");
@@ -676,6 +723,7 @@ fn unread() {
     one_case_child();
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("supervise-unread", None);
+    short_key(&state);
     let config = config.to_str().expect("a path of text");
     let record = state.join(RECORD_NAME);
     let (path, _, size) = file_at_its_limit("unread");

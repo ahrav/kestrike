@@ -26,7 +26,28 @@
 //!   `kestrike::bind`), and the agent seals a host report each second into the file `report` of the state
 //!   directory. Where the read or the construction refuses, the shell says
 //!   `kestrike-owner: supervise: agent none: CLASS` once on standard error, builds no agent and
-//!   supervises as it does with one. Every end is followed by the next start,
+//!   supervises as it does with one, but for three refusals of the read under a configuration of one
+//!   owner: a state directory that holds no host key, one that holds no assignment, and an owner lock that
+//!   another process holds at that read (STARTS-ASSIGNED of the shell). Behind each of the three the word
+//!   starts no child, builds no agent, seals no report and ends with [`FAILED`], behind one line on
+//!   standard error:
+//!   `kestrike-owner: supervise: the state directory holds no host key: the supervisor starts no child and
+//!   ends, and its next start reads again`, the same line with `no assignment`, which it says only
+//!   where a host key stands, or the same line with `the state directory's lock is held` ahead of the
+//!   colon. The word does not wait for the file or for the lock by itself: the unit starts the supervisor
+//!   again a second later, with no limit on its starts, and the start whose read finds both files under
+//!   a free lock builds the agent. So a supervisor that its unit starts behind the bind's mappings and
+//!   ahead of the host's `init`, or while `init` holds the lock, ends and is started again until the
+//!   host is assigned, and no supervision runs to its end with no agent for that order alone. A file that
+//!   stands and does not read, verify or fit, a directory that fails its check and a lock whose
+//!   acquisition fails otherwise keep `agent none: CLASS` and their supervision. So does each of the
+//!   three under a configuration of several owners, as `agent none: host key`, `agent none: assignment`
+//!   and `agent none: lock`: a range's owner reads the two files of its own directory, so the root's say
+//!   nothing of whether it can serve, and such a supervisor that started ahead of its key has no agent
+//!   until its next start. The look that tells an absent file from one that stands comes behind the
+//!   read's refusal, under the same lock, and reads the entry's own metadata alone: it is no second read
+//!   of the file, and a file that arrives between the read and the look reads as standing and keeps
+//!   `agent none: CLASS`. Every end is followed by the next start,
 //!   behind the policy's backoff, or with no wait behind a planned end of a run of 50 s or longer, but two: a
 //!   refusal of the child's command line, configuration, key file, host or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
@@ -138,7 +159,8 @@
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
-//! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
+//! them, and one of one owner whose state directory held no host key or no assignment, or whose owner lock
+//! another process held, at the shell's one read; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
 //! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
 //! ends with [`STOPPED`] where it read the record, whether or not its standard output took the lines,

@@ -149,6 +149,21 @@
 //!   keeps its start's label. The core reads the label of the caller's table, so its backoff, its kept
 //!   takeover and the record's `end` line follow that table, and a label `takeover` that the core keeps
 //!   stands in the words.
+//! - STARTS-ASSIGNED: a supervision that names no range starts no child while, at the shell's one read
+//!   (`keyed`), the state directory holds no host key or no assignment, or another holder has the owner
+//!   lock (ABSENT-NAMED of `keyed`). It returns [`Failed::NoHostKey`], [`Failed::NoAssignment`] or
+//!   [`Failed::LockHeld`] ahead of its agent and of its first start, says no line of its own and seals no
+//!   report; the supervisor's record stands open and gains no line. The shell does not wait for the file or
+//!   for the lock: its caller ends and is started again, and the start whose read finds both files under a
+//!   free lock builds its agent. A child of such a supervision could not serve: it reads the same two files
+//!   under the same lock at its own start. So no supervision runs to its end with no agent because its
+//!   start came ahead of its host's assignment or beside the lock's holder. The read stays one read: a file
+//!   that leaves behind it, and a lock that another takes behind it, end no supervision and stop no child.
+//!   Every other refusal of the read, and every refusal of the agent's construction, is said in one line
+//!   and changes no start, as is each of the three for a supervision that names ranges: a range's child
+//!   reads the two files of its own directory, so the state directory's own say nothing of whether it can
+//!   serve, and such a supervision that started ahead of its key or beside the lock's holder has no agent
+//!   to its end.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -322,6 +337,12 @@ pub enum Failed {
     Supervised,
     /// The supervisor's record did not open.
     Record(io::Error),
+    /// The state directory holds no host key at the shell's one read (STARTS-ASSIGNED).
+    NoHostKey,
+    /// The state directory holds no assignment at the shell's one read (STARTS-ASSIGNED).
+    NoAssignment,
+    /// Another holder has the owner lock at the shell's one read (STARTS-ASSIGNED).
+    LockHeld,
     /// A launch made the child `pid` and no descriptor of it, so the shell cannot read its end.
     Partial { pid: u32, error: io::Error },
     /// The loop's `poll` was refused.
@@ -338,6 +359,11 @@ impl fmt::Display for Failed {
                 f.write_str("refused: another supervisor holds this state directory")
             }
             Self::Record(error) => write!(f, "the supervisor's record: {error}"),
+            Self::NoHostKey => write!(f, "the state directory holds no host key: {STARTS_NONE}"),
+            Self::NoAssignment => {
+                write!(f, "the state directory holds no assignment: {STARTS_NONE}")
+            }
+            Self::LockHeld => write!(f, "the state directory's lock is held: {STARTS_NONE}"),
             Self::Partial { pid, error } => write!(
                 f,
                 "the child {pid} started and its process descriptor did not open, so its end cannot be read: \
@@ -350,6 +376,9 @@ impl fmt::Display for Failed {
 }
 
 impl std::error::Error for Failed {}
+
+/// What each failure of STARTS-ASSIGNED says behind its cause.
+const STARTS_NONE: &str = "the supervisor starts no child and ends, and its next start reads again";
 
 /// A defect a control plants in the shell of the calling thread.
 #[cfg(test)]
@@ -368,6 +397,8 @@ pub(super) enum Plant {
     /// Leaves out the agent's turn of a due tick, ahead of the start that tick asks for.
     StartsUntaken,
     DropsASecondRange,
+    /// Goes on to its first start over a read that STARTS-ASSIGNED ends a supervision on.
+    GoesOnUnassigned,
 }
 
 #[cfg(test)]
@@ -389,6 +420,8 @@ thread_local! {
 /// directory's host key and assignment under the owner lock (`keyed`) and builds its host agent from them
 /// (`agent`). A refusal of the read or of the construction leaves the supervision with no agent and is
 /// said in one line on the error stream; the supervision then runs as it does with one, and seals nothing.
+/// Three refusals of the read end a supervision that names no range ahead of its first start
+/// (STARTS-ASSIGNED): no host key, no assignment, and an owner lock that another holder has.
 ///
 /// The calling process owes the shell five things. It calls from the thread it runs on to its end, since
 /// the kernel's signal to a child at its starter's end is tied to that thread. It leaves `SIGCHLD` neither
@@ -410,7 +443,8 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// The shell returns [`Failed::TimeNamespace`], [`Failed::Supervised`] and [`Failed::Record`] before starting a
+/// The shell returns [`Failed::TimeNamespace`], [`Failed::Supervised`], [`Failed::Record`],
+/// [`Failed::NoHostKey`], [`Failed::NoAssignment`] and [`Failed::LockHeld`] before starting a
 /// child. On any other error, the shell leaves any running child to continue.
 /// The return closes the child's descriptor, where the shell holds one, and releases the lock
 /// of the state directory. The caller then ends its process, at which the kernel sends that child its
@@ -460,7 +494,8 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         sealer: None,
     };
     // The one read of `keyed`, behind the supervisor's lock and ahead of the first start, and the agent's
-    // construction behind it. A refusal of either is said in one line and changes no start, backoff or
+    // construction behind it. Three refusals of the read end a supervision that names no range here
+    // (STARTS-ASSIGNED). Every other refusal of either is said in one line and changes no start, backoff or
     // stop.
     let read = keyed::read(shell.record.state(), state, (instance, volume));
     #[cfg(test)]
@@ -468,6 +503,17 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
         _ => read,
     };
+    let unassigned = match &read {
+        Err(keyed::Refused::NoKey) => Some(Failed::NoHostKey),
+        Err(keyed::Refused::NoAssignment) => Some(Failed::NoAssignment),
+        Err(keyed::Refused::Held) => Some(Failed::LockHeld),
+        _ => None,
+    };
+    #[cfg(test)]
+    let unassigned = unassigned.filter(|_| PLANT.get() != Some(Plant::GoesOnUnassigned));
+    if let Some(unassigned) = unassigned.filter(|_| ranges.is_empty()) {
+        return Err(unassigned);
+    }
     match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
         Ok(sealer) => shell.sealer = Some(sealer),
         Err(refused) => shell.say(format_args!("agent none: {refused}")),

@@ -89,11 +89,11 @@ pub(super) const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const REACHED: Duration = Duration::from_secs(30);
 /// The first backoff of the cases' policy, 10 ms.
 const BACKOFF_US: u64 = 10_000;
-/// The one line the shell says over a stage with no key file ([`Stage::new`]): its read refuses for the host
+/// The one line the shell says over a stage with no key ([`Stage::new`]): its read refuses for the host
 /// key, and the supervision builds no agent.
 const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
 
-/// The harness's judge of a supervision over a stage with no key file: what the shell said opens with
+/// The harness's judge of a supervision over a stage with no key: what the shell said opens with
 /// [`NO_AGENT`], whole, and holds it once. Returns what the shell said behind that line, which is what a
 /// shell with no read says.
 fn behind_the_refusal(said: &str) -> Result<&str, String> {
@@ -193,9 +193,13 @@ pub(super) struct Began {
 }
 
 impl Stage {
-    /// A stage whose state directory holds no file: the shell's one read refuses over it for the host key,
+    /// A stage with no key: its state directory holds one file, a `host.key` that is private to its owner
+    /// and one byte short of a key. The shell's one read refuses over it for the host key, as it does over
+    /// every key file that stands and is no key,
     /// says [`NO_AGENT`] and builds no agent, so a case over it is the cell's other side and the
-    /// supervision's every other line is as a shell with no read writes it ([`behind_the_refusal`]).
+    /// supervision's every other line is as a shell with no read writes it ([`behind_the_refusal`]). Over a
+    /// state directory with no `host.key` at all a supervision that names no range starts no child
+    /// (STARTS-ASSIGNED of `shell`).
     pub(super) fn new(tag: &str) -> Self {
         Self::laid(tag, false)
     }
@@ -215,6 +219,9 @@ impl Stage {
         let dir = crate::scratch::own_dir(&states(owner), tag, 0o700);
         let state = dir.join("state");
         DirBuilder::new().mode(0o700).create(&state).unwrap();
+        if !keyed {
+            private(&state.join("host.key"), &HOST_KEY[1..]);
+        }
         if keyed {
             mappings_tests::sample(None)
                 .write(&state.join("mappings"))
@@ -229,7 +236,7 @@ impl Stage {
     }
 
     /// The volume a supervision over the stage names: the volume of a keyed stage's assignment and mappings
-    /// record, and `vol-0a` for a stage with no key file.
+    /// record, and `vol-0a` for a stage with no key.
     pub(super) fn volume(&self) -> VolumeId {
         let name = match self.keyed {
             true => sample().volume,
@@ -514,6 +521,25 @@ pub(super) fn supervised_with(
     ran(stage, acts, &staging, script)
 }
 
+/// [`supervised`] for a supervision that names `ranges`.
+pub(super) fn supervised_over(
+    stage: &Stage,
+    acts: &[&str],
+    ranges: &[VolumeId],
+    script: impl FnOnce(&Stage) + Send,
+) -> (Result<Stopped, Failed>, String) {
+    let staging = Staging {
+        ahead: &|_| (),
+        cell: &StatusCell::default(),
+        exited: &exited,
+        laid: &|_, _| Vec::new(),
+        policy: policy(),
+        ranges,
+        said: &|_| (),
+    };
+    ran(stage, acts, &staging, script)
+}
+
 /// [`supervised`] with `cell` as the volume's cell and with the frames `laid` gives for each start laid out
 /// in the stage's directory ahead of that start.
 fn staged(
@@ -536,7 +562,7 @@ fn staged(
 }
 
 /// [`supervised`] over `staging`. Each frame of a start is laid out as the link's encoder writes it, and
-/// beside it, as `short`, a frame cut one byte short, which the shell refuses. Over a stage with no key file
+/// beside it, as `short`, a frame cut one byte short, which the shell refuses. Over a stage with no key
 /// the shell's first line is held to the refused read's ([`behind_the_refusal`]) and the case is handed what
 /// the shell said behind it; over a keyed stage the case is handed every line.
 fn ran(
@@ -1216,7 +1242,7 @@ fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
     );
 }
 
-/// A supervision over a stage with no key file whose program is a link to `sh` that is gone from the second
+/// A supervision over a stage with no key whose program is a link to `sh` that is gone from the second
 /// start on, each child taking the act `first`, stopped once `starts` starts were asked for, with `err` as
 /// the shell's error stream. Returns the stage and each start's incarnation and label.
 fn unstarted_over(
@@ -1701,7 +1727,7 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 .map(|entry| entry.expect("an entry of the state directory").file_name())
                 .collect();
             names.sort();
-            assert_eq!(names, ["bind.lock", OPEN_NAME, RECORD_NAME]);
+            assert_eq!(names, ["bind.lock", "host.key", OPEN_NAME, RECORD_NAME]);
         },
     );
 }
@@ -1851,7 +1877,9 @@ fn a_supervisor_in_another_time_namespace_is_refused_ahead_of_its_record() {
         "refused: time_namespace::Refused::Other inode=4026531835 initial=4026531834 rule=ONE-TIME-NAMESPACE"
     );
     assert_eq!(err, b"");
-    assert_eq!(fs::read_dir(&stage.state).unwrap().count(), 0);
+    let stood = fs::read_dir(&stage.state).unwrap();
+    let stood: Vec<OsString> = stood.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(stood, ["host.key"], "the stage's own file alone");
 }
 
 /// At the record's name the open takes a regular file of the state directory alone (HELD-STATE): a link to
@@ -3712,7 +3740,7 @@ fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status(
     );
 }
 
-/// The harness's judge of a supervision over a stage with no key file refuses a shell that says no line,
+/// The harness's judge of a supervision over a stage with no key refuses a shell that says no line,
 /// that says another line ahead of the refused read's, that says another class's line, and that says the
 /// refused read's line twice, and hands on what a shell says behind the one line. A judge that looked for
 /// the line anywhere in what the shell said, or that took any line of a refused read for it, would pass a
