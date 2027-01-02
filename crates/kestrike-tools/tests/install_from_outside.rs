@@ -72,13 +72,13 @@ const HEADERS: [&str; 17] = [
 /// The stand-in `pkg-config`. The tool's word `answer` starts it with `PKG_CONFIG_PATH` set to the
 /// metadata directory of the install `record` was given, which holds one file for each query.
 const PKG_CONFIG: &str = r#"#!/bin/bash
-case "$*" in
-  '--cflags libdpdk spdk_nvme spdk_env_dpdk') exec cat "$PKG_CONFIG_PATH/cflags" ;;
-  '--variable=includedir libdpdk') exec cat "$PKG_CONFIG_PATH/includedir" ;;
-  '--variable=prefix libdpdk') exec cat "$PKG_CONFIG_PATH/prefix" ;;
-  '--static --libs libdpdk') exec cat "$PKG_CONFIG_PATH/libs" ;;
+case "$#:$*" in
+  '4:--cflags libdpdk spdk_nvme spdk_env_dpdk') exec cat "$PKG_CONFIG_PATH/cflags" ;;
+  '2:--variable=includedir libdpdk') exec cat "$PKG_CONFIG_PATH/includedir" ;;
+  '2:--variable=prefix libdpdk') exec cat "$PKG_CONFIG_PATH/prefix" ;;
+  '3:--static --libs libdpdk') exec cat "$PKG_CONFIG_PATH/libs" ;;
 esac
-echo "the stand-in pkg-config holds no answer for: $*" >&2
+echo "the stand-in pkg-config holds no answer for its $# arguments: $*" >&2
 exit 1
 "#;
 
