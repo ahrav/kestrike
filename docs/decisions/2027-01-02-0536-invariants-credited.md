@@ -35,7 +35,7 @@ The rows of every other ledger keep their status.
 **Why now, ahead of that landing.** The decision that opened the rows had the
 next round wait until the changes that were then waiting had landed. This credit
 drops that condition and does not meet it: part of those changes still waits,
-and as they stand on 2 January they change twelve of this ledger's 61 frozen
+and as they stand on 2 January they change eleven of this ledger's 61 frozen
 paths, `net/put_tests.rs` in `crates/kestrike/src/` and the model
 `quint/suffix.qnt` among them. The round was played all the same, because open
 rows say nothing of the product that `main` holds until that landing, and these
@@ -89,8 +89,8 @@ start opens cold. `i6-ebs-cold-behind-a-damaged-suffix` changed both ways: since
 25 December a run whose drop did not commit passes its history, where it failed
 before.
 
-The other nine, each with the way that its change's own file gives, or "not
-said":
+The other nine, each with the way that the files of its changes give, or "not
+said". Where a row names several records that changed, each is told:
 
 - `i5-nvme-served-where-written` and `i5-hdd-served-where-written`, 26 December:
   **one open is allowed that was refused before.** Under a committed label, a
@@ -98,18 +98,28 @@ said":
   stale, and the label's root opens. What is served is still of the label's
   device and generation.
 - `i4-nvme-mixed-sectors-refuse-on-identity` and
-  `i4-hdd-mixed-sectors-refuse-on-identity`, 22 to 28 December: **one exception
-  and one limit came.** A verdict on the counts of the final set yields to
+  `i4-hdd-mixed-sectors-refuse-on-identity`, 22 to 28 December: **narrower by one
+  exception and two limits.** The seal is stated on a disk of at least 524,288
+  bytes, and a smaller disk is refused. A verdict on the counts of the final set yields to
   Unreadable beside a block that did not read. A garbage landing that verifies as
   a whole root of another version can not be told from a real one, and is refused.
 - `i2-ebs-model-invalidation-not-reinstated`, 13, 16 and 30 December:
   **stricter.** A recovery loads no entry that its fenced coverage covers,
   acknowledged or not.
-- `i4-ebs-checkpoint-chunk-damage-is-local`, 22, 25 and 26 December:
-  **stricter.** Three contradictions of a slot load cold that loaded warm before.
-- `i3-hdd-non-naming-read-withdraws`, 2 and 6 December: **stricter.** One clause
-  came, and a holder of another volume ends the incarnation with a cause of its
-  own.
+- `i4-ebs-checkpoint-chunk-damage-is-local`, 22, 25 and 26 December: **narrower
+  by exceptions.** That a damaged slot loses only the entries on the unit that
+  failed has one more stated exception: a unit that fails its content check and
+  names another form than another unit of its slot loads the whole slot cold.
+  Three contradictions of a slot load it cold where it loaded warm before.
+- `i3-hdd-non-naming-read-withdraws` names three records that changed. **Both
+  ways.** `single-reach-window-renews-on-the-record-read`, 2 and 6 December, is
+  stricter: one clause came, and a holder of another volume ends the incarnation
+  with a cause of its own. `single-reach-superseded-state-never-served`, 26 and 27
+  December, states a wider exposure: a displaced owner can admit GETs until its
+  own record window ends, also where its next view of the record failed. The two
+  rows `i5-nvme-superseded-device-refused` and `i5-hdd-superseded-device-refused`
+  come from that record too. `single-reach-successor-write-exact-version`, 24 to
+  28 December: **not said.**
 - `i5-ebs-state-of-an-earlier-generation-is-refused`, 22 December: **not said.**
   The reads of a second form of the checkpoint's unit came.
 - `i3-ebs-deposed-page-write-withdraws`, 29 December: **not said.** The refused
