@@ -583,6 +583,27 @@ impl Running {
     /// an output with the replacement character in the place of each byte
     /// sequence that is no UTF-8.
     pub(crate) fn run(&mut self) -> io::Result<String> {
+        match String::from_utf8(self.run_bytes()?) {
+            Ok(output) => Ok(output),
+            // A lossy decode puts one character in the place of each byte sequence that is no UTF-8,
+            // so two names `ip` prints as different bytes would read as one word of the listing.
+            Err(_) if self.listing => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the listing run printed bytes that are no UTF-8",
+            )),
+            Err(invalid) => Ok(String::from_utf8_lossy(invalid.as_bytes()).into_owned()),
+        }
+    }
+
+    /// Runs the fed tool as [`run`](Self::run) does and returns its
+    /// standard output as the bytes it wrote, for a tool whose output is
+    /// no text, as the route dump of `ip route save` is.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run), but for an output that is no valid UTF-8,
+    /// which is returned as it stands.
+    pub(crate) fn run_bytes(&mut self) -> io::Result<Vec<u8>> {
         let deadline = self.deadline;
         let tool = self.tool.as_mut().ok_or(io::ErrorKind::Other)?;
         drop(tool.child.stdin.take());
@@ -639,16 +660,7 @@ impl Running {
             }
         }
         self.input.written()?;
-        match String::from_utf8(stdout) {
-            Ok(output) => Ok(output),
-            // A lossy decode puts one character in the place of each byte sequence that is no UTF-8,
-            // so two names `ip` prints as different bytes would read as one word of the listing.
-            Err(_) if self.listing => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the listing run printed bytes that are no UTF-8",
-            )),
-            Err(invalid) => Ok(String::from_utf8_lossy(invalid.as_bytes()).into_owned()),
-        }
+        Ok(stdout)
     }
 
     /// Kills the tool for passing `bound`, awaits its reap for the cleanup

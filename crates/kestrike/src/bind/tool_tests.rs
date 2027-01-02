@@ -236,6 +236,45 @@ fn a_listing_run_fails_where_its_standard_error_holds_ip_s_words_of_a_dump_it_en
     );
 }
 
+/// A run asked for its output as bytes returns what the tool wrote as it
+/// stands, where the same output fails a listing run asked for text: the
+/// tool writes the four bytes that open a route dump and four that are no
+/// UTF-8, a byte of zero among them. The run stays a listing run: a byte
+/// on its standard error fails it behind a status of 0, and a nonzero
+/// exit answers with the tool's standard error. A read that decoded the
+/// output, or that left the judgment of standard error to the text's
+/// path, returns other bytes for the first or an output for the third.
+#[test]
+fn a_listing_run_asked_for_bytes_returns_an_output_that_is_no_utf_8_as_it_stands() {
+    const WRITES: &str = r"printf '\044\022\061\105\376\377\000\200'";
+    let started = |script: &str| {
+        let mut running = Running::new(spawn_sh_quiet(script)).listing();
+        running.feed("");
+        running
+    };
+    let kind = |error: std::io::Error| error.kind();
+    assert_eq!(
+        started(WRITES).run_bytes().map_err(kind),
+        Ok(vec![0x24, 0x12, 0x31, 0x45, 0xfe, 0xff, 0x00, 0x80])
+    );
+    assert_eq!(
+        started(WRITES).run().map_err(kind),
+        Err(ErrorKind::InvalidData),
+        "the same output asked for as text"
+    );
+    let flagged = format!("{WRITES}; echo flagged >&2");
+    assert_eq!(
+        started(&flagged).run_bytes().map_err(kind),
+        Err(ErrorKind::InvalidData),
+        "a byte on standard error behind a status of 0"
+    );
+    let failed = format!("{WRITES}; echo refused >&2; exit 3");
+    let answer = started(&failed)
+        .run_bytes()
+        .map_err(|error| error.to_string());
+    assert_eq!(answer, Err("refused\n".to_owned()), "a nonzero exit");
+}
+
 /// A listing run whose read of standard error fails cannot tell whether
 /// `ip` wrote there, and fails with that read's error, where a run
 /// that is no listing run goes on
