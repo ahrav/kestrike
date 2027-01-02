@@ -174,6 +174,30 @@ fn flocks_of(printed: &str, key: FlockKey) -> usize {
     listed.iter().filter(|found| **found == key).count()
 }
 
+/// The file at `held`, a descriptor of this process, as the kernel itself names it, in the three parts of
+/// a [`FlockKey`] and from no lock line. The device is the one that `/proc/self/mountinfo` lists, as two
+/// decimal numbers in its third field, for the mount that the descriptor's own `fdinfo` names by `mnt_id`:
+/// the device of that mount's file system, which is the one a lock line prints, where a `stat` can give
+/// another. The inode is the one that a `stat` of the descriptor gives. `None` where a look fails. A case
+/// holds the key it read from a lock line to this, so the order of the key's parts and the base of each
+/// are shown by the kernel's own words on a file that the case holds.
+fn file_as_the_kernel_names_it(held: BorrowedFd<'_>) -> Option<FlockKey> {
+    let own = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).ok()?;
+    let mount = own.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
+    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let device = mounts.lines().find_map(|line| {
+        let mut fields = line.split(' ');
+        (fields.next() == Some(mount.trim())).then(|| fields.nth(1))?
+    })?;
+    let (major, minor) = device.split_once(':')?;
+    let file = fs::File::from(held.try_clone_to_owned().ok()?);
+    Some((
+        major.parse().ok()?,
+        minor.parse().ok()?,
+        file.metadata().ok()?.ino(),
+    ))
+}
+
 /// Whether the file that `held`, a guard's descriptor, holds is the one that stands at `entry`, the name
 /// of the lock's entry: by the device and the inode that a `stat` of the name and one of the descriptor
 /// give ([`laid`]). `None` where no entry stands at the name or a look fails. Both numbers are the file
@@ -963,6 +987,23 @@ fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_
 /// key that the program's descriptor lists is the key that the guard's
 /// descriptor lists, both as the kernel prints them in an `fdinfo`.
 ///
+/// The key is read in three parts, a device's major and minor number in
+/// hexadecimal and an inode number in decimal. That reading is held to
+/// the guard's file here: the guard's key is the device that the kernel
+/// lists for the descriptor's mount and the inode of the descriptor
+/// ([`file_as_the_kernel_names_it`]). The device of a `stat` of the
+/// lock's entry is not taken for that: a file system can list its locks
+/// under another device number than its files read, and the device of
+/// the descriptor's mount is the one that a lock line prints. A reader
+/// that took the two device numbers in each other's places, or read
+/// them in decimal, reads another key only where those numbers differ
+/// and one of them is above nine. That the first two parts are
+/// hexadecimal is so shown by a run on a host whose device has such
+/// numbers, and by nothing else. The case holds that as its premise: on
+/// a device whose two numbers are equal or both below ten a key reads
+/// alike under either reader, the run would show nothing of the order
+/// or the base, and the case fails with those words.
+///
 /// The wrong builds this rejects: a lock taken on another file than the
 /// named entry and handed on faithfully, where the two keys agree and the
 /// first look finds another file at the name, or none; and a start that
@@ -983,6 +1024,16 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
         let named = (guard.as_ref().map_err(|kind| *kind))
             .map(|guard| holds_the_entry(guard.as_fd(), &entry));
         let key = guard.as_ref().map(|guard| own_flock_key(guard.as_fd()));
+        let known =
+            (guard.as_ref().ok()).and_then(|guard| file_as_the_kernel_names_it(guard.as_fd()));
+        let keyed = key.as_ref().ok().copied() == known && known.is_some();
+        assert!(
+            known.is_none_or(|(major, minor, _)| major != minor && major.max(minor) > 9),
+            "premise: the two numbers of the device that the case's directory stands on differ and \
+             one of them is above nine: {known:?}. On this device a key reads alike in hexadecimal \
+             and in decimal, or with its two device numbers in each other's places, so this run \
+             would not show the order and the base of a key's parts"
+        );
         let printed = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
             let held = guard.as_fd();
             let own = format!(
@@ -994,11 +1045,12 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
         let flocks = |printed: &String| key.as_ref().map_or(0, |key| flocks_of(printed, *key));
         let held = printed.as_ref().map(flocks).map_err(|kind| *kind);
         assert_eq!(
-            (named, held),
-            (Ok(Some(true)), Ok(1)),
+            (named, keyed, held),
+            (Ok(Some(true)), true, Ok(1)),
             "(whether the file that the guard holds is the entry named `route-step.lock`, by the device \
-             and the inode that a `stat` of each gives; the `flock` lines of the guard's own key that \
-             the program's own descriptor lists): {printed:?} for the key {key:?}"
+             and the inode that a `stat` of each gives; whether the guard's own key is the device of \
+             the descriptor's mount and the descriptor's inode, {known:?}; the `flock` lines of the \
+             guard's own key that the program's own descriptor lists): {printed:?} for the key {key:?}"
         );
     });
 }
