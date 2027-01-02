@@ -925,7 +925,7 @@ impl<'r> Judge<'r> {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
             let taken = landing.is_some_and(|landing| state.is_covered(landing));
-            if state.restored.contains(&held.label) || !taken {
+            if state.restored.contains(&held.label) || !(taken || state.unsure.contains(&number)) {
                 state.members.push(number);
             }
             if state.restored.contains(&held.label)
@@ -955,7 +955,10 @@ impl<'r> Judge<'r> {
     /// effect, no recorded end and no witness took it out.
     fn is_unsure(&self, state: &State, number: usize, held: &Held) -> bool {
         let stood = state.captured.iter().find(|captured| captured.0 == number);
-        let Some(place) = stood.and_then(|captured| captured.1) else {
+        let stood = stood.and_then(|captured| captured.1);
+        // A capture ahead of every landing holds the one that came behind.
+        let behind = || (state.landings.iter()).rposition(|landing| landing.label == held.label);
+        let Some(place) = stood.or_else(behind) else {
             return false;
         };
         let landing = &state.landings[place];
@@ -965,7 +968,7 @@ impl<'r> Judge<'r> {
         let covered = |answered: &[bool]| !restored && state.is_covered_by(landing, answered);
         let superseded = later.peek().is_some();
         (superseded || covered(&[false]))
-            && !(landing.witness
+            && !((landing.witness && stood.is_some())
                 || state.ended.contains(&number)
                 || covered(&[true])
                 || later.any(|other| other.answered))

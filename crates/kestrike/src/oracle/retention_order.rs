@@ -780,10 +780,10 @@ impl<'r, 'l> Orders<'r, 'l> {
         let ended = std::mem::take(&mut state.ended[index]);
         state.passed = 0;
         let both = state.landed.iter().all(Option::is_some);
+        let superseded = |of: &Placed<'_>| both && state.latest != Some(of.label as u8);
         let held = self.bounds[index].claims.iter().filter(|of| {
-            let gone = self.witnessed(state, of.label)
-                || (both && state.latest != Some(of.label as u8))
-                || ended & (1 << of.capture) != 0;
+            let gone =
+                self.witnessed(state, of.label) || superseded(of) || ended & (1 << of.capture) != 0;
             self.hollow(state, of) || !gone
         });
         let held = held.fold(0, |held, of| held | 1 << of.capture);
@@ -794,7 +794,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         let attempt = latest.is_some_and(|op| self.ops[usize::from(op)].pending_effect());
         let unsure = self.bounds[index].claims.iter().filter(|of| {
             let capture = 1 << of.capture;
-            attempt && (held | ended) & capture == 0 && !self.witnessed(state, of.label)
+            attempt && superseded(of) && ended & capture == 0 && !self.witnessed(state, of.label)
         });
         let unsure = unsure.fold(0, |unsure, of| unsure | 1 << of.capture);
         for (sets, set) in [(&mut state.members, held), (&mut state.unsure, unsure)] {
@@ -880,10 +880,15 @@ impl<'r, 'l> Orders<'r, 'l> {
             state.lost[of.label] = state.lost[of.label].or(Some(lost));
         }
         for of in &self.bounds[index].claims {
-            if !of.claim.restored && self.taken(state, of) {
+            // No effect excuses the loss of a capture ahead of every landing. Whether one of
+            // unknown outcome took the entry out is open for the account all the same.
+            let covered = state.loosely[of.label] && state.key.covers(self.labels[of.label]);
+            let superseded = self.hollow(state, of) && state.unsure[index] & (1 << of.capture) != 0;
+            let open = covered || superseded;
+            if !of.claim.restored && (open || self.taken(state, of)) {
                 let held = state.members[index] & (1 << of.capture);
                 state.members[index] &= !held;
-                if state.loosely[of.label] {
+                if open {
                     state.unsure[index] |= held;
                 } else {
                     state.unsure[index] &= !(1 << of.capture);
