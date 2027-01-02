@@ -3038,17 +3038,32 @@ when the step's test selection or the nightly pin changes.
   shards share a VM: each TLC case claims its server port by holding the UDP
   socket of the same number, and a runner that finds the number claimed
   draws another port.
-  Outside GitHub the two shards and their join run under a host run, whose
+  Outside GitHub a run is a host run, whose
   name `bash scripts/tool.sh judge-quint host-run` mints and `QUINT_HOST_RUN`
-  holds in the place of GitHub's run and attempt:
-  `bash scripts/rust-lane.sh quint 0`, `bash scripts/rust-lane.sh quint 1`
+  holds in the place of GitHub's run and attempt. A host run has eight
+  shards and their join:
+  `bash scripts/rust-lane.sh quint 0` to `bash scripts/rust-lane.sh quint 7`
   and `bash scripts/rust-lane.sh quint join`, as
-  [the Quint guide](../../quint/README.md) lays out. The judge refuses a
+  [the Quint guide](../../quint/README.md) lays out. The kind of a run gives
+  its shards, by `Run::shards` of
+  `crates/kestrike-tools/src/judge_quint/run.rs`: the two of the matrix for
+  the workflow's run, and eight for a host run. `judge-quint shard`,
+  `artifact` and `identity` read the run from the environment and refuse an
+  index that its kind does not have, and the lane ends at that refusal with
+  the judge's line and status 2, ahead of its first write. A join asks for
+  the directories of its own run's shards, so a host join of two shards and
+  a join of the workflow's run with eight are each incomplete. The judge
+  refuses a
   join of one host shard and one GitHub shard, a host run's name in a CI
   variable and a number in the host variable. A host join's receipt credits
   at `verify-receipts credit --job quint --receipt` and in the
   acceptance and readiness judges, as an unsharded host run's does; the
   workflow's aggregate credits a receipt of the workflow's run alone.
+  Two shards of today's registry passed the deadline on a host: measured,
+  record held by the campaign. A host run has eight shards for that reason,
+  as [the decision of 2027-01-02](../decisions/2027-01-02-0633-quint-host-run-eight-shards.md)
+  states. The two shards of the workflow's run can still pass their
+  deadline, and a run of the workflow that does ends red.
   The deadline comes from two runs of both shards beside each other at
   `b047608e677d`, with 1,511 cases in shard 0 and 1,542 in shard 1, each on
   an x86-64 host of its own. On 64 cores with one thread each (AMD EPYC

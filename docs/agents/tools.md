@@ -978,7 +978,9 @@ and under a host run; `scenarios.rs` lists each refused evidence with its exit c
 reason, which `judge.rs`, `pins.rs` and `derive.rs` hold under their word; `properties.rs` holds each
 model under `quint/` to a row of its table `MODELS`, so a change of a model's credited property
 names changes that model's row; `shard.rs` holds each shard's listing to the registry's names of its
-parity; and `launcher.rs` holds `bash scripts/tool.sh judge-quint` to the binary's exit status,
+index under its run, the last byte of a name's SHA-256 modulo the two shards of a GitHub run or the
+eight of a host run, and holds the one line that refuses an index which the run's kind does not
+have; and `launcher.rs` holds `bash scripts/tool.sh judge-quint` to the binary's exit status,
 streams and report.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
@@ -1095,7 +1097,12 @@ to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serv
 the digest it read and the declared one, or at the first directory it cannot list with that directory's path. The lane
 runs it ahead of its first start of a cached tool and behind an install.
 `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
-join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
+join reads the shard from, and `host-run` a host run's name. `shard`, `artifact` and `identity --shard N` read
+their run from `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or from `QUINT_HOST_RUN`, and hold `N` to the shards of
+that run's kind, which `Run::shards` of `crates/kestrike-tools/src/judge_quint/run.rs` gives: the two of the
+workflow's matrix for a GitHub run, and eight for a host run. Each ends at exit 2 with one line where no run is
+named, and with the line `Quint shard N is none of the COUNT shards of a KIND run` where the run's kind has no
+shard `N`; `shard` lists by no count of its own. `sources --revision SHA` prints nothing at exit 0
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
 the root `.cargo/config`, and each file under the paths of `BUILT` in
 `crates/kestrike-tools/src/judge_quint/sources.rs` (the workspace manifest, the compiled packages, the writer's sources, the data files that sources of `crates/kestrike` embed from outside its directory, the models' directory `quint`, and the two directories of TLA+ texts under `tla/`) is tracked, unchanged from the commit and held by an index

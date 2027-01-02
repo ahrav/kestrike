@@ -459,11 +459,14 @@ do, use a checkout at the run's revision and:
    workflow run, whose own values the judge would otherwise read:
 
 ```sh
-GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT bash scripts/tool.sh verify-receipts credit \
+env -u QUINT_HOST_RUN GITHUB_RUN_ID=RUN GITHUB_RUN_ATTEMPT=ATTEMPT \
+  bash scripts/tool.sh verify-receipts credit \
   --job quint --receipt DIR/receipt.json --evidence DIR --read-only
 ```
 
-The judge reads a GitHub run and attempt from those two variables alone. It
+The judge reads a GitHub run and attempt from those two variables alone. The
+command clears `QUINT_HOST_RUN`: where a host run's name stands beside them,
+the judge refuses the environment as one that names a run of each kind. It
 refuses a directory with no `shards/`, which it judges as a single run, and
 shards judged with no run identity or with another run's. A single run or a
 shard of `rust-lane.sh quint` ends at an `EVIDENCE` that holds `shards` and
@@ -477,8 +480,17 @@ set a nonempty path, `Raw shards of a refused judgment` asks for 90 days for
 any shard files it uploads from `${{ steps.prepare.outputs.path }}/shards` as
 `quint-refused-RUN-ATTEMPT`.
 
-Outside GitHub the two shards and their join run under a host run, which
-names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
+Outside GitHub a run is a host run, which names itself and has eight shards
+and their join. The kind of a run gives its shards: the indices 0 to 7 for a
+host run, and the two of the workflow's matrix for the workflow's run
+(`Run::shards` of `crates/kestrike-tools/src/judge_quint/run.rs`). A case's
+shard is the last byte of the SHA-256 of its name modulo that count, so shard
+0 of the workflow's run is the shards 0, 2, 4 and 6 of a host run.
+`bash scripts/tool.sh judge-quint shard --shard N` lists a shard's cases, and
+`artifact --shard N` names its directory, for the run that the environment
+names: both end at exit 2 with one line where no run is named, and where the
+run's kind has no shard `N`.
+`bash scripts/tool.sh judge-quint host-run` mints the name,
 `host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
 minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
@@ -510,35 +522,83 @@ cases build `kestrike`'s library tests, which link the pinned SPDK install, so
 each shard host also holds the install that "Prerequisite install" in
 `crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
 `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
-`/usr/local`. Install the tools next, then mint the name and start both shards
-together, as the two CI jobs start on one VM:
+`/usr/local`. Install the Quint tools and then the TLC tools, mint the name
+and start the eight shards together. Where the TLC tools' cache entry is
+absent or differs, their install takes `GH_TOKEN`, as
+[the CI guide](../docs/agents/ci.md) states for the lane. Copy the block into
+a shell at the checkout's top, with a directory name of your own in the place
+of `TOOLS`, `TLCTOOLS` and each `DIR`:
 
 ```sh
-export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
-rustup toolchain install "${STABLE:?}" --profile minimal
-EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
-name=$(bash scripts/tool.sh judge-quint host-run)
-QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
-QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
-wait
+(
+  set -eu
+  STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+  export STABLE
+  rustup toolchain install "${STABLE:?}" --profile minimal
+  EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
+  EVIDENCE=TLCTOOLS bash scripts/rust-lane.sh tlctools
+  name=$(bash scripts/tool.sh judge-quint host-run)
+  echo "host run $name"
+  jobs=
+  for shard in 0 1 2 3 4 5 6 7; do
+    QUINT_HOST_RUN=$name EVIDENCE=DIR$shard bash scripts/rust-lane.sh quint "$shard" &
+    jobs="$jobs $shard:$!"
+  done
+  failed=
+  for job in $jobs; do
+    wait "${job#*:}" || failed="$failed ${job%%:*}"
+  done
+  [ -z "$failed" ] || { echo "Quint shards that failed:$failed" >&2; exit 1; }
+)
 ```
 
-The join refuses a shard whose runner starts more than 605 minutes behind the
-second the name states: the lane's 600-minute runner deadline and 5 minutes of
-clock slack. A shard started only after the other has ended can start past
-that minute while the first ran inside its own deadline, and the join then
-refuses it. The tools come first because two shards that both find the tool
-cache empty, or an entry that differs from its declaration, would both
-install into one staging directory. A run of the lane `long-run` under the same
-`HOME` installs into that directory as well.
+The block ends at the first step ahead of the shards that fails, with that
+step's status, and starts no shard then. It prints the run's name, waits for
+each shard by its own process, prints the index of each shard whose lane
+ended above 0 and ends at status 1 where one did.
+
+A shard runs its cases one at a time, and a case's search takes the workers
+that `workers` of `verification/quint/expected.json` declares, which the lane
+gives the runner as `--workers`. The eight shards together therefore ask the
+host for eight times that many processors. A host with fewer starts fewer
+shards at a time, the next as one ends, or spreads the shards over hosts
+under the one name.
+
+Each shard has to start inside the window of the run's name, the last one
+included. The join refuses a shard whose start lies past that window: from
+the second the name states, less the clock slack, through the runner's
+deadline behind that second, plus the slack (`SHARD_DEADLINE_MINUTES` and
+`HOST_CLOCK_SLACK_MINUTES` of `crates/kestrike-tools/src/judge_quint/run.rs`).
+The start is the `date` of the shard's `results.json`, which the runner
+`quint-check` takes once, behind its own checks of the pinned tools and ahead
+of its first case. The lane starts the runner behind its checks of
+`EVIDENCE`, of the installed tools and of the sources, and behind its build
+of the tools binary, so a shard's start lies that far behind the start of its
+lane. A shard started only after another has ended can start past the
+window while the earlier one ran inside its own deadline, and the join then
+refuses it. Both tool installs come first because two shards that both find a
+tool cache empty, or an entry that differs from its declaration, would both
+install into one staging directory. A run of the lane `long-run` under the
+same `HOME` installs into the Quint tools' directory as well.
 
 A shard whose environment names no run, or a run of each kind, ends with the
-judge's line before it fetches a tool. Each shard prints the directory its
+judge's line before it fetches a tool. A shard whose index its run's kind
+does not have, as `quint 2` under the workflow's run, ends with the judge's
+line and status 2 ahead of its first write, so the evidence of an earlier run
+stands. Each shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
-copy both evidence directories under those names into `JOIN/shards/`, as
+copy the eight evidence directories under those names into `JOIN/shards/`, as
 files, since the judge refuses a symbolic link, and without an entry
-`cargo-config.json` or `config.txt`, and join them, in a shell
-that exports `STABLE` as above:
+`cargo-config.json` or `config.txt`. The block above ran in a shell of its
+own, so set the run's name and the toolchain in the joining shell, with the
+name that the block printed in the place of `NAME`:
+
+```sh
+name=NAME
+export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+```
+
+Then join them:
 
 ```sh
 revision=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
@@ -550,7 +610,7 @@ QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join &&
 
 The join runs no case. It writes the lane's receipt, which names the run
 under `host` and holds a `ci` of nulls, and `credit` judges that receipt
-again from both shard directories under the run's name, as it judges a
+again from each shard directory under the run's name, as it judges a
 GitHub join's. The recipe starts `credit` behind a join that exits 0. It
 reads the checkout's commit once, by the read the join's judge makes for its
 default revision: the ref `HEAD` itself, with the five variables that name
@@ -675,18 +735,18 @@ copy of a shard directory and of each extraction of a shard artifact: the
 destination receives what the copy holds, and the join removes neither file
 from a shard directory.
 
-The join holds both shards to the one name: in the directory names, in each
+The join holds every shard to the one name: in the directory names, in each
 identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and
 the registry digest of the joining checkout, and its runner's recorded start
 to the window the name opens: no earlier than 5 minutes ahead of the second
 the name states, and no later than the lane's 600-minute runner deadline and
-those 5 minutes behind it. A run started again takes a new name, with both
-shards; a shard run again under a kept name past that window, and a second
+those 5 minutes behind it. A run started again takes a new name, with every
+shard; a shard run again under a kept name past that window, and a
 shard a day behind the first, are refused. The workflow's aggregate credits a
 lane from a receipt of the workflow's run alone and lists a host receipt as
 incomplete. The judge leaves unshown where and when a host run ran, since the
-name and the start are the producer's own statements, that its two shards ran
+name and the start are the producer's own statements, that its shards ran
 in one attempt, and that a shard ran once: a shard run again inside the
 window under a kept name reads as the first.
 
