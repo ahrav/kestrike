@@ -859,7 +859,7 @@
 //! The thread writes a line only if it blocks SIGXFSZ, SIGPIPE and SIGTTOU. The process reports readiness only if it writes the `READY` line.
 //! On AArch64 Linux, the CPU check runs before `main`. If the host CPU lacks a required feature, the check attempts to write its own refusal line to standard error and exits with status 126 regardless of the write result (`crates/spdk-sys/src/lib.rs`, under "CPU check", and `docs/client-host.md`).
 //! A `check` and every step whose words are refused block SIGXFSZ on the writing thread. If a `RESULT` or usage line reaches the process's file size limit, the write fails and the step exits with status 1 or 2.
-//! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
+//! A `format-set` sets SIGXFSZ ignored ahead of its set: a set that meets that limit fails as a write, and the step exits 2. Where the disposition cannot be set, the step exits 2 and prints nothing.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the second count,

@@ -396,9 +396,10 @@
 //!   expires while that helper is writing, the helper continues: it can
 //!   still write all or part of the usage if its reader accepts it before
 //!   process exit. The step keeps its exit status in either case, as it
-//!   does where the helper could not block the three and wrote nothing. A `format-set` ignores
-//!   SIGXFSZ ahead of its set and leaves it ignored, so a set at that
-//!   limit fails as a write and the step ends at 2. A `stop` that runs keeps the disposition and
+//!   does where the helper could not block the three and wrote nothing. A `format-set` sets
+//!   SIGXFSZ ignored ahead of its set. Where that succeeds the signal stays ignored, so a set at that
+//!   limit fails as a write and the step ends at 2; where the disposition cannot be set, the step ends
+//!   at 2 and prints nothing. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
 //!   `complained` sends pre-guard start refusals and `check` reasons to a helper thread. The step waits at most `SAID` for the helper.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
@@ -3647,8 +3648,9 @@ pub(crate) fn checked(
 /// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 /// The word `format-set` takes no lock and reads no state
 /// directory: it prints the format set of the program's build and returns the
-/// status of `rollout::print::word`, 0 or 2, which leaves SIGXFSZ ignored in
-/// the process.
+/// status of `rollout::print::word`, 0 or 2. That word leaves SIGXFSZ ignored in
+/// the process only where it could set the signal's disposition; where it could
+/// not, it returns 2 and prints nothing.
 ///
 /// This is a process's entry point: a start that reaches the bring-up keeps
 /// the locks of its two directories until the process exits, whatever the
