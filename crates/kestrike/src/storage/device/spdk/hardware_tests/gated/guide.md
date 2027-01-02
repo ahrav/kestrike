@@ -51,8 +51,11 @@ the cache's own owner.
   reads the entry at the mark's own name, `cell-unstopped`, and then asks the judgment of an owner's
   admission, which judges each entry at an aside name and the entry at the mark's own name by one rule. The
   check fails where the state directory does not open or does not list. An
-  entry at either kind of name that holds this boot's id or no
-  boot's id, or that does not read as a regular file, refuses the command, and the line names an entry at an
+  entry at either kind of name that holds no
+  boot's id, or that does not read as a regular file, refuses the command. A mark of this boot, at either
+  kind of name, refuses every command but a `start` that takes up a standing binding: that `start` carries
+  the mark to its owner, whose read makes the proof of a quiet controller for a mark that stands at the
+  mark's own name alone, and lifts it there. The line of a refusal names an entry at an
   aside name by its path, also where the mark's own name holds a mark of this boot beside it. So a later
   `start` refuses beside the aside entry ahead of its bind, and a `start`
   that takes up a standing binding carries a mark of this boot at an aside name to its owner as it carries

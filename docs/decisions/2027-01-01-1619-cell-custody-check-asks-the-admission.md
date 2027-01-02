@@ -2,7 +2,13 @@
 
 This adds to
 [the decision of 2026-12-31 on the wipe and a mark at an aside name](2026-12-31-1258-gated-wipe-judges-aside-marks.md).
-It replaces no decision.
+It supersedes one statement of `docs/DECISIONS.md`, for the cell alone.
+The entry of 2026-12-27 on an owner's admission and the entries that a
+removal set aside states as a limit that neither the measurement cell's
+commands nor the performance contract's check looks for an entry at an
+aside name. The cell's commands now look, as this decision states. The
+performance contract's check still does not, and that entry stays as
+written.
 
 ## What the check judges
 
@@ -11,12 +17,15 @@ a tenure, by `judged_mark` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs`.
 In the head form the check reads the entry at the mark's own name,
 `cell-unstopped`. It refuses at once where that entry does not read,
-holds no boot's id, or stands beside a malformed boot id. Behind every
-other reading of that name, a mark of the running boot and a mark of an
-earlier boot among them, it asks one function: `bind::judged_marks` of
-`crates/kestrike/src/bind/boot_mark.rs`, the judgment behind
-`OwnerLock::unmarked_boot`. The cell asks it in one place, `judged` of
-`cell/binding/proof.rs`.
+where its bytes are neither the host's boot id as read nor a boot's id,
+and where it holds another boot's id while the host's boot id is
+malformed. An entry that equals the host's boot id byte for byte is a
+mark of the running boot also where that id is malformed, and the check
+does not refuse it at once. Behind that reading and every other of that
+name, a mark of an earlier boot among them, it asks one function:
+`bind::judged_marks` of `crates/kestrike/src/bind/boot_mark.rs`, the
+judgment behind `OwnerLock::unmarked_boot`. The cell asks it in one
+place, `judged` of `cell/binding/proof.rs`.
 
 That function judges each entry at a name that a removal sets the mark
 aside to, `cell-unstopped.<pid>.aside`, and then the entry at the mark's
@@ -27,10 +36,10 @@ The cell words the answer and names an entry at an aside name by its
 path. The head form holds no rule for an entry at an aside name, and it
 reads no name by the form of one: the listing is the admission's.
 
-A mark of an earlier boot at an aside name passes the check and stays
-until a `wipe` removes it. It can still refuse a command: a removal of
-the mark by a process of the number in the entry's name takes the mark to
-that name, and is refused beside the entry.
+In the head form a mark of an earlier boot at an aside name passes the
+check and stays until a `wipe` removes it. It can still refuse a
+command: a removal of the mark by a process of the number in the entry's
+name takes the mark to that name, and is refused beside the entry.
 
 Reason: a removal that ends between its rename and its unlink leaves the
 mark at its process's name. An owner's admission already judges those
@@ -55,9 +64,9 @@ its bind. It reads by the run's configured path, with no lock held and
 ahead of the step that makes the state directory. It looks the path up
 itself and passes where the path names no entry.
 
-Reason: a directory that was not read shows no name free of a mark. A
-path that did not resolve read as a directory with no mark for every
-caller, the holders of the lock among them.
+Reason: a directory that was not read shows no name free of a mark.
+Before this change a path that did not resolve read as a directory with
+no mark for every caller, the holders of the lock among them.
 
 ## The start form
 
@@ -125,9 +134,12 @@ read. The proof's last step still removes the mark only where two reads
 of the entry through one descriptor hold the running boot's id.
 
 Reason: the proof's last step removes the mark at its own name alone.
-Two histories went wrong before. With a mark of the running boot at both
-kinds of name, the check answered on the mark's own name, the proof
-lifted that mark, and the environment started beside the aside entry;
-the tenure was refused only behind that start. With the aside entry
-alone, the proof reached the controller, and its removal then refused at
-the mark's own name, which held nothing.
+Before this change the cell read the mark's own name and no other. With
+a mark of the running boot at both kinds of name, the proof lifted the
+mark at its own name and the environment started beside the aside entry,
+and no read behind that start refused. With the aside entry alone, the
+read made no proof and refused nothing, and the environment started
+beside it. A check that looked at the aside names and still made the
+proof on the mark's own name would keep the first history. One that made
+the proof for a mark at an aside name would call the controller for a
+removal that finds nothing at the mark's own name.
