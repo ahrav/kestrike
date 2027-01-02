@@ -1,7 +1,7 @@
 system: kestrike
 scope:
-  - the release of the bind tool's binder, Binder::release of crates/kestrike/src/bind/binder.rs, which restores each device its record names and then removes the record
-  - the binder model quint/binder.qnt, two binders and two devices, at the constants that crates/kestrike-tools/src/quint_check/binder.rs states
+  - the release of the bind tool's binder, Binder::release of crates/kestrike/src/bind/binder.rs, which removes its record only after its restore of a record of this boot, or its clear of a record of an earlier boot, returns Ok
+  - the binder model quint/binder.qnt, two binders and two addresses with one of two devices at each, at the constants that crates/kestrike-tools/src/quint_check/binder.rs states
   - the replay of the model's two committed traces against the binder's own processes, crates/kestrike/src/bind/replay_tests.rs
 out_of_scope:
   - power loss
@@ -9,9 +9,11 @@ out_of_scope:
   - the production gates
   - a deployed volume
 fault_model:
-  - a kernel command that is refused
+  - a kernel command that is refused, where the model gives the refusal a step; a restore's write or command that fails has no step in the model
   - a kill of a binder between two of its steps
-freeze: the one who merges to main a change that adds or changes a row or changes a path of frozen_paths; the freeze is that merge's full commit id, and every status reads open at it
+  - a reboot of the host, which keeps each completed record write and removal and puts every device on its kernel driver
+  - a function that leaves its address while no call names it, once under one record of this boot
+freeze: the one who merges to main a change that adds a row, changes a row's definition or changes a path of frozen_paths; the freeze is that merge's full commit id, and every status reads open at it; a credit that changes a status alone cites the freeze that stands and starts none
 tools:
   - quint 0.33.0
 trusted_base:

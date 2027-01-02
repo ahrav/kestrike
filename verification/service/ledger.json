@@ -5,27 +5,33 @@
     {
       "id": "e-release-keeps-the-record-until-every-device-is-restored",
       "property": {
-        "text": "A release is at its record's removal only with every device its record names restored, the ENI's four network values included.",
+        "text": "A release of a record of this boot is at its record's removal only with the device that stands at each address its record names on its kernel driver with the override as found and, where the record names the ENI's address, the ENI's four network values restored: the device the release restored, or the device that stands in the place of a function that left, which the release passes with no write. The clear of a record of an earlier boot restores nothing; at its removal the set of released names is empty, so neither clause constrains the clear.",
         "agreed": "panel",
         "source": {
           "kind": "module-documentation",
           "ref": "the documentation of Binder::release",
           "path": "crates/kestrike/src/bind/binder.rs",
-          "commit": "bf21339884befe4f6659db1b8ae466fede5e042d",
-          "quote": "unlink runs only once every recorded device is restored"
+          "commit": "3ee4e2d80440453fcf61c2358f60e6dcc6d1bb85",
+          "quote": "unlink runs only after the restore or the clear returns `Ok`"
         }
       },
       "kind": "model",
       "artifact": "model",
       "statement": {
         "path": "crates/kestrike-tools/src/quint_check/binder.rs",
-        "text": "st.releasedNames.nth(a).contains(1) implies st.network % 16 == 15,"
+        "text": "val UnlinkOnlyAfterRestores = ACTORS.forall(a => st.pc.nth(a) == 35 implies and {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/service/ledger.json --row e-release-keeps-the-record-until-every-device-is-restored --job quint --record binder-unlink-only-after-restores-model",
-      "bounds": "2 binders, 2 devices (an NVMe controller and an ENI), a kill of either binder between any two steps; the whole instance, 152,323 distinct states",
+      "bounds": "2 binders and 2 addresses, a controller's and an ENI's, at each of which one of two devices stands; a kill of either binder between any two steps, a reboot, and a function that leaves its address; the whole instance, 2,292,013 distinct states at depth 61",
       "assumptions": [
         "a kill is a SIGKILL with the kernel up",
-        "power loss, a third owner and a second ENI are outside the model"
+        "a reboot keeps each completed record write and removal and puts every device on its kernel driver",
+        "a function that leaves its address takes its driver state with it, which no run shows",
+        "a function leaves only while no call names its address, and once under one record of this boot",
+        "power loss, a third owner, a second ENI or volume beside the two devices that can stand at each address, a third device at one address, a device that stands at another address behind a reboot and a record of an older format or of another instance are outside the model",
+        "a restore that fails and keeps the record has no step in the model",
+        "each binder consults the other's record and holds its device locks from before the consultation to its return",
+        "the fixture kernel's handling of each write is outside the model"
       ],
       "strength": "exhaustive-within-bounds",
       "witness": {
@@ -49,10 +55,10 @@
         "agreed": "panel",
         "source": {
           "kind": "model-documentation",
-          "ref": "the binder model's own account of its network state",
-          "path": "quint/binder.qnt",
+          "ref": "the model guide's account of the replay",
+          "path": "quint/README.md",
           "commit": "bf21339884befe4f6659db1b8ae466fede5e042d",
-          "quote": "restored by the four network"
+          "quote": "The replay requires the child's next step to be the trace's next action of that binder, on the action's device, with each network command the next of the restore's four."
         }
       },
       "kind": "conformance",
@@ -68,7 +74,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "the campaign runs every action of the model and confirms six kills",
+        "check": "the campaign runs 31 of the model's 34 kinds of action, none of them a republish, a reboot or a function that leaves its address, and confirms six kills",
         "expect": "bind::replay_tests::committed_traces_replay ... ok"
       },
       "mutant": {
@@ -77,7 +83,7 @@
         "new": "let ahead = inputs([link, set_mtu]",
         "expect": "network command 0 is ip link set dev if6 up"
       },
-      "oracle": "The model's recorded state after each action, from traces the model wrote.",
+      "oracle": "The model's recorded state after each action, from traces the model wrote; and, for the order of the restore's network commands, the replay's own table of the four commands, which it holds against the child's next step ahead of each command.",
       "depends_on": [
         "e-release-keeps-the-record-until-every-device-is-restored"
       ],
@@ -106,9 +112,9 @@
       "detail": "A case of the workspace lane builds the bindings against a copy of an install under a second prefix. The missing lane is a build of the bindings against an install that was built at another prefix than its install record states, with a job for verify-receipts credit to judge and an arm of the row judge."
     },
     {
-      "property": "A release eventually removes its record.",
+      "property": "A release that is tried again until its guards and its restores succeed removes its record in the end.",
       "reason": "no-lane",
-      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends. What is missing is a case of that lane that checks a temporal property of the binder model under a fairness assumption, with its record in the catalog."
+      "detail": "The binder cases of the Quint lane check invariants and reachability witnesses of quint/binder.qnt, and the replay runs two committed schedules; none states that a release ends with its record removed. A call can end with its record kept, as where a group guard refuses. What is missing is a case of that lane that checks this temporal property of the binder model under a fairness assumption, with its record in the catalog."
     }
   ]
 }
