@@ -2280,9 +2280,9 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    where its plant takes no effect, and that run's verdict is `refused`;
    calibrate again with another `--run`. A calibration first starts one
    healthy attempt and stops it, to check that a lost attempt is reconciled
-   as interrupted. If a kill cuts that attempt ahead of its `started`
-   record and behind its `attempt` record, the attempt ran nothing and
-   counts as no such check: the next `calibrate` starts the check anew.
+   as interrupted. If a kill cuts that attempt behind its `attempt` record
+   and ahead of its cgroup, the attempt ran nothing and counts as no such
+   check: the next `calibrate` starts the check anew.
    That spends the second and last attempt of the healthy job, so this
    verdict is `refused` as well.
 
@@ -2805,9 +2805,11 @@ spends one attempt as above. It does either only where a start could have
 made that number: the job has no pin and no result, the attempt ahead
 reads as finished, with its evidence intact and its reservation and its
 cgroup gone, each earlier attempt ended in a class that is tried again,
-and the directory holds no other entry. In every other state it changes
-nothing, and the job is refused with `attempt record missing` or `pending
-attempt lacks reservation`. Behind a removal the attempt ahead is settled
+and the directory holds no other entry. In every other state it repairs
+nothing, and the job stays refused: with `attempt record missing` where
+the directory is empty, and with `pending attempt lacks reservation` where
+it holds the `attempt` record and no `intent`. Behind a removal the
+attempt ahead is settled
 as at any recovery, which can still write its capture marker and a
 finding. `dispatch` then applies its usual admission
 rules to the queued jobs, and the other three go on with their own work.
