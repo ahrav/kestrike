@@ -427,7 +427,10 @@ pub struct Detector {
 }
 
 /// The binary era this build records in attachment events, [`records::ERA`], and the SHA-256 of its executable,
-/// `None` when the executable could not be read.
+/// `None` when the executable could not be read. The agent of an owner's supervisor states none as well in
+/// each report it seals ahead of the end of the read of its own executable, which its shell makes beside
+/// its loop (OWN-IMAGE-BESIDE of `bind::supervise::shell`): a reader takes a report with no digest as of a
+/// build that is not known, and never as of another build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuildIdentity {
     pub era: u32,

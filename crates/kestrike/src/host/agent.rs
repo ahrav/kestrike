@@ -1586,6 +1586,18 @@ impl Agent {
         (self.left).retain(|left| left.volume != volume);
     }
 
+    /// Gives the agent the digest of its build's executable, for an agent whose construction stated none
+    /// since its builder's read of the executable was still out: each report sealed behind the call states
+    /// the digest. The digest goes from not known to known once, and never back: an agent whose build
+    /// states a digest keeps that one.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
+    pub(crate) fn built(&mut self, digest: [u8; 32]) {
+        self.build.digest.get_or_insert(digest);
+    }
+
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
     /// volume at the status's target or one attempt above it, where a committed bump leaves the record, or it is a
     /// record of the shard older than the target, a view from before the restart's read.

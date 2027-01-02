@@ -3820,7 +3820,10 @@ fn boot_us() -> u64 {
 
 /// An early end's entry reaches the report file through a child, the status pipe, the shell's turn and the
 /// agent's seal: a stub child writes its `Starting` status and then the final status the setup fault's own
-/// builder made for its run, and exits as a fault; the next child serves and writes no status. The file
+/// builder made for its run, and exits as a fault; the next child serves and writes no status. The first
+/// child waits for the script's word ahead of its first status, and the script gives the word once a
+/// report states the build's digest, which the shell has read beside its loop behind the first start
+/// (OWN-IMAGE-BESIDE of `shell`), so the report the script reads next states it. The file
 /// then holds a report that the report's reader accepts under the key derived from the state directory's
 /// host key, whose one entry is the builder's, under the phase and the label of the final status, and whose
 /// writer is the host of the store's host number. The report reads its detector 0 of 0, its producer
@@ -3862,7 +3865,7 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 ]
             };
             let read = OnceLock::new();
-            let acts = ["f=starting,f=final,b,x=6", "serve"];
+            let acts = ["w=built,f=starting,f=final,b,x=6", "serve"];
             let ahead = Cell::new(None);
             let first_start = |starts: usize| {
                 if starts == 0 {
@@ -3880,6 +3883,13 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
                 said: &|_| (),
             };
             let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+                // The shell has its own image read beside its loop, behind the first start, and the
+                // reports ahead of that read's end state no digest: the first child waits for this word.
+                let stated = |report: &HostReport| report.host.build.digest.is_some();
+                until("a report that states its build's digest", || {
+                    sealed(stage).filter(stated)
+                });
+                stage.make("built");
                 let entered = |report: &HostReport| !report.entries.is_empty();
                 let report = until("a report that holds an entry", || {
                     sealed(stage).filter(entered)
@@ -4610,7 +4620,8 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
 /// status at a time, at turns whose times it sets.
 pub(super) fn sealer_over(stage: &Stage) -> (super::agent::Sealer, Record, StatusCell) {
     let (key, assignment) = fixture_pair();
-    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
+    let build = BuildIdentity::running();
+    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL, build);
     (
         sealer.expect("an agent over the stage's key and assignment"),
         record_of(stage, stage.volume()),
@@ -7597,4 +7608,156 @@ fn a_first_install_keeps_a_key_file_that_stands_under_the_report_s_name() {
             assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
+}
+
+/// The supervisor's own digest is read beside the loop, by the reader that reads each child's image, and
+/// nothing of the supervision waits for it. The case holds the read of this process's own image pending
+/// by its own pipe ([`HELD`], which it gives this process's ID, so a child's read passes the hold by)
+/// until the supervision has ended, over a keyed stage, whose agent the shell builds. The first child's
+/// `start` line states that child's digest: the shell offers its own read behind the first start, so that
+/// start's read found the reader idle. The first child waits for the script's word, which the script
+/// gives once the held read has taken the hold, and exits, and the second is started while the held
+/// read is out: its `start` line states `unread`, since the one reader is inside that read. The report
+/// the agent seals states no digest of its build, the stop the script asks is carried out, and the second
+/// child is reaped, all ahead of the read's release. A shell that read its own image on the thread of its
+/// loop would give the hold no read of this process's image, and one that waited for the read would
+/// start no child while the case holds it.
+#[test]
+fn a_start_and_a_stop_go_on_beside_a_read_of_the_supervisor_s_own_image_that_never_returns() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_and_a_stop_go_on_beside_a_read_of_the_supervisor_s_own_image_that_never_returns",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-own-image-pending");
+            let (held, release) = io::pipe().unwrap();
+            {
+                let mut hold = HELD.lock().unwrap();
+                (hold.end, hold.of) = (Some(held), Some(std::process::id()));
+            }
+            let read = OnceLock::new();
+            let (ended, said) = supervised(&stage, &["b,w=go,x=1", "serve"], |stage| {
+                let started = || stage.record().iter().any(|line| line.starts_with("start "));
+                until("the first start's line", || started().then_some(()));
+                until("the own read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                stage.make("go");
+                until("the second start", || stage.starts().get(1).cloned());
+                let report = until("a report", || sealed(stage));
+                read.set(report).unwrap();
+            });
+            assert_eq!(
+                HELD.lock().unwrap().taker,
+                Some(std::process::id()),
+                "the read that took the hold was the one of the supervisor's own image"
+            );
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let report = read.into_inner().expect("the report the script read");
+            let unread = BuildIdentity {
+                era: crate::failover::records::ERA,
+                digest: None,
+            };
+            assert_eq!(
+                report.host.build, unread,
+                "a report sealed ahead of the read's end states no digest"
+            );
+            let starts: Vec<String> = (stage.record().into_iter())
+                .filter(|line| line.starts_with("start "))
+                .collect();
+            let [first, second] = &starts[..] else {
+                panic!("two starts: {starts:#?}");
+            };
+            let image = hashed(Path::new("/bin/sh"));
+            let stated = format!(" executable-sha256={image} command=/bin/sh ");
+            assert!(first.contains(&stated), "{first}");
+            assert!(
+                second.contains(" executable-sha256=unread command=/bin/sh "),
+                "{second}"
+            );
+            assert_eq!(
+                stage.told().last().map(String::as_str),
+                Some("end 2 exit=0 label=stopped")
+            );
+            assert_eq!(no_child_stands(&stage), Ok(()));
+            drop(release);
+        },
+    );
+}
+
+/// A read of the supervisor's own image gives each report sealed behind its end the digest, and none
+/// sealed ahead of it. The case holds that read pending by its own pipe ([`HELD`], under this process's
+/// ID): the report the script reads behind the read's take of the hold states no digest of the build.
+/// The script then releases the read, which goes on to the image's bytes, and reads reports until one
+/// states a digest: it is the running executable's, and the report the script reads behind that one
+/// states the same. A shell that dropped the read's answer would state no digest for the supervision's
+/// life, and the script's wait would end the case.
+#[test]
+fn a_report_states_the_supervisor_s_own_digest_from_the_turn_that_holds_its_read_s_answer() {
+    exact_child::run(
+        "bind::supervise::tests::a_report_states_the_supervisor_s_own_digest_from_the_turn_that_holds_its_read_s_answer",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-own-image-late");
+            let (held, release) = io::pipe().unwrap();
+            {
+                let mut hold = HELD.lock().unwrap();
+                (hold.end, hold.of) = (Some(held), Some(std::process::id()));
+            }
+            let read = OnceLock::new();
+            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                until("the own read's take of the hold", || {
+                    HELD.lock().unwrap().taker
+                });
+                let ahead = until("a report", || sealed(stage));
+                drop(release);
+                let stated = |report: &HostReport| report.host.build.digest.is_some();
+                let known = until("a report that states a digest", || {
+                    sealed(stage).filter(stated)
+                });
+                let later = until("a report behind it", || {
+                    sealed(stage).filter(|report| report.sequence > known.sequence)
+                });
+                read.set((ahead, known, later)).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let (ahead, known, later) = read.into_inner().expect("the reports the script read");
+            assert_eq!(ahead.host.build.digest, None, "ahead of the read's end");
+            let running = BuildIdentity::running();
+            assert!(running.digest.is_some(), "premise: this executable reads");
+            assert_eq!(known.host.build, running);
+            assert_eq!(later.host.build, running, "the digest stays");
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+/// The digest of the agent's build goes from not known to known once and never back. A sealer built with
+/// no digest, as the shell builds its agent, seals a first report that states none. Given a digest, its
+/// next report states it. Given another digest behind that one, as a worker that answered twice or a read
+/// of an executable that was replaced under the running supervisor would give one, its next report states
+/// the first still. A setter that took each answer would state the second.
+#[test]
+fn the_agent_s_digest_goes_from_not_known_to_known_once_and_a_second_answer_changes_nothing() {
+    let stage = Stage::keyed("supervise-digest-once");
+    let (key, assignment) = fixture_pair();
+    let unread = BuildIdentity {
+        era: crate::failover::records::ERA,
+        digest: None,
+    };
+    let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL, unread);
+    let sealer = sealer.expect("an agent over the stage's key and assignment");
+    let record = record_of(&stage, stage.volume());
+    let mut over = (sealer, record, StatusCell::default());
+    assert_eq!(sealed_report(&mut over, &stage, 1, &[]).host.build, unread);
+    let (first, second) = ([0x11; 32], [0x22; 32]);
+    let known = BuildIdentity {
+        digest: Some(first),
+        ..unread
+    };
+    over.0.built(first);
+    assert_eq!(sealed_report(&mut over, &stage, 2, &[]).host.build, known);
+    over.0.built(second);
+    assert_eq!(sealed_report(&mut over, &stage, 3, &[]).host.build, known);
 }

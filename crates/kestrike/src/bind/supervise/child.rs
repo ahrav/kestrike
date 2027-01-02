@@ -65,6 +65,9 @@ pub(super) struct Hold {
     /// The read end of a pipe that the case puts here. The next read of a child's image takes it and waits
     /// for the stream's end, which comes when the case closes its own end.
     pub(super) end: Option<PipeReader>,
+    /// The one process whose image's read takes the end, where the case names one: a read that is given
+    /// another process ID passes the hold by.
+    pub(super) of: Option<u32>,
     /// The process ID that the read which took the end was given.
     pub(super) taker: Option<u32>,
 }
@@ -73,6 +76,7 @@ pub(super) struct Hold {
 #[cfg(test)]
 pub(super) static HELD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold {
     end: None,
+    of: None,
     taker: None,
 });
 
@@ -286,7 +290,8 @@ pub(super) fn image(pid: u32) -> Option<[u8; 32]> {
     {
         let held = {
             let mut hold = HELD.lock().expect("the cases' hold");
-            let end = hold.end.take();
+            let named = hold.of.is_none_or(|of| of == pid);
+            let end = hold.end.take_if(|_| named);
             if end.is_some() {
                 hold.taker = Some(pid);
             }

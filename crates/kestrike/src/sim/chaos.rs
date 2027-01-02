@@ -296,7 +296,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 62] = [
+pub(crate) const DECLINED: [Candidate; 63] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -552,6 +552,21 @@ pub(crate) const DECLINED: [Candidate; 62] = [
              `supervise`, whose module compiles for tests and under the lab \
              cfg alone; the supervisor's shell is the loop of a parent process that starts each \
              incarnation of a volume's owner as its child, and no profile's plan runs it",
+        ),
+    },
+    Candidate {
+        function: "Shell::turn",
+        file: "bind/supervise/shell.rs",
+        kind: Attempt::TryRecv,
+        outcome: "the read of the supervisor's own image stays out, and the agent's reports state \
+                  no digest of its build, while the channel of the read's answer is empty; the \
+                  read counts as ended with no digest once the channel's sender is gone",
+        disposition: Disposition::Declined(
+            "no profile enters the function: by the callers in the source, only the loop of \
+             `supervise` of `bind/supervise/shell.rs` calls it, and only the cases of \
+             `bind::supervise` and the word `supervise` of a lab build of the owner binary call \
+             `supervise`, whose module compiles for tests and under the lab cfg alone; no \
+             profile's plan runs the supervisor's shell",
         ),
     },
     Candidate {

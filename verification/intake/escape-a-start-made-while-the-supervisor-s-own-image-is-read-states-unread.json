@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-start-made-while-the-supervisor-s-own-image-is-read-states-unread",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/shell.rs",
+    "function": "own_image"
+  },
+  "defect": "The shell reads the supervisor's own image on the one worker that reads each child's image, beside its loop and behind the first start, so a later start made while that read is still out finds no idle worker and states unread: a cause that the record's list of causes leaves out.",
+  "property": {
+    "text": "the field reads unread where the supervisor took no digest inside 1 s of the spawn's return: for an image that cannot be read, a child that ended ahead of the open, a read still out at that bound, a read that the supervisor had not offered by that bound, a start made while an earlier start's read was still out, and a helper thread that did not start",
+    "place": "obligation",
+    "pointer": "a-operator-viewers-read-and-write-nothing"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case bind::supervise::tests::a_start_and_a_stop_go_on_beside_a_read_of_the_supervisor_s_own_image_that_never_returns plays that input: it holds the read of the supervisor's own image pending to the supervision's end, and the second child, started while that read is out, states unread on its start line. The record's sentence stands as it landed."
+}

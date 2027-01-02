@@ -143,6 +143,23 @@
 //!   the most. The child's descriptor stays on the loop's thread, as DESCRIPTOR-ONLY asks: the worker is
 //!   given the child's process ID, which names that child while the shell holds it unreaped, and the
 //!   shell reaps no child while it waits.
+//! - OWN-IMAGE-BESIDE: the digest that the agent's reports state of the supervisor's own executable is
+//!   read on that same worker, beside the loop, and nothing of the supervision waits for it: no read of
+//!   the executable runs on the thread of the loop, and no start, no stop, no hand-over and no report
+//!   stands behind the read. The shell builds its agent, behind the one read of `keyed` that passed, with
+//!   a build identity that states no digest, as every build identity does whose executable was not read
+//!   (`BuildIdentity` of `failover::report`). Behind its first start it offers the worker the read of its
+//!   own process's image, as a start offers a child's, ahead of a turn of its agent and with no wait: the
+//!   first start's own read, which that start offers right behind its spawn, so finds the worker idle. An
+//!   offer that finds the worker inside a child's read is made again ahead of the next turn. The shell
+//!   keeps the answer's channel and looks into it ahead of each turn of its agent, with no wait: at the
+//!   first turn that finds the answer the agent takes the digest the read gave, and each report sealed
+//!   from that turn on states it, so a report's digest goes from not known to known once and never back,
+//!   and a read that gave no digest leaves it not known. Each report sealed ahead of that turn states no
+//!   digest, the boot's first among them, which the agent seals ahead of the first start. While the read
+//!   is out the worker is inside it, so a start made meanwhile hands over no read and states `unread`
+//!   (IMAGE-OFF-LOOP): a read that never returns costs the supervision its own digest and each later
+//!   child's, and holds nothing else.
 //! - UNPLANNED-END-SHOWS-FAULT: behind a child that a signal ended, and behind one that served a tenure and
 //!   ended as a rerun that the caller's table reads as no planned end, the next start's words carry the
 //!   label `fault`. Each later start keeps it behind a start that made no child and behind an exit code that
@@ -171,8 +188,8 @@ use super::keyed;
 use super::record::{Record, Waited};
 use super::volumes::Volumes;
 use crate::failover::attachments::InstanceId;
-use crate::failover::records::VolumeId;
-use crate::failover::report::{Ended, Phase};
+use crate::failover::records::{ERA, VolumeId};
+use crate::failover::report::{BuildIdentity, Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
@@ -458,6 +475,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         faulted: Faulted::default(),
         last: None,
         sealer: None,
+        own: Own::Settled,
     };
     // The one read of `keyed`, behind the supervisor's lock and ahead of the first start, and the agent's
     // construction behind it. A refusal of either is said in one line and changes no start, backoff or
@@ -468,11 +486,41 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Some(Plant::BuildsUnverified) => Ok(super::tests::fixture_pair()),
         _ => read,
     };
-    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time)) {
-        Ok(sealer) => shell.sealer = Some(sealer),
+    // OWN-IMAGE-BESIDE: the agent is built with no digest of its build, which a read beside the loop gives.
+    let unread = BuildIdentity {
+        era: ERA,
+        digest: None,
+    };
+    match read.and_then(|(key, assignment)| Sealer::new(&key, &assignment, time, unread)) {
+        Ok(sealer) => (shell.sealer, shell.own) = (Some(sealer), Own::Ahead),
         Err(refused) => shell.say(format_args!("agent none: {refused}")),
     }
     shell.run(stop)
+}
+
+/// Where the read of the supervisor's own image stands (OWN-IMAGE-BESIDE).
+enum Own {
+    /// No agent asks for the digest, or the read's answer was taken.
+    Settled,
+    /// The agent states no digest, and the supervision has made no start yet.
+    Ahead,
+    /// The agent states no digest and a start was made: the shell offers the read ahead of its agent's
+    /// next turn.
+    Wanted,
+    /// The read is out, and its answer comes through this channel.
+    Out(mpsc::Receiver<Option<[u8; 32]>>),
+}
+
+/// Offers `reader`'s one worker the read of this process's own image (OWN-IMAGE-BESIDE), by a call that
+/// starts no thread and waits for none, and returns the channel of its answer: the digest, or none where
+/// the image could not be read. `None` where no worker stood idle, and no read is then out.
+fn own_image(reader: &Workers) -> Option<mpsc::Receiver<Option<[u8; 32]>>> {
+    let (answer, answered) = mpsc::sync_channel(1);
+    let pid = std::process::id();
+    let read = move || {
+        let _ = answer.send(image(pid));
+    };
+    reader.offer(read).ok().map(|()| answered)
 }
 
 /// One reading of `clock` in microseconds, for the shell's waits and the record's times. A clock that refuses
@@ -514,6 +562,8 @@ struct Shell<'s> {
     last: Option<i32>,
     /// The supervision's agent, where its one read and the agent's construction passed (AGENT-TURN).
     sealer: Option<Sealer>,
+    /// Where the read of the supervisor's own image stands (OWN-IMAGE-BESIDE).
+    own: Own,
 }
 
 impl Shell<'_> {
@@ -597,9 +647,25 @@ impl Shell<'_> {
     /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
     /// left undone is said and changes nothing else.
     fn turn(&mut self) {
-        if self.sealer.is_none() {
+        let Some(sealer) = self.sealer.as_mut() else {
             return;
-        }
+        };
+        // OWN-IMAGE-BESIDE: behind the first start the read is offered until the worker takes it, and
+        // its answer is taken once, each with no wait.
+        self.own = match std::mem::replace(&mut self.own, Own::Settled) {
+            Own::Wanted => own_image(&self.reader).map_or(Own::Wanted, Own::Out),
+            Own::Out(answered) => match answered.try_recv() {
+                Ok(digest) => {
+                    if let Some(digest) = digest {
+                        sealer.built(digest);
+                    }
+                    Own::Settled
+                }
+                Err(mpsc::TryRecvError::Empty) => Own::Out(answered),
+                Err(mpsc::TryRecvError::Disconnected) => Own::Settled,
+            },
+            own @ (Own::Settled | Own::Ahead) => own,
+        };
         let now_us = self.now_us();
         let (cells, record) = (self.volumes.cells(), &mut self.record);
         let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, record, now_us));
@@ -668,6 +734,10 @@ impl Shell<'_> {
                 self.noted(written, "start");
                 self.volumes.started();
                 self.child = Some(child);
+                // OWN-IMAGE-BESIDE: the read of the supervisor's own image is offered behind the first start.
+                if matches!(self.own, Own::Ahead) {
+                    self.own = Own::Wanted;
+                }
                 Ok(None)
             }
             Launch::None(error) => {
@@ -690,7 +760,11 @@ impl Shell<'_> {
     /// it ahead of the deadline ([`taken`]). `None` where the deadline had passed at the offer; where no
     /// worker stood idle, the worker being inside an earlier start's read or its thread not having started
     /// at the supervision's start; where the read gave no digest; and where the shell held no answer ahead
-    /// of the deadline: an answer that comes later finds its channel closed and is dropped.
+    /// of the deadline: an answer that comes later finds its channel closed and is dropped. NOT KEPT on the
+    /// input that
+    /// `bind::supervise::tests::a_start_and_a_stop_go_on_beside_a_read_of_the_supervisor_s_own_image_that_never_returns`
+    /// plays: no worker stands idle either while the worker is inside the read of the supervisor's own
+    /// image (OWN-IMAGE-BESIDE).
     fn image(&self, child: &Child) -> Option<[u8; 32]> {
         let deadline = child.spawned + IMAGE_WAIT;
         if Instant::now() >= deadline {

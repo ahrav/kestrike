@@ -13,7 +13,10 @@
 //!   (`IMAGE_WAIT` of `shell`): the image could not be read, the child had ended ahead of the open, the
 //!   read was still out at that bound, the shell had not offered the read by that bound, an earlier
 //!   start's read was still out at this start, or the helper thread had not started; `command=`, its
-//!   command line to the line's end. A child that ends behind the open does not read `unread` for that
+//!   command line to the line's end. NOT KEPT on the input that
+//!   `bind::supervise::tests::a_start_and_a_stop_go_on_beside_a_read_of_the_supervisor_s_own_image_that_never_returns`
+//!   plays: a start states `unread` as well where the read of the supervisor's own image was still out
+//!   at it (OWN-IMAGE-BESIDE of `shell`). A child that ends behind the open does not read `unread` for that
 //!   reason. The file is the program of the command line only where that program had not replaced itself
 //!   by a further exec ahead of the open: where it had, once or more than once, the line states, under
 //!   the first program's command line, the digest of the image the process ran at the open. The digest is

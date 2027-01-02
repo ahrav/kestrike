@@ -10,7 +10,10 @@
 //!   store's one holder (`soak::store::HOST`), read with no store opened; its boot nonce and the writer's
 //!   are drawn fresh; its start is stamped with the wall clock; its build identity is the running
 //!   executable's; and its instance is the one the host shows of itself (`failover::report::shown_instance`),
-//!   read once here, and none where the host shows none. The gate the agent's constructor takes is made by
+//!   read once here, and none where the host shows none. The build identity the shell hands in states no
+//!   digest: the shell has the supervisor's own executable read beside its loop and gives the agent the
+//!   digest at the turn at which it holds the read's answer, so each report sealed ahead of that turn
+//!   states none (OWN-IMAGE-BESIDE of `shell`). The gate the agent's constructor takes is made by
 //!   the one function of the binder's module file that calls that constructor, and nothing of this module
 //!   holds or names it. The agent and its report are one state directory's: the host number, the shard and
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
@@ -288,7 +291,8 @@ thread_local! {
 
 impl Sealer {
     /// The agent of a supervisor whose one read returned `key` beside `assignment`, in the process whose time
-    /// namespace `time` reads (ONE-AGENT).
+    /// namespace `time` reads, under the build identity `build`, which from the shell states no digest
+    /// (ONE-AGENT; OWN-IMAGE-BESIDE of `shell`).
     ///
     /// # Errors
     ///
@@ -299,6 +303,7 @@ impl Sealer {
         key: &[u8; 32],
         assignment: &AuthenticatedAssignment,
         time: &Source<'_>,
+        build: BuildIdentity,
     ) -> Result<Self, Refused> {
         // The store's host number is a nonzero constant, which a case of the store holds.
         let own = Host::new(HOST).expect("nonzero host");
@@ -310,7 +315,7 @@ impl Sealer {
             time,
             (own, boot, wall_us()),
             (WATCH, Keys::of(key)),
-            (writer, BuildIdentity::running(), instance),
+            (writer, build, instance),
         );
         #[cfg(test)]
         let built = built.map(|mut agent| {
@@ -338,6 +343,12 @@ impl Sealer {
     /// `host::agent`), whatever else that call finds.
     pub(super) fn unread(&mut self, volume: VolumeId, incarnation: Incarnation) {
         self.unread.push((volume, incarnation));
+    }
+
+    /// Gives the agent the digest of the supervisor's own executable, which the shell's read beside its
+    /// loop gave: each later seal states it (OWN-IMAGE-BESIDE of `shell`).
+    pub(super) fn built(&mut self, digest: [u8; 32]) {
+        self.agent.built(digest);
     }
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
