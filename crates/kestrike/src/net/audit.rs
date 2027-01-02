@@ -93,7 +93,7 @@ pub(crate) enum Reason {
     NotHoldable,
     /// A transmit reference returned before the device read it.
     PrematureReturn,
-    /// Source bytes changed between send and the device's read at delivery.
+    /// Source bytes changed while the device held them, or under a premature transmit return once it no longer did: the datagram's bytes as it left the link's queue, at a delivery, a missed delivery, a clear or a kill, differ from its bytes at send.
     Altered,
     /// A device refusal by its origin and reason.
     DeviceRefused(Origin, RefusalReason),

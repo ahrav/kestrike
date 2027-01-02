@@ -6,7 +6,7 @@
 //!
 //! A burst follows a loss. When a datagram's committed decision is the loss fault and the direction's `burst` is above zero, the link draws a run of 0 to `burst`, and each of that many later datagrams toward that end starts its decision dropped as a burst and makes no loss draw. Only a committed loss arms a run, so each [`Reason::LostBurst`] record follows a [`Reason::Lost`] in carried order. Every datagram that reaches the draws takes one of the run, one a rule delivers included; a dead-end datagram and an injected one take none, and a change of the direction's faults ends the run. Every datagram that reaches the draws, a dropped or unparsed one included, takes a slot of the direction's resend window at every setting, and while the direction's `resend_loss` is above zero a resend no earlier draw dropped draws its loss at its own site ([`ResendKey`]). The rules decide after both, so a rule that delivers clears either drop, and the report's `lost` counts both.
 //!
-//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`, and the link counts those returns and the ones among them made out of delivery order ([`Net::returned`]). The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes the device read at delivery differ from their bytes at send.
+//! The link stands in for a zero-copy device. A send copies the header and inline pieces, and takes a device reference to each retained piece's source before it queues the datagram; a datagram it refuses holds none. Delivery reads the retained bytes then, as a device reads them at transmit, applies any corruption to the delivered copy, and moves the references to the device's return queue; [`TxRelease`] returns them at delivery, makes each returnable after a drawn delay, or holds them until a selected [`Net::return_tx`] or [`Net::release_tx`]; a returnable reference returns on its sender's next `reclaim`, and the link counts those returns and the ones among them made out of delivery order ([`Net::returned`]). The premature return, which the `unsafe` [`Net::set_tx_release_premature`] alone selects, is the negative control: it returns each reference at send and still reads the bytes at delivery. Each direction counts, and audits, the datagrams whose bytes as they left its queue, at a delivery, a missed delivery, a clear or a kill, differ from their bytes at send.
 //!
 //! A receive writes each datagram into a buffer posted from the caller's pool, as the device would, and hands it back as a lease. An end with a receive ring of `n` posts up to `n` buffers from the caller's pool, refilling every free entry before and after each call that reaches delivery, and keeps them posted across calls; a datagram that arrives while its ring is empty is dropped and counted as missed.
 
@@ -232,7 +232,7 @@ pub(crate) struct NetReport {
     pub(crate) truncated: u64,
     pub(crate) blocked: u64,
     pub(crate) errors: u64,
-    /// Datagrams whose bytes the device read at delivery differ from their bytes at send; a link corruption of the delivered copy counts apart.
+    /// Datagrams whose bytes as they left the queue differ from their bytes at send; a link corruption of the delivered copy counts apart.
     pub(crate) altered: u64,
     /// Datagrams dropped because the receiving end's ring was empty.
     pub(crate) missed: u64,
@@ -263,7 +263,7 @@ impl Return<'_> {
     }
 }
 
-/// One queued datagram: its copied header and inline bytes in order, a device reference for each retained piece, which delivery reads, the bytes a delivery compares its read against, which are its bytes at send or, for a stale replay, the bytes of the earlier read it repeats, and the corruption delivery applies to its copy.
+/// One queued datagram: its copied header and inline bytes in order, a device reference for each retained piece, which the link reads as the entry leaves the queue, the bytes it compares that read against, which are its bytes at send or, for a stale replay, the bytes of the earlier read it repeats, and the corruption delivery applies to its copy.
 struct Entry<'a> {
     due: u64,
     /// The carried ordinal of the send this copy rides.
@@ -433,7 +433,7 @@ impl<'a> Net<'a> {
     ///
     /// # Safety
     ///
-    /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duties below run from the send to the return of the call that takes the entry off the queue: a delivery and a missed delivery take the entry off first and read it after. The link reads the entry at a delivery, at a missed delivery, in [`peek`](Self::peek) and in [`retain`](Self::retain). A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read. The caller answers for each duty, in what it does itself and in what the code it drives does:
+    /// A returned source is the range of a retained piece whose reference a send under this mode returned. For each entry that send queued, a duplicate's included, the duties below run from the send to the return of the call that takes the entry off the queue: that call takes the entry off first and reads it after. The link reads the entry at a delivery, at a missed delivery, in [`clear`](Self::clear), in [`kill`](Self::kill), in [`peek`](Self::peek) and in [`retain`](Self::retain). A later [`set_tx_release`](Self::set_tx_release) ends none of this: the link reads an entry queued under this mode in place whichever mode stands at the read. The caller answers for each duty, in what it does itself and in what the code it drives does:
     ///
     /// - The backing of every returned source stays mapped for that whole span. A buffer taken under a borrow of its arena is kept mapped by that borrow; a pool anchor alone keeps nothing mapped, since the arena can be released while an anchor lives.
     /// - At each read no mutable view of a returned source's bytes is live and nothing writes them, through a view, a raw pointer or foreign code, on any thread: each write of them is ordered wholly before the read or wholly after it. A write made on the link's own thread between two reads meets that, and the control lives on such writes.
@@ -655,7 +655,7 @@ impl<'a> Net<'a> {
     /// End `side` dies: its sends vanish, and datagrams queued toward it drop with their device references.
     pub(crate) fn kill(&mut self, side: usize) {
         self.dead[side] = true;
-        self.directions[side].queue.clear();
+        self.clear(side);
     }
 
     /// Replaces the faults of the direction toward end `side`, ending any drawn burst there; the resend window
@@ -687,12 +687,14 @@ impl<'a> Net<'a> {
         });
     }
 
-    /// Drops every datagram in flight toward end `side`.
+    /// Drops every datagram in flight toward end `side`, each read first as [`take`](Self::take) reads it.
     pub(crate) fn clear(&mut self, side: usize) {
-        self.directions[side].queue.clear();
+        while self.pending(side) > 0 {
+            self.take(side, 0);
+        }
     }
 
-    /// Keeps only the datagrams in flight toward end `side` for which `keep` holds, modelling a path that drops one kind of traffic.
+    /// Keeps only the datagrams in flight toward end `side` for which `keep` holds, modelling a path that drops one kind of traffic. It compares the bytes of a datagram it drops with nothing.
     pub(crate) fn retain(&mut self, side: usize, mut keep: impl FnMut(&[u8]) -> bool) {
         self.directions[side]
             .queue
@@ -905,7 +907,7 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// Queues one copy toward end `to` under the send carried as `ordinal`. `sent` is what a delivery compares the entry's read against: the send's bytes for a copy of that send and, for a stale replay, which rides the triggering send's ordinal, the bytes the device read at the earlier delivery. The copy's delay, truncation and position are set by `decision` where the rules set them and drawn otherwise: a rule's reorder puts it ahead of every queued one, and a drawn reorder at its drawn place, which can be the tail.
+    /// Queues one copy toward end `to` under the send carried as `ordinal`. `sent` is what the entry's read is compared against as it leaves the queue: the send's bytes for a copy of that send and, for a stale replay, which rides the triggering send's ordinal, the bytes the device read at the earlier delivery. The copy's delay, truncation and position are set by `decision` where the rules set them and drawn otherwise: a rule's reorder puts it ahead of every queued one, and a drawn reorder at its drawn place, which can be the tail.
     fn enqueue(
         &mut self,
         to: usize,
@@ -964,10 +966,26 @@ impl<'a> Net<'a> {
             .position(|entry| entry.due <= now)
     }
 
+    /// Takes the datagram at `at` toward end `side` off the queue, with its bytes as the device reads them now, before its references return. Bytes that differ from those at send are audited as [`Reason::Altered`], once: a containment control where a piece's reference returned at send, and a production defect where the device held every piece.
+    fn take(&mut self, side: usize, at: usize) -> (Entry<'a>, Vec<u8>) {
+        let entry = self.directions[side].queue.remove(at);
+        let read = entry.bytes();
+        if read != entry.sent {
+            // Classification uses the release mode recorded by the pieces at send, even if the mode changed since.
+            let class = if entry.unheld() {
+                Class::Containment
+            } else {
+                Class::Production
+            };
+            self.outcome(side, class, Reason::Altered);
+        }
+        (entry, read)
+    }
+
     /// Drops the datagram at `at` toward end `side`, which found no posted buffer.
     fn miss(&mut self, side: usize, at: usize) {
-        let entry = self.directions[side].queue.remove(at);
-        self.log(side, entry.ordinal, (&entry.bytes(), 0), Landed::Missed);
+        let (entry, read) = self.take(side, at);
+        self.log(side, entry.ordinal, (&read, 0), Landed::Missed);
         self.outcome(side, Class::Modeled, Reason::Missed);
     }
 
@@ -984,18 +1002,7 @@ impl<'a> Net<'a> {
             pool.holds(&posted),
             "a ring posting completes through the pool that posted it"
         );
-        let entry = self.directions[side].queue.remove(at);
-        // The device reads the held pieces now, before their references return.
-        let read = entry.bytes();
-        if read != entry.sent {
-            // Classification uses the release mode recorded by the pieces at send, even if the mode changes before delivery.
-            let class = if entry.unheld() {
-                Class::Containment
-            } else {
-                Class::Production
-            };
-            self.outcome(side, class, Reason::Altered);
-        }
+        let (entry, read) = self.take(side, at);
         let mut bytes = read.clone();
         // The simulated receive path reserves `FRAME_OVERHEAD` bytes for Ethernet, IPv4 and UDP headers. When `entry.truncate` is set or `bytes.len() > capacity`, the device delivers `capacity` payload bytes and zero-fills any tail after `kept`.
         let layout = pool.layout();

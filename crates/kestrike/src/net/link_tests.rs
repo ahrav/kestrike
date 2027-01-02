@@ -983,7 +983,7 @@ fn the_audit_partitions_outcomes_and_fails_on_harness_and_production() {
         "a one-entry queue"
     );
     assert_eq!(drain(&mut near), 1);
-    // SAFETY: `buffer` is the one source sent under the mode. The case keeps its handle, taken under a borrow of `arena`, so its backing stays mapped, and nothing takes or writes the buffer: the case submits no command over it, calls no receive on this link behind the send, and takes no mutable view of it. The link never reads the queued entry, which is cleared unread.
+    // SAFETY: `buffer` is the one source sent under the mode. The case keeps its handle, taken under a borrow of `arena`, so its backing stays mapped, and nothing takes or writes the buffer: the case submits no command over it, calls no receive on this link behind the send, and takes no mutable view of it. The link reads the queued entry once, in the `clear` below, with the source as sent.
     unsafe { net.borrow_mut().set_tx_release_premature() };
     let retained = Outgoing {
         peer: PeerId(0),
@@ -1595,6 +1595,59 @@ fn a_duplicate_that_exhausts_the_source_count_is_an_injected_refusal() {
         .collect();
     assert_eq!(refusals, [Class::Injected]);
     assert_eq!(net.verdict(&[]), Verdict::Pass);
+}
+
+/// A retained source that changes while the link holds its reference fails the audit as a production defect, once, on each road off the queue: a delivery, a miss at an empty ring and a clear. Each road reads the source as it stands and returns the reference.
+#[test]
+fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Road {
+        Delivered,
+        Missed,
+        Cleared,
+    }
+    let judged = [Road::Delivered, Road::Missed, Road::Cleared].map(|road| {
+        let arena = test_arena(1, 16384);
+        // One receive buffer and no reserve: a leased buffer leaves the ring of one buffer empty.
+        let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 0).unwrap();
+        let mut meta = [Received::default(); 1];
+        let (mut leased, mut arrived) = ([None], [None]);
+        let (mut near, mut far, net) = network(8, 8400, 0, [Faults::default(); 2]);
+        far.set_ring(1);
+        if road == Road::Missed {
+            assert_eq!(near.send(&[plain(b"first")]), Ok(1));
+            assert_eq!(far.receive(&pool, &mut leased, &mut meta), Ok(1));
+        }
+        let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+        buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
+        let source = buffer.source(0..4).unwrap();
+        let held = source.hold().unwrap().device_addr();
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: b"h",
+            payload: [Payload::Retained(source), Payload::EMPTY],
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1));
+        assert_eq!(net.borrow().nic_held(), 1);
+        // SAFETY: `held` is the first byte of `buffer`, whose handle the case keeps, so the backing stays mapped. No view of its bytes is live: the mutable one ended in its statement, and the link's reads, at the send and on the road below, each end in their own call on this thread.
+        unsafe { held.write(b'z') };
+        match road {
+            Road::Cleared => net.borrow_mut().clear(1),
+            Road::Delivered | Road::Missed => {
+                let count = usize::from(road == Road::Delivered);
+                assert_eq!(far.receive(&pool, &mut arrived, &mut meta), Ok(count));
+            }
+        }
+        let net = net.borrow();
+        assert_eq!((net.pending(1), net.nic_held()), (0, 0));
+        let failed = match net.verdict(&[]) {
+            Verdict::Fail(record) => Some((record.class, record.reason)),
+            Verdict::Pass | Verdict::Inconclusive(_) => None,
+        };
+        (failed, net.report(1).altered)
+    });
+    let altered = (Some((Class::Production, Reason::Altered)), 1);
+    assert_eq!(judged, [altered; 3], "delivered, missed, cleared");
 }
 
 #[test]

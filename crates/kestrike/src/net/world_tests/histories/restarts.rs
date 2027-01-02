@@ -534,6 +534,63 @@ mod tests {
         );
     }
 
+    /// Just before the relaunch, the closing owner's link takes a datagram
+    /// with a retained piece, whose source then changes while the link holds
+    /// it. The relaunch clears the datagram off the link, and the run's audit
+    /// fails it as a production defect.
+    #[test]
+    fn a_source_changed_under_a_datagram_in_flight_at_the_relaunch_fails_the_audit() {
+        use crate::net::audit::{Class, Reason, Verdict};
+        use crate::net::datagram::{Datagrams, Outgoing, Payload, PeerId};
+        fn changed_then_relaunch(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+            let arena = world.scene.buffers.expect("the owner's arena");
+            let mut aside = world.scene.owner.transport().rejoin(0);
+            let kind = crate::storage::PoolKind::ReadResponse;
+            let buffer = arena.acquire(kind).expect("a free buffer");
+            let source = buffer.source(0..4).expect("the buffer's first bytes");
+            let held = source.hold().expect("a free reference").device_addr();
+            let datagram = Outgoing {
+                peer: PeerId(0),
+                header: b"h",
+                payload: [Payload::Retained(source), Payload::EMPTY],
+            };
+            assert_eq!(aside.send(&[datagram]), Ok(1));
+            assert_eq!(
+                world.scene.nets[0].borrow().pending(0),
+                1,
+                "premise: in flight"
+            );
+            // SAFETY: `held` is the first byte of `buffer`, whose arena stays mapped through the relaunch. No view of its bytes is live: the link's reads, at the send and at the relaunch's clear, each end in their own call on this thread.
+            unsafe { held.write(!held.read()) };
+            drop(buffer);
+            super::relaunch_owner(world, now)
+        }
+        const CHANGED: [super::Step; 16] = super::replaced(
+            super::R1_GET,
+            "relaunch",
+            super::step("relaunch", super::relaunchable, changed_then_relaunch),
+        );
+        let (profile, mut plan, goal) = super::super::named("r1-get", 3).expect("r1-get");
+        plan.script = &CHANGED;
+        let chooser = profile.recorder(&super::super::super::sites());
+        let (ran, first, _) = super::super::super::mixed_run(
+            chooser,
+            &profile,
+            plan,
+            goal,
+            super::super::super::LIMITS,
+            &mut (),
+        );
+        assert_eq!((first, ran.report.end), (None, End::Done));
+        let Verdict::Fail(record) = ran.audit else {
+            panic!("a changed source passed the relaunch: {:?}", ran.audit);
+        };
+        assert_eq!(
+            (record.class, record.reason),
+            (Class::Production, Reason::Altered)
+        );
+    }
+
     /// Just before the relaunch, `aside` receives a lease on the closing
     /// owner's link, leaving the lease outside the closing owner's datagram
     /// count. The relaunch reads the closing incarnation's datagram

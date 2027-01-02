@@ -342,15 +342,16 @@ impl Mixed<'_, '_, '_> {
             "the dead queue drained"
         );
         let bundle = &life.dead()[dead];
-        let device = device_index(bundle.incarnation());
-        let verdict = super::judged(&bundle.nets, bundle.control(), device, self.plan.declared);
-        self.relaunches.audit = self.relaunches.audit.then(verdict);
         for net in &bundle.nets {
             let mut net = net.borrow_mut();
             net.clear(0);
             net.clear(1);
             net.release_tx();
         }
+        // Behind the clears, which audit a source that changed under a datagram in flight as the incarnation died.
+        let device = device_index(bundle.incarnation());
+        let verdict = super::judged(&bundle.nets, bundle.control(), device, self.plan.declared);
+        self.relaunches.audit = self.relaunches.audit.then(verdict);
         let kept = if keep {
             let kept = life.release_keeping(dead);
             Some(kept.expect("a drained bundle frees writable attach"))
