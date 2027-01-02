@@ -20,8 +20,7 @@
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a
-//! build under the lab cfg, which this crate names in one place and for another choice: the report source that
-//! [`run`] installs (LAB-SOURCE there), which constructs no gate. [`run`] moves its `Reconciler` into `ZoneLoop::new`
+//! build under the lab cfg, which this crate names nowhere. [`run`] moves its `Reconciler` into `ZoneLoop::new`
 //! and calls only `ZoneLoop::tick` and `ZoneLoop::deadline`, the survey makes reads only, and the binary constructs
 //! the store table and the zone listings alone. [`verdict`] takes no gate: it calls the volume source and the
 //! loop's volume memory, and no step of the reconciler. The words of [`viewers`] take none: each reads files and

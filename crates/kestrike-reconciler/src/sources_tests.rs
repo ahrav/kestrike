@@ -6,18 +6,15 @@ use std::io;
 use std::rc::Rc;
 
 use kestrike::failover::attachments::Unlisted;
-use kestrike::failover::records::{Host, Namespace};
+use kestrike::failover::records::Namespace;
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::store_reports::StoreReports;
 use kestrike::failover::zone_loop::evidence::Instance;
-use kestrike::failover::zone_loop::sources::{
-    InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
-};
+use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
 use kestrike::storage::store::{Ask, CallTimes, Item, Key, Outcome, Pace, Store, Version, Write};
 
-use super::{Counted, Failures, Marks, NoReports, Noted, Refused, Shared, Sources};
+use super::{Failures, Marks, NoReports, Noted, Refused, Sources};
 
 const ZONE: Zone = Zone(1);
 const READ_DEADLINE_US: u64 = 10_000_000;
@@ -258,10 +255,8 @@ fn the_store_class_over_a_noting_exchange_sends_a_short_ask_under_the_full_deadl
     assert_eq!(store.call_times(), Some(times));
 }
 
-/// A wrapper that leaves a method to the trait's default answers for itself where its exchange would answer:
-/// the noting exchange and the shared handle each define every method of the trait.
 #[test]
-fn the_noting_exchange_and_the_shared_handle_define_each_method_of_the_exchange_trait() {
+fn the_noting_exchange_defines_each_method_of_the_exchange_trait() {
     fn names<'t>(text: &'t str, head: &str) -> Vec<&'t str> {
         let block = text.split_once(head).map_or("", |(_, rest)| rest);
         let block = block.split_once("\n}\n").map_or("", |(block, _)| block);
@@ -270,23 +265,18 @@ fn the_noting_exchange_and_the_shared_handle_define_each_method_of_the_exchange_
     }
     let exchange = include_str!("../../kestrike/src/storage/store/dynamo.rs");
     let of_trait = names(exchange, "\npub trait Exchange {\n");
-    let found = of_trait.contains(&"get") && of_trait.contains(&"namespace");
-    assert!(found, "the trait's block reads {of_trait:?}");
-    for head in [
-        " Exchange for Noted<X, C> {\n",
-        " Exchange for Shared<X> {\n",
-    ] {
-        let of_wrapper = names(include_str!("sources.rs"), head);
-        let found = of_wrapper.contains(&"get") && of_wrapper.contains(&"namespace");
-        assert!(found, "the block of{head}reads {of_wrapper:?}");
-        let lacks: Vec<_> = (of_trait.iter())
-            .filter(|name| !of_wrapper.contains(name))
-            .collect();
-        assert!(
-            lacks.is_empty(),
-            "the block of{head}takes the trait's default for {lacks:?} of {of_trait:?}"
-        );
+    let of_noted = names(include_str!("sources.rs"), " Exchange for Noted<X, C> {\n");
+    for listing in [&of_trait, &of_noted] {
+        let found = listing.contains(&"get") && listing.contains(&"namespace");
+        assert!(found, "a block of the two reads {listing:?}");
     }
+    let lacks: Vec<_> = (of_trait.iter())
+        .filter(|name| !of_noted.contains(name))
+        .collect();
+    assert!(
+        lacks.is_empty(),
+        "the noting exchange takes the trait's default for {lacks:?} of {of_trait:?}"
+    );
 }
 
 struct Answers(Vec<Result<Option<Item>, Fault>>);
@@ -391,46 +381,4 @@ fn the_sources_count_a_tick_s_time_from_the_reading_ahead_of_its_take_to_a_readi
     assert_eq!(failing.spent(), Some(0));
     fails.set(true);
     assert_eq!(failing.spent(), None, "a clock that fails");
-}
-
-/// The store's report source reads through the exchange that the store client's side reads through, and the
-/// service counts its reads under a word of their own: the source's first read and its third fail, and a
-/// store read through the same exchange fails behind them. The tick's tally holds one line for the report
-/// records, with the key and the fault of the first failed read and the count, and one for the store, whose
-/// fault stays the store records' alone. The source's one call counts in the tick's store reads and calls.
-#[test]
-fn a_failed_report_read_is_counted_under_the_reports_word_beside_the_store_s_through_one_exchange()
-{
-    let failures = Failures::default();
-    let marks = Marks::new(|| Ok(0));
-    let throttled = "com.amazonaws.dynamodb.v20120810#ThrottlingException";
-    let answers = vec![
-        Err(Fault::Transport),
-        Ok(None),
-        Err(Fault::Transport),
-        Err(Fault::Error(throttled.to_owned())),
-    ];
-    let exchange = Shared::new(Answers(answers));
-    let mut reports = StoreReports::new(exchange.clone(), Counted::new(&failures, &marks));
-    let mut store = Noted::new(exchange, &failures, &marks);
-    marks.spans();
-    let hosts = [7, 8, 9].map(|host| Host::new(host).unwrap());
-    let read = reports.latest(&hosts);
-    assert_eq!(read, [Err(Unreachable), Ok(None), Err(Unreachable)]);
-    let spans = marks.spans();
-    assert_eq!((spans.store_reads, spans.store_calls), (3, 1));
-    let _ = store.get("shard#1");
-    let failed = failures.take();
-    let lines: Vec<String> = failed.iter().map(ToString::to_string).collect();
-    assert_eq!(
-        lines,
-        [
-            "reports: GetItem of report#7 returned Transport; 2 reads of this source failed in the tick",
-            "store: GetItem of shard#1 returned ThrottlingException"
-        ]
-    );
-    let faults: Vec<Option<&str>> = (failed.iter())
-        .map(|failed| failed.fault.as_deref())
-        .collect();
-    assert_eq!(faults, [Some("Transport"), Some("ThrottlingException")]);
 }

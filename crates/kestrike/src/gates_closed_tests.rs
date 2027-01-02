@@ -29,13 +29,11 @@
 //!    method of either type changes a value behind its construction.
 //! 3. Among the Rust sources the rule reads, the lab cfg's name stands only in those [`LAB_SOURCES`] lists by
 //!    path: library files of `crates/kestrike`, and in `crates/kestrike-aws` sources of the owner binary alone. A
-//!    listed file that does not name the cfg, or that is neither, fails the clause. One file of
-//!    `crates/kestrike-reconciler` stands in the list beside them, the service's run ([`SERVICE_RUN`]), which
-//!    installs the store's report source in a lab build and `NoReports` in every other. Each source that a manifest
+//!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
 //!    of the two packages gives a target by a `path` key is a file the rule reads. A Rust file that can set a cfg
 //!    for a build ([`sets_cfgs`]) is clause 4's.
 //! 4. No file the rule reads sets the cfg, apart from a test [`TEXT_CASES`] lists, which the clause passes
-//!    whole. The three manifests [`DECLARING`] lists hold the name once each, in the
+//!    whole. The two manifests [`DECLARING`] lists hold the name once each, in the
 //!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. The
 //!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
 //!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
@@ -393,13 +391,11 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
     (ASSIGNMENT, VERIFIED, &["AuthenticatedAssignment::fields"]),
 ];
 
-/// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike`, sources of the owner
-/// binary and the reconciler service's run ([`SERVICE_RUN`]). This file and the reach guard's cases hold the name
-/// as text. A test [`TEXT_CASES`] lists holds it
+/// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
+/// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 37] = [
+const LAB_SOURCES: [&str; 36] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
-    SERVICE_RUN,
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
     "crates/kestrike/src/bind/boot_mark.rs",
@@ -439,8 +435,6 @@ const LAB_SOURCES: [&str; 37] = [
 
 /// This file.
 const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
-/// The run of the reconciler service, whose one choice under the lab cfg is the report source it installs.
-const SERVICE_RUN: &str = "crates/kestrike-reconciler/src/run.rs";
 const ACCEPTANCE: &str = "crates/kestrike/src/storage/device/acceptance.rs";
 const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
@@ -547,9 +541,8 @@ const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
-const DECLARING: [&str; 3] = [
+const DECLARING: [&str; 2] = [
     "crates/kestrike-aws/Cargo.toml",
-    "crates/kestrike-reconciler/Cargo.toml",
     "crates/kestrike/Cargo.toml",
 ];
 
@@ -2089,8 +2082,7 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
 
 /// The findings of clause 3 over `files`: a Rust source outside [`LAB_SOURCES`] that holds the lab cfg's name, and
 /// a listed source that does not hold it or that is neither a library file of `crates/kestrike` nor a source of
-/// the owner binary nor the reconciler service's run ([`SERVICE_RUN`]); and a source that a manifest of
-/// [`PACKAGES`] gives a target by a `path` key outside the
+/// the owner binary; and a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the
 /// files the rule reads. A file
 /// [`sets_cfgs`] names is clause 4's.
 fn naming_findings(files: &Reading) -> Vec<String> {
@@ -2128,9 +2120,9 @@ fn naming_findings(files: &Reading) -> Vec<String> {
         }
         let binary = reached.contains(path);
         let library = path.starts_with("crates/kestrike/src/") && !binary;
-        if !library && !(path.starts_with(OWNER) && binary) && path != SERVICE_RUN {
+        if !library && !(path.starts_with(OWNER) && binary) {
             found.push(format!(
-                "clause 3: LAB_SOURCES lists {path}, which is neither a library file of crates/kestrike nor a source of the owner binary nor the reconciler service's run"
+                "clause 3: LAB_SOURCES lists {path}, which is neither a library file of crates/kestrike nor a source of the owner binary"
             ));
         }
     }
@@ -3225,7 +3217,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 173] = [
+    let plants: [(&str, &str, &str, &str); 171] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -3942,18 +3934,6 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 3: crates/kestrike-aws/tests/owner_cli.rs names kestrike_lab, and LAB_SOURCES does not list the file",
         ),
         (
-            "crates/kestrike-reconciler/src/sources.rs",
-            "",
-            "#[cfg(kestrike_lab)]\nmod lab;\n",
-            "clause 3: crates/kestrike-reconciler/src/sources.rs names kestrike_lab, and LAB_SOURCES does not list the file",
-        ),
-        (
-            "crates/kestrike-reconciler/Cargo.toml",
-            "",
-            "[profile.dev]\nrustflags = [\"--cfg\", \"kestrike_lab\"]\n",
-            "clause 4: crates/kestrike-reconciler/Cargo.toml holds kestrike_lab outside its one check-cfg declaration",
-        ),
-        (
             "crates/kestrike/src/oracle/reach_guard_tests.rs",
             "    \"kestrike_lab\",\n",
             "    \"kestrike_lib\",\n",
@@ -3963,7 +3943,7 @@ fn each_planted_opening_fails_its_own_clause() {
             "crates/kestrike/Cargo.toml",
             "",
             "[[bin]]\nname = \"opened\"\npath = \"src/host/gate.rs\"\n\n",
-            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/gate.rs, which is neither a library file of crates/kestrike nor a source of the owner binary nor the reconciler service's run",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/gate.rs, which is neither a library file of crates/kestrike nor a source of the owner binary",
         ),
         (
             ".cargo/config.toml",
