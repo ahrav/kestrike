@@ -672,7 +672,7 @@ fn unwritten_beside(withdrawn: Option<crate::failover::serving::Cause>) -> Optio
 
 pub(crate) fn printed(failure: Option<SoakFailure>) -> String {
     let reach = crate::failover::records::Reach::Shared;
-    let failure = failure.map(|failure| (failure, reach));
+    let failure = failure.map(|failure| (failure, reach, None));
     let (status, lines) =
         crate::soak::soak_status(Ok(failure), std::path::Path::new("receipts/soak"));
     assert_eq!(status, 1);
@@ -932,7 +932,7 @@ fn a_fill_whose_write_the_device_changed_under_a_reported_success_fails_the_clos
     assert!(matches!(ended.closed, Closed::Drained(_)));
     let failed = ended
         .failure
-        .map(|failure| (failure, crate::failover::records::Reach::Shared));
+        .map(|failure| (failure, crate::failover::records::Reach::Shared, None));
     assert_eq!(
         crate::soak::soak_status(Ok(failed), std::path::Path::new("receipt")).0,
         1
@@ -2610,7 +2610,8 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
         );
         for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
             let receipt = std::path::Path::new("receipts/soak");
-            let (status, printed) = crate::soak::soak_status(Ok(Some((failure, reach))), receipt);
+            let (status, printed) =
+                crate::soak::soak_status(Ok(Some((failure, reach, None))), receipt);
             let printed = printed.expect("a failure prints its lines");
             let lines: Vec<&str> = printed.lines().collect();
             let named = matches!(failure, SoakFailure::Receipt { .. });
@@ -2752,7 +2753,7 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
         let failure = SoakFailure::Metadata { outcome };
         let receipt = std::path::Path::new("receipts/soak");
         let (status, printed) =
-            crate::soak::soak_status(Ok(Some((failure, Reach::Shared))), receipt);
+            crate::soak::soak_status(Ok(Some((failure, Reach::Shared, None))), receipt);
         let printed = printed.expect("a failure prints its lines");
         let cause = printed
             .lines()

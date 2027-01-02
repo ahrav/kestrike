@@ -151,7 +151,7 @@ fn terminal_defaults() {
     }
 }
 
-fn piped_standard_error() -> (
+pub(super) fn piped_standard_error() -> (
     std::os::fd::OwnedFd,
     std::io::PipeReader,
     std::io::PipeWriter,
@@ -165,7 +165,7 @@ fn piped_standard_error() -> (
     (saved, reader, writer)
 }
 
-fn filled(writer: &mut std::io::PipeWriter, held: usize) -> usize {
+pub(super) fn filled(writer: &mut std::io::PipeWriter, held: usize) -> usize {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     // SAFETY: `writer` is a live pipe descriptor, and `F_GETPIPE_SZ` reads its capacity.
@@ -183,7 +183,7 @@ fn filled(writer: &mut std::io::PipeWriter, held: usize) -> usize {
     capacity - held
 }
 
-fn drained(
+pub(super) fn drained(
     saved: std::os::fd::OwnedFd,
     mut reader: std::io::PipeReader,
     writer: std::io::PipeWriter,
@@ -3918,6 +3918,7 @@ fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_i
             let receipt = Begun {
                 receipt: &mut written,
                 begun: false,
+                left: None,
             };
             let outcome = guarded(receipt, PATIENT.patience, |_, receipt| {
                 let limits = (serving(), crate::storage::next_session());
@@ -5481,7 +5482,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     assert_eq!(soak_status(Ok(None), receipt), (0, None));
     assert_eq!(
         soak_status(
-            Ok(Some((SoakFailure::Inconclusive, Reach::Shared))),
+            Ok(Some((SoakFailure::Inconclusive, Reach::Shared, None))),
             receipt
         ),
         (
@@ -5500,7 +5501,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         withdrawn: None,
     };
     assert_eq!(
-        soak_status(Ok(Some((unwritten, Reach::Shared))), receipt),
+        soak_status(Ok(Some((unwritten, Reach::Shared, None))), receipt),
         (
             1,
             Some(
@@ -5516,7 +5517,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         error: super::ReceiptError::of(&std::io::Error::from_raw_os_error(libc::EEXIST)),
         withdrawn: None,
     };
-    let (status, diagnostic) = soak_status(Ok(Some((taken, Reach::Shared))), receipt);
+    let (status, diagnostic) = soak_status(Ok(Some((taken, Reach::Shared, None))), receipt);
     assert_eq!(
         (
             status,
@@ -5533,7 +5534,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     let stale = SoakFailure::Metadata {
         outcome: MetadataOutcome::StaleSession,
     };
-    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared))), receipt);
+    let (status, diagnostic) = soak_status(Ok(Some((stale, Reach::Shared, None))), receipt);
     let diagnostic = diagnostic.unwrap();
     let lines: Vec<&str> = diagnostic.lines().collect();
     assert_eq!(status, 1);
@@ -5570,7 +5571,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             (Reach::Attached, single),
             (Reach::Shared, shared),
         ] {
-            let (status, lines) = soak_status(Ok(Some((failure, reach))), receipt);
+            let (status, lines) = soak_status(Ok(Some((failure, reach, None))), receipt);
             let lines = lines.expect("a failed run prints its lines");
             let remedy = lines
                 .lines()
@@ -5581,6 +5582,32 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
                 "{outcome:?} on {reach:?} reach prints the act of the run's own reach"
             );
         }
+    }
+    // Beside a pair that the run left, each rerun stands behind the runbook's steps on the line that orders it, and a
+    // receipt that failed beside a withdrawal names the pair and orders no run.
+    const LEFT: &str = "kestrike-soak: left on the volume: this run sent no unregister, so a registration for this pair may remain on the volume and may hold its reservation: host ID 01010101010101010101010101010101 under key 0x0000000100000001\n";
+    const ACT: &str = "kestrike-soak: remedy: ";
+    const STEPS: &str = "kestrike-soak: remedy: the steps of RB-bind-volume, \"What the run leaves on the volume\", come first, ahead of a further run and ahead of giving the volume away. A further run starts only where they allow it: ";
+    let withdrawn = SoakFailure::Receipt {
+        error: super::ReceiptError::of(&full),
+        withdrawn: Some(crate::soak_tests::another_holder()),
+    };
+    for (failure, act) in [
+        (SoakFailure::Inconclusive, STEPS),
+        (SoakFailure::Interrupted, STEPS),
+        (SoakFailure::NeverServing, STEPS),
+        (unwritten, STEPS),
+        (withdrawn, ACT),
+    ] {
+        let printed = |left| soak_status(Ok(Some((failure, Reach::Shared, left))), receipt).1;
+        let (plain, beside) = (
+            printed(None),
+            printed(Some(super::release_tests::ran_pair())),
+        );
+        let (plain, beside) = (plain.unwrap(), beside.unwrap());
+        assert_eq!(beside, LEFT.to_owned() + &plain.replacen(ACT, act, 1));
+        let orders = beside.contains("run again") || beside.contains("run the soak again");
+        assert_eq!(orders, act == STEPS, "{beside}");
     }
     assert_eq!(
         soak_status(Err("arena: refused".to_owned()), receipt),
@@ -5734,6 +5761,7 @@ fn the_concluded_line_states_the_outcome_of_a_run_that_wrote_to_its_receipt_and_
         let receipt = Begun {
             receipt: &mut written,
             begun: true,
+            left: None,
         };
         assert_eq!(
             concluded(receipt, outcome.clone(), PATIENT.patience),
@@ -5749,6 +5777,7 @@ fn the_concluded_line_states_the_outcome_of_a_run_that_wrote_to_its_receipt_and_
         let receipt = Begun {
             receipt: &mut untouched,
             begun: false,
+            left: None,
         };
         assert_eq!(
             concluded(receipt, outcome.clone(), PATIENT.patience),
@@ -5769,6 +5798,7 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
         let receipt = Begun {
             receipt: Refusing { writes: 0 },
             begun: true,
+            left: None,
         };
         concluded(receipt, outcome, PATIENT.patience)
     };
@@ -5782,7 +5812,7 @@ fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure_at_
         ]
     );
     let (status, lines) = soak_status(
-        ended.map(|failure| failure.map(|at| (at, Reach::Shared))),
+        ended.map(|failure| failure.map(|at| (at, Reach::Shared, None))),
         Path::new("receipts/soak"),
     );
     assert_eq!(status, 1, "a pass whose last line was refused: {lines:?}");
@@ -5862,6 +5892,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
                     raised: &raised,
                 },
                 begun: true,
+                left: None,
             };
             let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
                 *guard = Some(announced(Serving::installed(), Duration::from_secs(600)));
@@ -6144,6 +6175,7 @@ fn a_drained_run_s_receipt_opens_with_its_run_line_and_ends_passed_behind_its_li
     let mut receipt = Begun {
         receipt: Vec::new(),
         begun: false,
+        left: None,
     };
     let failure = sim_run(&storage, &mut receipt);
     assert_eq!(failure, None, "premise: the soak recorded no failure");
@@ -6153,6 +6185,7 @@ fn a_drained_run_s_receipt_opens_with_its_run_line_and_ends_passed_behind_its_li
     let receipt = Begun {
         receipt: &mut written,
         begun: receipt.begun,
+        left: None,
     };
     assert_eq!(concluded(receipt, outcome, PATIENT.patience), Ok(None));
     let text = String::from_utf8(written).unwrap();
@@ -6241,6 +6274,7 @@ fn a_passed_receipt_names_the_bytes_of_the_volume_that_the_run_occupied() {
     let receipt = Begun {
         receipt: &mut written,
         begun: true,
+        left: None,
     };
     let outcome = conclude(Ok(failure), drain(&mut storage));
     assert_eq!(concluded(receipt, outcome, PATIENT.patience), Ok(None));
@@ -6268,6 +6302,7 @@ fn a_soak_with_no_failure_whose_storage_does_not_drain_ends_its_receipt_in_the_d
     let receipt = Begun {
         receipt: &mut written,
         begun: true,
+        left: None,
     };
     let outcome = concluded(receipt, conclude(Ok(failure), drained), PATIENT.patience);
     assert_eq!(outcome, Err(error.clone()));
@@ -6375,6 +6410,7 @@ fn a_fifo_receipt_whose_reader_stops_reading_fails_the_run_as_receipt_and_the_so
                     stopped: false,
                 },
                 begun: false,
+                left: None,
             };
             let mut storage = heap_storage_on(512 << 10, 64 << 10);
             let failure = sim_run(&storage, &mut receipt);
@@ -8045,6 +8081,12 @@ fn written<W: std::io::Write + ?Sized>(
         }
     }
 }
+
+impl super::bound::Leaving for Vec<u8> {}
+
+impl super::bound::Leaving for &mut Vec<u8> {}
+
+impl super::bound::Leaving for Box<dyn std::io::Write> {}
 
 impl super::bound::Concluding for Vec<u8> {
     fn conclude(&mut self, line: &str, patience: Duration) -> std::io::Result<()> {

@@ -49,11 +49,11 @@ fn put(receipt: &mut Receipt, line: &str) -> io::Result<()> {
 }
 
 fn passed() -> String {
-    format!("{}\n", concluded_line(&Ok(None)))
+    format!("{}\n", concluded_line(&Ok(None), None))
 }
 
 fn conclude(receipt: &mut Receipt) -> io::Result<()> {
-    receipt.conclude(&concluded_line(&Ok(None)), Duration::from_secs(20))
+    receipt.conclude(&concluded_line(&Ok(None), None), Duration::from_secs(20))
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -140,6 +140,7 @@ fn a_write_error_behind_the_first_line_leaves_the_earlier_receipt_whole_and_the_
         Begun {
             receipt,
             begun: true,
+            left: None,
         },
         Ok(None),
         Duration::from_secs(20),
@@ -170,6 +171,7 @@ fn a_write_error_at_the_concluded_line_leaves_the_earlier_receipt_whole_and_fail
         Begun {
             receipt,
             begun: true,
+            left: None,
         },
         Ok(None),
         Duration::from_secs(20),
@@ -193,6 +195,7 @@ fn a_run_that_concludes_through_the_run_s_own_last_line_publishes_its_receipt_an
         Begun {
             receipt,
             begun: true,
+            left: None,
         },
         Ok(None),
         Duration::from_secs(20),
@@ -805,7 +808,7 @@ fn a_conclusion_whose_wait_ends_ahead_of_the_rename_leaves_the_earlier_receipt_a
     let gate = Gated::at(Attempt::Publish(Step::Sync));
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
-    let line = concluded_line(&Ok(None));
+    let line = concluded_line(&Ok(None), None);
     let waited =
         (receipt.conclude(&line, Duration::from_millis(100))).map_err(|error| error.kind());
     let reached = gate.reached.recv_timeout(Duration::from_secs(20)).is_ok();
@@ -845,6 +848,7 @@ fn a_directory_sync_that_fails_behind_the_rename_fails_the_run_with_its_receipt_
         Begun {
             receipt,
             begun: true,
+            left: None,
         },
         Ok(None),
         Duration::from_secs(20),
@@ -873,7 +877,7 @@ fn a_wait_that_ends_while_the_rename_runs_fails_the_conclusion_with_the_run_s_re
     let gate = Gated::at(Attempt::Publish(Step::Settle));
     let mut receipt = opened(&path, &lock);
     put(&mut receipt, RUN).unwrap();
-    let line = concluded_line(&Ok(None));
+    let line = concluded_line(&Ok(None), None);
     let waited = (receipt.conclude(&line, Duration::from_secs(5))).map_err(|error| error.kind());
     let reached = gate.reached.recv_timeout(Duration::from_secs(20)).is_ok();
     let held = both(&path);
@@ -960,6 +964,7 @@ fn a_run_that_ends_on_another_failure_or_an_error_prints_one_line_for_a_receipt_
             let begun = Begun {
                 receipt,
                 begun: true,
+                left: None,
             };
             let ended = crate::exact_child::on_standard_error(file.as_fd(), || {
                 concluded(begun, outcome.clone(), Duration::from_secs(20))
@@ -987,7 +992,7 @@ fn a_run_that_ends_on_another_failure_or_an_error_prints_one_line_for_a_receipt_
         fs::remove_file(&log).unwrap();
         drop(lock);
         remove(&state);
-        let (status, lines) = soak_status(Ok(Some((bytes, Reach::Shared))), &path);
+        let (status, lines) = soak_status(Ok(Some((bytes, Reach::Shared, None))), &path);
         assert_eq!(
             (status, lines.as_deref()),
             (1, Some(KEPT)),

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use spdk_sys::spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS_ALL_REGS as LAST_TYPE;
 
 use super::SoakFailure;
-use super::bound::{park_act, parks_behind, startup_notice};
+use super::bound::{Leaving, park_act, parks_behind, startup_notice};
 use crate::failover::evidence::Pair;
 use crate::storage::device::connect::hold;
 use crate::storage::{
@@ -181,19 +181,26 @@ enum Kept {
     Unshown(String),
 }
 
-/// `host ID <32 digits> under key <0x and 16 digits>`, the form in which each line of the soak names its own pair.
-fn named(own: Pair) -> String {
-    let host: String = (own.exhid.bytes().iter())
+/// The pair's host ID as 32 digits and its key as `0x` and 16 digits, the forms in which the soak names both.
+pub(super) fn digits(own: Pair) -> (String, String) {
+    let host = (own.exhid.bytes().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    format!("host ID {host} under key {:#018x}", own.key.encode())
+    (host, format!("{:#018x}", own.key.encode()))
 }
 
-/// The line of a run on a shared reach whose failure asks for a rerun. The run sent no unregister, and it can have
-/// ended ahead of its Register, so the line states no registration as made.
-fn left(own: Pair) -> String {
+fn named(own: Pair) -> String {
+    let (host, key) = digits(own);
+    format!("host ID {host} under key {key}")
+}
+
+pub(super) const STEPS: &str = "the steps of RB-bind-volume, \"What the run leaves on the volume\", come first, ahead of a further run and ahead of giving the volume away";
+
+/// The line of a run on a shared reach that sent no unregister. The run can have ended ahead of its Register or with
+/// that command unconfirmed, and another host can have taken the pair since, so the line says what may be.
+pub(super) fn left_line(own: Pair) -> String {
     format!(
-        "kestrike-soak: left on the volume: this run sent no unregister, so a registration that it made stands and may hold a reservation. The steps of RB-bind-volume, \"What the run leaves on the volume\", come ahead of a further run and ahead of giving the volume away. The run registers as {}",
+        "kestrike-soak: left on the volume: this run sent no unregister, so a registration for this pair may remain on the volume and may hold its reservation: {}",
         named(own)
     )
 }
@@ -319,8 +326,10 @@ impl<'l, N: Native> Release<'_, 'l, N> {
     }
 }
 
-/// The caller must hold the state directory's owner lock throughout [`released`].
+/// The caller must hold the state directory's owner lock throughout [`released`]. A run on a shared reach leaves its
+/// pair in `receipt` where its act is a further run or where its receipt failed: it sent no unregister.
 pub(super) fn released<'l, N: Native, P: Platform>(
+    receipt: &mut impl Leaving,
     failure: Option<SoakFailure>,
     proof: Quiesced,
     disk: SpdkDisk<'l, N>,
@@ -332,9 +341,14 @@ pub(super) fn released<'l, N: Native, P: Platform>(
         return (Ok(failure), disk);
     };
     if let Some(failure) = failure {
-        if failure.reruns() {
-            // The controller still runs, so the line has the short bound: no reader that stopped holds the stop back.
-            startup_notice(left(own));
+        if failure.reruns() || matches!(failure, SoakFailure::Receipt { .. }) {
+            receipt.left(own);
+            // The final stop call is still ahead, so this line has the short bound: no reader that stopped holds that
+            // call back. The failure's own lines say it again behind that call, where the call neither fails nor parks.
+            startup_notice(match failure.reruns() {
+                true => format!("{}; {STEPS}", left_line(own)),
+                false => left_line(own),
+            });
         }
         return (Ok(Some(failure)), disk);
     }

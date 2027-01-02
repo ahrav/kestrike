@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::acceptance::behind;
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
+use super::release::{STEPS, left_line};
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
@@ -16,6 +17,7 @@ use crate::bind::{
     held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::evidence::Pair;
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
@@ -846,7 +848,7 @@ pub fn soak_bound(
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&Locked<'_>) -> Result<Receipt, String>,
-) -> Result<Option<(SoakFailure, Reach)>, String> {
+) -> Result<Option<(SoakFailure, Reach, Option<Pair>)>, String> {
     if !file_size_signal_blocked() {
         return Err(
             "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
@@ -864,6 +866,7 @@ pub fn soak_bound(
     let receipt = Begun {
         receipt,
         begun: false,
+        left: None,
     };
     let inputs = (reservations, serving);
     guarded(receipt, config.patience, |guard, receipt| {
@@ -877,23 +880,25 @@ pub fn soak_bound(
             guard,
         )
     })
-    .map(|failure| failure.map(|failure| (failure, reach)))
+    .map(|failed| failed.map(|(failure, left)| (failure, reach, left)))
 }
 
-/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns.
+/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns. Beside a failure stands the
+/// pair that `run` left.
 pub(super) fn guarded<W: Concluding>(
     mut receipt: Begun<W>,
     patience: Duration,
     run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
-) -> Outcome {
+) -> Result<Option<(SoakFailure, Option<Pair>)>, String> {
     let mut serving = None;
     let outcome = run(&mut serving, &mut receipt);
+    let left = receipt.left;
     let outcome = concluded(receipt, outcome, patience);
     drop(serving);
-    outcome
+    outcome.map(|failure| failure.map(|failure| (failure, left)))
 }
 
-pub(super) fn bound_run<W: Write>(
+pub(super) fn bound_run<W: Leaving>(
     lock: &OwnerLock,
     config: SoakConfig,
     (bound, observed): (&BoundConfig, impl FnOnce() -> DmaObserved),
@@ -1021,6 +1026,18 @@ pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result
 pub(super) struct Begun<W> {
     pub(super) receipt: W,
     pub(super) begun: bool,
+    pub(super) left: Option<Pair>,
+}
+
+/// The receipt of a run, which takes the pair that the lines of the run's own failure name.
+pub(super) trait Leaving: Write {
+    fn left(&mut self, _own: Pair) {}
+}
+
+impl<W: Write> Leaving for &mut Begun<W> {
+    fn left(&mut self, own: Pair) {
+        self.left = Some(own);
+    }
 }
 
 impl<W: Write> Write for Begun<W> {
@@ -1042,7 +1059,7 @@ pub(super) fn concluded<W: Concluding>(
     if !receipt.begun {
         return outcome;
     }
-    let line = concluded_line(&outcome);
+    let line = concluded_line(&outcome, receipt.left);
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
             complain(CLEAN_AHEAD);
@@ -1195,7 +1212,7 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
 
 /// `attach_and_bump` takes an unbumped [`Prepared`]. [`attach_and_drive`] increments the run's attempt count after the final attach and ready steps succeed.
 /// If the run unwinds inside it, [`connect::or_hold`] parks the thread: the controller may stand attached and enabled.
-pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
+pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Leaving>(
     env: &Environment,
     first: (AttachShape, Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
@@ -1216,7 +1233,7 @@ pub(super) fn attach_and_bump<'l, 'c, P: Platform, N: Native, W: Write>(
     })
 }
 
-pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
+pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Leaving>(
     env: &Environment,
     (first_shape, mut storage, arena): (AttachShape, Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
@@ -1404,15 +1421,21 @@ pub(super) fn attach_refusal(
 }
 
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
-/// for an error.
+/// for an error. Beside a pair that the run left, an act that is a further run stands behind the runbook's steps on
+/// one line, so no first part of that line gives the act alone.
 pub fn soak_status(
-    outcome: Result<Option<(SoakFailure, Reach)>, String>,
+    outcome: Result<Option<(SoakFailure, Reach, Option<Pair>)>, String>,
     receipt: &Path,
 ) -> (u8, Option<String>) {
     match outcome {
         Ok(None) => (0, None),
-        Ok(Some((failure, reach))) => {
-            let lines = failure_lines(&failure, failure.remedy(reach));
+        Ok(Some((failure, reach, left))) => {
+            let steps = match left.is_some() && failure.reruns() {
+                true => format!("{STEPS}. A further run starts only where they allow it: "),
+                false => String::new(),
+            };
+            let lines = left.map_or_else(String::new, |own| left_line(own) + "\n")
+                + &failure_lines(&failure, &(steps + failure.remedy(reach)));
             let diagnostic = match failure {
                 SoakFailure::Receipt { error, .. } if error.exists() => format!(
                     "{lines}\nkestrike-soak: the receipt {} holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds",
@@ -1883,7 +1906,7 @@ pub(super) fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> 
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
 #[cfg(test)]
-pub(super) fn drive<N: Native, P: Platform, W: Write>(
+pub(super) fn drive<N: Native, P: Platform, W: Leaving>(
     storage: &mut Storage<P>,
     arena: &BufferArena<P>,
     registration: ArenaRegistration<'_>,
@@ -1933,7 +1956,7 @@ pub(super) const DRIVEN: &str = "{\"driven\": true}";
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
-fn drive_under<'c, N: Native, P: Platform, W: Write>(
+fn drive_under<'c, N: Native, P: Platform, W: Leaving>(
     storage: &mut Storage<P>,
     arena: &BufferArena<P>,
     mut registration: ArenaRegistration<'_>,
@@ -2114,7 +2137,7 @@ pub fn owner_clock_reading() -> Result<(u8, String), String> {
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
-fn run<'l, N: Native, P: Platform, W: Write>(
+fn run<'l, N: Native, P: Platform, W: Leaving>(
     storage: &Storage<P>,
     arena: &BufferArena<P>,
     disk: SpdkDisk<'l, N>,
@@ -2172,8 +2195,17 @@ fn run<'l, N: Native, P: Platform, W: Write>(
             )
         }
     };
-    let depth = shape.table_depth;
-    super::release::released(ended.failure, proof, disk, arena, depth, config.patience)
+    let (depth, patience) = (shape.table_depth, config.patience);
+    let mut receipt = ended.receipt;
+    super::release::released(
+        &mut receipt,
+        ended.failure,
+        proof,
+        disk,
+        arena,
+        depth,
+        patience,
+    )
 }
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";

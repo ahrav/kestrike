@@ -558,7 +558,10 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
     let shared = crate::failover::records::Reach::Shared;
     let refused = io::Error::from_raw_os_error(libc::EIO);
     assert_eq!(
-        soak_status(Ok(ended.map(|failure| (failure, shared))), &slow.receipt),
+        soak_status(
+            Ok(ended.map(|failure| (failure, shared, None))),
+            &slow.receipt
+        ),
         (
             1,
             Some(format!(

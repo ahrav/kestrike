@@ -445,7 +445,10 @@ write that the volume then wrote again among them: a run with such a write
 still passes, and a count above 0 says that the device failed a write. The last
 line, written behind the teardown under the owner lock, reads
 `"concluded": "passed"`, `"concluded": "failed"` with the failure, or
-`"concluded": "error"` with the first 512 characters of the error. A run
+`"concluded": "error"` with the first 512 characters of the error. Where the
+lines on standard error name a registration that may remain on the volume,
+`unregister_sent` and `registration_may_remain` stand behind it, with the host
+ID and the key. A run
 refused ahead of its run line writes nothing, and a run that parks writes no
 `concluded` line. Read a receipt by its last line and the exit status
 together: no file means no run opened a receipt at that path; an empty file
@@ -747,9 +750,11 @@ Exit status, each with what stands behind it:
      asks for. Where a failure of the close replaced an earlier one whose
      act was a rerun, a line `kestrike-soak: replaced:` ahead of the three
      names the earlier one. On a shared reach a run that sent no unregister
-     and whose act is to run again prints a line `kestrike-soak: left on the
-     volume:` ahead of the three: the steps that the line names come ahead
-     of that further run. The act is one of three: the run proves nothing and runs
+     prints a line `kestrike-soak: left on the volume:` ahead of the three
+     where its act is to run again or a line of its receipt failed. It names
+     the host ID and the key of a registration that may remain. An act that
+     is to run again then names, on its own line, the steps that come first.
+     The act is one of three: the run proves nothing and runs
      again, once this process has exited and with a receipt path of its
      own; a named step comes first; or the receipt, a partial receipt
      beside it and the volume stay as they stand until someone has read
@@ -941,8 +946,9 @@ restart the host ahead of any other use of it.
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and
 the line of the inputs in force within one second. The soak run's `soak:`
-notices, its line `owner serving until` and its line `left on the volume:`
-have one second as well, and so
+notices, its line `owner serving until` and its first line `left on the
+volume:`, which comes ahead of the final stop call and again with the
+failure's own lines, have one second as well, and so
 does the native log of the environment's start, which the run writes in one
 piece behind that start. A bound
 ends the program's wait for a write, and the run goes on. The write itself

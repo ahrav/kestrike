@@ -3,9 +3,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::bound::{
-    Begun, BoundConfig, COMPLAINED, SMOKE_BOUND, SPDK, arena_with, drive, guarded, soak_status,
+    Begun, BoundConfig, COMPLAINED, SMOKE_BOUND, SPDK, arena_with, complain_within, drive, guarded,
+    soak_status,
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
+use super::bound_tests::{drained, filled, piped_standard_error};
 use super::release::{Releasing, released};
 use super::{AT_FLUSH, FillCause, ReceiptError, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
@@ -60,6 +62,7 @@ struct Case {
 
 struct Ran {
     own: Pair,
+    left: Option<Pair>,
     outcome: Result<Option<SoakFailure>, String>,
     sent: Vec<(Call, u32, u32, [u8; 16])>,
     rows: Vec<(Pair, bool)>,
@@ -148,7 +151,13 @@ fn ran(case: Case) -> Ran {
         seen.set(Some((aborted, arena.report(PoolKind::Reservation).free)));
     }));
     let ahead = calls().len();
+    let mut receipt = Begun {
+        receipt: Vec::new(),
+        begun: false,
+        left: None,
+    };
     let (outcome, disk) = released(
+        &mut &mut receipt,
         case.failure,
         case.proof,
         disk,
@@ -160,6 +169,7 @@ fn ran(case: Case) -> Ran {
     connect::stop(disk, registration, PATIENCE).expect("the stop behind the release");
     Ran {
         own,
+        left: receipt.left,
         outcome,
         sent,
         rows: rows_of(&report),
@@ -185,15 +195,28 @@ fn clean(address: &'static str) -> Case {
     }
 }
 
-fn line(own: Pair, head: &str, why: &str) -> String {
-    let host: String = (own.exhid.bytes().iter())
+fn words(own: Pair) -> (String, String) {
+    let host = (own.exhid.bytes().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    (host, format!("{:#018x}", own.key.encode()))
+}
+
+fn line(own: Pair, head: &str, why: &str) -> String {
+    let (host, key) = words(own);
     format!(
-        "release: {head}: {why}. The run registered as host ID {host} under key {:#018x}; RB-bind-volume, \"What the run leaves on the volume\", states the steps",
-        own.key.encode()
+        "release: {head}: {why}. The run registered as host ID {host} under key {key}; RB-bind-volume, \"What the run leaves on the volume\", states the steps"
     )
 }
+
+fn left(own: Pair) -> String {
+    let (host, key) = words(own);
+    format!(
+        "kestrike-soak: left on the volume: this run sent no unregister, so a registration for this pair may remain on the volume and may hold its reservation: host ID {host} under key {key}"
+    )
+}
+
+const STEPS: &str = "the steps of RB-bind-volume, \"What the run leaves on the volume\", come first, ahead of a further run and ahead of giving the volume away";
 
 const UNSENT: &str = "the run sent no unregister";
 const STOPPED: &str = "the run's close stopped the controller with a command outstanding";
@@ -226,6 +249,7 @@ fn a_clean_end_sends_a_report_the_unregister_and_a_report_that_lacks_the_pair_ah
 {
     let ran = ran(clean("scripted:soak-release-clean"));
     assert_eq!(ran.outcome, Ok(None));
+    assert_eq!(ran.left, None, "no line of a clean end names the pair");
     assert_eq!(ran.sent, [REPORT, unregister(ran.own), REPORT]);
     assert_eq!((ran.rows.as_slice(), ran.rtype), (&[][..], 0));
     assert_eq!(ran.freed, Some((0, 2)));
@@ -460,7 +484,7 @@ fn a_report_behind_the_unregister_of_a_type_that_nvme_reserves_shows_nothing() {
     }
 }
 
-fn ran_pair() -> Pair {
+pub(super) fn ran_pair() -> Pair {
     Pair {
         exhid: Exhid::new([1; 16]).unwrap(),
         key: Key::decode((1 << 32) | 1).unwrap(),
@@ -479,7 +503,8 @@ fn a_run_that_failed_was_signalled_or_lost_its_last_write_sends_no_command() {
     };
     let withdrawn = Some(crate::soak_tests::another_holder());
     let (returned, stopped) = (Quiesced::AllReturned, Quiesced::DeviceStopped);
-    // The last column: whether the run says what it leaves, which it does on a shared reach where its act is a rerun.
+    // The last column: whether the run says what it leaves, which it does on a shared reach where its act is a rerun
+    // or its receipt failed. The steps follow for a rerun.
     let ends = [
         (
             "fault",
@@ -503,12 +528,13 @@ fn a_run_that_failed_was_signalled_or_lost_its_last_write_sends_no_command() {
             true,
         ),
         ("receipt", receipt(None), returned, patient(), true),
-        ("withdrawn", receipt(withdrawn), returned, patient(), false),
+        ("withdrawn", receipt(withdrawn), returned, patient(), true),
         ("write", unwritten, stopped, patient(), false),
         ("one-host", SoakFailure::Interrupted, returned, None, false),
     ];
     for (name, failure, proof, limits, told) in ends {
         let address: &'static str = format!("scripted:soak-release-{name}").leak();
+        let steps = name != "withdrawn";
         COMPLAINED.set(Some(Vec::new()));
         let ran = ran(Case {
             failure: Some(failure),
@@ -516,15 +542,18 @@ fn a_run_that_failed_was_signalled_or_lost_its_last_write_sends_no_command() {
             limits,
             ..clean(address)
         });
-        let host: String = (ran.own.exhid.bytes().iter())
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         let left = format!(
-            "kestrike-soak: left on the volume: this run sent no unregister, so a registration that it made stands and may hold a reservation. The steps of RB-bind-volume, \"What the run leaves on the volume\", come ahead of a further run and ahead of giving the volume away. The run registers as host ID {host} under key {:#018x}",
-            ran.own.key.encode()
+            "{}{}",
+            left(ran.own),
+            if steps {
+                format!("; {STEPS}")
+            } else {
+                String::new()
+            }
         );
         let said = COMPLAINED.take().unwrap();
         assert_eq!(said, Vec::from_iter(told.then_some(left)), "{address}");
+        assert_eq!(ran.left, told.then_some(ran.own), "{address}");
         assert_eq!(ran.outcome, Ok(Some(failure)), "{address}");
         assert_eq!(ran.sent, [], "{address}");
         assert_eq!(ran.rows, [(ran.own, true)], "{address}");
@@ -909,6 +938,7 @@ fn soaked(soak: &Soaked) -> Ended {
     let begun = Begun {
         receipt: &mut written,
         begun: false,
+        left: None,
     };
     let outcome = guarded(begun, PATIENCE, |_, receipt| {
         let driven = drive(
@@ -925,7 +955,8 @@ fn soaked(soak: &Soaked) -> Ended {
     });
     AT_FLUSH.take();
     let (sent, report) = scripted_reservations();
-    let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
+    let outcome =
+        outcome.map(|failed| failed.map(|(failure, left)| (failure, Reach::Shared, left)));
     let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));
     let written = String::from_utf8(written).unwrap();
     Ended {
@@ -1018,6 +1049,54 @@ fn a_run_whose_row_is_still_listed_at_its_clean_end_exits_2_and_its_receipt_ends
             );
             assert_eq!(ended.rows, [(ended.own, true)]);
             assert!(ended.detached);
+        },
+    );
+}
+
+#[test]
+fn the_advice_to_run_again_keeps_its_condition_where_standard_error_fills_and_is_drained_behind_the_notice()
+ {
+    in_a_child(
+        "the_advice_to_run_again_keeps_its_condition_where_standard_error_fills_and_is_drained_behind_the_notice",
+        || {
+            let _serving = crate::net::serving::Serving::start(Duration::from_secs(600));
+            let (saved, reader, mut writer) = piped_standard_error();
+            filled(&mut writer, 0);
+            // SAFETY: `raise` takes a valid signal number, and `Serving::start` installed this signal's handler.
+            assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            let stream = std::os::fd::OwnedFd::from(writer.try_clone().unwrap());
+            let (done, returned) = std::sync::mpsc::channel();
+            let run = std::thread::spawn(move || {
+                let ended = soaked(&Soaked {
+                    address: "scripted:soak-run-signalled",
+                    ..CLEAN
+                });
+                done.send(()).unwrap();
+                let lines = ended.line.as_deref().unwrap();
+                complain_within(std::os::fd::AsFd::as_fd(&stream), lines, SMOKE.patience).unwrap();
+                ended
+            });
+            (returned.recv_timeout(Duration::from_secs(60)))
+                .expect("each notice ends at its second, and the run returns");
+            let read = String::from_utf8(drained(saved, reader, writer)).unwrap();
+            let ended = run.join().unwrap();
+            assert_eq!(
+                read.trim_start_matches('.'),
+                left(ended.own)
+                    + "\nkestrike-soak: Interrupted\n\
+                       kestrike-soak: cause: a SIGTERM, SIGINT or SIGHUP ended the run before its duration\n\
+                       kestrike-soak: remedy: "
+                    + STEPS
+                    + ". A further run starts only where they allow it: this run proves nothing about the volume past the signal that ended it: run the soak again for its whole duration once this process has exited, and with a receipt path of its own, since a run that concludes at the same receipt path replaces the receipt\n",
+                "all that an operator reads behind the filler"
+            );
+            let (host, key) = words(ended.own);
+            assert_eq!(
+                ended.receipt.last(),
+                Some(&format!(
+                    "{HEAD}\"failed\", \"failure\": \"Interrupted\", \"unregister_sent\": false, \"registration_may_remain\": {{\"host_id\": \"{host}\", \"key\": \"{key}\"}}}}}}"
+                ))
+            );
         },
     );
 }

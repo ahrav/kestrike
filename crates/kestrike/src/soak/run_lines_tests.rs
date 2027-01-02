@@ -1,6 +1,7 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
+use super::super::release_tests::ran_pair as pair;
 use super::super::{BoundConfig, SMOKE_BOUND, SoakConfig, SoakFailure};
 use super::{RecordedHost, concluded_line, json_string, run_line};
 use crate::bind::{DeviceKind, NvmeBinding};
@@ -181,31 +182,41 @@ fn a_text_member_stands_as_one_json_string() {
 fn the_concluded_line_states_a_pass_a_failure_by_its_kind_and_an_error_by_its_text() {
     const HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";
     assert_eq!(
-        concluded_line(&Ok(None)),
+        concluded_line(&Ok(None), None),
         format!("{HEAD}\"concluded\": \"passed\"}}}}")
     );
     assert_eq!(
-        concluded_line(&Ok(Some(SoakFailure::Bytes {
-            key: 2,
-            generation: 9
-        }))),
+        concluded_line(
+            &Ok(Some(SoakFailure::Bytes {
+                key: 2,
+                generation: 9
+            })),
+            None
+        ),
         format!(
             "{HEAD}\"concluded\": \"failed\", \"failure\": \"Bytes {{ key: 2, generation: 9 }}\"}}}}"
         )
     );
     let error = "finalize: Blocked(\"a gate\")\nsecond line";
     assert_eq!(
-        concluded_line(&Err(error.to_owned())),
+        concluded_line(&Err(error.to_owned()), None),
         format!(
             "{HEAD}\"concluded\": \"error\", \"error\": \"finalize: Blocked(\\\"a gate\\\")\\u000asecond line\"}}}}"
         )
+    );
+    assert_eq!(
+        concluded_line(&Err("unregister: Busy".to_owned()), Some(pair())),
+        format!(
+            "{HEAD}\"concluded\": \"error\", \"error\": \"unregister: Busy\", \"unregister_sent\": false, \"registration_may_remain\": {{\"host_id\": \"01010101010101010101010101010101\", \"key\": \"0x0000000100000001\"}}}}}}"
+        ),
+        "a stop refused behind a failure that left its pair"
     );
 }
 
 #[test]
 fn an_error_of_any_length_ends_in_a_concluded_line_within_the_receipt_s_line_limit() {
     for text in ["\u{1}".repeat(5000), "é".repeat(5000), "e".repeat(5000)] {
-        let line = concluded_line(&Err(text.clone()));
+        let line = concluded_line(&Err(text.clone()), None);
         let kept: String = text.chars().take(512).collect();
         assert!(
             line.len() < super::super::receipt::LINE_LIMIT,

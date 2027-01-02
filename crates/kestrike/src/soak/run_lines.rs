@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use super::{BoundConfig, SoakConfig, SoakFailure};
 use crate::bind::{InstanceMark, NvmeBinding};
+use crate::failover::evidence::Pair;
 use crate::failover::records::Reach;
 use crate::storage::AttachShape;
 
@@ -69,7 +70,15 @@ pub(super) fn run_line(
 /// six bytes, so 512 error characters contribute at most 3072 bytes of JSON string content.
 const ERROR_CHARACTERS: usize = 512;
 
-pub(super) fn concluded_line(outcome: &Result<Option<SoakFailure>, String>) -> String {
+/// `left` is the pair that the run left ([`released`](super::release::released)). The line then states it and that no
+/// unregister was sent, whatever the run concluded with.
+pub(super) fn concluded_line(
+    outcome: &Result<Option<SoakFailure>, String>,
+    left: Option<Pair>,
+) -> String {
+    let left = left.map(super::release::digits).map_or_else(String::new, |(host, key)| {
+        format!(", \"unregister_sent\": false, \"registration_may_remain\": {{\"host_id\": \"{host}\", \"key\": \"{key}\"}}")
+    });
     let conclusion = match outcome {
         Ok(None) => "\"concluded\": \"passed\"".to_owned(),
         Ok(Some(failure)) => format!(
@@ -85,7 +94,7 @@ pub(super) fn concluded_line(outcome: &Result<Option<SoakFailure>, String>) -> S
         }
     };
     format!(
-        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{{conclusion}}}}}"
+        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{{conclusion}{left}}}}}"
     )
 }
 
