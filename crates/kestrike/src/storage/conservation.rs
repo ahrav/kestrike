@@ -55,7 +55,7 @@ use std::sync::atomic::Ordering;
 
 use super::AllocationId;
 use super::extent::{ExtentLocator, RawPartition};
-use super::held::Held;
+use super::held::{DIRECT_UNITS, Held};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::lenses::{Binding, live_resident};
@@ -339,27 +339,27 @@ fn copy_slots(
             SlotState::Resident => 1,
             SlotState::Retired => 2,
         };
-        // The extent that the slot's record tail ends, which a sequence held in part lacks.
-        let last = match Held::decode(record.locator()).ok_or(LOCATOR)? {
+        // The extent that the slot's record tail ends, which a sequence held in part lacks, and whether none is longer
+        // than the longest extent of an object.
+        let (last, fits) = match Held::decode(record.locator()).ok_or(LOCATOR)? {
             Held::Direct(locator) => {
                 out.extents.push(extent(locator, slot));
-                Some(locator)
+                (Some(locator), true)
             }
             Held::Sequence { block, count } => {
                 let owner = AllocationId::new(SlotIndex(slot), word::incarnation(held));
                 let arena = tables.blocks();
                 let prefix = arena.prefix(block, owner, count).map_err(|_| SEQUENCE)?;
-                out.extents.extend(
-                    prefix
-                        .iter()
-                        .map(|&bits| extent(ExtentLocator::from_bits(bits), slot)),
-                );
-                let last = prefix.get(count as usize - 1);
-                last.map(|&bits| ExtentLocator::from_bits(bits))
+                let mut locators = prefix.iter().map(|&bits| ExtentLocator::from_bits(bits));
+                out.extents
+                    .extend(locators.clone().map(|locator| extent(locator, slot)));
+                let fits = (locators.clone()).all(|locator| locator.len_units() <= DIRECT_UNITS);
+                (locators.nth(count as usize - 1), fits)
             }
         };
-        // `held_charge` panics for a length that names no payload, which under this hold would poison the gate.
-        let named = last.is_none_or(|last| pool.names_payload(last, tables.tail(slot)));
+        // For a length that names no payload `held_charge` panics, and its count of units can pass its word behind an
+        // extent longer than that. Under this hold either would poison the gate.
+        let named = fits && last.is_none_or(|last| pool.names_payload(last, tables.tail(slot)));
         let charge = named.then(|| pool.held_charge(tables, slot).0);
         out.charged = out.charged.zip(charge).map(|(mut sums, bytes)| {
             sums[phase] += bytes;

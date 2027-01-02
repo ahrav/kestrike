@@ -4,7 +4,7 @@
 use super::super::SlotState;
 use super::super::claim_exit_tests::judged as rule;
 use super::super::extent::ExtentLocator;
-use super::super::held::DIRECT_UNITS;
+use super::super::held::{DIRECT_UNITS, Held};
 use super::super::owner_fixture::{
     Device, arena, clear_abandoned, edit_tables, invalidate, leak_unit, poison_pool, publish,
     publish_sequence, sequence_storage, set_state, storage, storage_sharing_tails, with_pool_held,
@@ -581,6 +581,40 @@ fn a_held_length_that_names_no_payload_fails_by_name_and_leaves_the_gate_usable(
     let mut device = Device::new(&sequence, &buffers);
     publish_sequence(&sequence, &mut device, &key(1), 3, 0, None);
     judge_each(&sequence);
+}
+
+/// A sequence of 258 extents whose first is as long as a locator can state fails as an extent past the volume and
+/// leaves the pool gate usable: the next reserve takes it, and the restored slot passes. A charge counts the units of
+/// the extents before the last by the first one's, and 257 times that length passes its 32 bits.
+#[test]
+fn a_sequence_whose_first_extent_is_past_any_length_fails_past_the_volume_and_leaves_the_gate_usable()
+ {
+    let storage = sequence_tests::storage();
+    let reserve = || storage.reserve(Some(0), Some(100), &mut sequence_tests::budget());
+    let reservation = reserve().unwrap();
+    let (owner, count) = (reservation.id(), 258);
+    let record = &storage.live_pool().unwrap().records()[owner.slot_index()];
+    let direct = record.locator();
+    let longest = ExtentLocator::new(0, (1 << 24) - 1).unwrap();
+    let block = edit_tables(&storage, |tables| {
+        let mut arena = tables.blocks();
+        let block = arena.allocate(owner, count, &mut sequence_tests::budget());
+        let block = block.unwrap();
+        for _ in 0..count {
+            let mut prefix = arena.open(block, owner, count).unwrap();
+            prefix.push(direct).unwrap();
+        }
+        // A block's locators follow its two header words, and a granule is four words.
+        arena.plant_word(4 * block.0 as usize + 2, longest.bits());
+        block
+    });
+    record.set_locator(Held::Sequence { block, count }.locator());
+    let slot = owner.slot_index() as u32;
+    assert_eq!(rule(&storage), Err(Fault::PastVolume { slot }));
+    let next = reserve();
+    assert!(next.is_ok(), "the gate lets the next reserve through");
+    record.set_locator(direct);
+    assert_eq!(rule(&storage), Ok(()), "restored");
 }
 
 /// A filling slot of 4,097 payload bytes that shares its record's tail is charged 4,096 of them, which its one unit

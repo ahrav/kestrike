@@ -9472,6 +9472,10 @@
           "violation": "Fault::Overlap"
         },
         {
+          "test": "storage::conservation::tests::a_sequence_whose_first_extent_is_past_any_length_fails_past_the_volume_and_leaves_the_gate_usable",
+          "violation": "Fault::PastVolume"
+        },
+        {
           "test": "storage::conservation::tests::each_edited_snapshot_fails_by_its_own_fault",
           "violation": "Fault::FreeSlots"
         },

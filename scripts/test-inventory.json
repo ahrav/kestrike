@@ -8547,6 +8547,7 @@
             "storage::conservation::tests::a_held_or_poisoned_pool_gate_is_unreadable",
             "storage::conservation::tests::a_malformed_word_of_a_live_storage_fails_by_its_slot",
             "storage::conservation::tests::a_member_of_a_shared_tail_page_is_charged_what_its_own_unit_holds",
+            "storage::conservation::tests::a_sequence_whose_first_extent_is_past_any_length_fails_past_the_volume_and_leaves_the_gate_usable",
             "storage::conservation::tests::a_tail_unit_that_more_slots_name_than_it_counts_holds_fails_a_live_storage",
             "storage::conservation::tests::an_object_removed_under_a_held_pool_gate_passes_until_its_flag_is_cleared",
             "storage::conservation::tests::an_undecodable_slot_or_a_finalized_storage_is_unreadable",
