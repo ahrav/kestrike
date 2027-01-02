@@ -572,8 +572,8 @@ struct Stated {
     other: Option<String>,
 }
 
-fn log_of(exercise: &Exercise, dir: &Path, last: u64) -> Result<u64, String> {
-    let armed = Armed::read(dir, &exercise.base, last)?;
+pub(super) fn log_of(exercise: &Exercise, dir: &Path, last: u64) -> Result<u64, String> {
+    let armed = Armed::stated(dir, &exercise.base, last)?;
     let crash = armed.map_or_else(Given::default, |armed| Given {
         instant: Some(armed.instant),
         rounds: armed.rounds.unwrap_or_default(),

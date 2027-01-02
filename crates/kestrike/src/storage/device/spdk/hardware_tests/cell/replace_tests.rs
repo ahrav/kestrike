@@ -867,7 +867,7 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
     assert_eq!(launched.matches(probe).count(), 1, "{launched}");
     let locked = launched.find("letcycle=matchidle_with_room(cycle,units,base){");
     assert!(locked.is_some_and(|locked| Some(locked) < launched.find(probe)));
-    let recorded = launched.find("letrecord=start_record(base,ordinal,");
+    let recorded = launched.find("letrecord=handing_record(base,ordinal,");
     assert!(launched.find(probe) < recorded, "{launched}");
     let told = "drop(cycle);exit_told(unopened)";
     assert!(launched.ends_with(told), "{launched}");

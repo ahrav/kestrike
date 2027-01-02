@@ -990,7 +990,7 @@ pub(super) fn filling_with<C: Call>(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let armed = last_start(dir)
         .map_err(|error| format!("the state directory: {:?}", error.kind()))
-        .and_then(|last| Ok((last, Armed::read(dir, base, last)?)));
+        .and_then(|last| Ok((last, Armed::stated(dir, base, last)?)));
     let (last, armed) = match armed {
         Ok(armed) => armed,
         Err(why) => return usage(&why),
@@ -1233,6 +1233,9 @@ impl Interrupted {
     /// [`Interrupted::halved`] holds the third
     /// condition of the arming, the count of acknowledged acts, for a reader that has the count of keys.
     ///
+    /// Behind those refusals `read` returns [`Armed::stated`]'s, for a start that was given an instant and whose armed
+    /// record is absent.
+    ///
     /// `read` adds the ordinal and accepted-open context to errors from `started`. It reads every record but
     /// the settle record, which [`Interrupted::with_settle`] reads for `check`.
     fn read(dir: &Path, base: &Base, last: u64) -> Result<Option<Self>, String> {
@@ -1315,6 +1318,8 @@ impl Interrupted {
                 "{name} names a range and states no fill in flight, whose ranges alone a watch takes"
             ));
         }
+        // The refusals above name what the owner's record claims. This one is of an armed record that is gone.
+        let armed = Armed::stated(dir, base, ordinal)?;
         Ok(Some(Self {
             ordinal,
             session: opening.session,
@@ -1768,7 +1773,7 @@ pub(super) fn reusing_with<C: Call>(
         if let Some(interrupted) = &interrupted {
             interrupted.halved(exercise.keys)?;
         }
-        let armed = Armed::read(dir, base, last)?;
+        let armed = Armed::stated(dir, base, last)?;
         let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
         Ok((pattern, (last, late), opening, interrupted, stands))
     });
@@ -2672,14 +2677,15 @@ pub(super) fn misses(
 /// result. It reads no settle record: `settle` refuses a start that was not armed with `late`, and behind such
 /// a start no command reads one.
 ///
-/// It lists the armed records and the owner's records of the directory and reads those at or below `last`, by
-/// rising ordinal, so the first mark it names is the lowest start's and its cost follows the directory's
-/// entries, whatever the ordinal of the last start.
+/// It lists the armed records, the owner's records and the accepted opens of the directory and reads the first two
+/// of each start at or below `last`, by rising ordinal, so the first mark it names is the lowest start's and its
+/// cost follows the directory's entries, whatever the ordinal of the last start.
 ///
 /// # Errors
 ///
-/// `late_marked` returns the failure of either listing, the refusal of a record it reads, and an error for a
-/// record that a listing named and that is absent at its read: the mark of such a start is unread.
+/// `late_marked` returns the failure of a listing, the refusal of a record it reads, and an error for a
+/// record that a listing named and that is absent at its read: the mark of such a start is unread. So is the mark of
+/// a start with an accepted open whose armed record is absent, and `late_marked` returns [`Armed::stated`]'s refusal.
 pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<String>, String> {
     let listed = |kind: &str| {
         let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
@@ -2688,20 +2694,25 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
         Ok::<BTreeSet<u64>, String>(below.collect())
     };
     let (arms, records) = (listed("armed")?, listed("instant")?);
+    let opens = accepted_opens(dir, base, last)?;
+    let opens: BTreeSet<u64> = opens.into_iter().map(|(start, _)| start).collect();
     let left = |kind: &str, start: u64| {
         format!(
             "{} left its name behind the listing of the {kind} records",
             record_name(kind, start)
         )
     };
-    for &start in arms.union(&records) {
-        let armed = Armed::read(dir, base, start)?;
+    for start in &(&arms | &records) | &opens {
+        let mut armed = Armed::read(dir, base, start)?;
         let record = Record::read(dir, base, start)?;
         if armed.is_none() && arms.contains(&start) {
             return Err(left("armed", start));
         }
         if record.is_none() && records.contains(&start) {
             return Err(left("instant", start));
+        }
+        if opens.contains(&start) {
+            armed = Armed::stated(dir, base, start)?;
         }
         let mark = if armed.is_some_and(|armed| armed.instant == Instant::Late) {
             "was armed with late"
@@ -2720,20 +2731,37 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// Whether start `last` stands behind a start that was armed with `late`: the latest earlier start with an
 /// accepted open, as [`instants::earlier`] finds it, whose end record reads no clean stop, by its armed record
 /// alone. It reads no owner's record of that start and no other record of the start history than the open
-/// records, that start's end record and its armed record, so a refusal of a record outside those does not
-/// reach it. A refusal of one of those is returned and is no answer: its caller then knows of no `late` to
-/// hold a hit by, and decides what the refusal hides.
+/// records, that start's end record and its armed record, with the start record that [`Armed::stated`] holds it to,
+/// so a refusal of a record outside those does not reach it. A refusal of one of those is returned and is no answer:
+/// its caller then knows of no `late` to hold a hit by, and decides what the refusal hides.
+///
+/// An armed record that is refused and still names `late` answers `late` with its refusal beside it. Both callers use
+/// the answer for one act, to hold the hits of a scan to the rules on a hit's bytes, so it can only fail a cycle: a
+/// wrong byte is proven by the scan and the ledger, whatever start the record is of.
 ///
 /// # Errors
 ///
-/// `behind_late` returns the refusal of a record it reads.
-fn behind_late(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
+/// `behind_late` returns the refusal of a record it reads, but for such an armed record.
+pub(super) fn behind_late(
+    dir: &Path,
+    base: &Base,
+    last: u64,
+) -> Result<(bool, Option<String>), String> {
     match instants::earlier(dir, base, last)? {
         Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
-            let armed = Armed::read(dir, base, earlier)?;
-            Ok(armed.is_some_and(|armed| armed.instant == Instant::Late))
+            match Armed::stated(dir, base, earlier) {
+                Ok(armed) => {
+                    let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
+                    Ok((late, None))
+                }
+                // The word of a refused armed record serves the failure alone.
+                Err(why) if Armed::word(dir, base, earlier) == Some(Instant::Late) => {
+                    Ok((true, Some(why)))
+                }
+                Err(why) => Err(why),
+            }
         }
-        _ => Ok(false),
+        _ => Ok((false, None)),
     }
 }
 
@@ -2826,7 +2854,9 @@ fn misserved(
 /// what it was armed with. `unfinished` reads no owner's record of that start and no other record of the
 /// start history: a record of it that [`Interrupted::read`] refuses, for its session or for what it claims of
 /// a hold or a range, and a start, tenure, ready or took record that the cell's reading of a clean stop
-/// refuses, hide no hit that the tap read. A reuse record still names a hit only as [`changed`] admits it
+/// refuses, hide no hit that the tap read. Nor does a refusal of the armed record that leaves its word, as
+/// [`behind_late`] reads it: the report then states the refusal in its member `refused`, and a cycle with no such hit
+/// is no result by that refusal. A reuse record still names a hit only as [`changed`] admits it
 /// against those records.
 ///
 /// `start` is the last start that [`checking`] sampled ahead of the standing check, the one the tap's reads
@@ -2865,7 +2895,8 @@ fn unfinished(
     // The cycle is one behind `late` by the start that the last start stands behind and that start's armed
     // record alone: no refusal of its owner's record, and none of another record of the start history, hides a
     // hit that the tap read.
-    if !behind_late(dir, base, last)? {
+    let (late, refused) = behind_late(dir, base, last)?;
+    if !late {
         return Ok(None);
     }
     // The ledger's lock is taken once here and held through the reads below and the one publication, as
@@ -2890,7 +2921,7 @@ fn unfinished(
     let (other, removed) = misserved(tapped, &pattern, &ledger, exercise.peer.is_none());
     let failed_bytes = !other.is_empty() || recorded;
     if !failed_bytes && removed.is_empty() {
-        return Ok(None);
+        return refused.map_or(Ok(None), Err);
     }
     let rule = match failed_bytes {
         true => "check:1",
@@ -2916,6 +2947,10 @@ fn unfinished(
     report["invalidated"] = json!(removed);
     report["reuse_other"] = recorded.into();
     report["no_result"] = Value::Null;
+    if let Some(why) = refused {
+        told(format_args!("{why}"));
+        report["refused"] = why.into();
+    }
     let published = state::publish(dir, &name, format!("{report}\n").as_bytes());
     drop(book);
     published.map_err(|error| format!("{name}: {:?}", error.kind()))?;
@@ -3887,8 +3922,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// has left its name, as [`ledger_named`] reads it. Both rules read the standing check's own reads against the
 /// ledger as that check held it,
 /// so the failure needs none of the refused records. `judged` then leaves the report its `result`, states the
-/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. Three
-/// paths write that member: this one, the one of a carried miss behind no interrupted start, and
+/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. Four
+/// paths write that member: this one, the one of a carried miss behind no interrupted start, [`unfinished`], and
 /// [`Taken::ruled`] where neither of the two did, which can stand beside a null `result` where that ruling withholds
 /// the verdict. So a reader of the report
 /// takes it as optional; a report kept so holds the standing
@@ -3980,7 +4015,7 @@ pub(super) fn judged(
         _ => 0,
     };
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
-    let armed = Armed::read(dir, base, last).and_then(|armed| {
+    let armed = Armed::stated(dir, base, last).and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
             true => Err(format!("start {last} states a pass that no word armed")),
@@ -4023,8 +4058,9 @@ pub(super) fn judged(
     // no ruling of those hits and hides no other judgment: they are held to neither rule, and the refusal is
     // told once, so that a reader sees that they were not.
     let served = match opening.open {
-        Opened::Refused => behind_late(dir, base, last)
-            .map(|late| late.then(|| misserved(reads, &pattern, ledger, exercise.peer.is_none()))),
+        Opened::Refused => behind_late(dir, base, last).map(|(late, _)| {
+            late.then(|| misserved(reads, &pattern, ledger, exercise.peer.is_none()))
+        }),
         Opened::Warm | Opened::Cold => Ok(None),
     };
     let served = served.unwrap_or_else(|why| {

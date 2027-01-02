@@ -6,8 +6,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::exercise::{
-    Ended, end_record, end_status, open_record, open_row, opening, pending_end_record, record_name,
-    start_record, started, tenure_record,
+    Ended, Handed, end_record, end_status, handed, open_record, open_row, opening,
+    pending_end_record, record_name, start_record, started, tenure_record,
 };
 use super::exercise_tests::base;
 use super::measure::clock_us;
@@ -714,7 +714,8 @@ fn stop_reads_the_open_records_that_stand_and_refuses_a_name_the_other_commands_
 fn the_pinned_record_lines_read_back() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
-    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"handed\":{},\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let unstated = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"host_time\":true,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
     let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}\n";
     let end = "{\"cycle\":4,\"form\":1,\"ordinal\":1,\"run\":\"made-run-1\",\"status\":1}\n";
     assert_eq!(start_record(&base, 1, "boot", (5, None, None), true), start);
@@ -725,6 +726,12 @@ fn the_pinned_record_lines_read_back() {
         std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
     }
     assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
+    assert_eq!(handed(dir, 1, &base), Ok(Handed::new()));
+    // A start record with no such member still reads as its start, and tells nothing of what the start handed on.
+    std::fs::write(dir.join("cell-start.1"), unstated).unwrap();
+    assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
+    let unsaid = "cell-start.1 does not state what its start handed its owner's unit";
+    assert_eq!(handed(dir, 1, &base), Err(unsaid.to_owned()));
     assert_eq!(
         opening(dir, 1, &base).unwrap().unwrap().0.open,
         Opened::Cold

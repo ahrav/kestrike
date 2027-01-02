@@ -539,6 +539,18 @@ behind the form's record. An owner that its clock, its form or the owner lock re
 entry stands there that is not this start's, or that stands for a start given no instant, the owner exits 2
 ahead of its first custody step and the entry stays.
 
+The record is of form 2 and states in `started` the SHA-256 of `cell-start.<start>`. Each reader refuses a record
+that states another digest, which another launch of that ordinal left, and a record of form 1, which states none.
+`cell-start.<start>` states in `handed` each variable of its kind that the start handed its owner's unit, so a start
+that was given no instant says so. Where `cell-armed.<start>` is absent and `handed` names an instant, or where
+`handed` is absent as well, what the start was given is lost:
+
+- A further `start` of the cycle exits 2 ahead of its launch, whatever instant or stream it is given.
+- The crash exercise's `fill` and `reuse`, `settle` and the zone exercise refuse the start, and the crash exercise's
+  `check` gives the cycle no result.
+- A refused record that still names `late` excuses nothing and hides no wrong byte: where the `check`'s scan read a hit
+  with other bytes or at an invalidated version, the cycle fails, and the report states the refusal in `refused`.
+
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
 The owner's driver keeps its cap at `KESTRIKE_CELL_BYTES`. What the four units hold ahead of the exercise's first

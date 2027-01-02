@@ -1114,8 +1114,9 @@ fn the_stream_check_of_the_next_start_is_refused_where_a_counted_record_stands_w
  {
     let (setup, _) = standing();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
-    // The start history is read by its names: start 1 is the last, so the check is the one of start 2.
-    std::fs::write(dir.join("cell-start.1"), b"").unwrap();
+    // Start 1 is the last, so the check is the one of start 2. Its record states that it was given no instant.
+    let start = super::super::cell::exercise::start_record(&base, 1, "boot", (1, None, None), true);
+    std::fs::write(dir.join("cell-start.1"), start).unwrap();
     let streams = [
         Given::default(),
         given(&[("INSTANT", "streaming")]).unwrap(),
@@ -1727,18 +1728,26 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
         super::super::cell::state::publish(&dir, name, text.as_bytes()).unwrap();
     };
     let stream = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "3")];
-    let streaming = Armed::of((&base, 1), &given(&stream).unwrap()).unwrap();
+    let start = |clock: u64| {
+        super::super::cell::exercise::start_record(&base, 1, "boot", (clock, None, None), true)
+    };
+    publish("cell-start.1", &start(1));
+    let digest = super::reading::launched(&dir, 1).unwrap();
+    let streaming = Armed::of((&base, 1, &digest), &given(&stream).unwrap()).unwrap();
     let whole = super::instants::line(&streaming);
     publish("cell-armed.1", &whole);
     assert_eq!(Armed::read(&dir, &base, 1), Ok(Some(streaming)));
-    assert_eq!(Armed::of((&base, 1), &Given::default()), None);
+    assert_eq!(Armed::of((&base, 1, &digest), &Given::default()), None);
     let run = format!("\"run\":\"{}\"", base.run);
     let cycle = format!("\"cycle\":{}", base.cycle);
     for (member, other) in [
-        ("\"form\":1", "\"form\":2".to_owned()),
+        ("\"form\":2", "\"form\":1".to_owned()),
+        ("\"form\":2", "\"form\":3".to_owned()),
         (run.as_str(), "\"run\":\"another\"".to_owned()),
         (cycle.as_str(), format!("\"cycle\":{}", base.cycle + 1)),
         ("\"ordinal\":1", "\"ordinal\":2".to_owned()),
+        (digest.as_str(), "0".repeat(64)),
+        (digest.as_str(), "no digest".to_owned()),
         (
             "\"instant\":\"streaming\"",
             "\"instant\":\"asked\"".to_owned(),
@@ -1765,6 +1774,24 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
             "{other}: {refused}"
         );
     }
+    // A record of form 1 holds no digest of its start's record. The refusal names that form.
+    let former = whole.replace("\"form\":2", "\"form\":1");
+    let former = former.replace(&format!("\"started\":\"{digest}\","), "");
+    publish("cell-armed.1", &former);
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    let named = "cell-armed.1 is of another form, run, cycle or ordinal: it states form 1, and its reader takes form 2";
+    assert_eq!(refused, named);
+    // The same line behind another launch of start 1, and behind none whose record stands.
+    publish("cell-armed.1", &whole);
+    publish("cell-start.1", &start(2));
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    let named = "cell-armed.1 is another start's: it states another digest than cell-start.1 has";
+    assert_eq!(refused, named);
+    std::fs::remove_file(dir.join("cell-start.1")).unwrap();
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    let named = "cell-armed.1 states its start by a digest: cell-start.1 is no record that reads";
+    assert_eq!(refused, named);
+    publish("cell-start.1", &start(1));
     // The reader takes a record of at most the text limit's bytes. The record padded to that limit is read
     // whole and is another text than its writer's one line; one byte more is an entry that it cannot read.
     let limit = super::super::cell::state::TEXT_LIMIT;

@@ -362,6 +362,10 @@ fn behind_the_first_publish_an_armed_tenure_starts_no_pass_until_an_order_and_an
                 std::fs::remove_file(armed).unwrap();
                 let checked = check(client.exercise);
                 assert_eq!(checked, (1, String::new()), "a pass with no armed record");
+                let why = report_in(&client.exercise.base.state, 1)["no_result"].to_string();
+                let absent =
+                    "cell-armed.1 is absent: start 1 was given walk-done, as cell-start.1 states";
+                assert!(why.contains(absent), "{why}");
             }
             records.iter().map(|record| record.pass).collect::<Vec<_>>()
         });

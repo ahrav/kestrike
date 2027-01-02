@@ -2210,12 +2210,13 @@ pub(super) mod custody {
     };
     use super::super::super::cell::channel::SOCKET;
     use super::super::super::cell::commands::Owner;
-    use super::super::super::cell::exercise::{record_name, start_record};
+    use super::super::super::cell::exercise::{handing_record, record_name};
     use super::super::super::cell::inputs::{Launch, Reader};
     use super::super::super::cell::measure::{Ahead, Left, Reads, Steps, Untenured};
     use super::super::super::cell::owner::{Cpus, Refused};
     use super::super::super::cell::state;
     use super::super::commands::Records;
+    use super::super::instants::Given;
     use crate::native::Environment;
 
     pub(in super::super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
@@ -2481,16 +2482,19 @@ pub(super) mod custody {
             std::fs::set_permissions(&wc, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
+        /// The start record of a launch of start `ordinal` that was given `given`, at the clock reading `clock`, over
+        /// one that stands.
+        pub(super) fn launched(&self, ordinal: u64, clock: u64, given: &Given) {
+            let boot = crate::bind::mappings_tests::sample(None).boot;
+            let clocks = ((clock, None, None), true);
+            let start = handing_record(&self.base(), ordinal, &boot, clocks, &given.passed());
+            let name = record_name("start", ordinal);
+            state::publish(&self.state, &name, start.as_bytes()).unwrap();
+        }
+
         pub(in super::super) fn started(&mut self, ordinal: u64) {
             let base = self.base();
-            let boot = crate::bind::mappings_tests::sample(None).boot;
-            let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
-            state::publish(
-                &self.state,
-                &record_name("start", ordinal),
-                start.as_bytes(),
-            )
-            .unwrap();
+            self.launched(ordinal, 1_000_000, &Given::default());
             if ordinal == 1 {
                 let serial = crate::bind::mappings_tests::sample(None)
                     .nvme
@@ -2883,9 +2887,50 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
                 super::commands::ahead_of_launch(&exercise, &digest, &crash),
                 Ok(())
             );
+            // The record of this stream that an earlier launch of start 1 left: its text is this owner's but for the
+            // digest of the start record. The owner, the start behind its launch and the readers each refuse it.
+            let armed = state.join("cell-armed.1");
+            std::fs::remove_file(&armed).unwrap();
+            cycle.launched(1, 1_000_000, &crash);
+            assert_eq!(Armed::lodged(&state, &base, 1, &crash), Ok(()));
+            let earlier = std::fs::read_to_string(&armed).unwrap();
+            cycle.launched(1, 2_000_000, &crash);
+            let served = || {
+                super::commands::served(
+                    &exercise,
+                    (1, loaded, &shape),
+                    &*binder,
+                    (&records, &crash),
+                    super::hold::Armed::Nothing,
+                    super::clock::Provider::Scripted,
+                )
+            };
+            assert_eq!((served(), log.borrow().len()), (2, 0));
+            let other =
+                "cell-armed.1 is another start's: it states another digest than cell-start.1 has";
+            let other = || Err(other.to_owned());
+            assert_eq!(Armed::unopposed(&state, &base, 1, &crash), other());
+            assert_eq!(
+                Armed::lodged(&state, &base, 1, &crash),
+                Err(HOLDS_ANOTHER.to_owned())
+            );
+            assert_eq!(Armed::read(&state, &base, 1).map(drop), other());
+            assert_eq!(super::commands::armed(&exercise, &crash), 1);
+            let stands = std::fs::read_to_string(&armed).unwrap();
+            assert_eq!(stands, earlier, "the entry that stood stays");
+            // The control: the record that is written for this launch is taken by each of them.
+            std::fs::remove_file(&armed).unwrap();
+            assert_eq!(Armed::lodged(&state, &base, 1, &crash), Ok(()));
+            assert_eq!(Armed::unopposed(&state, &base, 1, &crash), Ok(()));
+            assert_eq!(super::commands::armed(&exercise, &crash), 0);
+            let read = Armed::read(&state, &base, 1).unwrap().unwrap();
+            assert!(read.holds(&crash), "{read:?}");
         },
     );
 }
+
+/// The refusal of the armed record's writer beside an entry that is not the one it writes.
+const HOLDS_ANOTHER: &str = "cell-armed.1 holds another record than this start's";
 
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     custody::refuse_hugepages();
@@ -5961,6 +6006,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
          and a start behind it takes the same: it is given late"
     );
     cycle.started(3);
+    cycle.launched(3, 1_000_000, &stream(2));
     opened(&cycle, 3, Opened::Cold);
     assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
     assert_eq!(
@@ -5976,6 +6022,17 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     let refused = ahead(&cycle, &held).unwrap_err();
     assert!(refused.ends_with("it is given no stream"), "{refused}");
+    // With that record gone every further start is refused, and the refusal states the lost stream: the start with no
+    // stream is not taken, and the start with the stream of start 3 is told from one with another stream.
+    let armed = cycle.state.join("cell-armed.3");
+    let whole = std::fs::read(&armed).unwrap();
+    std::fs::remove_file(&armed).unwrap();
+    let absent = "cell-armed.3 is absent: start 3 was given streaming with stream rounds 2, as cell-start.3 states";
+    for crash in &given {
+        assert_eq!(ahead(&cycle, crash), Err(absent.to_owned()), "{crash:?}");
+    }
+    std::fs::write(&armed, whole).unwrap();
+    assert_eq!(ahead(&cycle, &stream(2)), Ok(()), "the record stands again");
     let unsized_stream = ahead(&cycle, &stream(1_000)).unwrap_err();
     assert!(
         unsized_stream.starts_with("the sizing: "),

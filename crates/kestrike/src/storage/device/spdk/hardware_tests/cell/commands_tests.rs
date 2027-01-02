@@ -18522,6 +18522,23 @@ fn a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnost
     assert_eq!(std::fs::read_to_string(root.join("ended")).unwrap(), "1");
     assert!(state.join(record_name("start", 1)).is_file());
     assert!(!super::binding::mappings_path(&state).exists());
+    // The start record states what the start's kind hands its owner's unit, here the three words of a stream.
+    let vars = launch_vars(root);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = Exercise::read(&var).unwrap().base;
+    let passed: super::exercise::Handed = streaming().passed().into_iter().collect();
+    assert_eq!(passed.len(), 3, "premise: {passed:?}");
+    assert_eq!(super::exercise::handed(&state, 1, &base), Ok(passed));
+}
+
+/// What a gated start is given by the word `streaming` and two rounds.
+fn streaming() -> super::super::gated::instants::Given {
+    use super::super::gated::instants::{Given, Instant};
+    Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        ..Given::default()
+    }
 }
 
 fn prelaunch_bind_refusal_child(root: &Path) {
@@ -18535,6 +18552,7 @@ fn prelaunch_bind_refusal_child(root: &Path) {
     let exercise = Exercise::read(&var).unwrap();
     let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
     let binder = Binder::new(host.clone(), exercise.base.state.clone());
+    let binder = super::super::gated::commands::Cased(binder, streaming());
     let clocks = ((Some(1), None, None), true);
     let digest = loaded_digest();
     let inputs = (&exercise, &manifest, digest.as_str());

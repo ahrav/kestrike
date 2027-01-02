@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::super::cell::channel::{Call, Replied, Reply, SOCKET};
 use super::super::cell::commands::{self, Seen, last_open, own_euid, readied, taken};
 use super::super::cell::exercise::{
-    Ended, Exercise, end_record, record_name, start_record, tenure_record,
+    Ended, Exercise, end_record, handing_record, record_name, start_record, tenure_record,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, LEDGER, Ledger, Line};
@@ -104,9 +104,13 @@ impl Cycle {
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
     /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
     pub(super) fn started(&self, ordinal: u64, given: &Given) {
+        self.started_on(FIRST_BOOT, ordinal, given);
+    }
+
+    /// [`Cycle::started`] on the boot `boot`.
+    pub(super) fn started_on(&self, boot: &str, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
-        let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
-        state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
+        launched(base, (boot, 1_000_000), ordinal, given);
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
         readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
@@ -126,11 +130,7 @@ impl Cycle {
     }
 
     pub(super) fn report(&self, ordinal: u64) -> Value {
-        let name = record_name("check", ordinal);
-        let text = state::read(self.dir(), &name)
-            .unwrap()
-            .expect("the check report");
-        serde_json::from_str(text.trim_end()).unwrap()
+        report_in(self.dir(), ordinal)
     }
 
     /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
@@ -138,6 +138,25 @@ impl Cycle {
         let end = end_record(self.base(), ordinal, Ended::Clean);
         state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
+}
+
+/// The start record of a launch of start `ordinal` that was given `given`, on the boot and at the clock reading of `at`,
+/// over one that stands.
+pub(super) fn launched(base: &Base, at: (&str, u64), ordinal: u64, given: &Given) {
+    let clocks = ((at.1, None, None), true);
+    let start = handing_record(base, ordinal, at.0, clocks, &given.passed());
+    state::publish(
+        &base.state,
+        &record_name("start", ordinal),
+        start.as_bytes(),
+    )
+    .unwrap();
+}
+
+/// The report of the check behind start `ordinal` in `dir`.
+pub(super) fn report_in(dir: &Path, ordinal: u64) -> Value {
+    let text = state::read(dir, &record_name("check", ordinal)).unwrap();
+    serde_json::from_str(text.expect("the check report").trim_end()).unwrap()
 }
 
 /// What a case does to the device of a serving tenure: it runs at each service of the owner's rig.
@@ -3634,9 +3653,76 @@ fn arm(dir: &Path, base: &Base, ordinal: u64, instant: Instant) {
         instant: Some(instant),
         ..Given::default()
     };
-    let armed = Armed::of((base, ordinal), &given).expect("the armed record of an instant");
+    let started =
+        super::reading::launched(dir, ordinal).expect("the start record of an armed start");
+    let armed =
+        Armed::of((base, ordinal, &started), &given).expect("the armed record of an instant");
     let name = record_name("armed", ordinal);
     state::publish(dir, &name, line(&armed).as_bytes()).unwrap();
+}
+
+/// Each command that reads what a start was given refuses it where the start's armed record is gone and where the one
+/// that stands is another launch's: the fill reads the last start, and the reuse and the check read the last start and
+/// the interrupted one. Read as no instant, either record lets the command go on, as it does over the whole records.
+#[test]
+fn an_armed_record_that_is_gone_or_another_launch_s_refuses_the_fill_the_reuse_and_the_check() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::an_armed_record_that_is_gone_or_another_launch_s_refuses_the_fill_the_reuse_and_the_check";
+    crate::exact_child::run(id, Duration::from_secs(240), || {
+        let cycle = Cycle::new();
+        let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+        let (none, stream) = (
+            Given::default(),
+            Given {
+                instant: Some(Instant::Streaming),
+                rounds: 2,
+                ..Given::default()
+            },
+        );
+        behind_a_kill(&cycle, || {
+            let filled = || heard(|| fill(exercise, &none).0);
+            let reused =
+                || heard(|| reusing(exercise, own_euid(), commands::remote, &mut clock_us));
+            let checked = || {
+                let checked = check(exercise);
+                assert_eq!(checked, (1, String::new()), "no RESULT line");
+                report_in(dir, 2)["no_result"].as_str().unwrap().to_owned()
+            };
+            for start in [1, 2] {
+                let armed = record_name("armed", start);
+                let gone = format!(
+                    "{armed} is absent: start {start} was given streaming with stream rounds 2, as cell-start.{start} \
+                     states"
+                );
+                let other = format!(
+                    "{armed} is another start's: it states another digest than cell-start.{start} has"
+                );
+                let refused = |why: &str| {
+                    for (command, (exit, told)) in [("fill", filled()), ("reuse", reused())] {
+                        // The fill reads what the last start was given and nothing of the start it stands behind.
+                        if (command, start) != ("fill", 1) {
+                            assert_eq!(exit, Some(2), "{command}, start {start}: {told}");
+                            assert!(told.contains(why), "{command}, start {start}: {told}");
+                        }
+                    }
+                    let report = checked();
+                    assert!(report.contains(why), "check, start {start}: {report}");
+                };
+                launched(base, (FIRST_BOOT, 1_000_000), start, &stream);
+                refused(&gone);
+                Armed::lodged(dir, base, start, &stream).unwrap();
+                launched(base, (FIRST_BOOT, 2_000_000), start, &stream);
+                refused(&other);
+                std::fs::remove_file(dir.join(&armed)).unwrap();
+                launched(base, (FIRST_BOOT, 1_000_000), start, &none);
+            }
+            let (exit, told) = reused();
+            assert_eq!(
+                exit,
+                Some(0),
+                "the whole records of two starts with no instant: {told}"
+            );
+        });
+    });
 }
 
 #[test]
@@ -9137,7 +9223,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
 
 fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "0".repeat(64),
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
     });
     serde_json::from_value(record).unwrap()

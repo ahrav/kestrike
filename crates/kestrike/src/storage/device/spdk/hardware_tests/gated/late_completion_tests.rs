@@ -12,7 +12,7 @@ use super::super::cell::binding::asked;
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, last_open, own_euid};
 use super::super::cell::device::limits;
-use super::super::cell::exercise::{Exercise, record_name, start_record};
+use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Request};
@@ -23,12 +23,12 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::commands::counted;
-use super::commands_tests::{Raised, SPAN, rebooted, unhooked};
+use super::commands_tests::{FIRST_BOOT, Raised, SPAN, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked,
-    reusing, reusing_with, ruled, unreached, voided,
+    Handed, Interrupted, Reads, Reused, Stream, admitted, behind_late, checking, filled, judged,
+    late_marked, reusing, reusing_with, ruled, unreached, voided,
 };
-use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
+use super::crash_tests::{Cycle, WORKLOAD, check, fill, launched, tagged};
 use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
@@ -218,15 +218,9 @@ where
     T: Send,
 {
     let (ordinal, given, keys) = (start.ordinal, start.given, cycle.exercise.keys);
-    cycle.started(ordinal, given);
-    if let Some(boot) = start.boot {
-        let record = start_record(cycle.base(), ordinal, boot, (1_000_000, None, None), true);
-        state::publish(
-            cycle.dir(),
-            &record_name("start", ordinal),
-            record.as_bytes(),
-        )
-        .unwrap();
+    match start.boot {
+        Some(boot) => cycle.started_on(boot, ordinal, given),
+        None => cycle.started(ordinal, given),
     }
     let (kill, stop) = (
         Arc::new(AtomicBool::new(false)),
@@ -2711,7 +2705,7 @@ fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_re
 /// `settle` that ran behind it, of the form and the ask `settled` names.
 fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrupted {
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "0".repeat(64),
         "instant": "late", "rounds": null, "pace_ms": null,
     });
     let settled = settled.map(|(form, ask)| {
@@ -3033,7 +3027,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         // So is a start whose armed record names another instant while its owner kept those counts.
         let word = "payload-write-outstanding";
         let armed = json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+            "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "0".repeat(64),
             "instant": word, "rounds": null, "pace_ms": null,
         });
         let other = Interrupted {
@@ -3454,7 +3448,7 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // with other bytes, which the reuse named or the standing check read, fails a cycle whose start left no
     // record, and with no such hit that cycle is no result.
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "0".repeat(64),
         "instant": "payload-write-outstanding", "rounds": null, "pace_ms": null,
     });
     let held = Interrupted {
@@ -3608,7 +3602,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         "behind late an owed fill that missed prints its failing result ahead of the event's rule"
     );
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "0".repeat(64),
         "instant": "streaming", "rounds": 1, "pace_ms": 0,
     });
     let streaming = Interrupted {
@@ -4112,6 +4106,73 @@ fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant
     assert_eq!(marked.as_deref(), Some(wanted));
     put(&asked_record(Some(1), 0, None));
     assert_eq!(late_marked(counted.dir(), counted.base(), 2), Ok(None));
+}
+
+/// The four readers of a start that `late` or a stream sized refuse it where its armed record is gone and where the one
+/// that stands is another launch's: the search for a mark of `late` in a cycle, the lookup of the `late` that a
+/// refused open stands behind, `settle`, and the size of the log that the zone exercise's next tenure takes. Read as no
+/// instant, a lost record gives the first two no `late` and the last one a log with no refill.
+#[test]
+fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_settle_and_the_zone_s_log()
+ {
+    let id = "storage::device::spdk::hardware_tests::gated::late_completion_tests::an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_settle_and_the_zone_s_log";
+    crate::exact_child::run(id, Duration::from_secs(240), || {
+        let cycle = Cycle::new();
+        let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+        let given = late(TIMEOUT_US);
+        cycle.started(1, &given);
+        opened(&cycle, 1, SESSION);
+        let idle = Answering::of(dir, &[0]);
+        let settled = || {
+            let (waited, told) = heard(|| {
+                scripted(&idle, &[], 1_000, |waiting, out| {
+                    settling(base, own_euid(), Form::Killed, waiting, out)
+                })
+            });
+            (waited.unwrap().exit, told)
+        };
+        let readings = || {
+            [
+                late_marked(dir, base, 2).map(|marked| marked.is_some()),
+                behind_late(dir, base, 2).and_then(|(late, refused)| refused.map_or(Ok(late), Err)),
+                super::zone::log_of(exercise, dir, 1).map(|log| log > 0),
+            ]
+        };
+        assert_eq!(
+            readings(),
+            [Ok(true), Ok(true), Ok(true)],
+            "the whole records"
+        );
+        let refused = |why: &str| {
+            assert_eq!(readings(), [(); 3].map(|()| Err(why.to_owned())));
+            let (exit, told) = settled();
+            assert!(exit == 2 && told.contains(why), "{exit}: {told}");
+        };
+        launched(base, (FIRST_BOOT, 2_000_000), 1, &given);
+        let other =
+            "cell-armed.1 is another start's: it states another digest than cell-start.1 has";
+        refused(other);
+        let word = behind_late(dir, base, 2);
+        let named = Ok((true, Some(other.to_owned())));
+        assert_eq!(
+            word, named,
+            "the refused record still names late to the rules on a byte"
+        );
+        std::fs::remove_file(dir.join("cell-armed.1")).unwrap();
+        let gone = "cell-armed.1 is absent: start 1 was given late, as cell-start.1 states";
+        refused(gone);
+        assert_eq!(
+            behind_late(dir, base, 2),
+            Err(gone.to_owned()),
+            "no word stands"
+        );
+        // A start that was given no instant is read as one by all four, with no armed record.
+        launched(base, (FIRST_BOOT, 1_000_000), 1, &Given::default());
+        assert_eq!(readings(), [Ok(false), Ok(false), Ok(true)]);
+        let (exit, told) = settled();
+        let unarmed = "the last start was not armed with late";
+        assert!(exit == 2 && told.contains(unarmed), "{exit}: {told}");
+    });
 }
 
 #[test]
@@ -6009,7 +6070,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let settled =
                 waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
             // The last start stands behind no interrupted start. With its armed record it is no result, as
-            // before. With that record gone, the counts of late in its owner's record make the cycle no result;
+            // before. With that record gone, its start record states the lost instant and the cycle is no result.
+            // Where the start was given no instant, the counts of late in its owner's record make the cycle no result;
             // a settle record alone is read by no command, since `settle` refuses a start that was not armed
             // with late, and with neither the standing verdict passes as before.
             let texts = [text(0), text(1), text(2)];
@@ -6017,6 +6079,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             uncounted.late = None;
             let armed = read(1, check(exercise));
             cut(0);
+            let gone = read(1, check(exercise));
+            launched(base, (FIRST_BOOT, 1_000_000), 1, &Given::default());
             let refusal =
                 waited(|waiting, out| settling(base, own_euid(), Form::Killed, waiting, out)).0;
             let kept = read(1, check(exercise));
@@ -6026,10 +6090,11 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let none = read(1, check(exercise));
             put(1, &texts[1]);
             let counted = read(1, check(exercise));
+            launched(base, (FIRST_BOOT, 1_000_000), 1, &given);
             put(0, &texts[0]);
             put(2, &texts[2]);
             kill.store(true, Ordering::Release);
-            let lone = [armed, kept, settle, none, counted];
+            let lone = [armed, kept, settle, none, counted, gone];
             ((sent.0, reused, settled.0, refusal), lone)
         },
     );
@@ -6039,7 +6104,9 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
         (0, 0, 0, 2),
         "the cycle's commands pass, and settle refuses a start with no armed record of late"
     );
-    let [armed, kept_alone, settle_alone, none, counted] = lone;
+    let [armed, kept_alone, settle_alone, none, counted, gone] = lone;
+    let absent = "cell-armed.1 is absent: start 1 was given late, as cell-start.1 states";
+    assert!(no_result(&gone, absent), "{gone:?}");
     assert!(no_result(
         &armed,
         "was given late and stands behind no interrupted start"
@@ -6198,8 +6265,14 @@ fn second_tenure_of_the_marks_case(
             ];
             let marks = combinations.map(|[armed, counted, settled]| {
                 match armed {
-                    true => put(0, &texts[0]),
-                    false => cut(0),
+                    true => {
+                        launched(base, (FIRST_BOOT, 1_000_000), 1, given);
+                        put(0, &texts[0]);
+                    }
+                    false => {
+                        launched(base, (FIRST_BOOT, 1_000_000), 1, &Given::default());
+                        cut(0);
+                    }
                 }
                 let owner = if counted { &record } else { &uncounted };
                 put(1, &line(owner));
@@ -6211,6 +6284,7 @@ fn second_tenure_of_the_marks_case(
             });
             // Even with a matching settle digest, the reader rejects the interrupted start's owner record if
             // `owed` exceeds `acked` or `session` differs from the open record's `session`.
+            launched(base, (FIRST_BOOT, 1_000_000), 1, given);
             put(0, &texts[0]);
             let mut overdrawn = record.clone();
             overdrawn.owed = overdrawn.acked + 1;
@@ -6249,6 +6323,7 @@ fn second_tenure_of_the_marks_case(
                 [false, true].map(|refused| overtaken_scan(exercise, (key, later), refused)),
                 refused_record_scan(exercise, (key, later)),
                 superseded_scans(exercise, (twice, &first_bytes), later),
+                refused_armed_scans(exercise, (key, later)),
             );
             let scans = (
                 unfinished_scans(exercise, (key, later)),
@@ -6351,7 +6426,7 @@ fn second_tenure_of_the_marks_case(
     );
     let ((hit, scan, bare, [recorded_hit, refuted], (estranged, untouched), unconnected), refusal) =
         scans;
-    let ((unpublished, left, begun, stands), unsynced, overtaken, unrecorded, stale) = ends;
+    let ((unpublished, left, begun, stands), unsynced, overtaken, unrecorded, stale, armed) = ends;
     assert_eq!(
         unpublished,
         (1, Value::Null),
@@ -6386,6 +6461,28 @@ fn second_tenure_of_the_marks_case(
         );
     }
     let (judged, report, refusal_of_the_record, (unentered, refusal_of_the_history)) = unrecorded;
+    let (failed, (exact, stands)) = armed;
+    let refusals = [
+        "cell-armed.1 states its start by a digest: cell-start.1 is no record that reads",
+        "cell-armed.1 is another start's: it states another digest than cell-start.1 has",
+        "cell-armed.1 is of another form, run, cycle or ordinal: it states form 1, and its reader takes form 2",
+    ];
+    for ((checked, refused), why) in failed.into_iter().zip(refusals) {
+        assert!(
+            fails_on_bytes(checked.0, &checked.1),
+            "a refused armed record of late hides no hit with other bytes: {why}: {checked:?}"
+        );
+        assert_eq!(
+            refused,
+            json!(why),
+            "the report states the refusal beside the failure"
+        );
+    }
+    assert_eq!(
+        (exact, stands),
+        ((1, Value::Null), true),
+        "over the start record of another launch a scan with no such hit is no result and no pass"
+    );
     assert!(
         (refusal_of_the_history.as_deref())
             .is_some_and(|why| why.contains("stands with no tenure record of its start")),
@@ -6823,6 +6920,51 @@ fn refused_record_scan(
     });
     state::publish(dir, &tenure, entered.as_bytes()).unwrap();
     (checked, report, refusal, (unread, unentered.into_inner()))
+}
+
+/// Scans that end at the bare error in answer to the read of `later`, over an armed record of start 1 that its readers
+/// refuse. Three read a hit of `key` with other bytes ahead of that error, and each is returned as its check's exit and
+/// `RESULT` and the refusal that its report states: behind a start record that is gone as the standing check returns,
+/// beside the start record of another launch, and with an armed record of form 1. The fourth reads exact bytes alone
+/// beside the start record of another launch, and is returned with whether the report that stood ahead of it stands.
+/// Both records are put back.
+fn refused_armed_scans(
+    exercise: &Exercise,
+    (key, later): (u64, u64),
+) -> ([(Checked, Value); 3], (Checked, bool)) {
+    let dir = exercise.base.state.as_path();
+    let through = |other: Option<u64>, behind: Option<Box<dyn FnOnce() + '_>>| {
+        check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            let call = cut_short(call, opening, (other, later));
+            Ok(super::crash_tests::Behind { call, behind })
+        })
+    };
+    let hit = |behind| {
+        (
+            through(Some(key), behind),
+            check_report(dir, 2)["refused"].clone(),
+        )
+    };
+    let [start, armed] = ["start", "armed"].map(|kind| record_name(kind, 1));
+    let [started, whole] = [&start, &armed].map(|name| state::read(dir, name).unwrap().unwrap());
+    let gone = hit(Some(Box::new(|| {
+        std::fs::remove_file(dir.join(&start)).unwrap();
+    })));
+    let given = late(SCALED_TIMEOUT_US);
+    launched(&exercise.base, (FIRST_BOOT, 2_000_000), 1, &given);
+    let altered = hit(None);
+    let stood = state::read(dir, &record_name("check", 2)).unwrap();
+    let exact = through(None, None);
+    let stands = stood.is_some() && state::read(dir, &record_name("check", 2)).unwrap() == stood;
+    state::publish(dir, &start, started.as_bytes()).unwrap();
+    let mut former: Value = serde_json::from_str(whole.trim_end()).unwrap();
+    former["form"] = 1.into();
+    former.as_object_mut().unwrap().remove("started");
+    state::publish(dir, &armed, format!("{former}\n").as_bytes()).unwrap();
+    let former = hit(None);
+    state::publish(dir, &armed, whole.as_bytes()).unwrap();
+    ([gone, altered, former], (exact, stands))
 }
 
 /// Two checks through a connection that answers the read of `twice` with `bytes` at version 0: the intact
@@ -7686,10 +7828,17 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
                 behind_refused(None, None),
                 accepted,
             ];
+            // The start record of start 2 is another launch's, so its armed record is refused.
+            launched(base, (NEXT_BOOT, 2_000_000), 2, &given);
+            let other = behind_refused(Some(key), None);
+            let refused = check_report(dir, 3)["refused"].clone();
+            let bare = behind_refused(None, None).0;
+            launched(base, (NEXT_BOOT, 1_000_000), 2, &given);
+            let another = (other, refused, bare);
             for name in planted.iter().chain([&record_name("check", 3)]) {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
-            (settled, (key, twice, gone), rows)
+            (settled, (key, twice, gone), (rows, another))
         });
     assert_eq!(
         (second.open, settled.0),
@@ -7698,6 +7847,7 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
         settled.1
     );
     let (key, twice, gone) = keys;
+    let (rows, (other, refused, bare)) = rows;
     let [changed, superseded, removed, exact, accepted] = rows;
     // A row as the ruling states it: exit 0 behind a `RESULT` that fails with the rule's code under the open's
     // word, and the keys that the report names.
@@ -7716,6 +7866,22 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
         failing("refused", "check:1", json!([key]), json!([])),
         "a hit with other bytes in a scan that finishes behind a refused open fails the cycle with check:1, \
          and the report names the key"
+    );
+    assert_eq!(
+        stated(other),
+        failing("refused", "check:1", json!([key]), json!([])),
+        "the same hit fails the cycle where the armed record of start 2 is refused for its start"
+    );
+    let why = "cell-armed.2 is another start's: it states another digest than cell-start.2 has";
+    assert_eq!(
+        refused,
+        json!(why),
+        "the report states the refusal beside the failure"
+    );
+    let none = (1, Value::Null);
+    assert_eq!(
+        bare, none,
+        "over that refused record a scan of exact bytes is no result and no pass"
     );
     // The pattern invalidates the first version of key `twice` ahead of its second fill, so that hit stands at
     // an invalidated version as well, and the report names the key under both.

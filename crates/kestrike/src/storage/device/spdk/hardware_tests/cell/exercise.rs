@@ -1154,14 +1154,30 @@ pub(crate) struct Started {
     pub(crate) host_time: bool,
 }
 
+/// `start_record` is [`handing_record`] of a start that hands its owner's unit no variable of its kind.
+#[cfg(test)]
 pub(crate) fn start_record(
     base: &Base,
     ordinal: u64,
     boot_id: &str,
-    (monotonic_us, boottime_us, wall_us): (u64, Option<u64>, Option<u64>),
+    clocks: (u64, Option<u64>, Option<u64>),
     host_time: bool,
 ) -> String {
+    handing_record(base, ordinal, boot_id, (clocks, host_time), &[])
+}
+
+/// `handing_record` is the record of start `ordinal`. Its member `handed` states each variable of the owner's kind that
+/// the start hands its owner's unit, by its name, and is empty for a start that hands none.
+pub(crate) fn handing_record(
+    base: &Base,
+    ordinal: u64,
+    boot_id: &str,
+    ((monotonic_us, boottime_us, wall_us), host_time): ((u64, Option<u64>, Option<u64>), bool),
+    handed: &[(String, String)],
+) -> String {
+    let handed: Handed = handed.iter().cloned().collect();
     let value = json!({
+        "handed": handed,
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
@@ -1713,6 +1729,24 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
                 .ok_or("the start record's time namespace")?,
         },
     })
+}
+
+/// What a start hands its owner's unit: the value of each variable of the owner's kind, by the variable's name.
+pub(crate) type Handed = std::collections::BTreeMap<String, String>;
+
+/// `handed` is what start `ordinal` handed its owner's unit, as its start record states it.
+///
+/// # Errors
+///
+/// `handed` returns an error that names the record: where none of this run, cycle and ordinal stands or reads, and for
+/// one with no such statement, which leaves unsaid what its start handed on.
+pub(crate) fn handed(dir: &Path, ordinal: u64, base: &Base) -> Result<Handed, String> {
+    let name = record_name("start", ordinal);
+    let value = held(dir, "start", ordinal, base)?;
+    let value = value.ok_or_else(|| format!("{name} does not stand"))?;
+    (value.get("handed"))
+        .and_then(|handed| serde_json::from_value(handed.clone()).ok())
+        .ok_or_else(|| format!("{name} does not state what its start handed its owner's unit"))
 }
 
 /// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.

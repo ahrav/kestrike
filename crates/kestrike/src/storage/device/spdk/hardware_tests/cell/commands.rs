@@ -20,9 +20,9 @@ use super::exercise::{
 };
 use super::exercise::{
     DISK, Ended, Exercise, OWNED, Scene, USAGE, blank_book, caused_end_record, clean, composed,
-    end_record, end_status, identity_serial, in_host_time, last_start, last_start_of_all,
-    open_record, open_row, opening, ordinals, record_name, serial_held, serial_named, serve,
-    start_reading, start_record, started, successor_pattern, tenure_record, unopened,
+    end_record, end_status, handing_record, identity_serial, in_host_time, last_start,
+    last_start_of_all, open_record, open_row, opening, ordinals, record_name, serial_held,
+    serial_named, serve, start_reading, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -2681,7 +2681,8 @@ pub(crate) fn launched(
         Err((1, reason)) => return failed(&reason),
         Err((_, reason)) => return usage(&reason),
     };
-    let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
+    let clocks = ((first, booted, wall), host_time);
+    let record = handing_record(base, ordinal, &boot, clocks, &binder.passed());
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
     }

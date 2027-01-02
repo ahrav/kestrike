@@ -238,7 +238,7 @@ pub(crate) fn settling(
             last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))
         })
         .and_then(|last| {
-            let armed = Armed::read(dir, base, last)?;
+            let armed = Armed::stated(dir, base, last)?;
             if !armed.is_some_and(|armed| armed.instant == Instant::Late) {
                 let name = Reader::name(instants::INSTANT);
                 return Err(format!("{name}: the last start was not armed with late"));
