@@ -233,9 +233,15 @@
 //! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
 //! status other than 0, is a holder's, an issuer's or an own key's bring-up that failed behind a proven stop or
 //! with nothing attached, where the record's file and the output took those lines: the case's panic names the
-//! step that failed. Where the guard's abort ended that process, the bring-up's stop failed behind its proven
+//! step that failed. Where that process ended by an abort, the bring-up's failure kept native state, and the one
+//! line the case said on standard error ahead of the abort names the step that failed, which tells the three
+//! kinds apart. A line that holds `behind the proven disable` is a stop that failed behind its proven
 //! disable: the controller is disabled and may still be attached with the arena registered, which is no detach
-//! and no park. The own key's case ends a failed bring-up in the same two ways.
+//! and no park. A line whose step is `register:` is a registration whose rollback failed too: no controller was
+//! attached, so none was disabled, and the arena stays registered. A line whose step is `attach:`, with the
+//! failure of the registration's undo behind it, is an attach that was refused with nothing attached: no
+//! controller was disabled there either, and the arena stays registered. Where standard error did not take
+//! that line, nothing names the kind. The own key's case ends a failed bring-up in the same ways.
 //! A header alone under a process that has not ended is a side in its bring-up or in its
 //! first trial,
 //! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
