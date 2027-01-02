@@ -70,7 +70,7 @@ call commits that page alone reads 4, 1 and 2 pages". NOT KEPT where the
 other pages stand in format 2. A start over a shard of format 2 went on
 page by page behind its last page of format 1, and now it writes no page
 until one pass has read every unfenced page. In the case
-`a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_limit_again`
+`a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all`
 such a start commits page 0 and ends unresolved at page 1 at a store that
 answers no later read call of more than two pages, and so does the next
 start at that store: the shard stays unfenced and serves nobody until one
@@ -78,7 +78,11 @@ pass has read every unfenced page. The words hold again once the shard's
 pages stand in format 3 under the record's count. Reason: an unread page
 is of a format that nobody knows, so a page stored under the record's
 count ahead of it can carry a wrong count; the count put back would then
-meet that page, and no start would open the shard any more.
+meet that page, and no start would open the shard any more. The catalog's
+record holds the older sentence as the build before had it and carries no
+mark: the sentence stands word for word in the open intake row
+`escape-a-fence-over-unfenced-pages-of-format-2-does-not-carry-by-its-page-limit`,
+and the case that shows it stands in no record's list of cases.
 
 What follows from it:
 

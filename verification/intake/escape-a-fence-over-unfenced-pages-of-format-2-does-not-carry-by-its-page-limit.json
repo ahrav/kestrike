@@ -1,0 +1,24 @@
+{
+  "id": "escape-a-fence-over-unfenced-pages-of-format-2-does-not-carry-by-its-page-limit",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/cache/coverage.rs",
+    "function": "Fencing::fence_pages"
+  },
+  "defect": "Over a shard whose unfenced pages stand in page format 2, as a build that wrote that format created them, a pass that read every unfenced page and left none of page format 1 does not end the whole read: a fence write stores a page of page format 2 in page format 3, so the pass counts it as a page to convert, each later pass reads every unfenced page, and a store that answers no read call of that many pages leaves the start unresolved with those pages unfenced, so the shard serves nobody until one pass has read every unfenced page.",
+  "property": {
+    "text": "a pass that read every page still unfenced and left none of them that is stored in page format 1 unfenced ends this, and the fence carries by the page limit again",
+    "place": "obligation",
+    "pointer": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "cause": "environment",
+  "evidence": {
+    "gap": "No simulated world holds a coverage page of page format 1 or 2: a world's shards are created by this build, whose store client writes page format 3 alone, and a page of an earlier format is planted as bytes by `storage::store_tests::stored_page` alone, which unit cases call. At 1a3f033480, `rg -n 'stored_page\\(|blank_in\\(|PageFormat::Hashed|HASHED_PAGE_VERSION' crates/kestrike/src/worker.rs crates/kestrike/src/sim crates/kestrike/src/net/world_tests crates/kestrike/src/net/takeover_history_tests crates/kestrike/src/oracle` lists nothing, so no swept run forms the input.",
+    "standing_check": "none: the case failover::fencing_tests::a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all in crates/kestrike/src/failover/fencing_tests.rs shows the input and asserts what the fence does today, so it is no check that the sentence holds"
+  },
+  "note": "The record holds the sentence as the main branch does, and no code keeps it for the one input above. The case that shows it is failover::fencing_tests::a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all in crates/kestrike/src/failover/fencing_tests.rs, which stands in no record's tests: over four empty pages of which page 0 stands in page format 1 and three in page format 2, at a store whose first write call commits page 0 alone and which then answers no read call of more than two keys, the start ends Unresolved at page 1, the next start at that store ends the same way, and the start behind them, whose store answers a read of the three pages, ends fenced. Of the same record, for the same input, the sentence \"a fence of four pages of which page 0 alone is stored in page format 1 and whose first write call commits that page alone reads 4, 1 and 2 pages\" holds over pages that this build created and not over three pages of page format 2. The sentence holds again once the shard's pages stand in page format 3 under the shard record's page count. The fence holds so by the decision of docs/decisions/2027-01-02-0830-coverage-page-names-its-page-count.md: a page stored under the record's count ahead of a page that the pass has not read can carry a wrong count, and the count put back would then meet it. The row stays open: it holds neither a catch nor an exclusion."
+}

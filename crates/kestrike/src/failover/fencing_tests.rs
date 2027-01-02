@@ -1737,44 +1737,60 @@ fn a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_
     assert!(run.elapsed_us < end, "{} us", run.elapsed_us);
 }
 
-/// A start over four empty pages of which page 0 alone stands in format 1, beside three that this build created.
-/// The first pass reads all four and its one
+/// The rule of a store whose first write call commits page 0 alone and throttles its other pages, and which from
+/// then on answers no read call of more than two keys.
+fn page_0_alone_then_reads_of_two(asked: Asked) -> Vec<Say> {
+    let narrow = !asked.write && asked.earlier > 0 && asked.pages.len() > 2;
+    let pages = asked.pages.iter();
+    pages
+        .map(|&page| match asked.write {
+            true if asked.earlier == 0 && page != 0 => Say::Held,
+            false if narrow => Say::Held,
+            _ => Say::Table,
+        })
+        .collect()
+}
+
+/// A start over four empty pages of which page 0 alone stands in format 1. The first pass reads all four and its one
 /// write call commits page 0 and throttles the three others; from then on the store answers no read call of more
-/// than two keys. The pass that fenced page 0 read every unfenced page and left none to convert, so the passes
+/// than two keys. The pass that fenced page 0 read every unfenced page and left none of format 1, so the passes
 /// carry by the page limit again: one page, which commits, then two. A loop whose whole read stands once a pass
 /// has read a format-1 page asks the three unfenced pages in every pass, is answered none, and ends unresolved at
 /// page 1 when the span has passed.
 ///
-/// The older fixture stands beside it: the three other pages in format 2, which a fence write converts as it
-/// converts format 1. The whole read then stands while one of them is unfenced, so the start is the loop of the
-/// last sentence: it ends unresolved at page 1, with page 0 fenced and the three others as they were created.
-/// The next start under the same rule is held the same way: it fences page 0 once more and ends unresolved at
-/// page 1, so the rule holds the shard for as long as it stands, and no count of starts ends that. The start
-/// behind it, whose store answers a read of the three pages, converts them in one pass and ends fenced.
+/// NOT KEPT where the three other pages stand in format 2, as a build that wrote that format created them: a
+/// fence write converts such a page as it converts one of format 1, so the pass that fenced page 0 left three
+/// pages to convert, and the start is the loop of the last sentence
+/// (`a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all`).
+///
+/// The sentences hold where the three other pages stand in format 3 under the record's count, as this build
+/// creates them, which is the fixture here: the pass that fenced page 0 read every unfenced page and left none
+/// to convert.
 #[test]
 fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_limit_again() {
-    fn rule(asked: Asked) -> Vec<Say> {
-        let narrow = !asked.write && asked.earlier > 0 && asked.pages.len() > 2;
-        let pages = asked.pages.iter();
-        pages
-            .map(|&page| match asked.write {
-                true if asked.earlier == 0 && page != 0 => Say::Held,
-                false if narrow => Say::Held,
-                _ => Say::Table,
-            })
-            .collect()
-    }
     let store = blank_in(&[1, 3, 3, 3]);
-    let run = started_ruled(&store, 4, rule);
+    let run = started_ruled(&store, 4, page_0_alone_then_reads_of_two);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
     assert_eq!((run.reads, run.writes), (vec![4, 1, 2], vec![4, 1, 2]));
     assert_eq!(run.ahead, [4, 1, 2]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize]);
     assert_eq!(run.elapsed_us, 6 * WIDE_CALL_US + FENCE_PACE_US);
     assert_eq!(commits(&store, 4), [2; 4]);
+}
 
+/// A start over four empty pages of which page 0 stands in format 1 and the three others in format 2, at the
+/// store of the case above. A fence write converts a page of format 2 as it converts one of format 1, so the
+/// whole read stands while one of the three is unfenced: the start asks the three in every pass behind its first
+/// write call, is answered none, and ends unresolved at page 1, with page 0 fenced and the three others as they
+/// were created. The next start at the same store is held the same way: it fences page 0 once more and ends
+/// unresolved at page 1, so such a store holds the shard unfenced for as long as it answers so, and no count of
+/// starts ends that. The start behind it, whose store answers a read of the three pages, converts them in one
+/// pass and ends fenced. A loop that carried by the page limit once no page of format 1 was left would store page
+/// 1 in format 3 ahead of two pages it had not read in that pass.
+#[test]
+fn a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all() {
     let older = blank_in(&[1, 2, 2, 2]);
-    let run = started_ruled(&older, 4, rule);
+    let run = started_ruled(&older, 4, page_0_alone_then_reads_of_two);
     assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 1 }));
     assert_eq!(
         run.writes,
@@ -1788,6 +1804,7 @@ fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_l
     );
     assert_eq!(commits(&older, 4), [2, 1, 1, 1]);
 
+    let rule = page_0_alone_then_reads_of_two;
     let held = started_over(Wide::ruled(&older, rule), &record_of(4), 1);
     assert_eq!(held.held(), Err(FenceRefused::Unresolved { page: 1 }));
     assert_eq!(held.writes, [4]);
