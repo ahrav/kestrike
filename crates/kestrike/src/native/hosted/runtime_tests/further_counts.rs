@@ -41,7 +41,7 @@ fn four(counters: &Counters) -> Four {
     )
 }
 
-/// The instant the cases that ask a read of the mock port script the runtime's clock at.
+/// The instant the cases that ask a read of the mock port script the runtime's clock at, and the instant at which the cases that count a refused request over the mock port script its timer.
 const READ_US: u64 = 5_000_000;
 
 /// The port's seven members as a snapshot holds them behind a read of the cases' mock port dated `instant`: the six counts the port gives and that instant. All seven absent where no read stands.
@@ -755,26 +755,29 @@ fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs
     assert_eq!(handle.poll_cpu_us(), None, "behind the stop");
 }
 
-/// The invalidates an engine refused and the count of finished turns as the snapshot behind each turn of `reads` holds them, each beside its turn, over the mock port with no owner. An invalidate is submitted behind the first turn, so the second turn starts it, offers it to an engine with no session and ends it, and no later turn counts anything.
+/// The invalidates an engine refused and the count of finished turns as the snapshot behind each turn of `reads` holds them, each beside its turn, over the mock port with no owner, at one scripted instant of the runtime's clock. An invalidate is submitted behind the first turn, so the second turn starts it, offers it to an engine with no session and ends it, and no later turn counts anything. The clock stands, so the invalidate is at no turn at its deadline.
 fn refused_invalidate_read_behind(reads: &[u32]) -> Vec<(u32, Option<InvalidateRefusals>, u64)> {
     let mut read = Vec::new();
     let last = *reads.last().expect("a turn to read behind");
-    over_mock_port(
-        SIX,
-        |_| {},
-        |_, handle, turn| {
-            if turn == 1 {
-                let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + 60_000_000);
-                // The ticket is let go: the second turn ends the invalidate, and no case here reads its completion.
-                let _ = submitted.expect("the table takes the invalidate");
-            }
-            if reads.contains(&turn) {
-                let counters = handle.counters();
-                read.push((turn, counters.invalidate_refusals, counters.poll_turns));
-            }
-            turn < last
-        },
-    );
+    at_one_instant(|| {
+        over_mock_port(
+            SIX,
+            |_| {},
+            |_, handle, turn| {
+                if turn == 1 {
+                    let deadline_us = handle.now_us() + 60_000_000;
+                    let submitted = handle.invalidate(KEY, 5, 5, 0, deadline_us);
+                    // The ticket is let go: the second turn ends the invalidate, and no case here reads its completion.
+                    let _ = submitted.expect("the table takes the invalidate");
+                }
+                if reads.contains(&turn) {
+                    let counters = handle.counters();
+                    read.push((turn, counters.invalidate_refusals, counters.poll_turns));
+                }
+                turn < last
+            },
+        )
+    });
     read
 }
 
@@ -823,7 +826,7 @@ fn a_refused_invalidate_that_no_call_read_in_its_turn_stands_at_the_first_read_f
     );
 }
 
-/// A PUT THAT AN ENGINE REFUSED REACHES THE SNAPSHOT THROUGH THE POLLING TURN, over the mock port with no owner. A put is submitted through a loan behind the first turn, so the snapshot behind that turn holds the three counts at zero. The second turn starts the put and offers it to an engine with no session, the engine refuses it, the driver counts it for no session and its word reads true: the turn reads the three through the driver's accessor and hands them to its report. The snapshots behind the second turn and the third hold the puts at one for no session and the invalidates and the waits at zero.
+/// A PUT THAT AN ENGINE REFUSED REACHES THE SNAPSHOT THROUGH THE POLLING TURN, over the mock port with no owner, at one scripted instant of the runtime's clock. A put is submitted through a loan behind the first turn, so the snapshot behind that turn holds the three counts at zero. The second turn starts the put and offers it to an engine with no session, the engine refuses it, the driver counts it for no session and its word reads true: the turn reads the three through the driver's accessor and hands them to its report. The snapshots behind the second turn and the third hold the puts at one for no session and the invalidates and the waits at zero.
 ///
 /// The case rejects a driver whose accessor for the polling turn gives the puts as none counted, which reads zero behind the second turn though the driver's own snapshot holds the put.
 #[cfg_attr(
@@ -833,28 +836,30 @@ fn a_refused_invalidate_that_no_call_read_in_its_turn_stands_at_the_first_read_f
 #[test]
 fn a_refused_put_reaches_the_snapshot_through_the_polling_turn_that_counted_it() {
     let mut read = Vec::new();
-    over_mock_port(
-        SIX,
-        |_| {},
-        |_, handle, turn| {
-            if turn == 1 {
-                let mut lent = handle.lend().expect("an entry is free");
-                assert!(lent.write(&[0xB7; 300]), "the object fits the caps");
-                let deadline_us = handle.now_us() + 60_000_000;
-                let submitted = lent.put(KEY, 1, 5, 295, 60_000, 0, deadline_us);
-                // The ticket is let go: the case reads no terminal.
-                let _ = submitted.expect("the table takes the put");
-            }
-            let counters = handle.counters();
-            read.push((
-                turn,
-                counters.put_refusals,
-                counters.invalidate_refusals,
-                counters.put_source_waits,
-            ));
-            turn < 3
-        },
-    );
+    at_one_instant(|| {
+        over_mock_port(
+            SIX,
+            |_| {},
+            |_, handle, turn| {
+                if turn == 1 {
+                    let mut lent = handle.lend().expect("an entry is free");
+                    assert!(lent.write(&[0xB7; 300]), "the object fits the caps");
+                    let deadline_us = handle.now_us() + 60_000_000;
+                    let submitted = lent.put(KEY, 1, 5, 295, 60_000, 0, deadline_us);
+                    // The ticket is let go: the case reads no terminal.
+                    let _ = submitted.expect("the table takes the put");
+                }
+                let counters = handle.counters();
+                read.push((
+                    turn,
+                    counters.put_refusals,
+                    counters.invalidate_refusals,
+                    counters.put_source_waits,
+                ));
+                turn < 3
+            },
+        )
+    });
     let (none, quiet) = (PutRefusals::default(), InvalidateRefusals::default());
     let once = PutRefusals {
         no_session: 1,
@@ -871,7 +876,7 @@ fn a_refused_put_reaches_the_snapshot_through_the_polling_turn_that_counted_it()
     );
 }
 
-/// THE CARRY FOLLOWS THE DRIVER'S WORD, WHICH A REFUSED GET SETS AS WELL: a turn in which an engine refused a get, and no put and no invalidate, hands its report the three counts of the puts and the invalidates. Over the mock port with no owner, the case writes a report of its own behind the first turn that holds seven under each of the three, which no turn of the driver gave. The second turn offers no request, reads a false word and hands its report none of the three: the snapshot behind it holds the sevens. A get is then submitted. The third turn offers it to an engine with no session, the engine refuses it, the driver counts the get and sets its word: the turn reads the three, which stand at zero in the driver, and its report replaces the sevens. The snapshot behind the third turn holds the get counted once for no session and each of the three at zero.
+/// THE CARRY FOLLOWS THE DRIVER'S WORD, WHICH A REFUSED GET SETS AS WELL: a turn in which an engine refused a get, and no put and no invalidate, hands its report the three counts of the puts and the invalidates. Over the mock port with no owner, at one scripted instant of the runtime's clock, the case writes a report of its own behind the first turn that holds seven under each of the three, which no turn of the driver gave. The second turn offers no request, reads a false word and hands its report none of the three: the snapshot behind it holds the sevens. A get is then submitted. The third turn offers it to an engine with no session, the engine refuses it, the driver counts the get and sets its word: the turn reads the three, which stand at zero in the driver, and its report replaces the sevens. The snapshot behind the third turn holds the get counted once for no session and each of the three at zero.
 ///
 /// The case rejects a word that a refused get leaves unset, under which the third turn hands its report none of the three and the snapshot keeps the sevens.
 #[cfg_attr(
@@ -881,65 +886,41 @@ fn a_refused_put_reaches_the_snapshot_through_the_polling_turn_that_counted_it()
 #[test]
 fn a_turn_that_refused_a_get_alone_hands_its_report_the_three_counts_of_puts_and_invalidates() {
     let shell: OnceCell<Arc<Shell>> = OnceCell::new();
-    let sevens = (
-        PutRefusals {
-            no_session: 7,
-            request_pressure: 7,
-            unrouted: 7,
-        },
-        InvalidateRefusals {
-            no_session: 7,
-            request_pressure: 7,
-            unrouted: 7,
-            request_numbers_spent: 7,
-        },
-        7,
-    );
+    let mut sevens = None;
     let mut read = Vec::new();
-    over_endpoints(
-        false,
-        SIX,
-        |_| {},
-        mock::watch(),
-        |_, built| {
-            let _ = shell.set(Arc::clone(built));
-        },
-        |_| {},
-        |_, handle, turn| {
-            if turn == 1 {
-                let written = crate::net::driver::Counters {
-                    fetch: FetchReport::default(),
-                    refusals: AdmissionRefusals::default(),
-                    entries_in_use: 0,
-                    late_results: 0,
-                    failed_polls: 0,
-                    last_failure: None,
-                    strangers: 0,
-                    received: 0,
-                    stale: 0,
-                    put_refusals: sevens.0,
-                    invalidate_refusals: sevens.1,
-                    put_source_waits: sevens.2,
-                };
-                let shell = shell.get().expect("the fixture handed the shell");
-                shell.report(written, Some(sevens), None, 0);
-            }
-            if turn == 2 {
-                let _ = get(handle, KEY);
-            }
-            if turn > 1 {
-                let counters = handle.counters();
-                read.push((
-                    turn,
-                    counters.refusals.map(|gets| gets.no_session),
-                    counters.put_refusals,
-                    counters.invalidate_refusals,
-                    counters.put_source_waits,
-                ));
-            }
-            turn < 3
-        },
-    );
+    at_one_instant(|| {
+        over_endpoints(
+            false,
+            SIX,
+            |_| {},
+            mock::watch(),
+            |_, built| {
+                let _ = shell.set(Arc::clone(built));
+            },
+            |_| {},
+            |_, handle, turn| {
+                if turn == 1 {
+                    let shell = shell.get().expect("the fixture handed the shell");
+                    sevens = Some(sevens_written(shell));
+                }
+                if turn == 2 {
+                    let _ = get(handle, KEY);
+                }
+                if turn > 1 {
+                    let counters = handle.counters();
+                    read.push((
+                        turn,
+                        counters.refusals.map(|gets| gets.no_session),
+                        counters.put_refusals,
+                        counters.invalidate_refusals,
+                        counters.put_source_waits,
+                    ));
+                }
+                turn < 3
+            },
+        )
+    });
+    let sevens = sevens.expect("the step behind the first turn ran");
     let (none, quiet) = (PutRefusals::default(), InvalidateRefusals::default());
     assert_eq!(
         read,
