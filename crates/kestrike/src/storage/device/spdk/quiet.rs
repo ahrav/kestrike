@@ -59,6 +59,11 @@ const READS: u32 = 1_000;
 /// The pause ahead of each read of a wait.
 const INTERVAL: Duration = Duration::from_millis(10);
 
+/// What a refusal says of a function whose reset bit reads set, at step 2 and at each reading of step 7.
+const RESETTABLE: &str = "the function-level-reset bit reads set";
+/// What a refusal says of a function that shows no PCI Express capability, at step 2 and at each reading of step 7.
+const UNSHOWN: &str = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
+
 /// The steps of the proof, by their numbers in the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -190,12 +195,10 @@ pub(crate) fn admitted<C: Controller>(
     match config.flr() {
         Ok(false) => {}
         Ok(true) => {
-            let why = "the function-level-reset bit reads set";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, RESETTABLE));
         }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, UNSHOWN));
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),
     }
@@ -306,7 +309,7 @@ pub(crate) struct OnHost<'a, K> {
     pub(crate) bdf: &'a str,
 }
 
-/// The function's `config` on the controller's path, which this proof and the route's hardware case read: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], which answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, and behind a PCI Express capability whose Device Capabilities and Device Status lie whole below `0x100` with no other entry of the list inside them. It keeps the place of the capability that read judged and answers step 7 there, by [`Command::no_request_pending_in`]: the two steps read one capability, and nothing walks the list behind step 2. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
+/// The function's `config` on the controller's path, which this proof and the route's hardware case read: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], one strict reading of the function's whole capability list. It answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, a list that reads to its end with one PCI Express capability in it, that capability's Device Capabilities and Device Status whole below `0x100`, and no other entry of the list beginning in the span of bytes that holds them. It keeps the place of the capability that reading judged and answers step 7 there, between two further readings of the shape, each of which has to lead to that place with the reset bit clear. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
 pub(crate) struct Shown {
     command: Command,
     /// The capability that the last read of the shape judged: `None` until one has answered, and again behind one that was refused.
@@ -318,6 +321,25 @@ impl Shown {
     fn over(command: Command) -> Self {
         let express = Cell::new(None);
         Self { command, express }
+    }
+
+    /// One more reading of the whole shape for step 7, which goes on only at the answer that step 2 had: the capability at the place `judged`, and the reset bit clear. A reading that step 2 would refuse is an error in the words of that refusal, a capability at another place in words that name both places, and a set bit in the words of step 2. Another link of the list that reads otherwise than before, with the capability where it stood, is no error.
+    fn read_again(&self, judged: Express) -> io::Result<()> {
+        let shown = self.command.flr_shown();
+        let (express, flr) = shown.map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => io::Error::other(UNSHOWN),
+            _ => error,
+        })?;
+        if express != judged {
+            let why = format!(
+                "the capability list leads to a PCI Express capability at {express}, where the function's shape read it at {judged}"
+            );
+            return Err(io::Error::other(why));
+        }
+        match flr {
+            true => Err(io::Error::other(RESETTABLE)),
+            false => Ok(()),
+        }
     }
 }
 
@@ -346,13 +368,15 @@ impl Config for Shown {
         self.command.command()
     }
 
-    /// The wait in the capability that [`Config::flr`] judged. Asked with none judged it is an error and makes no read: nothing here finds a capability of its own.
+    /// The wait for Transactions Pending in the capability that [`Config::flr`] judged, between two further readings of the shape: the function's list has to lead to that capability, with its reset bit clear, ahead of the wait and behind it. Asked with no capability judged it is an error and makes no read: nothing here finds a capability of its own, and it goes on at no other place than the judged one.
     fn no_request_pending(&self) -> io::Result<()> {
-        let Some(express) = self.express.get() else {
+        let Some(judged) = self.express.get() else {
             let why = "the function's shape judged no PCI Express capability to read it in";
             return Err(io::Error::other(why));
         };
-        self.command.no_request_pending_in(express)
+        self.read_again(judged)?;
+        self.command.no_request_pending_in(judged)?;
+        self.read_again(judged)
     }
 
     fn close(self) -> io::Result<()> {
