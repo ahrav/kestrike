@@ -1832,6 +1832,9 @@ fn a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound() {
     flipped_once(&cell, &lost);
 }
 
+/// Behind the fence's detach, over a displaced volume that reads healthy, the loop that sent the detach and a loop
+/// restarted behind it answer each survey alike: `Alarm(Fence)`, no further detach and no flip. Once the loss reads
+/// again the restarted one flips once.
 #[test]
 fn a_loop_restarted_in_the_unconfirmed_wait_behind_the_fence_s_detach_alarms_fence_on_every_survey()
 {
@@ -1843,13 +1846,12 @@ fn a_loop_restarted_in_the_unconfirmed_wait_behind_the_fence_s_detach_alarms_fen
     assert!(mark.origin_us <= first.at + TICK_US, "{mark:?}");
     cell.fixture.world.volume(lost.active, in_use());
     let fence = Some(Verdict::Alarm(Reason::Fence));
-    let waited = turn(&mut cell);
-    let settling = Some(Verdict::Wait(Reason::Settling));
-    assert_eq!(
-        verdict(&waited),
-        settling,
-        "the kept loss evidence behind the detach"
-    );
+    for _ in 0..3 {
+        let waited = turn(&mut cell);
+        assert_eq!(verdict(&waited), fence, "the loop that sent the detach");
+        assert_eq!(waited.detaches, [], "{}", waited.at);
+        assert!(!flipped(&cell, &lost));
+    }
     cell.restart();
     let mut alarms = 0;
     for _ in 0..6 {
@@ -4151,19 +4153,12 @@ fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_
         let (detached, flip_at, behind) = flip_behind_a_peer_s_detach(Some(ahead));
         let fence = Verdict::Alarm(Reason::Fence);
         assert!(!behind.is_empty(), "{ahead:?}");
-        let alarmed = |(_, verdict): &(bool, Verdict)| *verdict == fence;
-        match ahead {
-            Ahead::Unconfirmed => {
-                assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
-                let own = |(past, verdict): &(bool, Verdict)| match verdict {
-                    Verdict::Wait(_) => !past,
-                    Verdict::Alarm(_) => *verdict == fence,
-                    Verdict::Advance => true,
-                };
-                assert!(behind.iter().all(own), "{behind:?}");
-            }
-            _ => assert!(behind.iter().all(alarmed), "{ahead:?}: {behind:?}"),
-        }
+        // Over a volume that it reads healthy the second loop withdraws the attempt once, past its loss stage's bound.
+        let withdraws = matches!(ahead, Ahead::Unconfirmed);
+        let alarmed = |(_, verdict): &(bool, Verdict)| {
+            *verdict == fence || (withdraws && *verdict == Verdict::Advance)
+        };
+        assert!(behind.iter().all(alarmed), "{ahead:?}: {behind:?}");
         assert!(
             flip_at >= bound(detached),
             "{ahead:?}: the flip {} behind the second loop's detach",
@@ -4669,13 +4664,18 @@ fn a_held_receipt_whose_barrier_never_landed_takes_the_barrier_once_from_the_loo
     assert!(!flipped(&cell, &lost));
 }
 
+/// A mark that a loop of another clock wrote is no loss for a second loop behind its own detach: it alarms `Fence` on
+/// each survey that reads the displaced volume healthy, but for the one on which it withdraws the attempt, and the
+/// flip keeps its two settle times behind that detach.
 #[test]
-fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evidence() {
+fn a_second_loop_behind_its_own_detach_takes_a_mark_of_another_clock_for_no_loss() {
     let (detached, flip_at, behind) =
         flip_behind_a_peer_s_detach_by(Some(Ahead::Unconfirmed), true);
     let fence = Verdict::Alarm(Reason::Fence);
     assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
-    assert!(!behind.contains(&(false, fence)), "{behind:?}");
+    let waits = |(_, read): &&(bool, Verdict)| *read != fence;
+    let others: Vec<_> = behind.iter().filter(waits).collect();
+    assert_eq!(others, [&(false, Verdict::Advance)], "one withdrawal");
     assert!(flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US);
 }
 

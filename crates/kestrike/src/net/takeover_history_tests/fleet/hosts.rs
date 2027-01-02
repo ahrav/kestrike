@@ -5425,6 +5425,13 @@ impl<'c> Fleet<'c> {
                 }
                 Effect::Unstall(at) => self.unstall(at),
                 Effect::Impair(at, on) => self.impair(at, on),
+                Effect::ErrorState(at, true) => {
+                    self.fail_volume(live, slots, at, super::volumes::Device::Stalled)?;
+                    self.list_state(at, true);
+                }
+                Effect::ErrorState(at, false) => {
+                    self.list_state(at, false);
+                }
                 Effect::DeviceError(at, Some(until)) => {
                     let until = until.saturating_add(self.host_start);
                     self.cells[at].erroring.push(until);

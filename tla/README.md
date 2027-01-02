@@ -1637,9 +1637,12 @@ commit on one read of the displaced record; the model holds no takeover, and
 its one other reader of that record is the binder. `loss-fence-stalled`
 checks the property beside `Safety`, and `batch-without-its-end` breaks it.
 
-`own` is each loop's memory of a detach it sent for the fence: behind it the
-loop reads the loss evidence that detach keeps (`ZoneLoop::loss_kept`) and
-takes no unconfirmed wait, and a restart ends it.
+`own` is each loop's memory of a detach it sent for the fence, and a restart
+ends it. The code's loop reaches its fence on a confirmed loss alone. Behind
+its own detach over an unconfirmed one it waits, writes the barrier of a
+listed instance and raises `Alarm(Fence)` at once
+(`ZoneLoop::fence_detached`), which is a step of `Ahead`. The model's loop can
+also go on to the flip there, a superset of the code's flips.
 
 `AlarmAtBound` is the liveness property: while the fence's stage stands in
 the store, a loop raises `Fence`, or the stage ends by the flip or a hold.

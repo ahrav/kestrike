@@ -11,7 +11,11 @@
 //!   `loss_run` complete views, so each listing of the run that reads it lost is a complete one. The settling
 //!   read of an issued receipt (SETTLE-AFTER-REFUSAL) sends read requests alone, so its step needs no such
 //!   admission; on a survey `plan::complete_loss` does not admit, `Sent::create` answers
-//!   `CreateError::Unknown` with no provider call, so that step sends no create.
+//!   `CreateError::Unknown` with no provider call, so that step sends no create. A mark that the receipt keeps of an
+//!   earlier loss (`ZoneLoop::loss_kept`) stands in for none of these readings: it makes the correlated hold due and
+//!   keeps the deploy phase from a restart, and it moves no shard. Two exits ask for no loss of the volume
+//!   (`plan::evidenced`): behind a sealed exit each effect follows without one, and behind an unfenced exit the
+//!   owner's host read lost on a complete view stands for it.
 //! - CORRELATED-HOLD: with `others > 0`, the active volume's confirmed loss and an unreleased receipt, the step's one
 //!   write is the hold, made by `Reconciler::replacement` for a new receipt or `Reconciler::latch` over a pending
 //!   receipt of any phase that is neither held nor released. The operator's `Reconciler::release_hold` clears a hold,
@@ -648,33 +652,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return created;
             }
         };
-        let kept = self.loss_kept(shard, records);
-        let beside = (if lost { others } else { 0 }, lost || kept);
+        let beside = (if lost { others } else { 0 }, lost);
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
             return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
-        let flips = kept
-            && self.volumes.health(volume, self.ticks) == Some(Health::Available)
-            && !spare_host_lost(tick.view, records)
-            && !closed_by_takeover(records);
-        let withdraws = exit == Exit::Outside && self.withdraws(tick, shard, records);
-        if withdraws && !flips {
+        if exit == Exit::Outside && self.withdraws(tick, shard, records) {
             return self.withdraw(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let step = (shard, target, host);
-        let stepped = self.created(
+        self.created(
             gate,
             tick,
             step,
             (&receipt, volume, beside),
             budget,
             effects,
-        );
-        match withdraws && stepped.1.is_none() && !tick.fenced.contains(&shard) {
-            true => self.withdraw(gate, (shard, target), (&receipt, volume, beside), budget),
-            false => stepped,
-        }
+        )
     }
 
     fn created(
@@ -702,8 +696,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (self.unconfirmed(gate, tick, at, records, budget), None);
         }
         let bar = (exit.as_ref()).filter(|_| reading == Exit::Unfenced);
-        let loss_read = evidenced(&self.bounds, tick.view, records);
-        let admitted = loss_read || (self.loss_kept(shard, records) && judged.complete);
+        let admitted = evidenced(&self.bounds, tick.view, records);
         let stored = created(records, volume);
         if reading == Exit::Sealed && stored.is_some_and(|made| made.state >= VolumeState::Retired)
         {
@@ -718,7 +711,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
             let behind = self.fence_detached(shard, records);
-            if !judged.complete || judged.streak < needed || (behind && !loss_read) {
+            if !judged.complete || judged.streak < needed || (behind && !admitted) {
                 return (
                     self.unconfirmed(gate, tick, (shard, target), records, budget),
                     None,
@@ -732,10 +725,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.reject((gate, bar), at, volume, trigger, budget);
         }
-        if loss_read && spare_host_lost(tick.view, records) {
+        if admitted && spare_host_lost(tick.view, records) {
             return self.withdraw_barred((gate, bar), at, (receipt, volume, beside), budget);
         }
-        if loss_read && abandon_cut(tick.view, records) {
+        if admitted && abandon_cut(tick.view, records) {
             return self.withdraw(gate, (shard, target), (receipt, volume, beside), budget);
         }
         let listed = listed_layout(receipt, tick.view);

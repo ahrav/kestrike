@@ -84,7 +84,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   decision; `Reconciler::flip`:
   "hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold.").
   The automatic caller of the loss route, the zone loop, checks more than that duty names. On each tick it
-  takes its flip for a created replacement under a receipt of cause `Loss` on a shared shard only where `evidenced` passes or `loss_kept` holds and the current judgement is complete, and its call of
+  takes its flip for a created replacement under a receipt of cause `Loss` on a shared shard only where `evidenced` passes, which on that receipt reads the loss on a complete view of the current survey, and its call of
   `Reconciler::fenced_flip`, of which `Reconciler::flip_to` is the public wrapper,
   follows the step's own read of the receipt, which equals the survey's receipt
   (`crates/kestrike/src/failover/zone_loop/replace.rs`, LOSS-NEEDS-EVIDENCE:
@@ -94,7 +94,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   FLIP-ENTRY:
   "FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the"
   "receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write").
-  FLIP-ENTRY names the step's call by its public wrapper, `flip_to`. LOSS-NEEDS-EVIDENCE names the fresh reading of the loss alone, and the guard in `created` of the same file admits the kept evidence as well when the current judgement is complete.
+  FLIP-ENTRY names the step's call by its public wrapper, `flip_to`. LOSS-NEEDS-EVIDENCE names the fresh reading of the loss, and the guard in `created` of the same file asks for it on each tick: no mark of an earlier loss stands in its place.
   The loss flip's checks stand behind a fence. `Reconciler::flip` stands under `#[cfg(test)]`, so it is
   compiled for the crate's tests alone. The zone loop's call, `Reconciler::fenced_flip`, runs the reads,
   checks and writes that it shares with `Reconciler::flip` through `flip_over` behind
@@ -112,7 +112,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   The loss rule reads a volume in state `error` by that state and waits for no value. In another state such a
   volume reads neither lost nor available, and the flip behind the fence can then stay
   unwritten. The withdrawal of an attempt and the enrollment beside a pending receipt need the reading as well, so
-  behind a detach of every host such a shard can remain without a serving owner until the volume lists a value, reads `error` or a person acts, but a loss flip that was sent earlier can still commit, and a new one can proceed sooner if `loss_kept` holds, the judgement is complete and the other flip checks pass.
+  behind a detach of every host such a shard can remain without a serving owner until the volume lists a value, reads `error` or a person acts, but a loss flip that was sent earlier can still commit.
   The second flip needs no evidence of a loss. It serves a retirement request that a host raised
   for the active volume, and only under an operator's release; the request alone moves nothing
   (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:

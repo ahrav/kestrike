@@ -130,6 +130,13 @@ pub(crate) enum Action {
     /// The zone double lists the volume of the shard at this cell index with status `impaired`; the heal lists it
     /// `ok` again.
     Impair(usize),
+    /// With `on`, the zone double lists the volume of the shard at this cell index in state `error` and every command
+    /// on it stalls. Otherwise the double lists it healthy, its commands complete over the bytes it held, and each
+    /// process that ended `Exit::Held` runs its next incarnation.
+    ErrorState {
+        at: usize,
+        on: bool,
+    },
     /// The operator releases the held replacement receipt of the shard at this cell index.
     Release(usize),
     /// The operator serves the retirement request of the shard at this cell index through RB-retirement exit B: a
@@ -303,6 +310,7 @@ impl Kind {
             Action::Stall(_)
             | Action::LoseVolume(_)
             | Action::Impair(_)
+            | Action::ErrorState { .. }
             | Action::Rerun(_)
             | Action::SwapDisk(_)
             | Action::BindDisk(_)
@@ -453,6 +461,7 @@ pub(crate) enum Effect {
     LoseVolume(usize),
     /// The zone double lists the cell's volume impaired when `true` and `ok` when `false`.
     Impair(usize, bool),
+    ErrorState(usize, bool),
     Release(usize),
     Retire(usize),
     Rerun(usize),
@@ -943,6 +952,7 @@ impl Faults {
             Action::Stall(at) => vec![Effect::Unstall(*at)],
             Action::LoseVolume(at) if on => vec![Effect::LoseVolume(*at)],
             Action::Impair(at) => vec![Effect::Impair(*at, on)],
+            Action::ErrorState { at, on: error } if on => vec![Effect::ErrorState(*at, *error)],
             Action::DeviceError(at) => {
                 let until = episode
                     .heal
@@ -974,6 +984,7 @@ impl Faults {
             Action::ReconcilerRead { .. } => Vec::new(),
             Action::Register(_)
             | Action::LoseVolume(_)
+            | Action::ErrorState { .. }
             | Action::Release(_)
             | Action::Retire(_)
             | Action::Rerun(_)

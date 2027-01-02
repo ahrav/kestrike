@@ -699,6 +699,15 @@ impl Fleet<'_> {
         self.set_condition(at, condition(ListedVolumeState::InUse, status));
     }
 
+    /// Lists cell `at`'s volume in state `error` when `error`, and healthy otherwise.
+    pub(super) fn list_state(&mut self, at: usize, error: bool) {
+        let listed = match error {
+            true => condition(ListedVolumeState::Error, VolumeStatus::Impaired),
+            false => condition(ListedVolumeState::InUse, VolumeStatus::Ok),
+        };
+        self.set_condition(at, listed);
+    }
+
     /// The operator's `release_hold` of cell `at`'s receipt, with the provider's call count before it. The count is
     /// taken with or without a receipt to release.
     pub(super) fn release_hold(&mut self, at: usize) {

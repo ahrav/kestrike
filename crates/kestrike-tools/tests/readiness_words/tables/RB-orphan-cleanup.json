@@ -254,7 +254,7 @@
   {"case": "a_committed_cleanup_reads_a_retired_volume_under_a_created_receipt_as_a_rejection_or_an_abandon_its_loop_owes",
    "document": "crates/kestrike/src/failover/zone_loop/replace.rs",
    "region": [{"after": "pub(super) fn replace("}, {"before": "fn idle("}, {"flat": true}],
-   "count": {"if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) { return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget); } let flips = kept": 1}},
+   "count": {"if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) { return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget); } if exit == Exit::Outside && self.withdraws(tick, shard, records) {": 1}},
   {"case": "the_zone_loop_rule_texts_name_the_owed_abandon_at_the_mark_endings_and_at_the_foreign_alarm",
    "document": "crates/kestrike/src/failover/zone_loop/actuate.rs",
    "region": [{"written": true}, {"after": "//! - WRITE-YIELD:"}, {"before": "//! - CALL-ROTATION:"}],

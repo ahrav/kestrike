@@ -622,7 +622,9 @@ fn the_recorded_disk_bound_again_keeps_its_generation_and_yields_the_unit() {
 
         cell.fixture.world.volume(volume(2), in_use());
         end_owner(&mut cell, 1);
-        cell.run_until(80, |cell| cell.shard(1).generation.get() > FIRST);
+        // Shard 2's attempt keeps the zone's one unit until the loop withdraws it over the healthy volume, past the
+        // three settle times of its stage.
+        cell.run_until(160, |cell| cell.shard(1).generation.get() > FIRST);
         moved_to(&cell, 1, &disks[1], FIRST + 1);
         let last = receipt(&cell, 1).unwrap();
         let mark = last.judged.unwrap();

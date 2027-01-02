@@ -662,32 +662,37 @@ fn an_abandon_behind_the_fence_drops_its_listings() {
     assert!(!flipped(&cell, &lost));
 }
 
+/// A displaced volume that reads healthy behind the loop's own detach holds the flip, and keeps the fence and its
+/// first listing for the survey that reads the loss again: the loop alarms `Fence` on each survey between, sends no
+/// further detach, and flips once the loss reads. A loop that flipped on the loss it had once read would move the
+/// shard off a volume that holds its objects.
 #[test]
-fn a_loss_that_stops_reading_confirmed_behind_the_fence_s_detach_flips_on_its_kept_loss_evidence() {
+fn a_loss_that_stops_reading_confirmed_behind_the_fence_s_detach_keeps_its_fence_and_alarms_on_each_survey()
+ {
+    use super::super::observe::error;
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     let at = kept(&mut cell);
     cell.fixture.world.volume(lost.active, in_use());
-    let turns = turns_to_flip(&mut cell, &lost);
-    for turn in &turns {
-        assert_ne!(
-            verdict(turn),
-            Some(Verdict::Alarm(Reason::Fence)),
-            "{}",
-            turn.at
-        );
-        assert_ne!(
-            verdict(turn),
-            Some(Verdict::Wait(Reason::Unconfirmed)),
-            "{}",
-            turn.at
-        );
-        assert!(turn.detaches.is_empty(), "{}", turn.at);
+    let bound = stage_limit(&cell);
+    let mut alarms = 0;
+    while cell.now_us < bound {
+        let waited = turn(&mut cell);
+        let fence = Some(Verdict::Alarm(Reason::Fence));
+        assert_eq!(verdict(&waited), fence, "{}", waited.at);
+        alarms += 1;
+        assert!(waited.detaches.is_empty());
+        assert!(!flipped(&cell, &lost));
+        assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(at)));
+        if cell.now_us + TICK_US >= bound {
+            cell.fixture.world.volume(lost.active, error());
+        }
     }
-    let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= at + SETTLE_US, "{flip_at} {at}");
-    assert!(flip_at < first.at + TICK_US + 3 * SETTLE_US, "{flip_at}");
+    assert!(alarms > 2, "{alarms}");
+    let turns = turns_to_flip(&mut cell, &lost);
+    assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -1802,34 +1807,28 @@ fn a_fence_designates_only_on_a_tick_whose_survey_lists_the_displaced_volume_cle
     generation_once(&cell, &lost);
 }
 
+/// A wait over kept loss evidence counts as a designation on each tick behind the clean listing, though it flips
+/// nothing: the deploy phase admits no restart beside a shard whose volume stands detached.
 #[test]
-fn a_flip_on_kept_loss_evidence_designates_on_its_own_tick() {
+fn a_wait_over_kept_loss_evidence_counts_as_a_designation_on_each_tick() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     cell.fixture.world.volume(lost.active, in_use());
-    let mut designated = None;
-    for _ in 0..FLIP_TICKS {
+    let bound = stage_limit(&cell);
+    while cell.now_us < bound {
         let survey = cell.survey();
         let view = survey.observation().zone.as_ref().unwrap();
         let read = crate::failover::zone_loop::actuate::records(view, shard(1)).unwrap();
         let fresh = crate::failover::zone_loop::plan::complete_loss(&read.judgement, 1);
-        assert!(!fresh, "the survey reads the loss");
+        assert!(!fresh, "premise: the survey reads no loss");
         let designates = cell.zone.designates(&survey);
         cell.actuate(&survey);
         let behind = cell.zone.designates(&survey);
         cell.after_actuate();
-        if flipped(&cell, &lost) {
-            designated = Some((designates, behind));
-            break;
-        }
+        assert_eq!((designates, behind), (true, true), "{}", cell.now_us);
+        assert!(!flipped(&cell, &lost), "{}", cell.now_us);
     }
-    assert_eq!(
-        designated,
-        Some((true, true)),
-        "ahead of the flip, behind it"
-    );
-    generation_once(&cell, &lost);
 }
 
 #[test]
@@ -2543,16 +2542,18 @@ fn a_receipt_that_moves_to_another_attempt_inside_the_writing_step_writes_no_fli
 
 #[test]
 fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_on_every_tick() {
-    a_fence_s_two_detaches_each_find_a_call(false);
+    a_fence_s_two_ticks_beside_two_attaches(false);
 }
 
+/// The displaced volume reads healthy behind the first of the fence's two detaches. The second is not sent: the step
+/// alarms `Fence` and keeps no call, so both attach steps send on that tick.
 #[test]
-fn a_named_spare_whose_fence_goes_on_over_kept_loss_evidence_keeps_a_call_beside_two_attach_steps()
-{
-    a_fence_s_two_detaches_each_find_a_call(true);
+fn a_volume_that_reads_healthy_behind_the_first_detach_loses_no_second_attachment_and_keeps_no_call()
+ {
+    a_fence_s_two_ticks_beside_two_attaches(true);
 }
 
-fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
+fn a_fence_s_two_ticks_beside_two_attaches(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
@@ -2601,6 +2602,12 @@ fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
         panic!("no two ticks at the fence within 20 ticks: {fenced:?}");
     };
     assert_eq!(first.0, Some(Verdict::Wait(Reason::Budget)), "{fenced:?}");
+    if recovers {
+        assert_eq!((first.1, first.2.len()), (1, 1), "{fenced:?}");
+        let alarms = Some(Verdict::Alarm(Reason::Fence));
+        assert_eq!(*second, (alarms, 2, Vec::new()), "{fenced:?}");
+        return;
+    }
     assert_eq!(
         second.0,
         Some(Verdict::Wait(Reason::Settling)),
@@ -3644,45 +3651,6 @@ fn a_spare_that_lists_warning_behind_the_fence_s_detach_alarms_fence_on_every_su
 }
 
 #[test]
-fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_flips_on_its_kept_loss_evidence()
- {
-    use super::super::observe::condition;
-    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    let first = turn(&mut cell);
-    assert!(!first.detaches.is_empty());
-    assert!(listed(&cell, lost.active).is_empty());
-    let unread = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
-    cell.fixture.world.volume(lost.active, unread);
-    let from = cell.fixture.world.events().len();
-    let turns = turns_to_flip(&mut cell, &lost);
-    for turn in &turns {
-        assert_ne!(
-            verdict(turn),
-            Some(Verdict::Alarm(Reason::Fence)),
-            "{}",
-            turn.at
-        );
-        assert_ne!(
-            verdict(turn),
-            Some(Verdict::Wait(Reason::Unconfirmed)),
-            "{}",
-            turn.at
-        );
-        assert!(turn.detaches.is_empty(), "{}", turn.at);
-    }
-    let flip_at = turns.last().unwrap().at;
-    assert!(
-        flip_at >= first.at + 2 * TICK_US + 2 * SETTLE_US,
-        "{flip_at}"
-    );
-    assert!(flip_at < first.at + TICK_US + 3 * SETTLE_US, "{flip_at}");
-    assert_eq!(attaches_since(&cell, from, lost.active), 0);
-    generation_once(&cell, &lost);
-    cell.clean();
-}
-
-#[test]
 fn a_lost_spare_behind_the_loop_s_own_detach_waits_under_fence_with_no_loss_read_fresh() {
     use super::super::observe::{condition, error};
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
@@ -3711,36 +3679,45 @@ fn a_lost_spare_behind_the_loop_s_own_detach_waits_under_fence_with_no_loss_read
     assert!(alarms > 2, "{alarms}");
 }
 
+/// The evidence of a loss that the loop keeps behind its own detach makes the correlated hold due beside an impaired
+/// volume, while the displaced volume reads healthy. Behind the operator's release the shard flips only once the loss
+/// reads again, and over a volume that stays healthy the attempt is withdrawn.
 #[test]
 fn kept_loss_evidence_beside_an_impaired_volume_latches_the_hold_until_its_release() {
+    use super::super::observe::error;
     use crate::failover::reconcile::OperatorRelease;
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    let first = turn(&mut cell);
-    assert!(!first.detaches.is_empty());
-    kept(&mut cell);
-    cell.fixture.world.volume(lost.active, in_use());
-    cell.fixture
-        .world
-        .volume(lost.other.active, super::warning());
-    for _ in 0..FLIP_TICKS {
+    for healthy in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty());
+        kept(&mut cell);
+        cell.fixture.world.volume(lost.active, in_use());
+        let other = lost.other.active;
+        cell.fixture.world.volume(other, super::warning());
         turn(&mut cell);
-        if flipped(&cell, &lost) || receipt(&cell, 1).is_some_and(|held| held.held) {
-            break;
+        let held = receipt(&cell, 1).unwrap();
+        assert!(
+            held.held,
+            "the kept evidence beside an impaired volume latches the hold"
+        );
+        let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), held.request);
+        assert!(released.unwrap().value().released);
+        for _ in 0..3 {
+            turn(&mut cell);
+            assert!(!flipped(&cell, &lost), "a flip over a healthy volume");
         }
+        if healthy {
+            for _ in 0..FLIP_TICKS {
+                turn(&mut cell);
+            }
+            assert_eq!(receipt(&cell, 1).unwrap().attempt, 2, "no withdrawal");
+            assert!(!flipped(&cell, &lost), "a flip over a healthy volume");
+            continue;
+        }
+        cell.fixture.world.volume(lost.active, error());
+        turns_to_flip(&mut cell, &lost);
+        generation_once(&cell, &lost);
     }
-    assert!(
-        !flipped(&cell, &lost),
-        "the flip commits beside an impaired volume"
-    );
-    let held = receipt(&cell, 1).unwrap();
-    assert!(
-        held.held,
-        "the kept evidence beside an impaired volume latches the hold"
-    );
-    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), held.request);
-    assert!(released.unwrap().value().released);
-    turns_to_flip(&mut cell, &lost);
-    generation_once(&cell, &lost);
 }
 
 #[test]
@@ -3754,8 +3731,8 @@ fn kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_a
         let waited = turn(&mut cell);
         assert_eq!(
             verdict(&waited),
-            Some(Verdict::Wait(Reason::Settling)),
-            "{case}: the kept evidence stands in place of the loss"
+            Some(Verdict::Alarm(Reason::Fence)),
+            "{case}: the kept evidence flips nothing"
         );
         match case {
             "a spent tick" => {
@@ -3779,34 +3756,39 @@ fn kept_loss_evidence_beside_an_impaired_volume_latches_under_an_operator_hold_a
     }
 }
 
-#[test]
-fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_version_alone() {
-    use super::super::observe::error;
+/// A zone behind the fence's detach whose displaced volume lists no status value and whose shard record another
+/// writer then wrote.
+fn rewritten_behind_the_detach(change: &str) -> (Cell, Lost) {
     use crate::failover::records::ShardRecord;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty(), "{change}");
+    cell.fixture.world.volume(lost.active, unvalued());
+    let mut other = super::super::actuate::owner(cell.store());
+    let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    match change {
+        "a takeover" => {
+            let successor = read.value().standby.expect("a named standby");
+            let target = Target::of(read.value());
+            other.take_over(&read, target, successor).unwrap();
+        }
+        "a restart of the owner" => {
+            other.bump(&read).unwrap();
+            assert_eq!(cell.shard(1).owner, lost.owner);
+        }
+        _ => drop(other.replace(&read, *read.value()).unwrap()),
+    }
+    (cell, lost)
+}
+
+/// No write behind the fence's detach stands in for the loss: over a displaced volume that lists no status value the
+/// loop waits under `Fence` behind a write-back of the shard record, a takeover and a restart of the owner alike, and
+/// flips once the volume reads lost.
+#[test]
+fn no_write_of_the_shard_record_behind_the_detach_stands_in_for_the_loss() {
+    use super::super::observe::error;
     for change in ["a write-back", "a takeover", "a restart of the owner"] {
-        let Fenced { mut cell, lost, .. } = fenced_zone();
-        let first = turn(&mut cell);
-        assert!(!first.detaches.is_empty(), "{change}");
-        cell.fixture.world.volume(lost.active, unvalued());
-        let mut other = super::super::actuate::owner(cell.store());
-        let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-        match change {
-            "a takeover" => {
-                let successor = read.value().standby.expect("a named standby");
-                let target = Target::of(read.value());
-                other.take_over(&read, target, successor).unwrap();
-            }
-            "a restart of the owner" => {
-                other.bump(&read).unwrap();
-                assert_eq!(cell.shard(1).owner, lost.owner);
-            }
-            _ => drop(other.replace(&read, *read.value()).unwrap()),
-        }
-        if change == "a write-back" {
-            turns_to_flip(&mut cell, &lost);
-            generation_once(&cell, &lost);
-            continue;
-        }
+        let (mut cell, lost) = rewritten_behind_the_detach(change);
         let through = cell.now_us + 3 * SETTLE_US;
         while cell.now_us < through {
             let waited = turn(&mut cell);
@@ -3818,6 +3800,55 @@ fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_
         cell.fixture.world.volume(lost.active, error());
         turns_to_flip(&mut cell, &lost);
         generation_once(&cell, &lost);
+    }
+}
+
+/// The kept evidence that makes the correlated hold due belongs to the owner and the generation of the detach.
+#[test]
+fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_version_alone() {
+    for change in ["a write-back", "a takeover", "a restart of the owner"] {
+        let (mut cell, lost) = rewritten_behind_the_detach(change);
+        cell.fixture
+            .world
+            .volume(lost.other.active, super::warning());
+        turn(&mut cell);
+        let held = receipt(&cell, 1).unwrap().held;
+        assert_eq!(held, change == "a write-back", "{change}");
+        assert!(!flipped(&cell, &lost), "{change}");
+    }
+}
+
+/// A mark whose run of lost readings is short of the loop's own loss run is no evidence of a loss: it makes no
+/// correlated hold due.
+#[test]
+fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
+    use crate::failover::loss::FenceMark;
+    use crate::failover::zone_loop::evidence::loss_run;
+    for short in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let needed = loss_run(cell.bounds.config().loss_ticks);
+        let record = cell.shard(1);
+        let gate = StandbyGate::qualified();
+        let mut other = peer(&cell);
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = (other.displacement(&gate, shard(1), target, named, &[], &[])).unwrap();
+        let mark = FenceMark {
+            volume: lost.active,
+            streak: needed - u32::from(short),
+            origin_us: cell.now_us,
+        };
+        (other.bar_marked(&gate, &witness, Some(mark))).unwrap();
+        let first = turn(&mut cell);
+        assert!(!first.detaches.is_empty(), "{short}");
+        let held = receipt(&cell, 1).unwrap();
+        assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
+        cell.fixture.world.volume(lost.active, unvalued());
+        cell.fixture
+            .world
+            .volume(lost.other.active, super::warning());
+        turn(&mut cell);
+        assert_eq!(receipt(&cell, 1).unwrap().held, !short, "{short}");
+        assert!(!flipped(&cell, &lost), "{short}");
     }
 }
 
@@ -3891,51 +3922,13 @@ fn a_peer_s_shard_write_behind_a_later_detach_raises_the_origin_a_tick_past_the_
     }
 }
 
+/// A lost volume on an incomplete view is no admitted loss: behind the detach the loop waits under `Fence`, and flips
+/// once the view is whole again for the loss run.
 #[test]
-fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
-    use crate::failover::loss::FenceMark;
-    use crate::failover::zone_loop::evidence::loss_run;
-    for short in [false, true] {
-        let Fenced { mut cell, lost, .. } = fenced_zone();
-        let needed = loss_run(cell.bounds.config().loss_ticks);
-        let record = cell.shard(1);
-        let gate = StandbyGate::qualified();
-        let mut other = peer(&cell);
-        let (target, named) = (Target::of(&record), record.spare.unwrap());
-        let witness = (other.displacement(&gate, shard(1), target, named, &[], &[])).unwrap();
-        let mark = FenceMark {
-            volume: lost.active,
-            streak: needed - u32::from(short),
-            origin_us: cell.now_us,
-        };
-        (other.bar_marked(&gate, &witness, Some(mark))).unwrap();
-        let first = turn(&mut cell);
-        assert!(!first.detaches.is_empty(), "{short}");
-        let held = receipt(&cell, 1).unwrap();
-        assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
-        cell.fixture.world.volume(lost.active, unvalued());
-        if !short {
-            turns_to_flip(&mut cell, &lost);
-            generation_once(&cell, &lost);
-            continue;
-        }
-        let through = cell.now_us + 3 * SETTLE_US;
-        while cell.now_us < through {
-            let waited = turn(&mut cell);
-            let fence = Some(Verdict::Alarm(Reason::Fence));
-            assert_eq!(verdict(&waited), fence, "{}", waited.at);
-            assert_eq!(waited.detaches, [], "{}", waited.at);
-            assert!(!flipped(&cell, &lost), "{}", waited.at);
-        }
-    }
-}
-
-#[test]
-fn kept_loss_evidence_on_an_incomplete_view_holds_the_flip_under_fence_until_the_view_is_whole() {
+fn an_incomplete_view_behind_the_detach_holds_the_flip_under_fence_until_the_view_is_whole() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
-    cell.fixture.world.volume(lost.active, in_use());
     let other = lost.other.active;
     let rows = &mut cell.fixture.world.volumes;
     let at = rows.iter().position(|row| row.volume == other).unwrap();
@@ -4026,7 +4019,7 @@ fn a_survey_that_lists_the_displaced_volume_in_use_with_no_attachment_record_is_
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
     let read = replace_of(&outcomes, 1).map(|step| step.verdict);
-    assert_eq!(read, Some(Verdict::Wait(Reason::Unlisted)));
+    assert_eq!(read, Some(Verdict::Alarm(Reason::Fence)));
     assert_eq!(
         cell.zone.fence_kept(shard(1)),
         None,
@@ -4039,7 +4032,8 @@ fn a_survey_that_lists_the_displaced_volume_in_use_with_no_attachment_record_is_
 }
 
 #[test]
-fn a_spare_host_lost_behind_the_detach_on_kept_evidence_never_waits_unconfirmed_with_no_alarm() {
+fn a_spare_host_lost_behind_the_detach_over_an_unread_volume_never_waits_unconfirmed_with_no_alarm()
+{
     use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
     let Fenced {
         mut cell,
@@ -4299,7 +4293,8 @@ fn a_fence_s_first_listing_takes_the_next_survey_s_time_and_the_fence_settles_a_
 
 /// The survey that dates a fence's first listing settles nothing, however late it comes. The loop stands still for a
 /// whole settle time behind the step that kept the listing, so its next survey stands the settle time behind the
-/// listing's own survey and gives the listing its own time. That survey's step waits, and the flip follows a settle
+/// listing's own survey and gives the listing its own time. That survey's gap also ends the run of the loss, so its
+/// step alarms `Fence`, and the flip follows a settle
 /// time behind it and not one microsecond sooner.
 #[test]
 fn the_survey_that_dates_a_fence_s_first_listing_settles_nothing_however_late_it_comes() {
@@ -4308,7 +4303,7 @@ fn the_survey_that_dates_a_fence_s_first_listing_settles_nothing_however_late_it
     let dated = own + SETTLE_US;
     cell.now_us = dated;
     let dating = turn(&mut cell);
-    assert_eq!(verdict(&dating), Some(Verdict::Wait(Reason::Settling)));
+    assert_eq!(verdict(&dating), Some(Verdict::Alarm(Reason::Fence)));
     assert!(!flipped(&cell, &lost), "the dating survey");
     while cell.now_us < dated + SETTLE_US {
         let waited = turn(&mut cell);

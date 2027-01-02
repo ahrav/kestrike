@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -406,14 +406,16 @@ pending receipt step 2 admits, does not wait for it.
   reads: with the retirement's witness in the entry it repeats the receipt's move, and with no witness, on a
   survey that reads the volume's record retired and paired with the shard, it settles the shard record and then
   moves the receipt, whichever writer retired the volume
-  ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2). One receipt at `Created` goes on to its flip under such a
-  loss: where the running loop itself sent a detach for this attempt's loss fence, the evidence that the receipt's
-  fence mark keeps stands in place of the reading, on a tick whose view is complete (`ZoneLoop::loss_kept`), and the
-  flip follows two clean listings of the active volume. A restarted loop keeps no such detach and waits until
-  it has sent its own.
+  ([RB-orphan-cleanup](RB-orphan-cleanup.md), step 2). No receipt at `Created` goes on to its flip under such a
+  loss, also behind a detach that a loop sent for this attempt's fence: the flip waits for a complete view that reads
+  the loss, and from the first survey behind that detach `fence-overdue` pages for the shard. Where the active volume
+  reads available, the withdrawal above ends that wait with no act of yours: the receipt's `attempt` then reads one
+  higher, and the shard gets a standby that takes over on its own volume. Beside another impaired or lost volume the
+  loop holds the receipt in that wait, since the loss that it read ahead of its own detach counts for the hold: steps
+  1 to 4 come first, and the withdrawal behind the release. Do not delete the lost volume ahead of the
+  flip: a listing that leaves the volume out reads no loss, so the flip waits behind it, and no withdrawal comes.
   A detached active volume in another state than `error` can list no status value (the row DETACHED-STATUS of
-  `docs/storage-assumptions.md`), and
-  then neither the flip nor the withdrawal of a restarted loop, or of a loop whose build writes no fence mark, comes:
+  `docs/storage-assumptions.md`), and then neither the flip nor the withdrawal comes:
   both ask for a value. `fence-overdue` pages for the shard, whose former hosts are detached, so it serves nothing.
   List the volume with its state and its status checks. Where it reads `error`, open the case with
   `{escalation_provider}`; where it reads available, wait for its first check. In both cases escalate to
@@ -606,8 +608,7 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   and takes the four acts step 5's Deviation names and no other: the retirement of a lost created volume if
   the view and its run suffice, the withdrawal of an attempt over a volume that reads healthy again, the retirement
   of a rejected volume, and the finish of an abandon whose entry
-  this loop process keeps in memory. The flip on kept evidence that step 5's Deviation states stands apart from the
-  four. That finish needs the entry, a write of the tick's budget and a receipt
+  this loop process keeps in memory. That finish needs the entry, a write of the tick's budget and a receipt
   that reads as the survey read it, and under an entry with no witness a survey that reads the volume's record
   retired and paired with the shard; the records show no entry, and a restarted loop keeps none, nor does a
   loop that actuated a survey

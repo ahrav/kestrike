@@ -351,7 +351,9 @@ Look(l) ==
 \* origin to this survey's time plus a tick, the origin a fence made at
 \* this survey takes (`ZoneLoop::fence_read` ahead of the owed barrier,
 \* `ZoneLoop::fence`). A held receipt or a flipped shard refuses the read
-\* and ends the step.
+\* and ends the step. The code reaches the fence on a confirmed loss alone;
+\* the model goes on behind the loop's own detach too, a superset of the
+\* code's flips.
 Witness(l) ==
     /\ pc[l] = "look" /\ (confirmed \/ own[l])
     /\ IF flipped \/ rheld
@@ -445,9 +447,9 @@ Withheld(l, takes) ==
 \* the survey listed that the bound entries of `Seen` hold writes the
 \* barrier (`ZoneLoop::barred`). A barrier written over a witness read
 \* again raises the origin where its shard read moved
-\* (`ZoneLoop::fence_read`). A loop behind its own detach reads the loss
-\* evidence that detach keeps (`ZoneLoop::loss_kept`) and takes no
-\* unconfirmed wait.
+\* (`ZoneLoop::fence_read`). Behind the loop's own detach this wait is a
+\* step of `Ahead`: the loop holds its fence, and the code raises Fence on
+\* each such survey (`ZoneLoop::fence_detached`).
 Wait(l) ==
     /\ pc[l] = "look" /\ ~confirmed /\ ~own[l] /\ ~slost[l]
     /\ held' = [m \in Loops |-> held[m] \/ m = l]
@@ -458,8 +460,8 @@ Wait(l) ==
     /\ UNCHANGED << sent, past, dmax, own, pkOn, pkEarly, next >>
 
 \* A wait of the step ahead of its fence for the spare's state or its host's
-\* (`ZoneLoop::ahead_of_fence`), on the loss evidence the step admits or the
-\* evidence the loop's own detach keeps, ahead of the barrier a stamped
+\* (`ZoneLoop::ahead_of_fence`) on a confirmed loss, or the unconfirmed wait
+\* behind the loop's own detach, ahead of the barrier a stamped
 \* return owes. An instance the survey listed that the bound entries of
 \* `Seen` hold writes the barrier, over the fence the loop holds or over a
 \* witness read for it alone where it holds none (`ZoneLoop::barred`,

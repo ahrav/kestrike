@@ -1608,8 +1608,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Phase::Issued => admitted || settles_by_read(provider, &receipt.layout),
             Phase::Open => admitted,
             Phase::Created(made) => {
-                let kept_loss = self.loss_kept(shard, held) && held.judgement.complete;
-                let admitted = admitted || kept_loss;
                 let attacher = created(held, made).and_then(debtor);
                 let live = attacher
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());

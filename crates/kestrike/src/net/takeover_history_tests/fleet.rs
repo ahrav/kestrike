@@ -226,6 +226,8 @@ mod restarting_tests;
 #[cfg(test)]
 mod returned_owner_tests;
 #[cfg(test)]
+mod returned_volume_tests;
+#[cfg(test)]
 mod serving_tests;
 #[cfg(test)]
 mod standby_quorum_tests;

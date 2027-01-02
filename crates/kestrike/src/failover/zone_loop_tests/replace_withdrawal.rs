@@ -643,8 +643,10 @@ fn moves_host(cell: &mut Cell, host: Host) {
     assert_eq!(rebuilt, Some(Ok(())));
 }
 
+/// A displaced volume that reads healthy behind the fence's detach is withdrawn whatever stage the spare has reached,
+/// one that can go on to its fence and its flip among them.
 #[test]
-fn a_kept_loss_beside_a_spare_that_cannot_reach_the_fence_withdraws_over_a_healthy_volume() {
+fn a_spare_at_any_stage_behind_the_detach_is_withdrawn_over_a_healthy_volume() {
     for state in [
         Spare::Advances,
         Spare::Unlisted,
@@ -670,9 +672,8 @@ fn a_kept_loss_beside_a_spare_that_cannot_reach_the_fence_withdraws_over_a_healt
             turn(&mut cell);
             ticks += 1;
         }
-        assert_eq!(flipped(&cell, &lost), state == Spare::Advances, "{state:?}");
-        let withdrawn = u32::from(state != Spare::Advances);
-        assert_eq!(attempt(&cell), 1 + withdrawn, "{state:?}");
+        assert!(!flipped(&cell, &lost), "{state:?}");
+        assert_eq!(attempt(&cell), 2, "{state:?}");
     }
 }
 
@@ -791,15 +792,59 @@ fn a_withdrawal_in_a_build_that_writes_no_fence_mark_ends_the_attempt_and_leaves
     }
 }
 
+/// The seconds behind a loss at which the shard is served again, at the default times: a volume that stays lost
+/// behind the loop's detach is flipped at 690, and one that reads healthy from that detach on has its attempt
+/// withdrawn at 920, three settle times behind the spare's create at 20, its next standby named at 960 and its next
+/// owner at 1,560. The decision on a lost volume's replacement states them as the price of the wait.
+#[test]
+fn a_volume_that_came_back_has_its_next_owner_870_s_behind_the_flip_of_a_lost_one() {
+    for returns in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        cell.fixture.waiting = true;
+        let from = cell.now_us;
+        let spared = |cell: &Cell| cell.shard(1).spare.is_some();
+        let (mut detached, mut named, mut times) = (false, false, Vec::new());
+        while times.len() < if returns { 3 } else { 1 } {
+            let at = (cell.now_us - from) / 1_000_000;
+            assert!(at < 7_000, "{returns}: {times:?}");
+            let successor = round(&mut cell);
+            named |= spared(&cell);
+            if !detached && named && !lists(&cell, lost.active, lost.owner) {
+                detached = true;
+                if returns {
+                    cell.fixture.world.volume(lost.active, in_use());
+                }
+            }
+            let standby = cell.shard(1).standby;
+            let next = match times.len() {
+                _ if !returns => flipped(&cell, &lost),
+                0 => named && !spared(&cell),
+                1 => standby.is_some() && standby != lost.standby,
+                _ => successor.is_some(),
+            };
+            if next {
+                times.push(at);
+            }
+        }
+        let expected: &[u64] = if returns { &[920, 960, 1_560] } else { &[690] };
+        assert_eq!(times, expected, "returns {returns}");
+    }
+}
+
+/// A displaced volume that lists no status value, or that a listing leaves out as it does a deleted one, reads neither
+/// lost nor available. Each loop waits behind the detach under `Fence`, writes no flip, withdraws nothing and enrolls
+/// no standby. The volume that lists a value again settles; the deleted one stays in the wait.
 #[test]
 fn a_detached_volume_with_no_status_waits_under_the_fence_alarm_until_it_lists_one() {
-    for (marked, restart, flips_over) in [
-        (true, false, true),
+    for (marked, restart, deleted) in [
+        (true, false, false),
         (true, true, false),
         (false, false, false),
         (false, true, false),
+        (true, false, true),
+        (true, true, true),
     ] {
-        let case = format!("mark {marked} restart {restart}");
+        let case = format!("mark {marked} restart {restart} deleted {deleted}");
         let _unwritten = (!marked).then(crate::failover::loss::WriterHeld::set);
         let (mut cell, lost, _) = barrier_due();
         assert_eq!(turn(&mut cell).detaches.len(), 2);
@@ -807,19 +852,22 @@ fn a_detached_volume_with_no_status_waits_under_the_fence_alarm_until_it_lists_o
         if restart {
             cell.restart();
         }
-        cell.fixture.world.volume(lost.active, unvalued());
+        match deleted {
+            true => cell.fixture.world.volumes = cell.fixture.world.omitting(lost.active),
+            false => cell.fixture.world.volume(lost.active, unvalued()),
+        }
         let next = cell.volume(1).next;
         let mut last = None;
         for _ in 0..ROUNDS / 5 {
             last = verdict(&turn(&mut cell));
         }
-        assert_eq!(flipped(&cell, &lost), flips_over, "{case}");
-        if flips_over {
-            continue;
-        }
+        assert!(!flipped(&cell, &lost), "{case}");
         assert_eq!(attempt(&cell), 1, "{case}: no withdrawal");
         assert_eq!(cell.volume(1).next, next, "{case}: no new entry");
         assert_eq!(last, Some(Verdict::Alarm(Reason::Fence)), "{case}");
+        if deleted {
+            continue;
+        }
         cell.fixture.world.volume(lost.active, in_use());
         settles(&mut cell, &case);
     }
