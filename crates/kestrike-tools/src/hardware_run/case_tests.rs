@@ -290,7 +290,7 @@ pub(crate) fn run(execution: &mut Execution<'_>, bench: &Bench) -> Ran {
     let _groups: Vec<Group> = held
         .iter()
         .filter(|(group, _)| *group != 0)
-        .map(|(group, _)| Group(*group))
+        .map(|(group, _)| Group::new(*group))
         .collect();
     let entry = match execution.section().get("cases") {
         Some(Value::Array(entries)) => match entries.as_slice() {

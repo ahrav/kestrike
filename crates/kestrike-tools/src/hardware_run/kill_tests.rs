@@ -28,20 +28,38 @@ const SERVE: &str = r#"echo READY; read line < "$CUE"; exit 0"#;
 /// [`SERVE`] with a member in the leader's group that outlives the leader.
 const BROOD: &str = r#"sleep 600 & echo READY; read line < "$CUE"; exit 0"#;
 
-/// `Group` holds the process group of a case its test started. On drop, while this process holds the
-/// leader unreaped, the PID names that group: the group gets SIGKILL, which also ends a stopped
-/// member. `Group` polls `waitpid` for the leader until it reaps the leader, encounters an error, or
-/// reaches [`LIMIT`].
-pub(crate) struct Group(pub(crate) u32);
+/// `Group` holds the process group of a case its test started, by the identity of its leader.
+/// [`Group::new`] opens the leader's record in the kernel's process table while this process
+/// holds the leader as an unreaped child, so the open record names that one process, whatever
+/// process holds its number later. On drop, while that record still reads, which it does until
+/// the leader is reaped, the PID names that group: the group gets SIGKILL, which also ends a
+/// stopped member, and `Group` polls `waitpid` for the leader until it reaps the leader,
+/// encounters an error, or reaches [`LIMIT`]. Behind a reap of the leader the drop sends
+/// nothing: the number can by then name a child that another case of the test process started.
+pub(crate) struct Group {
+    group: u32,
+    record: File,
+}
+
+impl Group {
+    /// `group` is the PID of a leader that this process holds unreaped at the call.
+    pub(crate) fn new(group: u32) -> Self {
+        let pid = libc::pid_t::try_from(group).expect("a pid fits pid_t");
+        Self {
+            group,
+            record: crate::process::tests::open_record(pid),
+        }
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if !matches!(held(self.0), Ok(Held::Running | Held::Ended(_))) {
+        if crate::process::tests::released(&self.record) {
             return;
         }
-        let group = libc::pid_t::try_from(self.0).expect("a pid fits pid_t");
-        // SAFETY: `killpg` takes two integers. `held` read the leader as an unreaped child of this
-        // process just now, so `group` names the group the test started.
+        let group = libc::pid_t::try_from(self.group).expect("a pid fits pid_t");
+        // SAFETY: `killpg` takes two integers. The leader's record read just now, so the leader
+        // is an unreaped child of this process, and `group` names the group the test started.
         unsafe { libc::killpg(group, libc::SIGKILL) };
         let begun = Instant::now();
         while begun.elapsed() < LIMIT {
@@ -193,7 +211,7 @@ fn served_by<'a>(
         Ok(supervised) => supervised,
         Err(error) => panic!("the case starts: {error}"),
     };
-    let group = Group(supervised.pid());
+    let group = Group::new(supervised.pid());
     match supervised.ended() {
         Ok(Ended::Kill) => {}
         other => panic!("the case reaches its kill point, not {other:?}"),

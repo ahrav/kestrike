@@ -388,8 +388,7 @@ fn the_stopped_line_names_the_runners_then_the_dumped_members_then_the_step() {
 }
 
 #[test]
-fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that_fails_counts_none()
-{
+fn a_failed_listing_of_the_table_is_an_error_and_a_task_list_that_is_absent_counts_none() {
     let scratch = Scratch::new("stop-listing");
     let proc = scratch.0.join("proc");
     assert!(matches!(
@@ -411,7 +410,15 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
         integers(&[10]),
         "a running record whose tasks cannot be listed runs, and a dead member does not"
     );
+    // An entry under a PID's name that is no directory: the read of its record fails with
+    // `ENOTDIR`, which is no absence, so the walk gives no list.
     fs::write(proc.join("8"), "").expect("written");
+    let failed = group_running(7, &proc);
+    assert!(
+        matches!(&failed, Err(CustodyError::Processes(error)) if error.raw_os_error() == Some(libc::ENOTDIR)),
+        "{failed:?}"
+    );
+    fs::remove_file(proc.join("8")).expect("removed");
     fs::create_dir_all(proc.join("9")).expect("made");
     fs::write(proc.join("9/stat"), b"9 (x) R 1 7 \xff\n").expect("written");
     assert!(matches!(
@@ -629,6 +636,125 @@ fn each_walk_reads_the_table_as_it_stands_then() {
         "{failed:?}"
     );
     assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
+}
+
+/// `reaped_at` puts at `record` a link to the record of a process of the kernel's table that
+/// has been reaped. It starts a child, opens the child's record while the child is unreaped,
+/// reaps the child and links `record` to that descriptor, which stays open while the test
+/// process lives. A read through the link opens the same record, and the kernel fails it with
+/// `ESRCH`: the process is gone, and its number names nothing the read could reach.
+fn reaped_at(record: &Path) {
+    use std::os::fd::IntoRawFd;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", ":"])
+        .spawn()
+        .expect("a child starts");
+    let kept = fs::File::open(format!("/proc/{}/stat", child.id()));
+    let kept = kept.expect("the child's record opens");
+    child.wait().expect("the child is reaped");
+    let kept = kept.into_raw_fd();
+    fs::remove_file(record).expect("the record is removed");
+    std::os::unix::fs::symlink(format!("/proc/self/fd/{kept}"), record)
+        .expect("the link takes the record's name");
+    let read = fs::read(record).expect_err("the read of a reaped process's record fails");
+    assert_eq!(read.raw_os_error(), Some(libc::ESRCH), "{read}");
+}
+
+/// A member that ran at the walk ahead of the limit and whose record cannot be read at the limit,
+/// for another cause than its absence, refuses the proof. Each row stands member 9 as running
+/// beside the stopped leader 7 and changes the table at the reading that stands at the limit,
+/// behind the one walk that listed 9 as running. The first row puts a directory where the
+/// member's record stood, whose read the kernel fails with `EISDIR`. The second restates the
+/// member as stopped and puts a directory where the record of its one task stood. The third
+/// restates the member as stopped and puts a file where its task list stood, whose listing the
+/// kernel fails with `ENOTDIR`. Each is an error of the last walk, the table's own
+/// ([`CustodyError::Processes`]) with the kernel's number.
+///
+/// The case rejects a proof that takes a read that failed for a member or a task that is gone:
+/// its last walk lists no running member in each row, which reads as every member stopped, and
+/// the close then asks the controller. The control rows change the table at that reading to
+/// what a read finds absent, and each leaves an empty list and a proof that passes. The first
+/// removes the member's entry whole. The second keeps the member's directory and removes its
+/// record alone, and the third restates the member as stopped and removes the record of its one
+/// task alone, so the walk lists the member's name and the read finds no record. The last two
+/// put a link to a record of the kernel's table whose process has been reaped at the member's
+/// record and at its task's ([`reaped_at`]): the kernel fails the read with `ESRCH`, as it does
+/// for a process that ends between a listing and a read.
+///
+/// The control rows reject a proof that takes an absent record for a fault: one that fails on a
+/// record missing under a listed name, which the first row alone never reads, and one that takes
+/// `ENOENT` alone for absence.
+#[test]
+fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refuses_the_proof() {
+    type Change = fn(&Path);
+    let member: Change = |proc| {
+        let record = proc.join("9/stat");
+        fs::remove_file(&record).expect("the member's record is removed");
+        fs::create_dir(&record).expect("a directory takes the record's name");
+    };
+    let task: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        let record = proc.join("9/task/9/stat");
+        fs::remove_file(&record).expect("the task's record is removed");
+        fs::create_dir(&record).expect("a directory takes the task record's name");
+    };
+    let tasks: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        let list = proc.join("9/task");
+        fs::remove_dir_all(&list).expect("the task list is removed");
+        fs::write(&list, "").expect("a file takes the task list's name");
+    };
+    let gone: Change = |proc| fs::remove_dir_all(proc.join("9")).expect("the member goes");
+    let record_gone: Change = |proc| {
+        fs::remove_file(proc.join("9/stat")).expect("the member's record is removed");
+    };
+    let task_gone: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        fs::remove_file(proc.join("9/task/9/stat")).expect("the task's record is removed");
+    };
+    let record_reaped: Change = |proc| reaped_at(&proc.join("9/stat"));
+    let task_reaped: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        reaped_at(&proc.join("9/task/9/stat"));
+    };
+    let rows: [(&str, Change, Option<i32>); 8] = [
+        ("member", member, Some(libc::EISDIR)),
+        ("task", task, Some(libc::EISDIR)),
+        ("tasks", tasks, Some(libc::ENOTDIR)),
+        ("gone", gone, None),
+        ("record-gone", record_gone, None),
+        ("task-gone", task_gone, None),
+        ("record-reaped", record_reaped, None),
+        ("task-reaped", task_reaped, None),
+    ];
+    let mut wrong = Vec::new();
+    for (name, change, refusal) in rows {
+        let scratch = Scratch::new("stop-unread");
+        let proc = scratch.0.join(name);
+        short(&proc, 7, "T", 7, &["T"]);
+        short(&proc, 9, "R", 7, &["R"]);
+        assert_eq!(
+            group_running(7, &proc).expect("the table reads ahead of the limit"),
+            integers(&[9]),
+            "{name}: the member runs at the walk ahead of the limit"
+        );
+        let table = proc.clone();
+        let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+        clocks.on_read = RefCell::new(Box::new(move |at| {
+            if at == 1 {
+                change(&table);
+            }
+        }));
+        let proved = stopped(7, Duration::from_secs(10), &proc, &mut clocks);
+        assert_eq!((clocks.read.get(), clocks.slept), (2, 0), "{name}");
+        match (refusal, &proved) {
+            (None, Ok(running)) if running.is_empty() => {}
+            (Some(number), Err(StopError::Processes(CustodyError::Processes(error))))
+                if error.raw_os_error() == Some(number) => {}
+            _ => wrong.push(format!("{name}: the proof gave {proved:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

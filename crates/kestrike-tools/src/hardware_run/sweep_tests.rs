@@ -9,6 +9,9 @@
 
 use super::*;
 use crate::hardware_host::Kernel;
+use crate::hardware_run::ending::tests::{
+    Faults, Finished, UNREAD, refused_proof, undecoded, unstopped, unwritten_at_a_clean_close,
+};
 use crate::hardware_run::recorded::{Family, MANIFEST, SCRIPTS, admitted};
 use crate::paths::tests::Scratch;
 use crate::restart::{rerun, started_again};
@@ -483,6 +486,20 @@ fn replay(names: &[&str]) {
     }
 }
 
+/// The roles that the recorded sweep of `row` started, each with its arguments, sorted by
+/// dotted role label: the form of [`Place::started`].
+fn starts(row: &Value) -> Vec<(String, Vec<String>)> {
+    let mut recorded: Vec<(String, Vec<String>)> = object(field(row, "started"))
+        .iter()
+        .map(|(label, argv)| {
+            let argv = list(argv).iter().map(|word| string(word).to_owned());
+            (dotted(label.to_str().unwrap()), argv.collect())
+        })
+        .collect();
+    recorded.sort();
+    recorded
+}
+
 /// `replayed` sweeps the laid `row` in `place` and compares the sweep with the recording: the
 /// exit and the lines, the markers a row records, and the second sweep of a row that records
 /// one. `replayed` requires the `.argv` files in `stand` to match the roles and arguments in
@@ -508,14 +525,7 @@ fn replayed(place: &Place, row: &Value) {
         recorded.1 = recorded.1.replace(script, &tool);
     }
     assert_eq!(got, recorded, "{name}");
-    let mut recorded: Vec<(String, Vec<String>)> = object(field(row, "started"))
-        .iter()
-        .map(|(label, argv)| {
-            let argv = list(argv).iter().map(|word| string(word).to_owned());
-            (dotted(label.to_str().unwrap()), argv.collect())
-        })
-        .collect();
-    recorded.sort();
+    let recorded = starts(row);
     assert_eq!(place.started(&pids), recorded, "{name}");
     let reserved = object(field(row, "reserved"));
     assert_eq!(reserved.len(), recorded.len(), "{name}: the reservations");
@@ -644,6 +654,148 @@ fn a_budget_the_roles_meet_admits_them_and_the_largest_exit_is_the_sweeps() {
 #[test]
 fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
     replay(&ROLE_HELD);
+}
+
+/// The recorded sweep of a role that exits 4, with the exit of a role of the lane in the place
+/// of the stand-in's: a role whose stop proof was refused at its close and at its ending step,
+/// as `refused_proof` of the ending step's cases runs it. The sweep ends with the recorded
+/// exit, each role of the profile behind the held one has its recorded `unrun` line, and the
+/// sweep starts the roles the recording started and no other.
+///
+/// The case rejects a role that ends such a case with exit 2: the sweep then starts the first
+/// role of the next profile on the host.
+#[test]
+fn a_role_whose_stop_proof_is_refused_keeps_every_later_role_of_the_sweep_unrun() {
+    let faults = Faults {
+        close: true,
+        hold: true,
+        boot: false,
+    };
+    let ended = refused_proof("sweep-proof-refused", faults);
+    let mut row = rows(&ROLE_HELD).remove(0);
+    let Value::Object(members) = &mut row else {
+        panic!("a recorded row is an object");
+    };
+    let Some(Value::Object(roles)) = members.get_mut("roles") else {
+        panic!("the row holds its roles' plans");
+    };
+    let Some(Value::Object(plan)) = roles.get_mut("ena-pair/owner") else {
+        panic!("the row holds the held role's plan");
+    };
+    let exit = crate::json::Integer::from(u64::from(ended.code));
+    plan.insert("exit", Value::Integer(exit));
+    let place = Place::new();
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let later = |text: &str| -> Vec<String> {
+        let behind = |line: &&str| line.starts_with("- host-pair-two-owners-sigkill/");
+        text.lines().filter(behind).map(str::to_owned).collect()
+    };
+    let (recorded_code, recorded) = pair(field(&row, "result"));
+    assert_eq!(recorded_code, 4);
+    assert_eq!(
+        (ended.code, i32::from(code.unwrap()), later(&text)),
+        (4, recorded_code, later(&recorded))
+    );
+    assert_eq!(place.started(&[]), starts(&row));
+}
+
+/// `fenced` asks admission of a sweep of another episode with the custody directory of a
+/// role that has ended, as `ended` holds it, whose case's group has ended as well. The sweep
+/// reads the role's process table again, which holds no record of the group, and the role's
+/// boot identity. It requires that the sweep ends with exit 4 and the one line of a held
+/// host, which names the device marker of the group with the cause `why`, that it starts no
+/// role, and that the device marker is the one entry of the custody directory behind it: the
+/// reading of the admission drops the group's marker with the group.
+fn fenced(ended: &Finished, why: &str) {
+    let root = ended.bench.root();
+    let place = Place::at_root(PathBuf::from(root), None);
+    if place.at("proc/1").exists() {
+        fs::remove_dir_all(place.at("proc/1")).unwrap();
+    }
+    fs::copy(place.at("boot_id"), place.at("boot")).unwrap();
+    fs::create_dir(place.at("stand")).unwrap();
+    let row = rows(&["words-default"]).remove(0);
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let held = format!(
+        "custody held on this host: [\"an unknown group of host-pair/owner (episode e1): \
+         unknown: the stop of the case's device functions is unproven: {why}; no mappings \
+         file names its port; the host is left for an operator; remove \
+         {root}/custody/device-e1-{}.json once the case's device functions are shown stopped \
+         or the host is contained\"]; contain the groups and remove their markers under \
+         {root}/custody before any role runs here\n",
+        ended.group
+    );
+    assert_eq!((i32::from(code.unwrap()), text), (4, held));
+    assert!(place.started(&[]).is_empty(), "the sweep starts no role");
+    let (markers, _) = place.markers();
+    let names: Vec<&str> = markers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [format!("device-e1-{}.json", ended.group)],
+        "the group's marker went with the group"
+    );
+}
+
+/// A role whose stop proof was refused at its ending step's hold, behind a close that left
+/// no device marker, as `refused_proof` runs it, has ended, and so has its case's group. A
+/// sweep of another episode then asks admission with the role's custody directory
+/// ([`fenced`]). The device marker the ending step laid still holds the host: the sweep ends
+/// with exit 4 and the one line of a held host, which names the marker and the hold's
+/// error, and starts no role.
+///
+/// The case rejects an ending step that leaves a refused proof with the group's marker and a
+/// row alone: the admission's reading then drops that marker, nothing holds the host, and the
+/// sweep starts its first role in a boot where the stop of the case's device functions was
+/// never shown.
+#[test]
+fn a_refused_stop_proof_holds_the_next_admission_of_its_custody_directory_for_the_device() {
+    let faults = Faults {
+        close: false,
+        hold: true,
+        boot: false,
+    };
+    let ended = refused_proof("sweep-proof-fenced", faults);
+    let hold = undecoded(ended.bench.root());
+    let why = format!("the ending step did not prove the stop of the case's process group: {hold}");
+    fenced(&ended, &why);
+}
+
+/// A role whose stop proof was refused at its close, with no grace requested, and whose
+/// ending step then held the stopped group and passed, as `refused_proof` runs it, has
+/// ended, and so has its case's group. The device marker the close laid at its refused proof
+/// holds the next admission of the role's custody directory ([`fenced`]), and the sweep's
+/// line names the close's error.
+///
+/// The case rejects a close that returns the error of its proof with no device marker: the
+/// ending step's hold then leaves the group's marker alone, the admission's reading drops
+/// that marker with the group, and the sweep starts its first role.
+#[test]
+fn a_stop_proof_refused_at_the_close_alone_holds_the_next_admission_for_the_device() {
+    let faults = Faults {
+        close: true,
+        hold: false,
+        boot: false,
+    };
+    let ended = refused_proof("sweep-close-fenced", faults);
+    fenced(&ended, &unstopped(UNREAD));
+}
+
+/// A role whose kill the watch withheld for a custody notice, whose device marker could not
+/// be written at the close's start, whose close then read clean and whose ending step
+/// passed, as `unwritten_at_a_clean_close` runs it, has ended with its group. The marker
+/// that the ending step wrote once more holds the next admission of the role's custody
+/// directory ([`fenced`]), and the sweep's line names the withheld kill.
+///
+/// The case rejects an ending step that passes with the marker's write outstanding: the role
+/// then ends with a row and no file, and the sweep starts its first role in the same boot.
+#[test]
+fn a_marker_written_by_a_passing_ending_step_holds_the_next_admission_for_the_device() {
+    let ended = unwritten_at_a_clean_close("sweep-unwritten-fenced");
+    let why = "the case's kill was withheld at its kill point: the case's output holds a \
+               custody notice";
+    fenced(&ended, why);
 }
 
 /// The second sweep takes the reservation the first one closed. The case runs in a test process

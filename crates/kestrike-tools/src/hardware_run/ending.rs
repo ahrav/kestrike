@@ -127,4 +127,4 @@ impl Execution<'_> {
 
 #[cfg(test)]
 #[path = "ending_tests.rs"]
-mod tests;
+pub(super) mod tests;

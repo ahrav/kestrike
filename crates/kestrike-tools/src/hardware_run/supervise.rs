@@ -15,14 +15,16 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use super::close::Device;
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure, past, recorded, transcript};
+use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, send, unmark_sentinel,
-    write_custody_marker,
+    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, dumping, group_alive, read_made,
+    send, unmark_sentinel, with_device_stop, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -49,6 +51,11 @@ const REAP: Duration = Duration::from_secs(10);
 /// case whose every park behind a stop that is not shown goes through `hold` or `hold_once`. No
 /// check holds that rule: it is the manifest editor's to keep.
 pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
+
+/// The words that open the stop of a kill the watch withheld at a role's kill point for what it
+/// read of the case's output. Each sentence [`withheld`] gives opens with them, and no other stop
+/// of the watch does.
+const WITHHELD: &str = "kill withheld: ";
 
 /// The shared start truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
@@ -87,6 +94,17 @@ pub struct Supervised {
     // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
     close_started: AtomicBool,
     left_killed: AtomicBool,
+    /// The close read the case clean, an exit 0 inside the grace with no member read in the
+    /// group, and left no written device marker. Where the close attempted no marker, the
+    /// ending step takes that result as final only where it passes and holds no row for the
+    /// group, and on every other end it writes the marker; a marker whose write failed it
+    /// writes once more on each of its ends.
+    unconfirmed: AtomicBool,
+    /// The case's device marker as [`Lane::close`] left it at its return and as the ending
+    /// step's marking points then leave it: none where no close attempted one or an
+    /// acknowledged containment lifted it, and otherwise the marker of the last write, which
+    /// counts as written only where that write passed.
+    device: Mutex<Option<Device>>,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -148,6 +166,30 @@ impl Supervised {
         self.left_killed.store(true, Ordering::Relaxed);
     }
 
+    /// [`Lane::close`] calls `await_the_end` where it read the case clean and left no written
+    /// device marker, so that [`Lane::end`] confirms that result or writes the marker.
+    pub(super) fn await_the_end(&self) {
+        self.unconfirmed.store(true, Ordering::Relaxed);
+    }
+
+    /// [`Lane::close`] calls `keep_device` at its return with the device marker it leaves,
+    /// for the marking points of the ending step.
+    pub(super) fn keep_device(&self, device: Option<Device>) {
+        *self.device.lock().unwrap_or_else(PoisonError::into_inner) = device;
+    }
+
+    /// What the watch read of the case's output where it withheld the kill at the role's kill
+    /// point: the words of its stop behind `kill withheld: `, a custody notice in the output or
+    /// an output that cannot be read. None for every other end of a supervision, among them a
+    /// case that ended as [`Ended::Kill`] and whose kill [`Lane::kill`] then withheld for its
+    /// marker's write or a lane signal, which is no reading of the case's output.
+    pub(super) fn kill_withheld(&self) -> Option<&str> {
+        match &self.ended {
+            Ok(Ended::Stopped(stop)) => stop.to_str()?.strip_prefix(WITHHELD),
+            _ => None,
+        }
+    }
+
     /// Why the case ended, or the error that left it to the ending step.
     ///
     /// # Errors
@@ -169,8 +211,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
     /// On the turn that point falls due, behind the deadline, the signal and the dump check, it reads
     /// the case's output once, ahead of the kill marker's write, for a custody notice, a line that
-    /// ends with the words of `NOTICE_END`. Where both streams gave their text and neither holds
-    /// one, it returns [`Ended::Kill`]. Otherwise it withholds the kill, since SIGKILL would free
+    /// ends with the words of `NOTICE_END`. It reads each stream by its name and holds the file it
+    /// opens there to the handle the lane kept of the file it made for that stream, so a stream
+    /// whose name holds another file by then gives no text. Where both streams gave their text and
+    /// neither holds one, it returns [`Ended::Kill`]. Otherwise it withholds the kill, since SIGKILL would free
     /// the memory that a parked case keeps with no containment asked. The entry's `stop` then reads
     /// `kill withheld: the case's output holds a custody notice`,
     /// or, where a stream gave no text and the other holds no notice,
@@ -271,6 +315,8 @@ impl<C: Clocks> Lane<'_, C> {
             case_id: case.id.clone(),
             close_started: AtomicBool::new(false),
             left_killed: AtomicBool::new(false),
+            unconfirmed: AtomicBool::new(false),
+            device: Mutex::new(None),
             started,
             ended,
             ending: Ending::Open,
@@ -463,7 +509,7 @@ impl<C: Clocks> Lane<'_, C> {
                 // A parked case keeps the memory its device may still reach, and SIGKILL would free
                 // it with no containment asked. An output that gives no text shows nothing of a
                 // park. The caller closes either case in the kill's place.
-                if let Some(withheld) = withheld(start) {
+                if let Some(withheld) = withheld(start, self.transcripts.as_ref()) {
                     let withheld = Text::from(withheld);
                     self.fail(text!(&case.id, ": ", &withheld));
                     entry.insert("stop", Value::String(withheld.clone()));
@@ -584,7 +630,33 @@ impl<C: Clocks> Lane<'_, C> {
     /// clock, and then probes the kernel for the leader's group: a member that the mounted `/proc`
     /// did not list, including one that `hold` left stopped after finding the group gone, fails the
     /// ending step with the marker standing. The hold's stop proof and the marker's census read the
-    /// mounted table alone. After `end` succeeds, another call with the same `supervised` returns
+    /// mounted table alone. A `hold` that returns an error has not established custody of the
+    /// group: its stop proof returned the error, or the proof passed, so that the entry can
+    /// hold `stopped`, and a later read of the group failed, the census of its marker among
+    /// them. What
+    /// the group holds is then not known: `end` holds a row for the group, `unknown: the stop of
+    /// process group <pgid> is not proven: <error>; the group is left for an operator`, with the
+    /// entry's `device_stop` behind it where the entry holds one, writes the device marker
+    /// through [`Lane::unheld`] where the case has no marker, with its row under
+    /// group 0, and returns the error; a row gives the role the exit of a held host. One error
+    /// of a `hold` takes no row and no marker, [`StopError::Entry`]: the error of the group
+    /// marker's write for an entry that lacks a member or holds a `custody` that is no text.
+    ///
+    /// Where [`Lane::close`] read the case clean and attempted no device marker, `end` takes
+    /// that result as final only where it passes and holds no row for the group. On every other
+    /// end, a group it holds, a member its probe finds and each other error among them, `end`
+    /// writes the device marker through [`Lane::unconfirmed`] and holds its row under group 0,
+    /// ahead of its return: the close's census can miss a member, and the group's marker goes
+    /// with the group. Where the step's hold laid the marker first, it stands with the hold's
+    /// cause.
+    ///
+    /// A device marker whose last write failed ahead of the step is outstanding, whatever the
+    /// close read: at each of its ends, also where it passes and holds no row for the group,
+    /// `end` writes it once more through [`Lane::outstanding`], for its first cause, and the
+    /// row of that write takes the place of the earlier write's. No other marking point of
+    /// the step writes such a marker.
+    ///
+    /// After `end` succeeds, another call with the same `supervised` returns
     /// `Ok(())` immediately on the same lane. Another lane returns `Error::Refused`. `end` leaves the
     /// group's marker `<pgid>.json` in the lane's resolved custody directory. Removing the marker is
     /// valid only where [`Supervised::ended`] is `Ok`, the first `end` passed and [`Lane::held`]
@@ -623,6 +695,14 @@ impl<C: Clocks> Lane<'_, C> {
             let elapsed = Value::Float(seconds(*now, started));
             entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
+        let rows = self.held.len();
+        // A marker whose write failed ahead of this step is written once more at its end.
+        let outstanding = supervised
+            .device
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|device| !device.written());
         let ended = if supervised.in_custody || supervised.left_killed.load(Ordering::Relaxed) {
             Ok(())
         } else {
@@ -639,6 +719,17 @@ impl<C: Clocks> Lane<'_, C> {
             }
         };
         let outcome = now.map(drop).and(ended);
+        let device = supervised
+            .device
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if outstanding {
+            self.outstanding(&supervised.case_id, pid, device);
+        } else if supervised.unconfirmed.load(Ordering::Relaxed)
+            && (outcome.is_err() || self.held.len() > rows)
+        {
+            self.unconfirmed(&supervised.case_id, pid, entry, device);
+        }
         supervised.ending = if outcome.is_ok() {
             self.running = None;
             Ending::Passed
@@ -648,11 +739,42 @@ impl<C: Clocks> Lane<'_, C> {
         outcome
     }
 
-    fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
-        let leader = Leader::new(child).map_err(Error::Custody)?;
-        self.custody
-            .hold(&leader, entry, &mut self.held, &mut self.clocks)
-            .map_err(Error::Custody)
+    /// `hold` holds the case's group through
+    /// [`Custody::hold`](crate::hardware_host::Custody::hold), which pushes the group's row where
+    /// it finds the group alive. Where the leader is refused or that hold returns an error,
+    /// custody of the group is not established and what the group holds is not known: the
+    /// error is the stop proof's, or that of a later read of the group, the census of its
+    /// marker among them, behind a proof that passed. `hold` pushes a row for
+    /// the group that names the error, writes the device marker through [`Lane::unheld`] where
+    /// the case has no marker, with its row under group 0, and returns the error as
+    /// it was. The group's marker goes with the group, so the device marker is what then holds
+    /// the host. [`StopError::Entry`] alone takes no row and no marker: it is the error of the
+    /// group marker's write for an entry that lacks a member or holds a `custody` that is no
+    /// text.
+    fn hold(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
+        let pgid = supervised.child.id();
+        let held = Leader::new(&supervised.child).and_then(|leader| {
+            self.custody
+                .hold(&leader, entry, &mut self.held, &mut self.clocks)
+        });
+        if let Err(error) = &held
+            && !matches!(error, StopError::Entry(_))
+        {
+            let custody = text!(
+                "unknown: the stop of process group ",
+                pgid.to_string(),
+                " is not proven: ",
+                error.to_string(),
+                "; the group is left for an operator"
+            );
+            self.held.push((pgid, with_device_stop(custody, entry)));
+            let device = supervised
+                .device
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.unheld(&supervised.case_id, pgid, entry, device, error);
+        }
+        held.map_err(Error::Custody)
     }
 
     fn hold_or_reap(
@@ -661,7 +783,7 @@ impl<C: Clocks> Lane<'_, C> {
         entry: &mut Object,
     ) -> Result<(), Error> {
         let rows = self.held.len();
-        self.hold(&supervised.child, entry)?;
+        self.hold(supervised, entry)?;
         supervised.in_custody = self.held.len() > rows;
         if supervised.in_custody {
             Ok(())
@@ -792,21 +914,32 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 
 /// The sentence under which the kill point withholds the kill, from one read of the case's
 /// output, or `None` where the kill goes out. Standard output and standard error are each read
-/// whole, within the lane's budget of a transcript, by [`transcript`], and the lines of each apart, so the last line of
-/// standard output and the first of standard error are never one line. A custody notice is a line
-/// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
-/// other stream gave no text. With no notice, a stream that gave no text, one past the budget
-/// among them, gives the sentence of an
-/// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
-/// would free its memory.
+/// whole, within the lane's budget of a transcript, and the lines of each apart, so the last
+/// line of standard output and the first of standard error are never one line. Each stream is
+/// read by its name through [`read_made`], which holds the file it opens there to the file of
+/// `made` that the lane made for that stream and gave the case: the case writes its notice to
+/// the file it was given, whatever stands at the stream's name by then. A custody notice is a
+/// line of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where
+/// the other stream gave no text. With no notice, a stream that gave no text gives the sentence
+/// of an output that cannot be read: the lane knows nothing of what such a case wrote, and the
+/// kill would free its memory. A stream gives no text where the reader does not return it,
+/// where it is past the budget, where its name holds another file than the one the lane made,
+/// and where the lane holds no file for it.
 ///
 /// The read is one read, on the turn the kill point falls due and ahead of the kill marker's
 /// write. A notice written behind it does not withhold the kill, and neither does a notice that
 /// the case's stream refused, which is in no file. The lane reads no other sign, so a case that
 /// has met a fault and has not yet written its notice is killed.
-fn withheld(start: &Start<'_>) -> Option<&'static str> {
+fn withheld(start: &Start<'_>, made: Option<&[File; 2]>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr].map(transcript);
+    let streams = [start.stdout, start.stderr];
+    let read = |at: usize| {
+        let made = &made?[at];
+        read_made(streams[at], made, TRANSCRIPT_BYTES)
+            .ok()
+            .flatten()
+    };
+    let streams = [read(0), read(1)];
     let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
     if streams.iter().flatten().any(noticed) {
         Some("kill withheld: the case's output holds a custody notice")

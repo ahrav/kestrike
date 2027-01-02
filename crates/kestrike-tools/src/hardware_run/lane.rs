@@ -1,6 +1,7 @@
 //! A [`Lane`] is the state of one role's cases on a host: the role's custody over the resolved
 //! custody directory, its observer log, its clocks, the lane's recorded signal, the rows of what
-//! it holds and the role's first failure. A row names a group that a hold found alive or, under
+//! it holds and the role's first failure. A row names a group that a hold found alive, that
+//! stands behind its SIGKILL or whose hold by the ending step returned an error, or, under
 //! group 0, a host that a marker with no process group holds. [`Lane::wait_after`] waits for the
 //! predecessor's readiness, and `relay` appends a case's observations to the log.
 //!
@@ -261,8 +262,9 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) relayed: Vec<(PathBuf, u64)>,
     /// A handle of each of the two transcripts the lane made for its last started case, standard
     /// output's first, kept from ahead of the case's start until the read behind the case takes
-    /// them. While a handle is held its file keeps its device and inode numbers, so that read
-    /// tells the file the lane made from another put at its name.
+    /// them. While a handle is held its file keeps its device and inode numbers, so the read at
+    /// the role's kill point and the read behind the case each tell the file the lane made from
+    /// another put at its name.
     pub(super) transcripts: Option<[File; 2]>,
     pub(super) gate: std::sync::Arc<super::controller::Gate>,
     pub(super) marks: super::controller::Marks,
@@ -402,7 +404,10 @@ impl<'a, C: Clocks> Lane<'a, C> {
 
     /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
     /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
-    /// write; the custody directory shows whether the marker exists. A row under group 0 names no
+    /// write; the custody directory shows whether the marker exists. A group whose hold by the
+    /// ending step returned an error, other than that of a member its entry lacks, has a row as
+    /// well, with the lane's sentence that its stop is not proven and that error, which no entry
+    /// holds. A row under group 0 names no
     /// group: it carries the custody text of a marker with a null `pgid`, a silent controller's
     /// or an unproven device stop's, which holds the host whatever process lives on it.
     pub fn held(&self) -> &[(u32, Text)] {
@@ -646,9 +651,10 @@ pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The text of a case's transcript at `path` for a read during the case, by the host module's
-/// reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does not return and for
-/// one past the budget, of which the lane reads no part as the case's output.
+/// The text of a case's transcript at `path` for the channel's read of a census during the case,
+/// by the host module's reader within [`TRANSCRIPT_BYTES`]: none for a transcript the reader does
+/// not return and for one past the budget, of which the lane reads no part as the case's output.
+/// It holds the file it opens to no handle of the lane's.
 pub(super) fn transcript(path: &Path) -> Option<Text> {
     read_within(path, TRANSCRIPT_BYTES).unwrap_or(None)
 }
