@@ -1779,7 +1779,9 @@ one page together: step F1 reads every shard of the zone.
     displaced host whose instance a gone entry binds. It also waits while the listing shows the instance of a host
     that holds a standing mark, which the last source below names. The mark, and the gone entry of a host with no
     recorded pair, wait as well for a listing that shows the instance of the named standby's live entry; the gone
-    entry waits for it only while that standby's host does not read lost.
+    entry waits for it only while that standby's host does not read lost. Where the volume's record names another
+    shard whose takeover fence waits, the gone entry waits also for a standby that reads lost while its live entry
+    holds its enrolled pair, as the deviation for the fenced instance gone and no mark states.
   - A displaced host's fence with no listing: the same entry, and the volume's listing stays unread.
   - A flip that has no row for a mark: a receipt is pending and unheld at `Created`, the shard record names its
     volume spare, and the active volume's row lists no instance. The flip writes one detach mark into the active
@@ -1899,9 +1901,20 @@ one page together: step F1 reads every shard of the zone.
     back, above. Where that standby's host reads lost, the gone entry of a host with no recorded pair is written all
     the same, and a mark waits for the standby the loop names next; where it reads neither live nor lost, the host
     with that ended entry takes no new attach, so escalate to `{escalation_owner}` with the standby's last report and
-    its instance's row. The gone entry of a host with no recorded pair waits the same way for the instance of each
-    other host whose live entry holds its enrolled pair, named standby or not, while that host does not read lost:
-    read the listing for each such host's instance, and escalate the same way with that host's last report. A record
+    its instance's row. That write beside a lost standby holds while this shard's fence alone waits, and not where
+    the volume's record names another shard whose takeover fence waits. The gone entry of a host with no recorded
+    pair waits the same way for the instance of each other host whose live entry holds its enrolled pair, named
+    standby or not, while that host does not read lost, or, whatever that host reads, while the volume's record
+    names another shard whose takeover fence waits:
+    read the listing for each such host's instance, and escalate the same way with that host's last report. Under
+    such a fence of the named shard no reading of a host as lost ends the wait of this shard's release, and the
+    instance of the named shard's standby holds it as well. The named shard's own release of the same entry leaves
+    out each host that reads lost and writes the gone entry where every awaited host whose instance the listing
+    omits reads lost: read the named shard's record and its row
+    ([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)), and
+    this volume's record again behind that release. A host that reads live and whose instance the listing keeps
+    omitting holds both releases: where the named shard's release holds too, escalate the same way with that
+    host's last report and its instance's row. A record
     with that room and still no
     mark behind that time, while the listing shows the standby's instance and no host with a standing mark: as for a
     write that keeps failing, below.

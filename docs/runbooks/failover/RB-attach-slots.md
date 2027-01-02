@@ -535,8 +535,17 @@ too, since it needs the entry ended with no pair.
 The loop marks an entry gone only after two settled listings omit its instance. While EC2 keeps listing the
 instance attached, or the listings fail, or, behind an owner's ended attach, the listing omits the instance of the
 named standby's live entry, or of another host whose live entry holds its enrolled pair, and the omitted host does
-not read lost, the entry stays `Ended`, that host reads
+not read lost, or that host's live entry holds its enrolled pair and the volume's record names another shard
+whose takeover fence waits, the entry stays `Ended`, that host reads
 `OwnEntry` for a new attach, and the ended entries count toward `MAX_EVENTS` (16).
+
+Where the volume's record names another shard than the one whose release waits, and the named shard's takeover
+fence waits, no reading of a host as lost ends that wait: the listing has to show the instance of the named
+shard's standby and of each other host whose live entry holds its enrolled pair, whether that host reads lost or
+not. The named shard's own release of the same entry leaves out each host that reads lost and marks the entry gone
+where every awaited host whose instance the listing omits reads lost, so read the named shard's record and its row
+([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)). A host
+that reads live and whose instance the listing keeps omitting holds both releases.
 
 ### Step E1: Read EC2's view of the detach
 
