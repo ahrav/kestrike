@@ -116,7 +116,10 @@ use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
-use super::exits::{End, LABELS, NEW_CYCLE, PROVEN_FIRST, TAKEOVERS, takeover_word, usage, word};
+use super::exits::{
+    End, LABELS, MARK_FIRST, NEW_CYCLE, PROVEN_FIRST, TAKEOVERS, UNIT_FIRST, takeover_word, usage,
+    word,
+};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
@@ -462,11 +465,11 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
         Ok(outcome) => closed(outcome),
     };
     // A cycle's end that leaves a device in reach of memory and ends its process leaves the mark of the boot,
-    // under which the next start is the proof of quiet devices: its line asks for that proof ahead of the
-    // four acts. `closed` ends the line of a cycle's end, and of no other end, with the acts ahead of the
-    // next start, and those words give way here.
-    if let (true, true, Some(ended)) = (reach, ends, line.strip_suffix(NEW_CYCLE)) {
-        line = format!("{ended}{PROVEN_FIRST}");
+    // under which the proof of quiet devices stands ahead of the four acts, and one in a process that keeps
+    // its custody asks for the stop of the whole unit ahead of them. `closed` ends the line of a cycle's end,
+    // and of no other end, with the acts ahead of the next start, and those words give way here.
+    if let (true, Some(ended)) = (reach, line.strip_suffix(NEW_CYCLE)) {
+        line = format!("{ended}{}", if ends { PROVEN_FIRST } else { UNIT_FIRST });
     }
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
@@ -568,6 +571,8 @@ pub(crate) fn settled(
                 std::mem::forget(lock);
             }
             if let Some(unlifted) = unlifted {
+                // The mark can stand behind a refused lift: a cycle's acts give way to the mark's order.
+                line = line.replacen(NEW_CYCLE, MARK_FIRST, 1);
                 line.push_str(&format!("; {unlifted}"));
             }
             (end, line, false)

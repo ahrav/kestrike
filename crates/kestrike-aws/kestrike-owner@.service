@@ -14,8 +14,9 @@ Restart=always
 RestartSec=1
 # 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
 # holds no supervisor. 9: the owner's store cycle ended; the run's line names what the next start follows: four
-# acts of its operator, or, where a device is left in reach of memory, the stop of the cycle's clients and a reset
-# alone, since that start proves the devices quiet or asks for a reboot of the host ahead of the other acts.
+# acts of its operator, or, where a device is left in reach of memory or the lift of the mark was refused, the stop
+# of the cycle's clients and a reset alone, since under the mark of the boot that start, one run by hand with the
+# unit down, proves the devices quiet or asks for a reboot of the host ahead of the other acts.
 # docs/runbooks/failover/RB-activation.md states the acts in its opening part, and RB-hold-device.md beside it the
 # proof. Both statuses wait for an operator.
 RestartPreventExitStatus=2 9

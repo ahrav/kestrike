@@ -50,8 +50,8 @@ use kestrike::net::ownership::Shard;
 use crate::exercise::{self, Exercise};
 use crate::lab_tests::{lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
-    removed, swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, misplaced,
+    one_case_child, removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
@@ -188,9 +188,12 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
 /// each with the line that says what the next start waits for, behind a cycle's end each of its operator's
 /// four acts and not the reset alone, each act with its target and the detach with the listing that shows
-/// it, and ahead of them the other order of a run that left a device in reach of memory, whose next start
-/// proves the devices quiet ahead of the wipe and the detach: the supervisor reads no line of its child
-/// and cannot tell the two ends, and a reader who stops at the acts would detach ahead of that proof; and
+/// it, and ahead of them the other order of a run that left a device in reach of memory or a mark whose
+/// lift was refused, where the mark is settled ahead of the wipe and the detach: the supervisor takes its
+/// child's standard output and not the last line on its standard error, so it cannot tell the ends, and a
+/// reader who stops at the acts would detach ahead of that proof. The line keeps the unit down and gives
+/// the four acts alone only behind a child's line that was read and says so itself: a line that gave
+/// them behind an `otherwise` would send a reader whose child's line was lost to the detach; and
 /// 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
 /// may still stand. A word that ended with status 0 or 1 behind a child's refusal would be started again by
@@ -230,11 +233,30 @@ fn a_supervision_s_end_names_the_word_s_status() {
         at("a device is left in reach of memory") < at("the next start follows four acts"),
         "the line behind status 9 names the acts ahead of the end that left a device: {said:?}"
     );
-    let cycle = "the child ended with status 9, the end of its store cycle: no next child is started; \
-                 where the child's own line holds `a device is left in reach of memory`, that line's \
-                 order stands: behind the stop of the cycle's clients and a reset comes the next start, \
-                 which proves the devices quiet or asks for a reboot of the host, ahead of the wipe and \
-                 the detach; otherwise the next start follows four acts of its operator: the stop of \
+    let order = "the unit stays down until < `a device is left in reach of memory` or `the lift of the \
+                 mark of this boot was refused` < that line's order stands < missing, cut or not to be \
+                 told from another run's < the mappings stay as they are < \
+                 docs/runbooks/failover/RB-hold-device.md < only where that line was read < the next \
+                 start follows four acts";
+    let lost = said.as_deref().map(|said| misplaced(said, order));
+    let otherwise = said
+        .as_deref()
+        .is_some_and(|said| said.contains("otherwise"));
+    assert!(
+        lost == Some(None) && !otherwise,
+        "the line behind status 9 gives the acts behind a child's line that was not read: {said:?}"
+    );
+    let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
+                 the unit stays down until the acts of the child's own line of that end are done, which \
+                 opens `kestrike-owner: run: ended` on the child's standard error ahead of this line; \
+                 where that line holds `a device is left in reach of memory` or `the lift of the mark \
+                 of this boot was refused`, that line's order stands: with the unit down, a run by hand \
+                 proves the devices quiet or asks for a reboot of the host ahead of the wipe and the \
+                 detach; where that line is missing, cut or not to be told from another run's, the unit \
+                 stays down, the mappings stay as they are, and its operator goes by \
+                 docs/runbooks/failover/RB-hold-device.md; only where that line was read, names no \
+                 such end and says the same itself, the next start follows four acts of its operator: \
+                 the stop of \
                  each client of the ended cycle, a reset, the wipe of the volume's whole metadata prefix, \
                  and the volume's detach from every host, read back in a listing of the volume that \
                  shows no attachment left, with its attach and its bind anew";
@@ -2523,8 +2545,8 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
 /// and asks its reader to hold the file's volume and incarnation to the child's. The usage text quotes the
 /// line as the words print it, and says that a park which left no `Parked` status line is read by what
 /// the record holds of its child, its last `status` line and its custody line: a text that promised a
-/// wait over such a park would be wrong of a child whose last recorded status is `Serving`, over which
-/// the words end at 0.
+/// wait over such a park would be wrong of a child whose last recorded status is `Serving`, and one that
+/// promised a 0 over that child would be wrong where its process is not read as one that runs.
 #[test]
 fn a_child_whose_last_status_is_parked_ends_start_and_supervised_restart_short_while_its_process_runs()
  {
@@ -2558,12 +2580,15 @@ fn a_child_whose_last_status_is_parked_ends_start_and_supervised_restart_short_w
         "the usage text does not quote the line of a parked child: {quoted}"
     );
     let read = "A park that left no Parked status line is read by the last status line that the record \
-                holds of its child and by that child's custody line, as any other child is, so over one \
-                with no custody line whose last recorded status line is of the phase Serving the words \
-                end at 0";
+                holds of its child and by that child's custody line, as any other child is: start, and \
+                supervised-restart where no kill file names a child of the record, take it as a child \
+                that serves only where the record shows no end and no custody line of it, its last \
+                recorded status line is of the phase Serving and its process runs at the look, held to \
+                the process ID, the start tick and the command line of its start line.";
     assert!(
         usage.contains(read)
-            && !usage.contains("over a park that left no Parked status line they wait"),
+            && !usage.contains("over a park that left no Parked status line they wait")
+            && !usage.contains("the words end at 0"),
         "the usage text does not say how a park with no Parked status line is read: {read}"
     );
     // What a word said over a stand-in: its status, its two streams and the count of its waits.

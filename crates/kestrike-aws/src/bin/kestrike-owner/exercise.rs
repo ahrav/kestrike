@@ -121,8 +121,10 @@
 //!   while that process runs; that end is one look's reading, since such a park can end by itself at a
 //!   role read, behind which the supervisor's next child can serve, and one that left no `Parked`
 //!   status line in the record is read by the last `status` line that the record holds of its child and
-//!   by that child's custody line, as any other child is: over one with no custody line whose last
-//!   recorded `status` line is of the phase `Serving`, the words end at 0.
+//!   by that child's custody line, as any other child is: `start`, and `supervised-restart` where no kill
+//!   file names a child of the record, take it as a child that serves only where the record shows no end
+//!   and no custody line of it, its last recorded `status` line is of the phase `Serving` and `running`
+//!   reads its process as one that runs at the look.
 //!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
@@ -369,8 +371,11 @@ the file named open in the state directory holds this child's newest open line i
 and a line that reads refused names its cause: hold the volume and the incarnation in that file to \
 these, since the file can be missing or empty or hold an earlier child's line`. A park that left no \
 Parked status line is read by the last status line that the record holds of its child and by that \
-child's custody line, as any other child is, so over one with no custody line whose last recorded \
-status line is of the phase Serving the words end at 0. The one step with a bound is a \
+child's custody line, as any other child is: start, and supervised-restart where no kill file names a \
+child of the record, take it as a child that serves only where the record shows no end and no custody \
+line of it, its last recorded status line is of the phase Serving and its process runs at the look, \
+held to the process ID, the start tick and the command line of its start line. The one step with a \
+bound is a \
 request of the unit, or a look at it: systemctl is killed 30 s behind its start and its end awaited for \
 5 s more, so one such run returns inside 35 s. The 35 s cover one run of systemctl and no word: start \
 makes one request and then one look a wait, and stop one request and at the most 1240 looks. A start \

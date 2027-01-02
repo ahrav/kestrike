@@ -120,9 +120,10 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
          behind any panic the process contained; the run's line names what the next start follows: four \
-         acts of its operator, or, where a device is left in reach of memory, the stop of the cycle's \
-         clients and a reset alone, since that start proves the devices quiet or asks for a reboot of the \
-         host ahead of the other acts",
+         acts of its operator, or, where a device is left in reach of memory or the lift of the mark was \
+         refused, the stop of the cycle's clients and a reset alone, since under the mark of the boot \
+         that start, one run by hand with the unit down, proves the devices quiet or asks for a reboot \
+         of the host ahead of the other acts",
     ),
     (
         End::Marked,
@@ -152,8 +153,8 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
 ];
 
 /// The four acts of an operator ahead of a new store cycle's first start, each with its target and the
-/// detach with the reading that shows it: none of them is checked by any code. [`NEW_CYCLE`] and
-/// [`PROVEN_FIRST`] end with these words, so no line names an act that another leaves out.
+/// detach with the reading that shows it: none of them is checked by any code. [`NEW_CYCLE`] ends with
+/// these words and each constant below it holds them, so no line names an act that another leaves out.
 macro_rules! acts {
     () => {
         "the stop of each client of the ended cycle, a reset, the wipe of the volume's whole metadata \
@@ -164,29 +165,73 @@ macro_rules! acts {
 
 /// What the next start behind the end of a store cycle follows, where that end left no device in reach of
 /// memory. The last line of such a run of one owner holds these words (`closed` of `start`), and the
-/// supervisor's line behind status 9 ends with them, behind its clause on the other end. The table's words
+/// supervisor's line behind status 9 ends with them, behind its clauses on the other ends. The table's words
 /// for that status name neither the wipe nor the detach and send their reader to the run's line.
 pub(crate) const NEW_CYCLE: &str = concat!(
     "the next start follows four acts of its operator: ",
     acts!()
 );
 
+/// How a mark of this boot is settled behind a cycle's end, and the acts behind it. The supervisor has
+/// ended with status 9, and the unit stays down to the last act: under the unit a start whose proof passed
+/// ends with status 10, and the supervisor's next child can serve over a volume that nobody wiped. A `run`
+/// by hand ends at the mark, ahead of its incarnation, so its words behind the configuration reach no
+/// record: the two that the line fills in are those of a supervisor's first child.
+macro_rules! by_hand {
+    () => {
+        concat!(
+            "one `kestrike-owner run --config FILE --incarnation N --ended none --takeover unsettled` \
+             by hand, N any whole number above zero, with the unit down and on unchanged mappings: \
+             under that mark it serves nothing, and it ends with status 10 behind a passed proof and \
+             behind a refused one, so only its line that holds `lifted it` lets its operator go on; \
+             where its line asks for a reboot of the host, keep the unit from starting at that boot \
+             first, since behind a reboot the mark binds nothing and a unit that starts can serve over \
+             a volume that nobody wiped; behind any other end of that run, read the mark again; behind \
+             the lift or the reboot, with the unit still down and each client still stopped, follow \
+             four acts of its operator, the reset among them made a second time: ",
+            acts!(),
+            "; only then start the unit"
+        )
+    };
+}
+
 /// What follows the end of a store cycle that left a device in reach of memory under the mark of the
-/// boot (`left` of `start`). The next start is the proof of quiet devices, which reads the recorded
-/// controller and the recorded network function under their bound claims: a detach takes that controller
-/// away, and the binder refuses a release and a bind under the mark. So that start follows the clients'
-/// stop and a reset alone, and the wipe and the detach stand behind its proof. Status 10, the end of a
-/// start whose proof passed, is no end that the supervisor waits behind: its next child goes on and can
-/// serve, over the store that it opens, so the words ask for the supervisor's stop behind the proving
-/// start and for the reset a second time among the acts.
+/// boot (`left` of `start`). The proof reads the recorded controller and the recorded network function
+/// under their bound claims: a detach takes that controller away, and the binder refuses a release and a
+/// bind under the mark. A start that finds no mark goes on, so the mark is read ahead of the run. The
+/// line's last words, which the guide finds it by, name a next start: the words say that it is that run.
 pub(crate) const PROVEN_FIRST: &str = concat!(
-    "behind the stop of each client of the ended cycle and a first reset the proof of quiet devices comes \
-     first: this owner's next start makes it on unchanged mappings or asks for a reboot of the host, as \
-     this line goes on to say and docs/runbooks/failover/RB-hold-device.md states, so no detach, no \
-     release and no bind of the volume comes ahead of that start; behind a passed proof a supervisor \
-     starts its next child unasked, and that child can serve: stop the supervisor behind the proving \
-     start; then, ahead of the first start that serves, follow four acts of its operator, the reset among \
-     them made a second time: ",
+    "the unit stays down behind this end, at which its supervisor ends with status 9, until the acts of \
+     this line are done, and the next start that its last words name is the run by hand below and no \
+     start of the unit: behind the stop of each client of the ended cycle and a first reset, and with \
+     no detach, no release and no bind of the volume ahead of it, the proof of quiet devices comes \
+     first; read that the entry cell-unstopped of the state directory holds this boot's id: where it \
+     does not, start nothing, leave the mappings as they are and go by \
+     docs/runbooks/failover/RB-hold-device.md on a stop that is not proven, since a start that finds no \
+     mark proves nothing, goes on and can serve; where it does, the proof is ",
+    by_hand!()
+);
+
+/// What follows a cycle's end behind a proven stop whose lift of the mark was refused (`settled` of
+/// `start`): the mark can stand at its name or where the removal set it aside, or be gone.
+pub(crate) const MARK_FIRST: &str = concat!(
+    "the lift of the mark of this boot was refused, as this line's end says, so the mark comes first, \
+     ahead of any detach, since the binder refuses a release and a bind of the volume under it, and the \
+     unit stays down until the acts of this line are done: behind the stop of each client of the ended \
+     cycle and a first reset, read the entries cell-unstopped and cell-unstopped.<pid>.aside of the \
+     state directory: where none holds this boot's id, the four acts below follow with no run ahead of \
+     them; where one does, the mark is settled by ",
+    by_hand!()
+);
+
+/// What follows a cycle's end in a process that keeps its custody (`left` of `start`): it ends with no
+/// status, so its supervisor reads its end alone as a child's death and starts the next child. The line's
+/// last words ask for the end of the process (`KEPT` of `hold`), and these say by what.
+pub(crate) const UNIT_FIRST: &str = concat!(
+    "this process keeps its custody and ends with no status 9, so its supervisor lives and starts its \
+     next child behind this process's end: end it, as this line's last words ask, by the stop of its \
+     whole unit and not by a kill of this process alone, and wait for its end; then, with the unit \
+     down, the next start follows four acts of its operator: ",
     acts!()
 );
 
@@ -273,7 +318,8 @@ pub(crate) fn usage() -> String {
     }
     usage.push_str(
         "\n  behind a start or a stop that leaves a device unproven on a host with an IOMMU the process does \
-         not end: it keeps its custody, and its line asks for its end",
+         not end: it keeps its custody, and its line asks for its end, behind the end of its store cycle \
+         by the stop of its whole unit",
     );
     usage
 }

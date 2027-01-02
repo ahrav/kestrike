@@ -448,11 +448,12 @@ impl Supervise<'_> {
 
 /// The status of a supervision that ended `ended`, and the line that says why where it is no carried-out
 /// stop. A child's end behind which the shell started no child is a refusal or the end of a store cycle, by
-/// the table of the statuses of `run`, and the word ends with the child's status. The supervisor reads no
-/// line of its child, so its line behind a cycle's end sends its reader to the child's own line first,
-/// for the order of an end that left a device in reach of memory, where a reset and the start that proves
-/// the devices quiet stand ahead of the other acts (`PROVEN_FIRST` of `run`), and then gives the four acts
-/// ahead of the next start.
+/// the table of the statuses of `run`, and the word ends with the child's status. The supervisor takes its
+/// child's standard output and not the line of the child's end, which goes to standard error, and that
+/// line can be lost while the status arrives. So its line behind a cycle's end sends its reader to that
+/// line first, for the order of an end that left a device in reach of memory or a mark whose lift was
+/// refused (`PROVEN_FIRST` and `MARK_FIRST` of `run`), takes a line that is missing or cut as no leave
+/// for a detach, and gives the four acts alone only behind a line that was read and holds them itself.
 pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) {
     match ended {
         Ok(Stopped::Requested) => (STOPPED, None),
@@ -466,11 +467,16 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
         }
         Ok(Stopped::Last(code)) => {
             let line = format!(
-                "the child ended with status {code}, the end of its store cycle: no next child is started; \
-                 where the child's own line holds `a device is left in reach of memory`, that line's \
-                 order stands: behind the stop of the cycle's clients and a reset comes the next start, \
-                 which proves the devices quiet or asks for a reboot of the host, ahead of the wipe and \
-                 the detach; otherwise {NEW_CYCLE}"
+                "the child ended with status {code}, the end of its store cycle: no next child is started, \
+                 and the unit stays down until the acts of the child's own line of that end are done, \
+                 which opens `kestrike-owner: run: ended` on the child's standard error ahead of this \
+                 line; where that line holds `a device is left in reach of memory` or `the lift of the \
+                 mark of this boot was refused`, that line's order stands: with the unit down, a run by \
+                 hand proves the devices quiet or asks for a reboot of the host ahead of the wipe and \
+                 the detach; where that line is missing, cut or not to be told from another run's, the \
+                 unit stays down, the mappings stay as they are, and its operator goes by \
+                 docs/runbooks/failover/RB-hold-device.md; only where that line was read, names no such \
+                 end and says the same itself, {NEW_CYCLE}"
             );
             (CYCLE, Some(line))
         }
