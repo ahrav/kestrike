@@ -362,6 +362,30 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The version case passes in this test binary in a shell that names one revision, in one that names another
+/// and in one that names none. At least two of the three differ from what the build was given. Rejects an
+/// expected revision read from the environment in which the test runs.
+#[test]
+fn the_version_case_expects_its_build_s_revision_in_a_shell_that_names_another_or_none() {
+    const CASE: &str =
+        "version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_every_argument";
+    let again = std::env::current_exe().unwrap();
+    for named in [Some("1".repeat(40)), Some("2".repeat(40)), None] {
+        let mut case = Command::new(&again);
+        case.args(["--exact", CASE]);
+        match &named {
+            Some(revision) => case.env(kestrike::version::VARIABLE, revision),
+            None => case.env_remove(kestrike::version::VARIABLE),
+        };
+        let output = case.output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && printed.contains("test result: ok. 1 passed"),
+            "in a shell that names {named:?}: {printed}"
+        );
+    }
+}
+
 /// The build command that `help/kestrike-bind.md` states, and a scratch directory in which a stand-in for
 /// Cargo writes down the revision that the command gives it.
 struct BuildCommand {

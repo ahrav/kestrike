@@ -4,13 +4,17 @@ use std::process::Output;
 
 use kestrike::failover::rollout::{Family, FormatSet};
 
+/// The revision that the build of this test was given, `None` for an absent value and for the empty one. Cargo
+/// builds a test and the program it starts in one call, so under one value, and compiles each again where the
+/// value that `option_env!` read has changed. The two differ where a later build under another value puts its
+/// program at the same path and the test binary of the earlier one is then run by itself.
 pub fn recorded() -> Option<String> {
-    let value = std::env::var(kestrike::version::VARIABLE).unwrap_or_default();
+    let value = option_env!("KESTRIKE_SOURCE_REVISION").unwrap_or_default();
     assert!(
-        value.is_empty() || kestrike::version::is_revision(&value),
-        "the test's environment names the revision {value:?}"
+        value.is_empty() || kestrike::version::is_revision(value),
+        "the test's build names the revision {value:?}"
     );
-    Some(value).filter(|value| !value.is_empty())
+    Some(value.to_owned()).filter(|value| !value.is_empty())
 }
 
 fn range((low, high): (u32, u32)) -> String {
