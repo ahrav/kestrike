@@ -32,6 +32,10 @@ const ARENA: u64 = 3 * (2 << 20) - 1;
 fn host(meminfo: &str) -> (Fixture, PathBuf) {
     let fixture = Fixture::new(512);
     fs::write(fixture.host.proc.join("meminfo"), meminfo).unwrap();
+    // The cases judge a host on which VFIO runs with an IOMMU, where a start lays no list of its pages. The case of the
+    // pool's sum sets the other mode itself.
+    let mode = "module/vfio/parameters/enable_unsafe_noiommu_mode";
+    fs::write(fixture.host.sys.join(mode), "N\n").unwrap();
     let locks = fixture.device_locks();
     (fixture, locks)
 }
@@ -1983,6 +1987,23 @@ fn a_process_is_judged_on_the_pages_of_its_arenas_its_drive_s_holder_and_the_env
             )
         );
     }
+    // With VFIO in its no-IOMMU mode and no IOMMU unit a start keeps its memory in named files, and its list takes
+    // one page beside the five of one owner above.
+    let mode = host
+        .sys
+        .join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+    fs::write(&mode, "Y\n").unwrap();
+    pages(host, 0, "6");
+    OwnerBudgets::admits(host, &locks, 1, 1, &every).expect("every page asked is free");
+    pages(host, 0, "5");
+    let short = OwnerBudgets::admits(host, &locks, 1, 1, &every)
+        .expect_err("the page of the start's list is missing");
+    assert_eq!(
+        short.to_string(),
+        "this start's 1 owners ask 6 free 2 MiB hugepages of the host, 3 for their arenas, and 2 for the 2596224 \
+         bytes of the native environment's heap, 1974208 for its probe and 622016 for each owner's port, 1 for \
+         the list of a start that keeps its memory in named files, and the host's nodes report 5"
+    );
 }
 
 #[test]

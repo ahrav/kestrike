@@ -27,16 +27,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "kestrike failover_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits ... ok"
+    "detail": "kestrike failover_unit: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits ... ok"
   },
   "run": {
-    "started": "2026-12-31T16:18:47Z",
-    "seconds": 26.893,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:25:59Z",
+    "seconds": 25.491,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
   }
 }

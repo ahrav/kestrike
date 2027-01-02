@@ -757,7 +757,7 @@ native/hosted/words.rs :: const PUT: u32 = 30_000; :: c_client.c :: #define PUT 
 native/hosted/words.rs :: const PUT_FIRST: u8 = 100; :: c_client.c :: #define PUT_FIRST 100
 native/hosted/words.rs :: const PUT_LAST: u8 = ABSENT - 1; :: c_client.c :: #define PUT_LAST (ABSENT - 1)
 native/hosted/words.rs :: const ABSENT: u8 = 255; :: c_client.c :: #define ABSENT 255
-native/hosted/words.rs :: const TTL_MS: u32 = 3_600_000; :: c_client.c :: #define TTL_MS 3600000
+native/hosted/words.rs :: const TTL_MS: u32 = 21_600_000; :: c_client.c :: #define TTL_MS 21600000
 native/hosted/words.rs :: const VERSION: u64 = 1; :: c_client.c :: #define VERSION 1
 native/hosted/words.rs :: const AGAIN: Duration = Duration::from_millis(1); :: c_client.c :: #define AGAIN_US 1000
 native/hosted/words.rs :: const REST: Duration = Duration::from_millis(5); :: c_client.c :: #define REST_US 5000
@@ -1456,8 +1456,8 @@ mod program {
     /// publishes: `attempts=2`. The fact `session` then names the last two
     /// puts, the later one last, each with its deciding endpoint, its owner
     /// boot nonce as 32 digits and its tenure: behind the restart endpoint 0
-    /// under the next boot at 1.9 over 1.8, behind the takeover endpoint 1
-    /// at 2.1 over 1.9. The restarted owner kept its objects, so the get
+    /// under the next boot at 1.10 over 1.8, behind the takeover endpoint 1
+    /// at 2.2 over 1.10. The restarted owner kept its objects, so the get
     /// behind it reads each object whole and `first_hit_us` is 8,000: the
     /// put's two attempts, its rest and the first get. The owner that took
     /// over holds nothing but the put behind the change, so the get passes
@@ -1537,8 +1537,8 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {kept} first_hit_us=8000 get={warm} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:0:{was}:1.8,101.9:0:{restarted}:1.9 peers={},{}",
-                    serving(0, 2, 2, 1, 9),
+                    "ok {kept} first_hit_us=8000 get={warm} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:0:{was}:1.8,101.9:0:{restarted}:1.10 peers={},{}",
+                    serving(0, 2, 2, 1, 10),
                     idle()
                 ),
             ),
@@ -1550,9 +1550,9 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {kept} first_hit_us=14000 get={cold} miss=255.7:Missing put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{restarted}:1.9,102.9:1:{took}:2.1 peers={},{}",
+                    "ok {kept} first_hit_us=14000 get={cold} miss=255.7:Missing put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{restarted}:1.10,102.9:1:{took}:2.2 peers={},{}",
                     sessionless(2, 4),
-                    serving(1, 1, 1, 2, 1)
+                    serving(1, 1, 1, 2, 2)
                 ),
             ),
             said("?--arm takeover", result(None, "cold", Some(14))),
@@ -1656,8 +1656,8 @@ mod program {
         // The last get of the case, and what its status holds behind that get's fact.
         let last = format!("{missed},{},100.9:Missing:-,{}", missing(7), read(8));
         let owners = format!(
-            "session=100.9:1:{took}:4.1,108.9:0:-:- peers={},{}",
-            serving(0, 5, 2, 5, 2),
+            "session=100.9:1:{took}:4.2,108.9:0:-:- peers={},{}",
+            serving(0, 5, 2, 5, 4),
             sessionless(3, 4)
         );
         let kept = format!(
@@ -1690,7 +1690,7 @@ mod program {
                 format!(
                     "ok {stored} get={two} {} session=100.9:0:{first}:1.8,101.9:0:-:- peers={},{}",
                     puts(2),
-                    serving(0, 2, 2, 1, 9),
+                    serving(0, 2, 2, 1, 10),
                     idle()
                 ),
             ),
@@ -1699,9 +1699,9 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} get={warm} {} session=101.9:0:-:-,102.9:0:{moved}:1.9 peers={},{}",
+                    "ok {stored} get={warm} {} session=101.9:0:-:-,102.9:0:{moved}:1.10 peers={},{}",
                     puts(3),
-                    serving(0, 2, 2, 1, 9),
+                    serving(0, 2, 2, 1, 10),
                     idle()
                 ),
             ),
@@ -1721,10 +1721,10 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} get={cold} miss=255.7:Failed {} session=103.9:1:{took}:2.1,104.9:1:{took}:2.1 peers={},{}",
+                    "ok {stored} get={cold} miss=255.7:Failed {} session=103.9:1:{took}:2.2,104.9:1:{took}:2.2 peers={},{}",
                     puts(5),
                     sessionless(2, 4),
-                    serving(1, 1, 1, 2, 1)
+                    serving(1, 1, 1, 2, 2)
                 ),
             ),
             said("!reopened gets:unavailable,read", String::new()),
@@ -1734,10 +1734,10 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} first_hit_us=11000 get={colder} miss=255.7:Failed {} session=104.9:1:{took}:2.1,105.9:1:{took}:2.2 peers={},{}",
+                    "ok {stored} first_hit_us=11000 get={colder} miss=255.7:Failed {} session=104.9:1:{took}:2.2,105.9:1:{took}:2.4 peers={},{}",
                     puts(6),
                     sessionless(2, 4),
-                    serving(1, 2, 1, 2, 2)
+                    serving(1, 2, 1, 2, 4)
                 ),
             ),
             said("!takeover", String::new()),
@@ -1770,10 +1770,10 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} get={emptied} miss=255.7:Failed {} session=105.9:1:{took}:2.2,106.9:0:{first}:3.1 peers={},{}",
+                    "ok {stored} get={emptied} miss=255.7:Failed {} session=105.9:1:{took}:2.4,106.9:0:{first}:3.2 peers={},{}",
                     puts(7),
                     sessionless(3, 4),
-                    serving(1, 3, 1, 4, 1)
+                    serving(1, 3, 1, 4, 2)
                 ),
             ),
             published(0, 1),
@@ -1858,7 +1858,7 @@ mod program {
         let act = |act: &str| (act.to_owned(), String::new());
         let facts = "put=100.9:Published,101.9:Unknown,102.9:Published,103.9:Published,104.9:RefusedInvalid,105.9:Stopped,106.9:Contained,107.9:Published";
         let status = format!(
-            "ok {facts} session=103.9:0:{}:1.9,107.9:0:-:- peers={},{}",
+            "ok {facts} session=103.9:0:{}:1.10,107.9:0:-:- peers={},{}",
             nonce(0, 2),
             sessionless(2, 3),
             idle()
@@ -1910,7 +1910,7 @@ mod program {
     /// the two together. The stand-in keeps the object and ends the put
     /// published ahead of the new session, so the case holds two reads
     /// around a published put that differ, boot 1 of the owner boot nonce
-    /// at the tenure 1.8 ahead and boot 2 at 1.9 behind, and not which of
+    /// at the tenure 1.8 ahead and boot 2 at 1.10 behind, and not which of
     /// the two sessions' owners published. The limit of 1 s leaves time,
     /// so the step rests 5 ms and puts the object again; the second
     /// attempt holds one session at both reads, and the reply counts
@@ -1990,8 +1990,8 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} first_hit_us=13000 get={cold} put=100.9:Published,101.9:Published session=100.9:0:{first}:1.8,101.9:0:{successor}:1.9 peers={},{}",
-                    serving(0, 2, 2, 1, 9),
+                    "ok {stored} first_hit_us=13000 get={cold} put=100.9:Published,101.9:Published session=100.9:0:{first}:1.8,101.9:0:{successor}:1.10 peers={},{}",
+                    serving(0, 2, 2, 1, 10),
                     idle()
                 ),
             ),
@@ -2003,8 +2003,8 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{successor}:1.9,102.9:0:-:- peers={},{}",
-                    serving(0, 3, 3, 1, 10),
+                    "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{successor}:1.10,102.9:0:-:- peers={},{}",
+                    serving(0, 3, 3, 1, 12),
                     idle()
                 ),
             ),
@@ -2020,7 +2020,7 @@ mod program {
                 "status",
                 format!(
                     "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published,103.9:Published session=102.9:0:-:-,103.9:0:-:- peers={},{}",
-                    serving(0, 5, 5, 1, 12),
+                    serving(0, 5, 5, 1, 16),
                     idle()
                 ),
             ),
@@ -2070,9 +2070,9 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok put=100.9:Published,101.9:Published session=100.9:0:{}:1.9,101.9:0:-:- peers={},{}",
+                    "ok put=100.9:Published,101.9:Published session=100.9:0:{}:1.10,101.9:0:-:- peers={},{}",
                     nonce(0, 2),
-                    serving(0, 3, 3, 1, 10),
+                    serving(0, 3, 3, 1, 12),
                     idle()
                 ),
             ),

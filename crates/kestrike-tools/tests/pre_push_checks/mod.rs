@@ -8,6 +8,7 @@ mod cancelled;
 pub(crate) mod chaos_checks;
 mod comparisons;
 mod exits;
+mod figures;
 pub(crate) mod file_size;
 mod functions;
 mod guard;

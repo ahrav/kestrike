@@ -219,6 +219,16 @@ impl Several {
         &self.owners
     }
 
+    pub fn region_lines(&self) -> Vec<String> {
+        let owners = self.owners.iter().enumerate();
+        owners
+            .filter_map(|(owner, planned)| {
+                let line = planned.plan.region_line()?;
+                Some(format!("owner {owner}: {line}"))
+            })
+            .collect()
+    }
+
     pub fn cost(&self) -> Result<Cost, Unfit> {
         let cost = Cost::of(self.owners.iter().map(|planned| &planned.plan))?;
         cost.ok_or(Unfit::Arena {

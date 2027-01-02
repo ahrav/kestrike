@@ -154,10 +154,10 @@ impl HostGate {
     /// from `HostGate::qualified`, and `true` for every other gate.
     pub(super) fn shaped(&self) -> bool {
         #[cfg(test)]
-        if matches!(self.0, Held::Fixture) {
-            return false;
-        }
-        true
+        let shaped = !matches!(self.0, Held::Fixture);
+        #[cfg(not(test))]
+        let shaped = true;
+        shaped
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
