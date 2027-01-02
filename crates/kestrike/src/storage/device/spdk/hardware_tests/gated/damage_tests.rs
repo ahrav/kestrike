@@ -728,6 +728,7 @@ fn mutated(acts: &[Act], lsn: u64) -> Vec<(u64, u64)> {
 /// act behind the damaged block.
 #[test]
 fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_changes_no_byte() {
+    let _memory = crate::host::plan::tests::holding_mib(840);
     use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
     for (left, words) in [
         (Left::Slot, vec![CheckpointUnit, Word::None]),
@@ -843,6 +844,7 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 /// writes beside a hole ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
+    let _memory = crate::host::plan::tests::holding_mib(1_090);
     use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
     let arena = Left::Slot.arena();
     let mut cell = Cell::filled(&arena, Left::Slot);
@@ -1915,6 +1917,7 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 /// ahead of it, and one that takes a tail for damage.
 #[test]
 fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
+    let _memory = crate::host::plan::tests::holding_mib(1_090);
     let arena = Left::Suffix.arena();
     let mut cell = Cell::filled(&arena, Left::Suffix);
     let refused = |cell: &mut Cell<'_>, word: Word, holds: &str| {
@@ -2502,6 +2505,7 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// its rig by a second read of the workload, and one that states its damage without a read behind its write.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
+    let _memory = crate::host::plan::tests::holding_mib(840);
     let arena = Left::Suffix.arena();
     let mut cell = Cell::filled(&arena, Left::Suffix);
     let word = Word::JournalCertified;
@@ -2804,6 +2808,7 @@ fn launching(text: &str) -> Option<String> {
 /// bars for good.
 #[test]
 fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
+    let _memory = crate::host::plan::tests::holding_mib(840);
     let arena = Left::Suffix.arena();
     let mut cell = Cell::filled(&arena, Left::Suffix);
     let (dir, pristine) = (cell.cycle.dir().to_path_buf(), cell.device());
@@ -2906,6 +2911,7 @@ fn a_client_asked_ahead_of_the_open_record_runs_behind_it() {
 /// Rejects a step that compares the second read with what it wrote and states the class unasked.
 #[test]
 fn a_step_whose_decode_behind_its_write_disagrees_leaves_no_record() {
+    let _memory = crate::host::plan::tests::holding_mib(590);
     for (left, word) in [
         (Left::Slot, Word::CheckpointUnit),
         (Left::Suffix, Word::JournalCertified),
