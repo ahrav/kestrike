@@ -1516,7 +1516,13 @@ The script refuses a host that is not aarch64 and a checkout with an
 uncommitted change or an untracked file. Before the merge it stops with
 status 2 at a root whose run was refused, panicked, did not load or ended
 in an infrastructure terminal, that ran another profile, or whose `code`,
-`counts` and `terminal` disagree. A complete run that does not count adds
+`counts` and `terminal` disagree. That stop comes behind the last batch and
+names the first such root of each batch and then each root of the run that
+ended in a violation. A batch whose output or coverage profile is out of
+form stops the script at once, with the bad roots and the violations of the
+batches ahead of it. A batch whose worker fails or passes its bound stops
+it before any output is read: look for `complete violation` under the
+scratch directory's `out/` yourself. A complete run that does not count adds
 its coverage and no pass. The script names each root that ended in a
 violation on standard error, after the tallies and again as its last
 lines, and still writes the register: state that root in the pull request

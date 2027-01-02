@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::NAME;
 use crate::json::{self, Object, Value};
 use crate::paths::{parent_os, pure_os};
 use crate::python::{equal, int_text, repr_3_9, str_3_9};
@@ -111,6 +112,34 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
     Ok(found)
 }
 
+/// What the run's outputs show beside the passes, as far as they are read: a line for the first
+/// bad root of each batch and a line for each violation, each with its line feed.
+#[derive(Default)]
+struct Found {
+    bad: String,
+    violations: String,
+}
+
+impl Found {
+    /// `end` with the lines of the bad roots ahead of its own and those of the violations behind
+    /// it, so no end of the judgment hides what the run found.
+    fn ended(&self, end: Stop) -> Stop {
+        if self.bad.is_empty() && self.violations.is_empty() {
+            return end;
+        }
+        let own = if end.named {
+            format!("{NAME}: {}\n", end.stderr)
+        } else {
+            end.stderr
+        };
+        Stop {
+            stderr: format!("{}{own}{}", self.bad, self.violations),
+            named: false,
+            ..end
+        }
+    }
+}
+
 /// `batches` judges the batches of the run under the directory `scratch` and writes `run.json`,
 /// `merge.list` and `violations.txt` there; it returns one line for each profile with the count
 /// of its roots that pass. A line of `violations.txt` names a root that ended in a violation, its
@@ -123,13 +152,21 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 /// # Errors
 ///
 /// `batches` ends with exit 2 and one line `measure.sh: <reason>` where the archive was built
-/// from another commit, a dirty or untracked tree or other flags, where a batch wrote another
-/// count of nonempty profiles than one, printed other roots than its own, printed a root's
-/// `code`, `terminal`, `counts` or `profile` twice, or holds a root that is no complete run of
-/// the batch's profile. It refuses operands that are no integers, a file it cannot read or
+/// from another commit, a dirty or untracked tree or other flags, and, at that batch, where a batch
+/// wrote another count of nonempty profiles than one, printed other roots than its own, or printed
+/// a root's `code`, `terminal`, `counts` or `profile` twice. Where roots are no complete run of
+/// their batch's profile, it reads on to the last batch and ends with exit 2 and one such line for
+/// the first of them in each batch. It refuses operands that are no integers, a file it cannot read or
 /// write, a build record without its provenance, a manifest line without ` = ` and a manifest
-/// without `toolchain`, `build` or `executable`.
+/// without `toolchain`, `build` or `executable`. Each of these ends also names the bad roots and
+/// the violations read ahead of it.
 pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
+    let mut found = Found::default();
+    judged(top, operands, &mut found).map_err(|end| found.ended(end))
+}
+
+/// The work of [`batches`], whose ends take the lines of `found`.
+fn judged(top: &Path, operands: &[OsString; 11], found: &mut Found) -> Result<String, Stop> {
     let [
         scratch,
         profiles,
@@ -181,7 +218,7 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
         )));
     }
     let mut passes: Vec<(Text, u64)> = Vec::new();
-    let (mut merged, mut violations) = (String::new(), String::new());
+    let mut merged = String::new();
     for profile in &profiles {
         let name = utf8(profile)?;
         passes.retain(|(held, _)| held != profile);
@@ -247,6 +284,7 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                     repr_3_9(&Value::Array(listed))
                 )));
             }
+            let mut whole = true;
             for (block, _) in &blocks {
                 let (code, counts) = (block.get("code"), block.get("counts"));
                 let terminal = block.get("terminal").unwrap_or("");
@@ -257,7 +295,9 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                     && counts == Some("false")
                     && terminal.starts_with("complete ");
                 let root = block.get("root").unwrap_or_default();
-                if block.get("profile") != Some(name.as_str()) || !(credited || complete) {
+                let bad = block.get("profile") != Some(name.as_str()) || !(credited || complete);
+                if bad && whole {
+                    whole = false;
                     let stated = ["refused", "run", "load"]
                         .iter()
                         .find_map(|key| block.get(key).map(|value| format!("{key}: {value}")));
@@ -270,15 +310,16 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                             none(block.get("profile"))
                         )
                     });
-                    return Err(stop(&format!(
-                        "the batch {batch}: root {root} is no complete run of {name} ({shown})"
-                    )));
+                    found.bad.push_str(&format!(
+                        "measure.sh: the batch {batch}: root {root} is no complete run of {name} \
+                         ({shown})\n"
+                    ));
                 }
                 if credited {
                     passes.last_mut().expect("the profile's count").1 += 1;
                 }
                 if terminal.starts_with("complete violation") {
-                    violations.push_str(&format!(
+                    found.violations.push_str(&format!(
                         "measure.sh: {name} root {root} ended in a violation ({out}); run it again \
                          with `campaign sim run --archive {archive} --manifest COPY`, where COPY is a \
                          copy of {scratch_text}/manifests/{name}.manifest whose `root` is {root}\n"
@@ -289,6 +330,9 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
             let profile_file = Text::from_os(profile_file);
             merged.push_str(&format!("{scratch_text}/prof/{}\n", utf8(&profile_file)?));
         }
+    }
+    if !found.bad.is_empty() {
+        return Err(Stop::exit(2, ""));
     }
     let first_profile = profiles
         .first()
@@ -366,7 +410,7 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
     };
     write("run.json", &json::line(&Value::Object(run)))?;
     write("merge.list", &merged)?;
-    write("violations.txt", &violations)?;
+    write("violations.txt", &found.violations)?;
     let mut printed = String::new();
     for profile in &profiles {
         let count = passed(profile).expect("each profile has a count");

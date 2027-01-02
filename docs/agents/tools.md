@@ -4728,7 +4728,11 @@ profile, credited (`code: 0`, `counts: true`, a terminal that opens with `comple
 (`code: 1`, `counts: false`, a terminal that opens with `complete `). A `root:` line replaces a block
 that is still open, which is then judged by none of these, as under the inline program; a block left
 open at the end of the output is refused. A batch that fails one of these
-ends the tool with exit 2 and `measure.sh: <reason>` on standard error, and no file written. Behind the
+ends the tool with exit 2 and `measure.sh: <reason>` on standard error, and no file written. It ends there at
+once, but for a block that is no complete run: behind one the tool reads on to the last batch and then ends
+that way, with one such line for the first bad root of each batch. Each end names what the outputs read
+ahead of it hold: the lines of the bad roots stand ahead of the end's own line, and behind it stands the
+line of `violations.txt` for each violation. Behind the
 last batch it writes `SCRATCH/run.json`, the run's record on one line, `SCRATCH/merge.list`, the profile
 files one a line, and `SCRATCH/violations.txt`, one line for each root whose terminal opens with
 `complete violation`, which names the root's output and what runs the root again: `campaign sim run` with
@@ -4737,8 +4741,8 @@ It prints `<profile>: <passes> of <last> roots pass` for each profile. It exits 
 with `reach-measure: <reason>` where the inline program ended in a traceback, and 2 with the usage for
 a command line of another form. The case
 `tools::reach_measure::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
-both words with 91 rows recorded from the script's two inline programs, one of which holds the tool's own
-lines of `violations.txt` in the place of the program's, and the cases of
+both words with 91 rows recorded from the script's two inline programs, two of which hold the tool's own
+lines on a violation where the program said less, and the cases of
 `verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
 starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
 profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob.

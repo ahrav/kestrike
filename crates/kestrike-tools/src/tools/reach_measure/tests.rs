@@ -33,9 +33,10 @@ fn lines(text: &str) -> Vec<Result<String, Stop>> {
 /// and the tool's word ends alike and leaves the same bytes, but for one member of the record:
 /// the tool names the count of `cluster-extent`, an operand the program did not take. Each
 /// record the tool leaves holds that member first among its counts, with `EXTENT` as the row's
-/// operand, and the replay takes it out ahead of the comparison. The row "batches: a profile with
-/// no pass and a violation" holds the tool's own lines of `violations.txt`, which name what runs
-/// each root again, in the place of the program's.
+/// operand, and the replay takes it out ahead of the comparison. Two rows hold the tool's own
+/// lines where the program said less: "batches: a profile with no pass and a violation" in
+/// `violations.txt`, and "batches: a credited code with a terminal that is no pass" on standard
+/// error, where the program named the first bad root alone.
 #[test]
 fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     replay(include_str!("recorded.json"), |row| {
@@ -69,6 +70,143 @@ fn the_record_names_the_count_of_the_extent_profile_as_the_operand_states_it() {
     );
     let counts = "\"counts\": {\"cluster-extent\": \"same_time=1600\", \"cluster-long\": ";
     assert!(record.contains(counts), "{record}");
+}
+
+/// The block that a root of `profile` prints: `ending` gives its `code`, `terminal` and `counts`.
+fn block(profile: &str, root: u32, ending: [&str; 3]) -> String {
+    let [code, terminal, counts] = ending;
+    format!(
+        "root: {root}\nprofile: {profile}\ncode: {code}\nterminal: {terminal}\ncounts: {counts}\nend: {root}\n"
+    )
+}
+
+const PASS: [&str; 3] = ["0", "complete pass at turn 9", "true"];
+const VIOLATION: [&str; 3] = ["1", "complete violation of a rule", "false"];
+const CAPPED: [&str; 3] = ["3", "infrastructure cap", "false"];
+
+/// The ending of `batches` over two profiles of two batches each, with the endings of the roots
+/// of each batch of `changed` in the place of a pass, behind `further` on the row's directory. No
+/// file of the run's record stands behind it.
+fn stopped(changed: &[(&str, u32, [[&str; 3]; 2])], further: impl FnOnce(&Path)) -> Stop {
+    with_row(
+        include_str!("recorded.json"),
+        "batches: a run of two profiles in two batches each",
+        |row| {
+            for &(profile, first, [one, other]) in changed {
+                let text = format!(
+                    "sweep: ready\n{}{}",
+                    block(profile, first, one),
+                    block(profile, first + 1, other)
+                );
+                let out = row.dir.join(format!("scratch/out/{profile}-{first}.out"));
+                std::fs::write(out, text).expect("the batch's output is written");
+            }
+            further(row.dir);
+            let stop = answer(&words(row, EXTENT), row.dir, Vec::new)
+                .expect_err("the run is no complete one");
+            for file in ["run.json", "merge.list", "violations.txt"] {
+                let left = std::fs::symlink_metadata(row.dir.join("scratch").join(file));
+                let absent = left.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                assert!(absent, "{file} stands behind {stop:?}");
+            }
+            stop
+        },
+    )
+}
+
+/// The line of a bad root that [`CAPPED`] ended.
+fn bad(profile: &str, first: u32, root: u32) -> String {
+    format!(
+        "measure.sh: the batch {profile} {first}: root {root} is no complete run of {profile} \
+         (code 3, terminal 'infrastructure cap', counts false, profile {profile})\n"
+    )
+}
+
+/// The line of a violating root.
+fn violating(profile: &str, first: u32, root: u32) -> String {
+    format!(
+        "measure.sh: {profile} root {root} ended in a violation (scratch/out/{profile}-{first}.out); \
+         run it again with `campaign sim run --archive archive --manifest COPY`, where COPY is a \
+         copy of scratch/manifests/{profile}.manifest whose `root` is {root}\n"
+    )
+}
+
+/// One stop names the first bad root of each batch that holds one, in the order of the batches:
+/// a batch with two names one, and a batch of complete runs none.
+#[test]
+fn one_stop_names_the_bad_root_of_each_batch() {
+    let stop = stopped(
+        &[
+            ("upload", 1, [PASS, CAPPED]),
+            ("cluster", 1, [PASS, PASS]),
+            ("cluster", 3, [CAPPED, CAPPED]),
+        ],
+        |_| {},
+    );
+    let lines = [bad("upload", 1, 2), bad("cluster", 3, 3)].concat();
+    assert_eq!(stop, Stop::exit(2, lines.trim_end()));
+}
+
+/// A stop at a bad root names each violation of the run behind the bad roots: one of a batch
+/// ahead of the bad root, one of its own batch behind it and one of a later profile.
+#[test]
+fn a_stop_at_a_bad_root_names_the_violations_that_the_run_found() {
+    let stop = stopped(
+        &[
+            ("upload", 1, [PASS, VIOLATION]),
+            ("upload", 3, [CAPPED, VIOLATION]),
+            ("cluster", 3, [VIOLATION, PASS]),
+        ],
+        |_| {},
+    );
+    let lines = [
+        bad("upload", 3, 3),
+        violating("upload", 1, 2),
+        violating("upload", 3, 4),
+        violating("cluster", 3, 3),
+    ];
+    assert_eq!(stop, Stop::exit(2, lines.concat().trim_end()));
+}
+
+/// A fault in a batch's form and a file that cannot be read each end the read at their batch,
+/// with their own status and line, behind the bad root and ahead of the violation read by then.
+/// The violation of the last batch stays unread.
+#[test]
+fn an_end_at_a_batch_names_what_the_batches_ahead_of_it_hold() {
+    let changed = [
+        ("upload", 1, [VIOLATION, CAPPED]),
+        ("cluster", 3, [VIOLATION, PASS]),
+    ];
+    let around = |own: &str| {
+        let lines = [
+            bad("upload", 1, 2),
+            own.to_owned(),
+            violating("upload", 1, 1),
+        ];
+        lines.concat()
+    };
+    let unwritten = stopped(&changed, |dir| {
+        let profile = dir.join("scratch/prof/cluster-1-4242.profraw");
+        std::fs::remove_file(profile).expect("the batch's profile is removed");
+    });
+    let own = "measure.sh: the batch cluster 1 wrote 0 profiles\n";
+    assert_eq!(unwritten, Stop::exit(2, around(own).trim_end()));
+    let unread = stopped(&changed, |dir| {
+        let out = dir.join("scratch/out/cluster-1.out");
+        std::fs::write(out, b"sweep: ready\n\xff\n").expect("the batch's output is written");
+    });
+    let (lines, tail) = (
+        unread.stderr.as_str(),
+        "cluster-1.out: bytes that are no UTF-8\n",
+    );
+    let own = lines
+        .strip_prefix(&bad("upload", 1, 2))
+        .and_then(|rest| rest.strip_suffix(&violating("upload", 1, 1)));
+    assert!(
+        own.is_some_and(|own| own.starts_with("reach-measure: ") && own.ends_with(tail)),
+        "{lines}"
+    );
+    assert_eq!((unread.code, unread.named), (1, false), "{lines}");
 }
 
 /// The read of the build's messages ends at the first line that refuses it: the lines behind
