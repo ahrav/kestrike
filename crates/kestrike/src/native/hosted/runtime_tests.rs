@@ -239,7 +239,7 @@ impl Drop for Shut<'_> {
     }
 }
 
-/// The runtime's clock in a case's hands, over a gate the case shut ([`Gate::held`]). ONE CLOCK: the handle's contract gives a runtime one clock, and from here on the case's thread and the polling thread read the one reading the gate holds. The case's thread reads it through the script of the production timer, and the polling thread takes it where it leaves the gate; it waits there while the case moves the reading, so no thread reads an earlier time behind a later one. The clock moves by [`turn`](Self::turn) alone, and stands still while the case reads. The bounds of a case's own waits stay on the host's clock.
+/// The runtime's clock in a case's hands, over a gate the case shut ([`Gate::held`]). ONE CLOCK: the handle's contract gives a runtime one clock, and from here on the case's thread, the polling thread and each waiter the case parks read the one reading the gate holds. The case's thread reads it through the script of the production timer, the polling thread takes it where it leaves the gate, and a waiter where its thread starts ([`parked_waiter`]); the polling thread waits at the gate while the case moves the reading, so no thread reads an earlier time behind a later one. The clock moves by [`turn`](Self::turn) alone, and stands still while the case reads. The bounds of a case's own waits stay on the host's clock.
 ///
 /// The drop takes the script off the case's thread and opens the gate. The polling thread keeps the last reading for the rest of its life, and so does a thread that stops the runtime through [`probed`].
 #[must_use = "the clock goes back to the host's, and the gate opens, where this is dropped"]
@@ -261,6 +261,43 @@ impl Held<'_> {
         let (_, until_us) = self.gate.asked();
         self.at(until_us.max(now_us + 1));
         self.gate.step();
+    }
+
+    /// The completion of `ticket`'s request, read through a wait on the held clock. A waiter of its own thread waits for it at the held reading, and the polling thread makes no turn until that caller is parked on the ticket's entry ([`parked_waiter`]); the case then turns the polling thread until the waiter says that it read its completion.
+    ///
+    /// A WAKE AND NOT A TIMEOUT: the request's deadline stands [`FAR_US`] behind a held reading, and the timer counts a park on the host's clock, so a waiter that no publication woke stays parked that long. [`PROMPT`] is shorter, and it is counted here, outside the waiting thread, from a reading of the host's clock ahead of the park: a return inside it is a wake's. The bound is asked at each turn and once more where the waiter has returned.
+    fn waited(&self, handle: &Handle, ticket: Ticket) -> Completion {
+        let began = Instant::now();
+        let (waiter, read) = parked_waiter(self.gate, handle, ticket);
+        while read.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the terminal's publication wakes the caller parked on its entry"
+            );
+            self.turn();
+        }
+        assert!(
+            began.elapsed() < PROMPT,
+            "the parked caller returned on a wake, inside the progress bound"
+        );
+        waiter.join().expect("the waiter read its completion")
+    }
+
+    /// [`fetched`] on the held clock: a get of `key` whose submit is tried again while the table is full, a turn of the polling thread between two tries, within the case's time bound; waited for to its completion ([`waited`](Self::waited)), with the completion's instants in order against the instant its submit was entered at and its deadline.
+    fn fetched(&self, handle: &Handle, key: [u8; 32]) -> Completion {
+        let deadline_us = handle.now_us() + FAR_US;
+        let began = Instant::now();
+        let submitted = loop {
+            match handle.get(key, 0, deadline_us) {
+                Ok(submitted) => break submitted,
+                Err(refused) => assert_eq!(refused.cause, Refusal::Busy),
+            }
+            assert!(began.elapsed() < PROMPT, "the table frees an entry");
+            self.turn();
+        };
+        let completion = self.waited(handle, submitted.ticket);
+        in_order(&completion, submitted.attempted_us, deadline_us);
+        completion
     }
 }
 
@@ -707,7 +744,7 @@ impl Recovered {
     }
 }
 
-/// A caller parked on `ticket`'s entry ahead of the polling thread's next turn. A thread of its own waits for the ticket's completion and, once it read it, says so through the returned channel; the gate holds the polling thread in its hook until that caller is parked. Returns the thread, whose result is the completion it read.
+/// A caller parked on `ticket`'s entry ahead of the polling thread's next turn. A thread of its own waits for the ticket's completion and, once it read it, says so through the returned channel; the gate holds the polling thread in its hook until that caller is parked. Returns the thread, whose result is the completion it read. ONE CLOCK: where the case holds the runtime's clock ([`Held`]), the waiter's thread reads the reading the gate holds where it starts.
 fn parked_waiter(
     gate: &Gate,
     handle: &Handle,
@@ -715,7 +752,9 @@ fn parked_waiter(
 ) -> (thread::JoinHandle<Completion>, mpsc::Receiver<()>) {
     let (report, read) = mpsc::channel();
     let waiting = handle.clone();
+    let held = *gate.clock.lock().unwrap_or_else(PoisonError::into_inner);
     let waiter = thread::spawn(move || {
+        super::lock::SIMULATED_US.set(held);
         let completion = done(waiting.wait(ticket));
         let _ = report.send(());
         completion
@@ -4266,7 +4305,7 @@ fn a_returned_start_the_table_refuses_is_counted_and_ends_at_its_deadline() {
     assert_eq!((lost.refused, lost.returned), ((1, Vec::new()), 0));
 }
 
-/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on, on the clock the gate holds from that expiry: a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
+/// A REFUSED REPORT ENDS WITH ITS TURN, by what it costs: a start the table would not take back is counted once and dropped, its get reads the table's own `Expired` at its deadline, stamped with the reading of the take that wrote it, and its entry stays occupied behind the taken and dropped completion. The runtime serves on, on the clock the gate holds from that expiry: each further get is waited for to its completion and holds the contract's order of instants ([`Held::fetched`]), a get on another entry reads the owner's answer, that entry is free again behind it, and no further report is refused.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4292,24 +4331,13 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
             1,
             "the entry of the start the table refused stays occupied"
         );
-        // Each further get is submitted and read at the held reading, and turned on the held clock.
+        // Each further get is submitted at the held reading and waited for on the held clock.
         let began = Instant::now();
-        loop {
-            let ticket = get(&handle, KEY);
-            let answered = loop {
-                held.turn();
-                assert!(
-                    began.elapsed() < PROMPT,
-                    "the runtime serves its other entries"
-                );
-                match handle.take(ticket) {
-                    Taken::Pending => {}
-                    taken => break done(taken),
-                }
-            };
-            if answered.outcome() == Outcome::Missing {
-                break;
-            }
+        while held.fetched(&handle, KEY).outcome() != Outcome::Missing {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the runtime serves its other entries"
+            );
         }
         // The turns behind the last get retire it.
         for _ in 0..8 {
