@@ -33,8 +33,14 @@ defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
 (`--interval`), and waits at least four times the last fetch between
 polls. That floor counts the time awake alone, of the fetch and of the
 wait; a sleep counts in the interval, and one during a fetch in the age of
-its snapshot. The header shows the snapshot age and turns `STALE` when the
-next snapshot is overdue. The age counts from the fetch.
+its snapshot. The interval runs on the clock that counts from the start of the
+monitor's host, goes on while that host sleeps and is set by nobody: the boot
+clock on Linux, and `CLOCK_MONOTONIC_RAW` on Apple's systems. So a step of the
+wall clock brings no poll early or late. On another system the interval counts
+the larger of the time awake and the time by the wall clock, and a step forward
+ends it early. The header shows the snapshot age and turns `STALE` when the
+next snapshot is overdue. The age counts from the fetch, also by the wall
+clock, so behind a step forward it can read old until the next poll.
 Where a source gives one observation several times with no other between, it
 counts from the first of them, also while the monitor is paused. For a saved
 snapshot it counts from the observation where that is longer ago, so an old

@@ -46,33 +46,99 @@ pub fn poll_wait(interval: Duration, elapsed: Duration) -> Duration {
     interval.max(elapsed.saturating_mul(4))
 }
 
-/// Waits after a fetch that took `elapsed` until the next fetch is due:
-/// [`poll_wait`] of `interval`, or only four times the fetch once a refresh
-/// is `asked` or a request arrives on `requested`. The interval counts the
-/// larger of the monotonic and wall clock readings, checked at least once a
-/// second, so time the machine slept counts; the four-fetch floor counts
-/// monotonic time. Returns `false` when every request sender is gone.
+/// The host's clocks at one moment, as the pause reads them.
+#[derive(Clone, Copy)]
+struct Clocks {
+    /// Stands still while the host sleeps, on Linux and Apple targets.
+    awake: Instant,
+    /// Goes on while the host sleeps, and nobody sets it. `None` where
+    /// [`since_boot`] knows no such clock.
+    boot: Option<Duration>,
+    /// The wall clock: goes on while the host sleeps, and can be set.
+    wall: SystemTime,
+}
+
+impl Clocks {
+    fn now() -> Self {
+        Self {
+            awake: Instant::now(),
+            boot: since_boot(),
+            wall: SystemTime::now(),
+        }
+    }
+}
+
+/// The time since the host started, its sleep included: `CLOCK_BOOTTIME` on
+/// Linux, and `CLOCK_MONOTONIC_RAW` on Apple's systems, where that clock goes on
+/// during a sleep and `Instant` does not. `None` where the clock cannot be read.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn since_boot() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    const BOOT: libc::clockid_t = libc::CLOCK_BOOTTIME;
+    #[cfg(target_vendor = "apple")]
+    const BOOT: libc::clockid_t = libc::CLOCK_MONOTONIC_RAW;
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid `timespec` that the call writes.
+    if unsafe { libc::clock_gettime(BOOT, &raw mut time) } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(time.tv_sec).ok()?;
+    let nanos = u32::try_from(time.tv_nsec).ok()?;
+    Some(Duration::new(seconds, nanos))
+}
+
+/// `None`: no clock of this system is known here to go on during a sleep and to
+/// be set by nobody.
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+fn since_boot() -> Option<Duration> {
+    None
+}
+
+/// What is left at `now` of the pause that began at `began`, after a fetch that
+/// took `elapsed`; `None` once it is over. The pause is [`poll_wait`] of
+/// `interval`, or four times the fetch alone once a refresh is `asked`. The
+/// four-fetch floor counts the time awake. The interval counts the time by the
+/// boot clock, so a sleep of the host counts and a step of the wall clock does
+/// not. Where there is no boot clock, it counts the larger of the time awake and
+/// the time by the wall clock, and a forward step of that one ends it early.
+fn left(
+    interval: Duration,
+    elapsed: Duration,
+    asked: bool,
+    began: &Clocks,
+    now: &Clocks,
+) -> Option<Duration> {
+    let awake = now.awake.saturating_duration_since(began.awake);
+    let floor = poll_wait(Duration::ZERO, elapsed).checked_sub(awake);
+    let left = if asked {
+        floor
+    } else {
+        let slept = match (began.boot, now.boot) {
+            (Some(began), Some(now)) => now.saturating_sub(began),
+            _ => awake.max(now.wall.duration_since(began.wall).unwrap_or_default()),
+        };
+        floor.max(poll_wait(interval, elapsed).checked_sub(slept))
+    };
+    left.filter(|left| !left.is_zero())
+}
+
+/// Waits after a fetch that took `elapsed` until nothing is [`left`] of the
+/// pause. A request that arrives on `requested` counts as `asked`. The clocks
+/// are read at least once a second, since the wait itself can stand still while
+/// the host sleeps. Returns `false` when every request sender is gone.
 pub fn pause(
     requested: &Receiver<Instant>,
     interval: Duration,
     elapsed: Duration,
     asked: bool,
 ) -> bool {
-    let (done, wall) = (Instant::now(), SystemTime::now());
-    let floor = poll_wait(Duration::ZERO, elapsed);
-    let wait = poll_wait(interval, elapsed);
+    let began = Clocks::now();
     let mut asked = asked;
     loop {
-        // The 4T floor counts only monotonic time, so a forward wall-clock
-        // step cannot cut it short; the interval also counts slept time.
-        let monotonic = done.elapsed();
-        let left = if asked {
-            floor.checked_sub(monotonic)
-        } else {
-            let slept = monotonic.max(wall.elapsed().unwrap_or_default());
-            floor.checked_sub(monotonic).max(wait.checked_sub(slept))
-        };
-        let Some(left) = left.filter(|left| !left.is_zero()) else {
+        let Some(left) = left(interval, elapsed, asked, &began, &Clocks::now()) else {
             return true;
         };
         match requested.recv_timeout(left.min(Duration::from_secs(1))) {
@@ -92,8 +158,8 @@ pub fn pause(
 /// the derivation; a later one, including one made during the derivation
 /// or while the send waits for room, shortens the next pause. A result's
 /// fetch time is the larger of the monotonic and wall clock readings, so
-/// time the machine slept during it counts there; the pause behind it
-/// counts the monotonic reading alone.
+/// time the machine slept during it counts there; the pause behind it is
+/// sized by the monotonic reading alone.
 pub fn poll<E>(
     fetch: impl FnMut() -> Result<Snapshot, String>,
     history: History,
@@ -182,6 +248,98 @@ mod tests {
             Duration::ZERO,
             false
         ));
+    }
+
+    /// What happens to a host 10 s into a pause, in seconds.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Event {
+        sleeps: u64,
+        /// The wall clock is set forward, or back where this is negative.
+        set: i64,
+    }
+
+    /// The seconds that the host is awake in a pause of `interval` behind a
+    /// fetch of `fetch` seconds, read each second, where `event` happens to it.
+    fn awake_in_pause(interval: u64, fetch: u64, asked: bool, boot: bool, event: Event) -> u64 {
+        let (interval, fetch) = (Duration::from_secs(interval), Duration::from_secs(fetch));
+        let start = Clocks::now();
+        let at = |awake: u64| {
+            let (slept, set) = if awake < 10 {
+                (0, 0)
+            } else {
+                (event.sleeps, event.set)
+            };
+            let passed = Duration::from_secs(awake + slept);
+            let wall = start.wall + Duration::from_secs(10_000) + passed;
+            Clocks {
+                awake: start.awake + Duration::from_secs(awake),
+                boot: boot.then_some(Duration::from_secs(50_000) + passed),
+                wall: if set < 0 {
+                    wall - Duration::from_secs(set.unsigned_abs())
+                } else {
+                    wall + Duration::from_secs(set.unsigned_abs())
+                },
+            }
+        };
+        let left = |awake| left(interval, fetch, asked, &at(0), &at(awake));
+        (0..).find(|&awake| left(awake).is_none()).unwrap()
+    }
+
+    /// A pause of 300 s behind a fetch of 1 s, in which the wall clock is set or
+    /// the host sleeps, or both. Rejects an interval that ends with a forward step
+    /// of the wall clock, one that does not count the time asleep or loses it with
+    /// a step back, and a floor of four fetches that counts a step or a sleep.
+    /// Without a boot clock the larger of the two other readings counts, so a sleep
+    /// still does, and a forward step ends the pause.
+    #[test]
+    fn a_step_of_the_wall_clock_leaves_the_pause_whole_and_a_sleep_counts() {
+        let event = |sleeps, set| Event { sleeps, set };
+        for (fetch, asked, boot, event, awake) in [
+            (1, false, true, event(0, 0), 300),
+            (1, false, true, event(0, 300), 300),
+            (1, false, true, event(0, 86_400), 300),
+            (1, false, true, event(0, -300), 300),
+            (1, false, true, event(200, 0), 100),
+            (1, false, true, event(200, 50), 100),
+            (1, false, true, event(200, -86_400), 100),
+            (1, false, true, event(3_600, 0), 10),
+            (100, false, true, event(0, 300), 400),
+            (100, false, true, event(3_600, 300), 400),
+            (20, true, true, event(3_600, 300), 80),
+            (1, false, false, event(0, 0), 300),
+            (1, false, false, event(200, 0), 100),
+            (1, false, false, event(0, -300), 300),
+            (1, false, false, event(0, 300), 10),
+        ] {
+            assert_eq!(
+                awake_in_pause(300, fetch, asked, boot, event),
+                awake,
+                "fetch {fetch}, asked {asked}, boot clock {boot}, {event:?}"
+            );
+        }
+    }
+
+    /// The kernel gives the time since its start, its sleep included, in whole
+    /// seconds rounded up through a call of its own. Rejects a reading of the wall
+    /// clock, and none. On a host that has not slept the monotonic clock reads the
+    /// same, and the case does not tell the two apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pause_reads_the_time_since_the_host_started() {
+        let uptime = || {
+            // SAFETY: the zero of each member of `sysinfo` is a value of its type.
+            let mut info: libc::sysinfo = unsafe { std::mem::zeroed() };
+            // SAFETY: `info` is a valid `sysinfo` that the call writes.
+            assert_eq!(unsafe { libc::sysinfo(&raw mut info) }, 0);
+            Duration::from_secs(u64::try_from(info.uptime).unwrap())
+        };
+        let before = uptime();
+        let read = Clocks::now().boot.unwrap();
+        let after = uptime();
+        assert!(
+            before <= read + Duration::from_secs(1) && read <= after,
+            "{before:?} {read:?} {after:?}"
+        );
     }
 
     /// A request made during the fetch is answered by it and leaves the
