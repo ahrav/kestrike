@@ -541,6 +541,9 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     cancelled: u64,
     stalled: u64,
     missing: u64,
+    fills_published: u64,
+    /// Complete reads, each compared whole with its generation's content, whether or not it matched.
+    reads_compared: u64,
     formatted: bool,
     label: Option<store::VolumeLabel>,
     adopted: Option<FormatId>,
@@ -644,6 +647,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             cancelled: 0,
             stalled: 0,
             missing: 0,
+            fills_published: 0,
+            reads_compared: 0,
             formatted: false,
             label: None,
             adopted: None,
@@ -1038,6 +1043,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             .publish(&mut self.volume, u64::MAX, TRIES, &mut budget())
         {
             Ok(lease) => {
+                self.fills_published += 1;
                 self.published[usize::from(n)] = Some(Publication {
                     generation: filling.generation,
                     len,
@@ -1674,6 +1680,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
         let read = self.reads.swap_remove(at);
         let (key, generation) = (read.key, read.generation);
+        self.reads_compared += u64::from(status == ReadStatus::Complete);
         match status {
             ReadStatus::Complete if read.bytes == content(key, generation, read.len) => {
                 let held = self.published[usize::from(key)].as_ref();
@@ -2088,7 +2095,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             None => String::new(),
         };
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}{record}{replaced}{adopted}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}, \"metadata_failed\": {}, \"fills_published\": {}, \"reads_compared\": {}{record}{replaced}{adopted}}}}}",
             self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
@@ -2107,6 +2114,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
             report.metadata_failed,
+            self.fills_published,
+            self.reads_compared,
         );
         self.record(&line, None, false);
         if let Some(naming) = self.naming.take() {

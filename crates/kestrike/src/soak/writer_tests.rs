@@ -662,6 +662,8 @@ fn a_line_of_the_soak_at_its_widest_counters_fits_the_receipt_s_limit() {
             &mut soak.cancelled,
             &mut soak.stalled,
             &mut soak.missing,
+            &mut soak.fills_published,
+            &mut soak.reads_compared,
         ] {
             *count = u64::MAX;
         }

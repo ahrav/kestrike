@@ -435,6 +435,9 @@ before the epoch. That number is the host's own reading: no other party
 attests it, a host's clock can be wrong or can be set, and the number is no
 evidence of the order of two runs or of a run and another event. One cut line follows for each window, which ends at 64
 settled operations or 4,096 steps, and then the lifecycle line. Its
+`fills_published` counts the fills the run published, `reads_compared` the
+complete reads whose bytes it compared, and `reads` the reads still open
+when the line is written, 0 in every pass. Its
 `metadata_failed` counts the volume's metadata commands that ended failed, a
 write that the volume then wrote again among them: a run with such a write
 still passes, and a count above 0 says that the device failed a write. The last
@@ -458,7 +461,9 @@ from a run refused ahead of its run line,
 or from a first write that failed. A last line whose write outlasts its bound can
 still land whole, so a receipt can end `passed` beside status 1 with
 `Receipt`: that is no pass. A receipt that ends `passed` ran for at least the
-seconds that its run line sets. No line of the receipt holds the exit status
+seconds that its run line sets. Those seconds run from ahead of the volume's
+bring-up, so its gate and its format or load are part of them. No line of
+the receipt holds the exit status
 or what the run wrote to standard error: a receipt that is passed on needs
 both beside it, so record them with the receipt.
 

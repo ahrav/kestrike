@@ -1256,6 +1256,41 @@ fn a_no_fault_soak_reads_exact_bytes_across_many_bounded_windows_and_drains() {
     );
 }
 
+/// The counts are worked by hand: the run publishes two records and compares each read that `pressure` issued but
+/// the one the device holds, which the close cancels with its bytes unchecked. The close reads back each record
+/// once.
+#[test]
+fn the_lifecycle_line_counts_the_fills_published_and_the_reads_compared_beside_the_reads_still_open()
+ {
+    let counts = |line: &str| {
+        ["reads", "fills_published", "reads_compared"].map(|name| {
+            let (_, rest) = line.split_once(&format!("\"{name}\": "))?;
+            rest.split([',', '}']).next()?.parse::<usize>().ok()
+        })
+    };
+    let (storage, arena) = fixture();
+    let (idle, _control) = soak(&storage, &arena, CONFIG);
+    let line = lifecycle(&idle.close());
+    assert_eq!(counts(&line), [Some(0), Some(0), Some(0)], "{line}");
+    let (storage, arena) = fixture();
+    let (mut soak, control) = soak(&storage, &arena, CONFIG);
+    filled_alone(&mut soak, 1);
+    filled_alone(&mut soak, 2);
+    soak.pressure(1).unwrap();
+    let issued = soak.reads.len();
+    assert!(issued > 1, "premise: {issued} reads");
+    control.hold(last_read(&control).unwrap());
+    for _ in 0..2_000 {
+        soak.poll();
+    }
+    assert_eq!(soak.reads.len(), 1, "premise: the held read alone is open");
+    let ended = soak.close();
+    let line = lifecycle(&ended);
+    assert_eq!(ended.failure, None, "{line}");
+    let compared = issued - 1 + 2;
+    assert_eq!(counts(&line), [Some(0), Some(2), Some(compared)], "{line}");
+}
+
 #[test]
 fn a_read_the_device_holds_stays_in_the_ledger_across_cuts_until_its_terminal() {
     let (storage, arena) = fixture();
