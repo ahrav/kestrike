@@ -2,7 +2,7 @@
 //! what mode, and what a failed install leaves.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ use super::super::OwnerLock;
 use super::super::authority_tests::names_in;
 use super::super::fixture::temp_base;
 use super::super::held_directory::HeldDirectory;
+use super::super::held_directory_tests::DEFAULT_ACL;
 use super::super::mappings::STAGING_SUFFIX;
 use super::report::{REPORT_NAME, install};
 use super::tests::file_size_limit;
@@ -34,6 +35,21 @@ fn report(dir: &Path) -> (Vec<u8>, u32) {
     let path = dir.join("report");
     let mode = fs::symlink_metadata(&path).unwrap().mode() & 0o7777;
     (fs::read(&path).unwrap(), mode)
+}
+
+/// Takes the default access list off `dir`, where it carries one: a file made there then takes its mode
+/// from the process's mask. A directory whose file system keeps no such list carries none.
+fn no_default_acl(dir: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` and the attribute's name are NUL-terminated strings that outlive the call.
+    let removed = unsafe { libc::removexattr(path.as_ptr(), DEFAULT_ACL.as_ptr()) };
+    let refused = std::io::Error::last_os_error().raw_os_error();
+    let none = [Some(libc::ENODATA), Some(libc::EOPNOTSUPP)];
+    assert!(
+        removed == 0 || none.contains(&refused),
+        "the default access list of the case's directory: {refused:?}"
+    );
 }
 
 /// Each install leaves the report file holding that seal's bytes alone, at mode `0o600`, and no other entry:
@@ -106,8 +122,16 @@ fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced(
     install(&held, &seals[0]).unwrap();
     let changes = AtomicUsize::new(0);
     let done = AtomicBool::new(false);
+    /// Tells the reader to stop when it is dropped.
+    struct Told<'d>(&'d AtomicBool);
+    impl Drop for Told<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
     let path = dir.join("report");
-    // The writer's loop ends without a panic, so the reader is told to stop on every way out of it.
+    // The guard tells the reader to stop on every way out of the writer's loop, a panic of an install
+    // among them, so the scope's join of the reader ends and the panic is the case's.
     let (installs, installed) = std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let mut last = None;
@@ -126,6 +150,7 @@ fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced(
             }
         });
         let bound = Instant::now() + REPLACED;
+        let told = Told(&done);
         let (mut installs, mut installed) = (0_usize, Ok(()));
         while changes.load(Ordering::Acquire) < CHANGES
             && installed.is_ok()
@@ -135,7 +160,7 @@ fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced(
             installs += 1;
             installed = install(&held, &seals[installs % 2]);
         }
-        done.store(true, Ordering::Release);
+        drop(told);
         reader.join().expect("the reader's thread");
         (installs, installed)
     });
@@ -154,7 +179,10 @@ fn a_reader_finds_one_seal_whole_at_each_read_while_the_report_file_is_replaced(
 /// of a file the process writes, with `SIGXFSZ` ignored, a seal longer than the limit is refused: the report
 /// file still holds the earlier seal whole at mode `0o600`, and no staging entry stands. With the limit
 /// lifted the same seal installs. Under a umask that takes the owner's write bit from a created file, an
-/// install still leaves the file at mode `0o600`. A writer that wrote into the standing file would leave it
+/// install still leaves the file at mode `0o600`. A default access list on the directory would stand in
+/// the mask's place at each create, and the case's directory inherits one where its base carries one, so
+/// the case takes the list off its own directory and holds its premise: a file it makes there under the
+/// mask, at the mode an install's create asks, reads `0o400`. A writer that wrote into the standing file would leave it
 /// cut at the limit, and one that kept the mode its create left would leave it at `0o400`.
 #[test]
 fn a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry() {
@@ -176,8 +204,19 @@ fn a_failed_install_leaves_the_earlier_report_whole_and_no_staging_entry() {
             file_size_limit(None);
             install(&held, &later).unwrap();
             assert_eq!(report(&dir), (later.clone(), 0o600));
+            no_default_acl(&dir);
             // SAFETY: `umask` takes its argument by value and changes this process's file mode mask.
             unsafe { libc::umask(0o277) };
+            let probe = dir.join("probe");
+            let mut made = fs::OpenOptions::new();
+            made.write(true).create_new(true).mode(0o600);
+            drop(made.open(&probe).unwrap());
+            assert_eq!(
+                fs::symlink_metadata(&probe).unwrap().mode() & 0o7777,
+                0o400,
+                "premise: a create in the case's directory leaves what the mask leaves"
+            );
+            fs::remove_file(&probe).unwrap();
             install(&held, &later).unwrap();
             assert_eq!(report(&dir), (later, 0o600));
             assert_eq!(names_in(&dir), [REPORT_NAME]);

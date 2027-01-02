@@ -126,7 +126,9 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// standard input, which it opens on the lock's file and keeps to its end and which no step reads, and
 /// writes its incarnation to `locked` where it holds the lock. An act
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
-/// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
+/// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, and
+/// writes it again each 10 ms while that write is refused and the frame's file reads, as at a pipe that
+/// is full, 3,000 times at the most, behind which it names the frame in the file `unsent` and goes on, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
 /// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
 /// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
@@ -145,7 +147,15 @@ esac
 began() { echo "$n $label $$" >> "$dir/starts"; }
 idle() { while :; do sleep 0.01; done; }
 serve() { trap "$1" TERM; began; idle; }
-frame() { bash -c 'cat "$1" >&"$2"' frame "$dir/frame-$n-$1" "$fd"; }
+frame() {
+  tries=0
+  until bash -c 'cat "$1" >&"$2"' frame "$dir/frame-$n-$1" "$fd" 2> /dev/null; do
+    [ $? -eq 1 ] && [ -r "$dir/frame-$n-$1" ] || return
+    tries=$((tries + 1))
+    [ "$tries" -lt 3000 ] || { echo "$n $1" >> "$dir/unsent"; return; }
+    sleep 0.01
+  done
+}
 await() { while [ ! -e "$dir/$1" ]; do sleep 0.01; done; }
 case $act in
   serve) echo "open volume=vol-0a incarnation=$n opened-cold tenure=1.1"; serve 'exit 0' ;;
@@ -4085,8 +4095,10 @@ fn taken_ahead_of_the_successor(handed: &Handed) -> Result<(), String> {
 /// of the end was installed. That seal's own reading of the clock stands ahead of its install by the work
 /// of its turn, which no case reads: under a shell that installs nothing at a start the premise is as near
 /// as that, and under a shell that does, the unchanged sequence tells that no seal fell due. Where either
-/// fails, a seal fell due in between, on a host that stalled for most of a period, and the history is run
-/// again, three times at the most.
+/// fails, the readings show that the report the script saw ahead of the end does not stand at the start,
+/// or that the start's reading stands a report period or more past the reading behind that seal:
+/// a seal fell due in between or could have. They do not say whether the host or the shell was late. The
+/// history is run again, three times at the most.
 fn handed_over_early(tag: &str) -> Handed {
     for history in 1..=3 {
         let handed = handed_over(&format!("{tag}-{history}"), PAST_THE_BACKOFF);
@@ -4098,8 +4110,10 @@ fn handed_over_early(tag: &str) -> Handed {
         }
     }
     panic!(
-        "a seal fell due between the first child's end and the successor's start in each of three \
-         histories: the early side's premise was never met"
+        "in each of three histories the report that the script saw ahead of the first child's end did \
+         not stand at the successor's start, or the start's reading stood a report period or more past \
+         the reading behind that seal: the early side's premise was never met, and the readings do not \
+         say who was late"
     );
 }
 
@@ -5747,9 +5761,14 @@ fn decided(
 /// shows no line that came late. Three refusals' runs that each end inside the restart grace leave the
 /// fourth start a backoff of 4 s behind the third end (`Core::end` of `host::supervise`), which stands
 /// behind the third line, so behind such runs a supervision that meets the bound read no report of a fourth
-/// child, and no count of a fourth refusal stands in for the count of the third. The readings do not hold
-/// the runs to that grace: a first run past it would leave the fourth start a backoff of 2 s behind the
-/// third end, which can fall inside the bound. The stub's children exit at once. The case's script stops
+/// child, and no count of a fourth refusal stands in for the count of the third. The case's own wait holds
+/// the runs to that grace: the script's looks run inside [`until`], which fails at the first look that is
+/// unfinished past [`REACHED`], 30 s, a wait that starts beside the supervision, and the restart grace is
+/// 60 s (`RESTART_GRACE_US` of `host::agent`), so a first run past the grace ends at that wait, as not
+/// reached, and reaches no fourth start. The one exception is a host that suspends: the boot clock that
+/// `Core::end` reads runs on while the clock behind the wait stands still, and a first run past the grace
+/// then leaves the fourth start a backoff of 2 s behind the third end, which can fall inside the bound.
+/// The stub's children exit at once. The case's script stops
 /// two reports behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a
 /// report from which [`refusal_count`] reads no count, behind the first from which it reads one.
 fn lapsed(sealed: &Sealed) -> Option<String> {
@@ -5963,8 +5982,12 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// look to three status periods behind the third status line, which stands ahead of that take, so the agent
 /// read the third refusal fresh at both seals. And behind such runs the fourth start is not due until a
 /// backoff of 4 s behind the third end, which is past that bound, so no later status had replaced the third
-/// refusal. The stub's children exit at once, which makes such runs likely, and no reading holds the runs to
-/// that grace: behind a first run past it the fourth start can be due inside the bound, and a report that
+/// refusal. The stub's children exit at once, and the case's own wait holds the runs to that grace: the
+/// script's looks run inside [`until`], which fails at the first look that is unfinished past [`REACHED`],
+/// a wait that starts beside the supervision and ends at half the restart grace, so a first run past the
+/// grace ends at that wait, as not reached, and reaches no fourth start. The one exception is a host that
+/// suspends: the boot clock that `Core::end` reads runs on while the clock behind that wait stands still,
+/// so behind a suspend the fourth start can be due inside the bound, and a report that
 /// carries a fourth refusal's count fails the assertion on the order of the counts, which stands ahead of
 /// the one on those two reports. The refusal is a bump that the client did not send: a store request the
 /// class refused ends no cycle, so an owner's process behind it exits as the rerun the stub exits with. The
@@ -6599,12 +6622,34 @@ fn started_once(
     (ended, stage.record())
 }
 
+/// The words of a case that executes a file of its stage and is not run: the stage stands below the
+/// home directory, and a mount that refuses the execution of its files refuses the case's child its start.
+const UNEXECUTABLE: &str = "the mount of the stage's directory refuses the execution of its files";
+
+/// Whether the mount `dir` stands on refuses the execution of its files, by the flags the file system
+/// states for it (`ST_NOEXEC`). A directory whose file system cannot be read answers false, and the case
+/// goes on to its own spawn.
+fn unexecutable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).expect("a path with no NUL");
+    let mut stated = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is a NUL-terminated string and `stated` is writable for one `statvfs`; both
+    // outlive the call.
+    if unsafe { libc::statvfs(path.as_ptr(), stated.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: the call returned 0, so it filled `stated`.
+    let stated = unsafe { stated.assume_init() };
+    stated.f_flag & libc::ST_NOEXEC != 0
+}
+
 /// A `start` line states the SHA-256 of the image its child runs, in one field between the tick the process
 /// started in and the command line. The child is a script the kernel starts through its interpreter, so the
 /// image is the shell's file and not the file at the program's path: the field holds the digest of the bytes
 /// the case reads of `/bin/sh`, which differs from the script's. A shell that hashed the file at the path it
 /// spawns would state the script's digest, one that hashed its own executable would state this test
-/// executable's, and the `end` line stands as it stood.
+/// executable's, and the `end` line stands as it stood. The script stands in the stage's directory, so on
+/// a mount that refuses execution the case judges nothing.
 #[test]
 fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_command_line() {
     exact_child::run(
@@ -6614,6 +6659,9 @@ fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_comm
             use std::os::unix::fs::PermissionsExt;
 
             let stage = Stage::new("supervise-image");
+            if unexecutable(&stage.dir) {
+                return super::super::fixture::not_run(UNEXECUTABLE);
+            }
             let script = stage.dir.join("child");
             let waits = "#!/bin/sh\nwhile [ ! -e \"$1\" ]; do sleep 0.01; done\nexit 9\n";
             fs::write(&script, waits).unwrap();
@@ -6648,7 +6696,8 @@ fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_comm
 /// line, reads the child's end and ends the supervision behind it: a shell that refused such a start, or
 /// held it back, would write no `start` line or no `end` line, and one that hashed the file at the
 /// program's path would fail the same open and must not state a digest. Where the case's user opens such a
-/// file all the same, as the superuser does, the case judges nothing.
+/// file all the same, as the superuser does, the case judges nothing, and neither where the stage's mount
+/// refuses execution.
 #[test]
 fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unread() {
     exact_child::run(
@@ -6658,6 +6707,9 @@ fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unrea
             use std::os::unix::fs::PermissionsExt;
 
             let stage = Stage::new("supervise-unread");
+            if unexecutable(&stage.dir) {
+                return super::super::fixture::not_run(UNEXECUTABLE);
+            }
             let copy = stage.dir.join("unread");
             fs::copy("/bin/sh", &copy).unwrap();
             fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
