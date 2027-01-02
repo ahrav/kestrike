@@ -253,20 +253,21 @@ impl<'h> Summary<'h> {
     /// `ran_on` returns the commit that the lane recorded of its run, or `None` where it recorded
     /// none: the line of `commit.txt`, which a lane writes ahead of its first build in a checkout at
     /// one commit, as [`escaped`] gives it. The lane `quint` writes no such file, and its judge's
-    /// receipt states the revision that the run's results name.
+    /// receipt states the revision that the run's results name. A receipt without that member, or with
+    /// `null` there, records none.
     ///
     /// # Errors
     ///
-    /// `ran_on` refuses a receipt whose revision is no whole object name.
+    /// `ran_on` refuses a receipt whose revision is another value than a whole object name.
     fn ran_on(&self) -> Result<Option<Text>, Stop> {
         if self.lane == "quint" {
             let receipt = self.load("receipt.json")?;
             let stated = match receipt.as_ref().filter(|receipt| truthy(receipt)) {
-                Some(receipt) => get(receipt, "revision")?.filter(|stated| truthy(stated)),
+                Some(receipt) => get(receipt, "revision")?,
                 None => None,
             };
             return match stated {
-                None => Ok(None),
+                None | Some(Value::Null) => Ok(None),
                 Some(Value::String(name)) if name.to_str().is_some_and(is_object_id) => {
                     Ok(Some(name.clone()))
                 }

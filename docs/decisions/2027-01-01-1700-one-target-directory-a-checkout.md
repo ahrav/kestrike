@@ -24,10 +24,11 @@ What the name does not tell apart:
   A directory made anew at the same path in the same second with the same
   inode can find the old build. So can one on another file system that is
   mounted at the path of the first.
-- A `build.build-dir` in a configuration file of the account names one
-  build directory for all checkouts. The configuration check refuses it in
-  `workspace`, the qualified lanes, Loom, Miri and `quint`; the other lanes
-  do not read for it.
+- A fixed `build.build-dir` resolving to the same path in different
+  checkouts can still share intermediate units. Among the builds using
+  `target_dir`, workspace, qualified, Loom, Miri and the Quint run check the
+  merged configuration. Do not assume the other `target_dir` builds reject
+  that setting.
 
 What was weighed against it:
 

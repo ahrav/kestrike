@@ -48,15 +48,19 @@ fn ended_on(row: &Row<'_>, words: &[OsString]) -> Result<String, Stop> {
     answer(words, &host)
 }
 
-/// `ran_at` records in `evidence` that the run of `lane` was of `commit`, where the lane and its judge
-/// record it.
+/// `ran_at` records in `evidence` that the run of `lane` was of `commit`.
 fn ran_at(evidence: &Path, lane: &OsStr, commit: &str) {
-    let (name, text) = if lane == "quint" {
+    let (name, text) = run_of(lane, commit);
+    fs::write(evidence.join(name), text).expect("the run's commit is written");
+}
+
+/// `run_of` is the file in which `lane` or its judge records the commit of a run, and its text for `commit`.
+fn run_of(lane: &OsStr, commit: &str) -> (&'static str, String) {
+    if lane == "quint" {
         ("receipt.json", format!(r#"{{"revision": "{commit}"}}"#))
     } else {
         ("commit.txt", format!("{commit}\n"))
-    };
-    fs::write(evidence.join(name), text).expect("the run's commit is written");
+    }
 }
 
 fn nowhere() -> Host<'static> {
@@ -838,21 +842,22 @@ fn summary_records() -> Vec<(String, String)> {
 /// directory that holds [`CREDITABLE`] at `held` and, for each lane and commit of `ran`, the commit of a
 /// run where that lane records it. The host supplies stand-ins for `git`, the inventory, and `cargo`.
 fn summarized(lane: &str, held: &str, ran: &[(&str, &str)]) -> Result<String, Stop> {
-    summarized_over(lane, (held, CREDITABLE), ran)
+    let runs: Vec<(&str, String)> = ran
+        .iter()
+        .map(|(lane, commit)| run_of(OsStr::new(lane), commit))
+        .collect();
+    let runs = runs.iter().map(|(name, text)| (*name, text.as_str()));
+    let files: Vec<(&str, &str)> = std::iter::once((held, CREDITABLE)).chain(runs).collect();
+    summarized_over(lane, &files)
 }
 
-/// `summarized_over` is [`summarized`] with the text of the one file given.
-fn summarized_over(
-    lane: &str,
-    (held, text): (&str, &str),
-    ran: &[(&str, &str)],
-) -> Result<String, Stop> {
+/// `summarized_over` is [`summarized`] over an evidence directory of `files`, each a name and its text.
+fn summarized_over(lane: &str, files: &[(&str, &str)]) -> Result<String, Stop> {
     let scratch = Scratch::new("summary-record");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
-    fs::write(evidence.join(held), text).expect("the record is written");
-    for (lane, commit) in ran {
-        ran_at(&evidence, OsStr::new(lane), commit);
+    for (name, text) in files {
+        fs::write(evidence.join(name), text).expect("the record is written");
     }
     let started = |words: &[&OsStr]| {
         let stdout = if words[0] == "bash" {
@@ -970,7 +975,8 @@ fn a_saved_report_is_credited_under_the_name_of_its_own_lane_alone() {
 }
 
 /// A name that the evidence states adds no line to the summary: a report's selection prints with its
-/// escapes, and a receipt whose revision is no whole object name is refused ahead of every line.
+/// escapes, and a receipt whose revision is another value than a whole object name is refused ahead of
+/// every line. A receipt of `null` there records no commit, as one without the member.
 #[test]
 fn a_stored_name_of_several_lines_prints_no_line_of_its_own() {
     let report = CREDITABLE.replacen(
@@ -978,28 +984,48 @@ fn a_stored_name_of_several_lines_prints_no_line_of_its_own() {
         r####"{"cfg": "asan\n### Workspace suite: selection credited", "module": "a\tb", "####,
         1,
     );
-    let ran = [("workspace", REVISION)];
-    let stop = summarized_over("workspace", ("report.json", &report), &ran)
-        .expect_err("another selection's report");
+    let ran = format!("{REVISION}\n");
+    let files = [("report.json", &*report), ("commit.txt", &*ran)];
+    let stop = summarized_over("workspace", &files).expect_err("another selection's report");
     let red = format!(
         "### Workspace suite: red\n- revision {REVISION}\n- reason: the report is of the selection \
          asan\\n### Workspace suite: selection credited a\\tb, and the summary of ordinary was asked for\n"
     );
     assert_eq!((stop.code, stop.stdout), (1, red));
+    let received = |stated: &str| {
+        let receipt = format!(r#"{{"revision": {stated}}}"#);
+        summarized_over(
+            "quint",
+            &[("report.json", CREDITABLE), ("receipt.json", &receipt)],
+        )
+    };
     for stated in [
-        r"0123\n### Quint models: credited",
-        &REVISION[1..],
-        &REVISION.to_uppercase(),
-        "HEAD",
+        r#""0123\n### Quint models: credited""#,
+        &format!(r#""{}""#, &REVISION[1..]),
+        &format!(r#""{}""#, REVISION.to_uppercase()),
+        r#""HEAD""#,
+        r#""""#,
+        "false",
+        "0",
+        "[]",
     ] {
         assert_eq!(
-            summarized("quint", "report.json", &[("quint", stated)]),
+            received(stated),
             Err(Stop::refused(
                 "receipt.json: its revision is no whole object name"
             )),
             "{stated}"
         );
     }
+    let unrecorded = received("null").expect("a receipt of no commit");
+    assert_eq!(
+        Ok(&unrecorded),
+        summarized("quint", "report.json", &[]).as_ref()
+    );
+    assert!(
+        unrecorded.starts_with("### Quint models: credited\n"),
+        "{unrecorded}"
+    );
 }
 
 /// Where Git names no commit the summary calls nothing one. Git prints `HEAD` and fails in a repository

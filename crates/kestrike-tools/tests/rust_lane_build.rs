@@ -5,6 +5,7 @@
 //! The cases whose lines start the tool `peak-rss` through the launcher take its build from
 //! [`tool::host`] and skip with its line where the pinned toolchain is missing.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -20,6 +21,7 @@ use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
 use crate::rust_lane::{LIMIT, Lane, unrun};
 use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_hosts::AARCH64_CPUINFO;
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -617,13 +619,23 @@ fn two_packages(root: &Path, side: &str) {
 }
 
 /// `in_its_directory` enters `checkout`, a path in `lane`, as a lane starts there, takes the lane's target
-/// directory and runs `line` behind it. The home directory is the lane's own.
+/// directory and runs `line` behind it. The home directory is the lane's own, and the processor is the one
+/// of a fixed record, so the directory's name does not follow what the host tells of its own.
 fn in_its_directory(lane: &Lane, checkout: &str, line: &str) -> Command {
+    let processor = lane.path("cpuinfo");
+    if absent(&processor) {
+        fresh(&processor, AARCH64_CPUINFO);
+    }
+    let taken = cut(&lane_script(), &["target_dir"]);
+    assert_eq!(taken.matches("/proc/cpuinfo)\n").count(), 1, "{taken}");
+    let taken = taken.replace(
+        "/proc/cpuinfo)\n",
+        &format!("{})\n", shell_word(&processor)),
+    );
     let program = format!(
-        "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\ncd -- {}\nLAUNCHER=$PWD/scripts/tool.sh\n{}\
+        "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\ncd -- {}\nLAUNCHER=$PWD/scripts/tool.sh\n{taken}\
          target_dir\n{line}\n",
         shell_word(&lane.path(checkout)),
-        cut(&lane_script(), &["target_dir"])
     );
     let mut command = bash(lane, &program);
     command.env("HOME", lane.path("home"));
@@ -714,25 +726,37 @@ pub(crate) fn pinned_stable() -> String {
 ///
 /// # Panics
 ///
-/// `rustup` fails or names no host, or what it names for a toolchain of its list is no file.
+/// `rustup` names no single host or fails at its list or at a toolchain of it, or what it names for that
+/// toolchain is no file.
 pub(crate) fn pinned(stable: &str) -> Result<[PathBuf; 2], String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let rustup = std::env::split_paths(&path)
+    pinned_on(&std::env::var_os("PATH").unwrap_or_default(), stable)
+}
+
+/// `pinned_on` is [`pinned`] on the search path `path`. It reads the line of the host as the launcher does,
+/// whatever the exit of `rustup show`, which can fail over an active toolchain that no call here starts.
+fn pinned_on(path: &OsStr, stable: &str) -> Result<[PathBuf; 2], String> {
+    let rustup = std::env::split_paths(path)
         .map(|directory| directory.join("rustup"))
         .find(|found| found.is_file() && executable_by_user(found))
         .ok_or("no rustup on PATH")?;
-    let asked = |words: &[&str]| {
+    let ended = |words: &[&str]| {
         let mut command = Command::new(&rustup);
         command.args(words).env("RUSTUP_AUTO_INSTALL", "0");
-        let ended = bounded(command, BUILD_LIMIT);
+        bounded(command, BUILD_LIMIT)
+    };
+    let asked = |words: &[&str]| {
+        let ended = ended(words);
         assert!(ended.status.success(), "rustup {words:?}: {ended:?}");
         String::from_utf8(ended.stdout).expect("rustup prints text")
     };
-    let shown = asked(&["show"]);
-    let host = shown
+    let shown = String::from_utf8(ended(&["show"]).stdout).expect("rustup prints text");
+    let hosts: Vec<&str> = shown
         .lines()
-        .find_map(|line| line.strip_prefix("Default host: "))
-        .unwrap_or_else(|| panic!("rustup names no host: {shown}"));
+        .filter_map(|line| line.strip_prefix("Default host: "))
+        .collect();
+    let [host] = hosts[..] else {
+        panic!("rustup names no single host: {shown}");
+    };
     let toolchain = format!("{stable}-{host}");
     let listed = asked(&["toolchain", "list"]);
     if !listed
@@ -748,6 +772,39 @@ pub(crate) fn pinned(stable: &str) -> Result<[PathBuf; 2], String> {
         assert!(program.is_absolute() && program.is_file(), "{program:?}");
     }
     Ok(pair)
+}
+
+/// `rustup_showing` makes a directory of `lane` with a `rustup` whose word `show` runs `shown`, whose list
+/// holds `1.99.0-one-host`, and which names a `cargo` that stands beside it with a `rustc`.
+fn rustup_showing(lane: &Lane, shown: &str) -> PathBuf {
+    let held = lane.path("held");
+    made(&held);
+    for program in ["cargo", "rustc"] {
+        fresh(&held.join(program), "");
+    }
+    let stand_in = format!(
+        "#!/usr/bin/env bash\ncase $1 in\n  show) {shown} ;;\n  toolchain) echo '1.99.0-one-host (default)' ;;\n  \
+         which) echo {} ;;\nesac\n",
+        shell_word(&held.join("cargo"))
+    );
+    executable(&held.join("rustup"), &stand_in);
+    held
+}
+
+#[test]
+fn the_pin_is_found_behind_a_rustup_show_that_names_the_host_and_fails() {
+    let lane = Lane::new();
+    let held = rustup_showing(&lane, "echo 'Default host: one-host'; exit 1");
+    let found = pinned_on(held.as_os_str(), "1.99.0");
+    assert_eq!(found, Ok([held.join("cargo"), held.join("rustc")]));
+}
+
+#[test]
+#[should_panic(expected = "rustup names no single host")]
+fn two_hosts_of_one_rustup_are_refused() {
+    let lane = Lane::new();
+    let two = "printf 'Default host: %s\\n' one-host another-host";
+    let _ = pinned_on(rustup_showing(&lane, two).as_os_str(), "1.99.0");
 }
 
 /// `compared` runs `lines` behind the lane's `same_features` in `directory`. The `cargo` and the
