@@ -937,7 +937,9 @@ under two recordings. In `traces_recorded.json`: the trace's blob, its entry of 
 third step count of `binder-replay`. In `binder_cli_recorded.json`: the log and the result of
 `binder-replay` and that case's six refusal rows, each of which states the count of traces and of steps,
 with the digest of that recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other
-part of each row stands as recorded.
+part of each row stands as recorded. These seven rows of `binder_cli_recorded.json` state this
+project's own expectation for its declaration of three traces: the frozen runner declares two traces
+and gave none of them. Each other row of that recording stands as the frozen runner gave it.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure_fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

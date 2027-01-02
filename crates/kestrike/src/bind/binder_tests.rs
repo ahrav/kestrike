@@ -23,6 +23,7 @@ use super::fixture::{
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
+use super::host_change::boot as boot_id;
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::listing;
@@ -8387,10 +8388,6 @@ fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_
 }
 
 pub(super) const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
-
-fn boot_id(fixture: &Fixture, boot: &str) {
-    fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
-}
 
 pub(super) fn bind_beside(
     binder: &Binder<FakeKernel>,

@@ -7165,7 +7165,7 @@
       "id": "binder-trace-correspondence",
       "property": "binder-fault-situations-reached; RecordBeforeDriverExit; OneLiveRecordPerVfioDevice; ReleaseRestoresOwnRecordOnly",
       "transition": "the committed ITF traces of the binder model replay against two binder processes over one fixture tree: each bind and release runs Binder in a fresh child that stops before and after every step of the model, and each kill of the trace is a SIGKILL of a child stopped after a step",
-      "invariant": "each recorded action is the declared recipe action and the next step of that binder's child, on the action's device, with each network command the next of the restore's four; after every action the holders of both owner locks and both device locks read from each child's fdinfo, the open group guards, each record's presence, the devices its raw lines name and the devices Mappings::read gives, every driver and override, the ENI's network state, until a call ends the devices its bind wrote an override for, the devices its release wrote and the devices its record named and the count, modulo four, of network commands its restore ran, and the outcome the action reported equal the trace's state, and each device on vfio-pci is named by exactly one readable record; the 225-action campaign runs every action, reaches every outcome but a refused guard and confirms six kills, with the controller on its kernel driver, driverless and on vfio-pci; NOT KEPT by the 225 actions alone: they run no republish, no reboot and no depart (the rollback's write of an earlier record's mark, the reboot and the departure) and reach no clear-refused, no earlier-cleared and no left-passed, and the three traces together keep it for every action and for every outcome but a refused guard, which bind::replay_tests::committed_traces_replay shows with the campaign's own sets beside it; after every action the replay also compares the device that stands at each address, whether each record is of this boot and the device it names at each address, and whether a bind stands over its binder's earlier record; the replay holds its tables of the model's 34 actions and of its 16 outcomes but a refused guard against the model's text; the 62-action trace of a boot's change runs two reboots, behind one of which another ENI and behind the other another controller stands at its address, a bind over the binder's own earlier record into a rollback that writes that record's mark again and once to its end, the clear of an earlier record, a clear refused while the controller is driverless, the ENI's departure and a release that passes it and restores the controller, each beside the other binder's record; a reboot and a departure are the supervisor's acts on the fixture tree; a fixture whose count of actions differs from the count the replay holds for it is refused; the 7-action prefix ends with the second binder refused at the controller's lock; a fixture whose model digest, length or action differs from its declaration is refused; the model's step counter and request sets are not compared, the order of the children's steps stands for them",
+      "invariant": "each recorded action is the declared recipe action and the next step of that binder's child, on the action's device, with each network command the next of the restore's four; after every action the holders of both owner locks and both device locks read from each child's fdinfo, the open group guards, each record's presence, the devices its raw lines name and the devices Mappings::read gives, every driver and override, the ENI's network state, until a call ends the devices its bind wrote an override for, the devices its release wrote and the devices its record named and the count, modulo four, of network commands its restore ran, and the outcome the action reported equal the trace's state, and each device on vfio-pci is named by exactly one readable record; the 225-action campaign runs every action, reaches every outcome but a refused guard and confirms six kills, with the controller on its kernel driver, driverless and on vfio-pci; NOT KEPT by the 225 actions alone: they run no republish, no reboot and no depart (the rollback's write of an earlier record's mark, the reboot and the departure) and reach no clear-refused, no earlier-cleared and no left-passed, and bind::replay_tests::committed_traces_replay holds the campaign to its own 31 actions and 13 outcomes; another trace, boot_change of 62 actions, runs those three actions and reaches those three outcomes on a fixture tree of its own, so no one history of the two binders runs every action; NOT KEPT as the next step of a binder's child for reboot, depart and crash: a binder's process takes each action but those three, which the supervisor does, a reboot and a departure on the fixture tree and a crash as a SIGKILL of the child, in the campaign's six kills and in actions 12, 37, 48 and 53 of boot_change, which the same case runs; after every action the replay also compares the device that stands at each address, whether each record is of this boot and the device it names at each address, and whether a bind stands over its binder's earlier record; the replay holds its tables of the model's 34 actions and of its 16 outcomes but a refused guard against the model's text; the 62-action trace of a boot's change runs two reboots, behind one of which another ENI and behind the other another controller stands at its address, a bind over the binder's own earlier record into a rollback that writes that record's mark again and once to its end, the clear of an earlier record, a clear refused while the controller is driverless, the ENI's departure and a release that passes it and restores the controller, each beside the other binder's record; a device lock under the other call's label, a binder's number other than 0, 1 and the model's -1, a report read ahead that is no stop before the step its reader names, a release's or a refused clear's result of the due name over another device, boot or driver, a field of the model's state that the replay does not observe, and the ENI's MAC on an interface of another function are each refused; the refusals of a lock, of a consultation, of a group guard and of the first checks and a rollback's result are read by their first words alone; a fixture whose count of actions differs from the count the replay holds for it is refused; the 7-action prefix ends with the second binder refused at the controller's lock; a fixture whose model digest, length or action differs from its declaration is refused; the model's step counter and request sets are not compared, the order of the children's steps stands for them",
       "job": "workspace",
       "tests": [
         "bind::replay_tests::committed_traces_replay",
@@ -7173,7 +7173,12 @@
         "bind::replay_tests::a_stale_model_a_cut_trace_and_an_action_off_its_recipe_are_refused",
         "bind::replay_tests::a_trace_that_skips_a_step_of_the_binder_fails_at_that_action",
         "bind::replay_tests::two_readable_records_of_a_device_on_vfio_fail_the_census",
-        "bind::replay_tests::the_tables_name_every_action_and_outcome_of_the_model"
+        "bind::replay_tests::the_tables_name_every_action_and_outcome_of_the_model",
+        "bind::replay_tests::an_action_under_another_label_or_with_a_number_outside_the_model_fails_at_that_action",
+        "bind::replay_tests::a_report_read_ahead_that_is_no_stop_before_the_named_step_is_refused",
+        "bind::replay_tests::a_kill_at_a_stop_read_ahead_frees_the_locks_and_leaves_the_earlier_record",
+        "bind::replay_tests::a_result_of_the_due_name_over_another_device_boot_or_driver_is_refused",
+        "bind::replay_tests::the_eni_s_mac_on_an_interface_of_another_function_is_no_device_at_its_address"
       ],
       "controls": [
         {
@@ -7219,6 +7224,34 @@
         {
           "test": "bind::replay_tests::a_stale_model_a_cut_trace_and_an_action_off_its_recipe_are_refused",
           "violation": "the fixture holds 6 actions, not 7"
+        },
+        {
+          "test": "bind::replay_tests::an_altered_model_state_fails_at_its_action",
+          "violation": "action 0: the replay observes no held"
+        },
+        {
+          "test": "bind::replay_tests::an_action_under_another_label_or_with_a_number_outside_the_model_fails_at_that_action",
+          "violation": "action 56 bindDeviceLock: binder 1's call is release"
+        },
+        {
+          "test": "bind::replay_tests::an_action_under_another_label_or_with_a_number_outside_the_model_fails_at_that_action",
+          "violation": "action 12: last.binder"
+        },
+        {
+          "test": "bind::replay_tests::an_action_under_another_label_or_with_a_number_outside_the_model_fails_at_that_action",
+          "violation": "action 12: last.requested"
+        },
+        {
+          "test": "bind::replay_tests::a_report_read_ahead_that_is_no_stop_before_the_named_step_is_refused",
+          "violation": "binder 0's call went on to Report"
+        },
+        {
+          "test": "bind::replay_tests::a_result_of_the_due_name_over_another_device_boot_or_driver_is_refused",
+          "violation": "the call returned"
+        },
+        {
+          "test": "bind::replay_tests::the_eni_s_mac_on_an_interface_of_another_function_is_no_device_at_its_address",
+          "violation": "sits on Some("
         }
       ],
       "reference": "three committed ITF fixtures under crates/kestrike/src/bind/replay_fixtures, each carrying its recipe and the model's SHA-256, replayed against the bind fixture's sysfs tree and its fake kernel; the replay shows agreement on these three schedules and is no refinement proof (binder-two-owner-record-authority-model)"

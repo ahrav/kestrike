@@ -226,7 +226,7 @@ const CONSTANTS: &str = "{\"BOOTS\": \"2\", \"CAP_TO_CLIENT\": \"1\", \"CAP_TO_O
     \"CLIENTS\": \"Set(\\\"c1\\\", \\\"c2\\\")\", \"COPIES\": \"2\", \"FAULTS\": \"2\", \
     \"REKEYS\": \"1\", \"REPEATS\": \"2\"}";
 /// The SHA-256 of the receipt's twelve assumptions as one line of JSON.
-const ASSUMPTIONS: &str = "285da8604a2821252cf58761e3a4203eff5bdce31ce8d743b30bca431726301b";
+const ASSUMPTIONS: &str = "93dd10564bf17317618f64ad53d4ae8b0958f4bb0c92bfb33f83383754c65203";
 
 pub(super) fn verdict(code: u8) -> &'static str {
     match code {

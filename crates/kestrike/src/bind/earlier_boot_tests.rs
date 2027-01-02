@@ -16,6 +16,7 @@ use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
     record_at,
 };
+use super::host_change::boot as boot_id;
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::kind_tests::admitted;
@@ -47,10 +48,6 @@ const BEHIND_RENAME: usize = 5;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Cut(String);
-
-fn boot_id(fixture: &Fixture, boot: &str) {
-    fixture.file("proc/sys/kernel/random/boot_id", &format!("{boot}\n"));
-}
 
 fn drivers(fixture: &Fixture) -> [Option<String>; 2] {
     [BDF, ENI_BDF].map(|bdf| observed(fixture, bdf).0)
