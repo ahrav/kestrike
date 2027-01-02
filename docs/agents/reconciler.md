@@ -3590,7 +3590,14 @@ listings again. The plan asks the listing's question a third time for a host
 outside the owner and standby roles whose end or mark the fence waits for:
 while the listing omits the instance of that host's ended entry and
 `fence_misstated` holds, its `ReleaseAttach` stands in `Plan::mismatched` and
-reads `Alarm(RowMismatch)` (`Zone::unwinds`). This costs the true state that the two other writers pay
+reads `Alarm(RowMismatch)` (`Zone::unwinds`). The fence there is the asking
+shard's, by the owner that the survey's read of that shard's record names.
+Over a volume whose record names another shard the plan holds the
+`ReleaseAttach` of the shard's own candidate the same way whether or not
+that fence waits, as `Reconciler::release_attach` refuses `RowMismatch` over
+every such volume: the gone mark can be the last write of the named shard's
+fence. The plan asks the volume's record for the name and reads no owner of
+the named shard. This costs the true state that the two other writers pay
 for: an older row that is true for a listed attachment whose host has
 since moved holds the fence until that attachment detaches or the
 statement expires. While the refusal holds the end, each tick outside

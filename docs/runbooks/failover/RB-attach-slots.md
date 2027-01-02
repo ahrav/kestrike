@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 62 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -394,7 +394,16 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       host that reads `Alarm(RowMismatch)` is the takeover fence's as well: the fence waits for
       that host's end or mark, the listing omits the instance of the host's ended entry, and a
       report contradicts a row that alone accounts for a listed instance (`Zone::unwinds` in
-      `failover/zone_loop/plan.rs`); the reads and the escalation are the same. An `End` of the owner reads
+      `failover/zone_loop/plan.rs`); the reads and the escalation are the same. The owner in that test
+      is the one that the survey's read of the step's own shard record names. A `ReleaseAttach` over a
+      volume whose record names another shard reads `Alarm(RowMismatch)` under the same listing and
+      report whether or not a fence of the step's shard waits for the host: the step is the exit of
+      that shard's own candidate, and its gone mark can be the last write of the takeover fence of the
+      shard that the volume's record names. The plan asks the volume's record for that name and reads
+      no owner of the named shard; the owner whose fence that alarm guards stands in the named shard's
+      record
+      ([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)).
+      The reads and the escalation are the same, over that volume. An `End` of the owner reads
       `Alarm(RowMismatch)` as well where the standby's entry binds no instance and the standby's own
       report states another instance than its row: the row then proves no attachment of the standby
       (`standby_listed`), and the fence ends no owner until the listing shows the instance that the
