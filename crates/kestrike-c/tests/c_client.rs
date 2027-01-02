@@ -684,6 +684,21 @@ fn idle() -> String {
     format!("0:0:0:1:1:0:1:1:0:0:{zero}:{zero}")
 }
 
+/// The `RESULT` line of the hosted program's `check requests` over a status
+/// that was read: `ok` true where `reason` is none and else false with the
+/// code, `open` as given, `first_hit_ms` as `hit` or null, and the three
+/// counts of the replaced keys, how many returned their later bytes, their
+/// first bytes and none, as numbers.
+fn resulted(reason: Option<&str>, open: &str, hit: Option<u32>, replaced: [u32; 3]) -> String {
+    let ok = reason.is_none();
+    let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
+    let hit = hit.map_or("null".to_owned(), |ms| ms.to_string());
+    let [later, earlier, missing] = replaced;
+    format!(
+        "RESULT {{\"ok\": {ok}, \"open\": \"{open}\", \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {hit}, \"refill_s\": null, \"replaced_later\": {later}, \"replaced_earlier\": {earlier}, \"replaced_missing\": {missing}}}"
+    )
+}
+
 /// Runs a `serve` of two peers, each under its own identifier, over the
 /// stand-in's scripted owner, sends it the lines of `script` in their order
 /// as [`asked`] does, and holds each line's reply to the text beside it. An
@@ -784,6 +799,7 @@ soak/mod.rs :: let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x
 soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
 soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
 soak/mod.rs :: state ^= state << 17; :: c_client.c :: *state ^= *state << 17;
+native/hosted/words.rs :: const LATER: u64 = 2; :: c_client.c :: #define LATER 2
 ";
 
 /// A program of the backing's case: it prints the pages that `backing_pages`
@@ -845,8 +861,8 @@ mod program {
     use super::{
         HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
         asked, bound, checked, client, complete, entries, filled, held, idle, keyed, later, nonce,
-        probed, ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink,
-        valued,
+        probed, ran, reload, replied, resulted, scripted, served, serving, sessionless, shipped,
+        symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1519,12 +1535,7 @@ mod program {
         let kept = format!("concurrent=1/4;{tally} fill={stored}");
         let (was, restarted, took) = (nonce(0, 1), nonce(0, 2), nonce(1, 1));
         let result = |reason: Option<&str>, open: &str, hit: Option<u32>| {
-            let ok = reason.is_none();
-            let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
-            let hit = hit.map_or("null".to_owned(), |ms| ms.to_string());
-            format!(
-                "RESULT {{\"ok\": {ok}, \"open\": \"{open}\", \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {hit}, \"refill_s\": null}}"
-            )
+            resulted(reason, open, hit, [0, 0, 0])
         };
         let said = |line: &str, reply: String| (line.to_owned(), reply);
         let published = |place: u8, attempts: u8| {
@@ -1593,6 +1604,229 @@ mod program {
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A key put twice, under each arm of the hosted check, over the
+    /// stand-in's scripted owner in one `serve` of two peers for each arm,
+    /// each reply written by hand. A start fills, puts three objects,
+    /// replaces the first by `replace` and the second by `purge-replace`,
+    /// and its `get` reads each of the two keys once, with the digest of
+    /// its later bytes under the name `later`, and counts two; the status
+    /// states the five writes in their order and the count, and the hosted
+    /// program's `check requests` reads `ok` true with the same counts on
+    /// its `RESULT` line. The digests are `sha256sum`'s over the content
+    /// generator's bytes, the later bytes those behind the first write's.
+    ///
+    /// Then the owner answers with an earlier publication, by the stand-in's
+    /// act `earlier`. Under the control no owner changed: the first bytes of
+    /// the key that `replace` put fail the `get` with `check:earlier`, with
+    /// the word `--ended killed` as without it, and the check reads the
+    /// same code with that word and without; a miss of both replaced keys
+    /// fails the `get` and the check with `check:get`. Under `restart` and
+    /// under `takeover` a fourth `put` meets the change: the first bytes
+    /// fail the `get` and the check without the word, and with it both
+    /// read `ok`, name the key `earlier` and count it. Behind the takeover
+    /// the standby holds nothing else of the earlier tenure, and the miss
+    /// of the key that `purge-replace` put passes under the name
+    /// `missing`. The first bytes of that key fail the `get` and the check
+    /// with `check:purged` under every arm, with the word as well.
+    ///
+    /// A key whose first put stood ahead of the change and whose replace
+    /// stands behind it is the third object, replaced behind the fourth
+    /// put: its miss fails the `get` with `check:get`, and behind the
+    /// restart its first bytes fail it with `check:earlier`, each under
+    /// the word too.
+    ///
+    /// The case rejects a `get` that holds a replaced key to its first
+    /// bytes or reads it at no name, one that takes the word for leave
+    /// with no owner change seen, one that passes the first bytes behind a
+    /// change with no word or fails them under it, one that passes a
+    /// purged version, one that asks the place of a key's first put alone,
+    /// a count of another reading, and a form of a pair or of a name that
+    /// the hosted check does not read.
+    #[test]
+    fn a_replaced_key_reads_by_name_under_each_arm_and_its_first_bytes_fail_by_its_word() {
+        for arm in ["control", "restart", "takeover"] {
+            let scene = Scene::made();
+            let line = |step: &str| format!("{step} --seed 7 --limit-ms 1000");
+            let at = |word: &str, place: u8| {
+                format!("{word} --seed 7 --cycle 2 --place {place} --limit-ms 1000")
+            };
+            let killed = format!("{} --ended killed", line("get"));
+            let us = |count: usize| vec!["1000"; count].join(",");
+            let said = |line: &str, reply: String| (line.to_owned(), reply);
+            let fill = filled(&scene.own);
+            let stored = "1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+            let once = |read: &str| format!("{read}:1");
+            let tally = fill.split(',').map(once).collect::<Vec<_>>().join(",");
+            let kept = format!("concurrent=1/4;{tally} fill={stored} ");
+            let first = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
+            let named = |place: u8| later(&scene.own, 100 + place, 9, 30_000);
+            let earlier = |place: u8| format!("{}:earlier", first(place));
+            let missing = |place: u8| format!("10{place}.9:Missing:-:missing");
+            let put = |place: u8, attempts: u8| {
+                let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
+                (at("put", place), reply)
+            };
+            let counts = |later: u8, earlier: u8, missing: u8| {
+                format!("replaced=later:{later},earlier:{earlier},missing:{missing}")
+            };
+            // A get's reply over `reads`, a get a reading, and the status's two facts of it.
+            let got = |code: &str, reads: &[String], counted: &str| {
+                let (reads, us) = (reads.join(","), us(reads.len()));
+                let head = if code.is_empty() {
+                    "ok".to_owned()
+                } else {
+                    format!("failed code=check:{code}")
+                };
+                format!("{head} get={reads} us={us} {counted}")
+            };
+            let writes = "100.9:Published,101.9:Published,102.9:Published,100.9:replace:Published,101.9:purge-replace:Acknowledged:Published";
+            let (was, restarted, took) = (nonce(0, 1), nonce(0, 2), nonce(1, 1));
+            // The gets of a walk: the fill set's four, read or missed, and then `reads`.
+            let walk = |set: &str, reads: &[String]| -> Vec<String> {
+                let set = set.split(',').map(str::to_owned);
+                set.chain(reads.iter().cloned()).collect()
+            };
+            let own = |reads: &[String]| walk(&fill, reads);
+            let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
+            let cold = |reads: &[String]| walk(missed, reads);
+            let ahead = own(&[named(0), named(1), first(2)]);
+            let replaced = |place: u8| {
+                let reply = format!("ok replace=10{place}.9:Published us=1000 attempts=1");
+                (at("replace", place), reply)
+            };
+            let purge = "ok purge-replace=101.9:Acknowledged:Published us=1000,1000 attempts=1";
+            let threaded = "concurrent-gets --seed 7 --threads 1 --gets 4 --limit-ms 1000";
+            let act = |acts: &str| (format!("!{acts}"), String::new());
+            // The status with no owner change, over `reads` and their count.
+            let unchanged = |reads: &[String], counted: &str| {
+                format!(
+                    "ok {kept}get={} miss=255.7:Missing put={writes} {counted} session=101.9:0:{was}:1.8,102.9:0:{was}:1.8 peers={},{}",
+                    reads.join(","),
+                    serving(0, 1, 1, 1, 8),
+                    idle()
+                )
+            };
+            let mut script = vec![
+                said(&line("fill"), format!("ok fill={stored} us={}", us(4))),
+                put(0, 1),
+                put(1, 1),
+                put(2, 1),
+                replaced(0),
+                said(&at("purge-replace", 1), purge.to_owned()),
+                said(&line("get"), got("", &ahead, &counts(2, 0, 0))),
+                said(&line("miss"), "ok miss=255.7:Missing us=1000".to_owned()),
+                said(threaded, format!("ok concurrent=1/4;{tally} us=")),
+                said("status", unchanged(&ahead, &counts(2, 0, 0))),
+                said("?", resulted(None, "warm", None, [2, 0, 0])),
+            ];
+            // The status behind a change and its fourth put, over `reads`: the first hit in microseconds, the count, and the fifth write where the third key was replaced.
+            let changed = |reads: &[String], hit: u32, counted: &str, fifth: &str| {
+                let (owner, rows) = match arm {
+                    "restart" => (
+                        format!("0:{restarted}:1.9"),
+                        format!("{},{}", serving(0, 2, 2, 1, 9), idle()),
+                    ),
+                    _ => (
+                        format!("1:{took}:2.1"),
+                        format!("{},{}", sessionless(1, 4), serving(1, 1, 1, 2, 1)),
+                    ),
+                };
+                format!(
+                    "ok {kept}first_hit_us={hit} get={} miss=255.7:Missing put={writes},103.9:Published{fifth} {counted} session=102.9:0:{was}:1.8,103.9:{owner} peers={rows}",
+                    reads.join(",")
+                )
+            };
+            let check = |words: &str, code: Option<&str>, hit: Option<u32>, read: [u32; 3]| {
+                let open = if arm == "takeover" { "cold" } else { "warm" };
+                (format!("?{words}"), resulted(code, open, hit, read))
+            };
+            let (one, two) = (counts(1, 1, 0), counts(0, 2, 0));
+            let tail = match arm {
+                "control" => {
+                    let stale = own(&[earlier(0), named(1), first(2)]);
+                    let both = own(&[earlier(0), earlier(1), first(2)]);
+                    let third = "102.9:Missing:-".to_owned();
+                    let gone = own(&[missing(0), missing(1), third]);
+                    vec![
+                        act("earlier:1"),
+                        said(&line("get"), got("earlier", &stale, &one)),
+                        said(&killed, got("earlier", &stale, &one)),
+                        said("status", unchanged(&stale, &one)),
+                        check("", Some("check:earlier"), None, [1, 1, 0]),
+                        check("--ended killed", Some("check:earlier"), None, [1, 1, 0]),
+                        act("earlier:2"),
+                        said(&killed, got("purged", &both, &two)),
+                        said("status", unchanged(&both, &two)),
+                        check("--ended killed", Some("check:purged"), None, [0, 2, 0]),
+                        act("gets:read,read,read,read,missing"),
+                        said(&line("get"), got("get", &gone, &counts(0, 0, 2))),
+                        said("status", unchanged(&gone, &counts(0, 0, 2))),
+                        check("", Some("check:get"), None, [0, 0, 2]),
+                    ]
+                }
+                "restart" => {
+                    let stale = own(&[earlier(0), named(1), first(2), first(3)]);
+                    let miss = own(&[earlier(0), named(1), missing(2), first(3)]);
+                    let second = own(&[earlier(0), named(1), earlier(2), first(3)]);
+                    let all = own(&[earlier(0), earlier(1), earlier(2), first(3)]);
+                    let fifth = ",102.9:replace:Published";
+                    vec![
+                        act("restart earlier:1"),
+                        put(3, 2),
+                        said(&line("get"), got("earlier", &stale, &one)),
+                        said(&killed, got("", &stale, &one)),
+                        said("status", changed(&stale, 8000, &one, "")),
+                        check("--arm restart", Some("check:earlier"), Some(8), [1, 1, 0]),
+                        check("--arm restart --ended killed", None, Some(8), [1, 1, 0]),
+                        check("--ended killed", Some("check:session"), None, [1, 1, 0]),
+                        replaced(2),
+                        act("gets:read,read,read,read,read,read,missing,read"),
+                        said(&killed, got("get", &miss, &counts(1, 1, 1))),
+                        act("gets:read earlier:3"),
+                        said(&killed, got("earlier", &second, &counts(1, 2, 0))),
+                        act("earlier:2"),
+                        said(&killed, got("purged", &all, &counts(0, 3, 0))),
+                        said("status", changed(&all, 8000, &counts(0, 3, 0), fifth)),
+                        check(
+                            "--arm restart --ended killed",
+                            Some("check:purged"),
+                            Some(8),
+                            [0, 3, 0],
+                        ),
+                    ]
+                }
+                _ => {
+                    let third = "102.9:Missing:-".to_owned();
+                    let stale = cold(&[earlier(0), missing(1), third, first(3)]);
+                    let miss = cold(&[earlier(0), missing(1), missing(2), first(3)]);
+                    let both = cold(&[earlier(0), earlier(1), named(2), first(3)]);
+                    let fifth = ",102.9:replace:Published";
+                    let (some, last) = (counts(0, 1, 1), counts(1, 2, 0));
+                    let words = "--arm takeover --ended killed";
+                    vec![
+                        act("takeover earlier:1"),
+                        put(3, 2),
+                        said(&line("get"), got("earlier", &stale, &some)),
+                        said(&killed, got("", &stale, &some)),
+                        said("status", changed(&stale, 12000, &some, "")),
+                        check("--arm takeover", Some("check:earlier"), Some(12), [0, 1, 1]),
+                        check(words, None, Some(12), [0, 1, 1]),
+                        replaced(2),
+                        act("gets:missing,missing,missing,missing,read,missing,missing,read"),
+                        said(&killed, got("get", &miss, &counts(0, 1, 2))),
+                        act("gets:read earlier:2"),
+                        said(&killed, got("purged", &both, &last)),
+                        said("status", changed(&both, 12000, &last, fifth)),
+                        check(words, Some("check:purged"), Some(12), [1, 2, 0]),
+                    ]
+                }
+            };
+            script.extend(tail);
+            replied(&scene, &script);
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
     }
 
     /// What the two steps submit, over the stand-in's scripted owner in one

@@ -7,12 +7,15 @@
 //!     --peer <owner IPv4>:<port> [--peer <second owner IPv4>:<port>] \
 //!     --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
+//! kestrike-client get --state <dir> --seed <n> --limit-ms <n> --ended killed
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
+//! kestrike-client replace|purge-replace --state <dir> --seed <n> --cycle <n> \
+//!     --place <n> --limit-ms <n>
 //! kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> \
 //!     --gets <n> --limit-ms <n>
 //! kestrike-client status --state <dir>
 //! kestrike-client check requests --state <dir> --seed <n> --cycle <n> \
-//!     --threads <n> --gets <n> [--arm control|restart|takeover]
+//!     --threads <n> --gets <n> [--arm control|restart|takeover] [--ended killed]
 //! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
@@ -525,7 +528,30 @@
 //!   an earlier tenure held. Each object put from the change on must read
 //!   exact at each place of the walk it stands at, a place of before the
 //!   change among them, and every other ending, and other bytes, fail the
-//!   step.
+//!   step. A key that `replace` or `purge-replace` put a second time
+//!   stands once in the walk, at the place of its first put, and its get
+//!   is held to its later bytes. Its fact names what came back, `:later`,
+//!   `:earlier` for the bytes of its first put, or `:missing`, and the
+//!   reply and the status count the three as the pair `replaced`, three
+//!   zeroes where no key was replaced. The first bytes fail the step: with
+//!   `check:purged` under a key that `purge-replace` put, whatever the
+//!   step's words, and with `check:earlier` under one that `replace` put,
+//!   unless the start saw an owner change behind that replace and the
+//!   word `--ended killed` says that the earlier owner was killed. A miss
+//!   of such a key passes where a miss of a put passes, and only where
+//!   the replace too stood ahead of the change.
+//! - `replace` puts an object that a `put` of this start published a
+//!   second time: the generator's bytes behind those of the first put,
+//!   under the same key, at cache version 2, through the attempts of
+//!   `put`. `purge-replace` first invalidates version 1 of the key and
+//!   puts only behind `Acknowledged`. Each names an object that the start
+//!   published by `put` and has not replaced, and sends no request for
+//!   any other: its code is then `check:object`. The code is `check:purge`
+//!   for a purge that ended otherwise, `check:replace` for a put that did
+//!   not end `Published`, and `check:owner` for a put that another owner
+//!   published than the start's last `put`: neither word feeds the pair
+//!   `session`, so each belongs ahead of an owner change. The puts' fact
+//!   states each replace behind the put it names.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -604,7 +630,9 @@
 //! service for its status, derives each object's bytes and digest from its
 //! own `--seed` and `--cycle`, and prints the same one line as `check`,
 //! `RESULT` with `ok`,
-//! `open`, `reason_code` and `first_hit_ms`. Which puts the start made it takes from
+//! `open`, `reason_code` and `first_hit_ms`, and behind the line's six
+//! members the three counts `replaced_later`, `replaced_earlier` and
+//! `replaced_missing`. Which puts the start made it takes from
 //! the status: it holds each put of the put fact to the generation that
 //! seed and cycle give and
 //! asks a read of each, and no word gives it the places an order expects.
@@ -659,8 +687,23 @@
 //! `takeover`, and null under `control` and where the status holds none.
 //! `reason_code` names the first fact that was not read or does not hold:
 //! `check:status`, `check:fill`, `check:put`, `check:session`,
-//! `check:tenure`, `check:get`, `check:miss`,
+//! `check:tenure`, `check:get`, `check:replaced`, `check:purged`,
+//! `check:earlier`, `check:miss`,
 //! `check:concurrent`; it is null where `ok` is true. It exits 0 once the line went out, as `check` does.
+//!
+//! A key that the put fact names as replaced is read once among the gets
+//! and held to the three readings the seed gives, each under its name:
+//! the later bytes pass, a miss passes where an event arm passes one and
+//! the replace stands ahead of the last put, and the first bytes give
+//! `check:purged` behind a `purge-replace` and `check:earlier` behind a
+//! `replace`, unless `--ended killed` stands under an event arm and the
+//! replace stands ahead of the last put. `--ended` takes `killed` alone,
+//! and another value exits 2. `check:replaced` says that the status's own
+//! count `replaced` is not the count of the names in its get fact. The
+//! three counts on the line are numbers, how many replaced keys returned
+//! their later bytes, their first bytes and none, zero for a run that
+//! replaced no key, and null only where no status or no get fact was
+//! read.
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any

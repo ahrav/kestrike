@@ -18,6 +18,9 @@ use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 use crate::native::hosted_tests::reaches;
 
+#[path = "words_tests/replaced.rs"]
+mod replaced;
+
 /// The seed of every case, the cycle of its puts, and the limit of its steps, far above a case's own run time.
 const SEED: u32 = 7;
 const CYCLE: u32 = 3;
@@ -71,6 +74,7 @@ fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
         ),
         ("put", format!("100.{}:Published", SEED + CYCLE)),
         ("get", format!("{},{put}", filled.join(","))),
+        ("replaced", "later:0,earlier:0,missing:0".to_owned()),
         ("miss", format!("255.{SEED}:Missing")),
         (
             "concurrent",
@@ -83,6 +87,17 @@ fn status(threads: u32, gets: u32) -> BTreeMap<&'static str, String> {
 fn line(status: &BTreeMap<&'static str, String>) -> String {
     let pairs = status.iter().map(|(fact, text)| format!(" {fact}={text}"));
     format!("ok{}", pairs.collect::<String>())
+}
+
+/// The module's check with no word of how the earlier owner ended, as each case asks it that names no such word; a case of a replaced key names the word to [`super::check`] itself.
+fn check(
+    status: Option<&str>,
+    seed: u32,
+    cycle: u32,
+    shape: (u32, u32),
+    arm: Arm,
+) -> Option<&'static str> {
+    super::check(status, seed, cycle, shape, arm, false)
 }
 
 /// THE SEED GIVES EVERY BYTE: the fill set of a seed is four objects of the stated body lengths, numbered from 1 at the seed's generation, a put's object is numbered from 100 by its place at the seed plus its cycle, and the absent object is number 255; each key is the generator's first 32 bytes and each object the bytes behind them, 48 of metadata and the body. No two objects of a seed share a key, another seed gives other keys, and a fact's name gives its object back.
@@ -121,7 +136,42 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
     let seed = SEED;
     let read = [
         ("fill --seed 7 --limit-ms 5000", Ask::Fill { seed, limit }),
-        ("get --limit-ms 5000 --seed 7", Ask::Get { seed, limit }),
+        (
+            "get --limit-ms 5000 --seed 7",
+            Ask::Get {
+                seed,
+                killed: false,
+                limit,
+            },
+        ),
+        (
+            "get --seed 7 --ended killed --limit-ms 5000",
+            Ask::Get {
+                seed,
+                killed: true,
+                limit,
+            },
+        ),
+        (
+            "replace --seed 7 --cycle 3 --place 154 --limit-ms 5000",
+            Ask::Replace {
+                seed,
+                cycle: 3,
+                place: 154,
+                purge: false,
+                limit,
+            },
+        ),
+        (
+            "purge-replace --place 0 --seed 7 --cycle 3 --limit-ms 5000",
+            Ask::Replace {
+                seed,
+                cycle: 3,
+                place: 0,
+                purge: true,
+                limit,
+            },
+        ),
         ("miss --seed 7 --limit-ms 5000", Ask::Miss { seed, limit }),
         (
             "put --seed 7 --cycle 3 --place 154 --limit-ms 5000",
@@ -176,6 +226,15 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
         "fill --seed -1 --limit-ms 5000",
         "put --seed 7 --cycle 3 --place 155 --limit-ms 5000",
         "put --seed 7 --place 0 --limit-ms 5000",
+        "replace --seed 7 --cycle 3 --place 155 --limit-ms 5000",
+        "replace --seed 7 --cycle 3 --limit-ms 5000",
+        "purge-replace --seed 7 --place 0 --limit-ms 5000",
+        "purge-replace --seed 7 --cycle 3 --place 0 --limit-ms 0",
+        "replace --seed 7 --cycle 3 --place 0 --limit-ms 5000 --ended killed",
+        "get --seed 7 --limit-ms 5000 --ended stopped",
+        "get --seed 7 --limit-ms 5000 --ended",
+        "get --seed 7 --limit-ms 5000 --ended killed --ended killed",
+        "miss --seed 7 --limit-ms 5000 --ended killed",
         "concurrent-gets --seed 7 --threads 0 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 9 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 4 --gets 0 --limit-ms 5000",
@@ -874,7 +933,7 @@ fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal
             gate.step();
         }
         let object = Object::put(SEED, CYCLE, 0);
-        let own = lend_put(&handle, object, deadline_us).expect("the table takes it");
+        let own = lend_put(&handle, object, Take::First, deadline_us).expect("the table takes it");
         loop {
             gate.step();
             if let Taken::Done(own) = handle.take(own.ticket) {
@@ -913,7 +972,7 @@ fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its
     let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
     let deadline_us = handle.now_us() + 30_000_000;
     let published = settled(&handle, deadline_us, || {
-        lend_put(&handle, second, deadline_us)
+        lend_put(&handle, second, Take::First, deadline_us)
     });
     assert!(is(&published, Outcome::Published), "the owner holds it");
     drop(published);
@@ -1040,7 +1099,7 @@ fn loaded() -> Loaded {
         let began = Instant::now();
         let put = scope.spawn(|| {
             outcome(&settled(&handle, deadline_us, || {
-                lend_put(&handle, read, deadline_us)
+                lend_put(&handle, read, Take::First, deadline_us)
             }))
         });
         while !put.is_finished() || handle.counters().entries_in_use > 0 {
@@ -1141,7 +1200,7 @@ fn negative_control_a_load_the_stop_met_ahead_of_its_first_turn_fails_the_reply(
     let _shut = gate.stall();
     let object = Object::fill(SEED)[3];
     let deadline_us = handle.now_us() + 30_000_000;
-    let put = lend_put(&handle, object, deadline_us).expect("the table takes the put");
+    let put = lend_put(&handle, object, Take::First, deadline_us).expect("the table takes the put");
     let get = handle.get(object.key(), handle.now_us(), deadline_us);
     let unturned = Loaded {
         handle: handle.clone(),

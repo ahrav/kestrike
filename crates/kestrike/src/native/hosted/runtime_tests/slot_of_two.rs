@@ -464,7 +464,14 @@ fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover
         fact_of(&reply, fact).to_owned()
     };
     let (seed, limit) = (WORDS_SEED, LIMIT);
-    let (fill, read) = (Ask::Fill { seed, limit }, Ask::Get { seed, limit });
+    let (fill, read) = (
+        Ask::Fill { seed, limit },
+        Ask::Get {
+            seed,
+            killed: false,
+            limit,
+        },
+    );
     // The facts of the fill set, whose four objects are numbered from 1 at the seed's generation, with the body lengths the exercise states.
     let numbered = [8_192, 15_743, 200_000, 241_011].into_iter().zip(1_u8..);
     let (published, filled): (Vec<_>, Vec<_>) = numbered
@@ -510,6 +517,139 @@ fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover
     );
     assert!(ended.bytes() == &object[32..], "the put's own bytes");
     drop(ended);
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// Puts `bytes`, 48 of metadata and then the body, under `key` at the cache version `version`, through `handle` and by no word, and holds that put to `Published`: the plant of an owner that answers a key with other bytes than a start put last.
+fn planted(handle: &Handle, key: [u8; 32], version: u64, bytes: &[u8]) {
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(bytes), "the object fits the caps");
+    let deadline_us = handle.now_us() + FAR_US;
+    let body = bytes.len() as u32 - 48;
+    let submitted = lent.put(key, version, 48, body, 60_000, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the put").ticket;
+    let ended = done(handle.wait(ticket));
+    assert_eq!(ended.outcome(), Outcome::Published, "the plant");
+}
+
+/// The program's own start of two owners reads a replaced key behind a takeover by what the standby holds. An owner stands at endpoint 0; the service fills, puts two objects and replaces the first by `replace` and the second by `purge-replace`, and a `get` names both `later`. The owner's process stops, the standby serves at the higher tenure, and a third `put` meets the change at endpoint 1.
+///
+/// The standby holds nothing of the earlier tenure, so the `get` names both keys `missing`, counts two and passes. Then the standby answers the first key with its first bytes, which this case plants: the `get` reads `failed` with `check:earlier`, and told that the earlier owner was killed it reads `ok`, names the key `earlier` and counts it. The first bytes under the key that `purge-replace` put then fail the `get` with `check:purged` under that word as well. Each fact is formed here by the content generator and SHA-256 alone: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
+///
+/// The case rejects a `get` that fails a replaced key's miss behind a takeover, one that passes its first bytes with no word, one that fails them under the word, and one that passes a purged version.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_what_the_standby_holds()
+ {
+    let asked = Arc::default();
+    let runtime = owners_start(served_pair(), &asked);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let mut step = |ask: Ask| {
+        let Answer::Reply(reply) = service.answer(ask, &handle) else {
+            panic!("{ask:?} asks for no stop");
+        };
+        reply
+    };
+    let (seed, cycle, limit) = (WORDS_SEED, WORDS_CYCLE, LIMIT);
+    let put = |place: u8| Ask::Put {
+        seed,
+        cycle,
+        place,
+        limit,
+    };
+    let replace = |place: u8, purge: bool| Ask::Replace {
+        seed,
+        cycle,
+        place,
+        purge,
+        limit,
+    };
+    let get = |killed: bool| Ask::Get {
+        seed,
+        killed,
+        limit,
+    };
+    let generation = WORDS_SEED + WORDS_CYCLE;
+    // An object's two writes and its key, by the content generator alone.
+    let written = |number: u8| {
+        let bytes = crate::soak::content(number, generation, 32 + 2 * 30_048);
+        let key = <[u8; 32]>::try_from(&bytes[..32]).expect("a key of 32 bytes");
+        (
+            key,
+            bytes[32..32 + 30_048].to_vec(),
+            bytes[32 + 30_048..].to_vec(),
+        )
+    };
+    let named = |number: u8, what: &str| {
+        let mut hash = Sha256::new();
+        hash.update(48_u32.to_be_bytes());
+        hash.update(written(number).2);
+        let digits: String = (hash.finalize().iter())
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        match what {
+            "later" => format!("{number}.{generation}:Complete:{digits}:later"),
+            "earlier" => format!("{}:earlier", read_fact(number, generation, 30_000)),
+            _ => format!("{number}.{generation}:Missing:-:missing"),
+        }
+    };
+    let puts = |reply: &str| -> Vec<String> {
+        let gets = fact_of(reply, "get").split(',').skip(4);
+        gets.map(str::to_owned).collect()
+    };
+    ordered(&asked, Asked::Launch(0, 1));
+    serves_at(&handle, 0, 1);
+    let ahead = [
+        Ask::Fill { seed, limit },
+        put(0),
+        put(1),
+        replace(0, false),
+        replace(1, true),
+    ];
+    for ask in ahead {
+        let reply = step(ask);
+        assert!(reply.starts_with("ok "), "{ask:?} at the owner: {reply}");
+    }
+    let got = step(get(false));
+    assert!(got.starts_with("ok "), "{got}");
+    assert_eq!(puts(&got), [named(100, "later"), named(101, "later")]);
+    assert_eq!(fact_of(&got, "replaced"), "later:2,earlier:0,missing:0");
+    // The takeover: the owner's process stops, and the standby serves the shard at the higher tenure.
+    ordered(&asked, Asked::End(0));
+    ordered(&asked, Asked::Launch(1, 2));
+    serves_at(&handle, 1, 2);
+    let met = step(put(2));
+    assert!(met.starts_with("ok "), "the put behind the takeover: {met}");
+    let third = read_fact(102, generation, 30_000);
+    let got = step(get(false));
+    assert!(got.starts_with("ok "), "{got}");
+    let missed = [named(100, "missing"), named(101, "missing"), third.clone()];
+    assert_eq!(puts(&got), missed);
+    assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:0,missing:2");
+    // The standby answers the first key with its first bytes.
+    let (key, first, _) = written(100);
+    planted(&handle, key, 1, &first);
+    let got = step(get(false));
+    assert!(got.starts_with("failed code=check:earlier "), "{got}");
+    let got = step(get(true));
+    assert!(got.starts_with("ok "), "{got}");
+    let earlier = [named(100, "earlier"), named(101, "missing"), third];
+    assert_eq!(puts(&got), earlier);
+    assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:1,missing:1");
+    // And the purged key with its first bytes, at a version its purge did not name.
+    let (key, first, _) = written(101);
+    planted(&handle, key, 3, &first);
+    for killed in [false, true] {
+        let got = step(get(killed));
+        assert!(
+            got.starts_with("failed code=check:purged "),
+            "killed {killed}: {got}"
+        );
+        assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:2,missing:0");
+    }
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
