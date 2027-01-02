@@ -2457,6 +2457,91 @@ fn a_failed_unlock_is_the_lock_error_behind_a_read_and_behind_a_write() {
     }
 }
 
+/// What [`refused_close`] saw at one call: the log's length, whether a lock attempt through another
+/// descriptor found the log free, and how many descriptors of this process named the log.
+type Closed = (u64, bool, usize);
+
+thread_local! {
+    static CLOSES: RefCell<Vec<Closed>> = RefCell::default();
+}
+
+/// How many descriptors of this process name `log`, a canonical path, by the links of
+/// `/proc/self/fd`.
+fn descriptors_of(log: &Path) -> usize {
+    let links = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    links
+        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+        .filter(|named| named == log)
+        .count()
+}
+
+/// The close a case puts in an observer's place of an append's checked close. It records on this
+/// thread what the log shows at the call, closes the file it is given, which it alone owns, once,
+/// by the observer's own close, and returns `EIO` in the place of that close's result.
+fn refused_close(file: File) -> io::Result<()> {
+    let length = file.metadata()?.len();
+    let log = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let named = descriptors_of(&log);
+    let seen = (length, free(&log), named);
+    CLOSES.with(|closes| closes.borrow_mut().push(seen));
+    crate::fixtures::close(file).expect("the one close of the append's descriptor succeeds");
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+/// A close that fails behind an append's whole line and its good unlock is that close's error as
+/// [`ObserverError::Write`] under [`ObserverError::Written`], written by the write error's words.
+/// The variant holds the event of the line that stands in the log: the line is that event as the
+/// append writes one. The close is made once, behind the write and the unlock: at its one call the
+/// log has its final length, a lock attempt through another descriptor finds the log free, and one
+/// descriptor of this process names the log, the one the call closes, so none names it behind the
+/// append. An append that returns the write error itself behind its line does not tell its caller
+/// that the line stands; one that drops the close's failure reports a whole append where its close
+/// failed; one that wraps the failure as the lock's names the wrong step; and one whose variant
+/// holds another event than the line's hands its caller an event that the log does not hold.
+#[test]
+fn a_failed_close_behind_an_append_s_unlock_is_the_write_error_under_the_line_s_event() {
+    let scratch = Scratch::new("observer-failed-close");
+    let log = scratch.0.join("c.jsonl");
+    let earlier = b"{\"a\": 1}\n";
+    fs::write(&log, earlier).expect("written");
+    let named = fs::canonicalize(&log).expect("the log stands");
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    CLOSES.with(|closes| closes.borrow_mut().clear());
+    let observer = limited(scratch.0.as_os_str(), "c", Duration::ZERO).closing(refused_close);
+    let mut clocks = Scripted::constant(READING);
+    let ended = observer.append(&mut clocks, &mut record, "x", Object::new());
+    let after = fs::read(&log).expect("reads");
+    let closes = CLOSES.with(|closes| std::mem::take(&mut *closes.borrow_mut()));
+    assert_eq!(
+        (closes, descriptors_of(&named)),
+        (vec![(after.len() as u64, true, 1)], 0),
+        "(at each close: the log's length, its lock free, the descriptors that name it; the \
+         descriptors that name it behind the append)"
+    );
+    let added = after
+        .strip_prefix(earlier)
+        .expect("the earlier bytes stand");
+    let line = added.strip_suffix(b"\n").expect("the line ends");
+    let line = std::str::from_utf8(line).expect("UTF-8");
+    let (event, error) = match ended {
+        Err(ObserverError::Written { event, error }) => (event, error),
+        other => panic!("the close's error behind the whole line, not {other:?}"),
+    };
+    let errno = match &*error {
+        ObserverError::Write(error) => error.raw_os_error(),
+        other => panic!("the close's error as the write's, not {other:?}"),
+    };
+    assert_eq!(errno, Some(libc::EIO));
+    assert_eq!(json::line_sorted(&Value::Object(event.clone())), line);
+    let said = format!(
+        "the observer log cannot be written: {}",
+        io::Error::from_raw_os_error(libc::EIO)
+    );
+    assert_eq!(ObserverError::Written { event, error }.to_string(), said);
+    assert!(free(&log), "the append left its lock free");
+}
+
 /// An append holds its lock at its reading under the lock and while it formats its line, and unlocks
 /// once the whole line stands in the log: a lock attempt through another descriptor is refused at
 /// each of the two, and the scripted unlock, called once, sees the log at its final length.

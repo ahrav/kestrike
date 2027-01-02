@@ -43,6 +43,10 @@ pub struct Observer {
     /// that a case can make an unlock fail or be interrupted inside [`Observer::events`] and
     /// [`Observer::append`].
     unlock: Unlock,
+    /// The checked close of an append's descriptor, [`close`] from [`Observer::new`]; the field exists so
+    /// that a case can make that close fail behind the append's whole line and its unlock inside
+    /// [`Observer::append`].
+    close: Close,
 }
 
 /// The log's path as it is opened, and its text as an error names it.
@@ -246,6 +250,7 @@ impl Observer {
             role,
             limit,
             unlock: File::unlock,
+            close,
         }
     }
 
@@ -258,6 +263,14 @@ impl Observer {
     #[cfg(test)]
     pub(crate) fn unlocking(mut self, unlock: fn(&File) -> io::Result<()>) -> Self {
         self.unlock = unlock;
+        self
+    }
+
+    /// This observer with `close` in the place of an append's checked close, for a case that makes
+    /// that close fail behind the append's whole line and its unlock.
+    #[cfg(test)]
+    pub(crate) fn closing(mut self, close: fn(File) -> io::Result<()>) -> Self {
+        self.close = close;
         self
     }
 
@@ -516,7 +529,7 @@ impl Observer {
         record.read().map_err(ObserverError::Interrupted)?;
         Write::write_all(&mut &file, line.as_bytes()).map_err(ObserverError::Write)?;
         let ended = match held.release() {
-            Ok(()) => close(file).map_err(ObserverError::Write),
+            Ok(()) => (self.close)(file).map_err(ObserverError::Write),
             Err(error) => Err(ObserverError::Lock(error)),
         };
         match ended {
@@ -727,6 +740,9 @@ enum Frontier {
 
 /// The unlock of a locked log's descriptor.
 type Unlock = fn(&File) -> io::Result<()>;
+
+/// The checked close of an append's descriptor, which closes the file it is given once.
+type Close = fn(File) -> io::Result<()>;
 
 /// A taken lock of the log. [`Held::release`] unlocks through the log's descriptor, again while a
 /// signal interrupts the unlock, and gives the last result; a value dropped unreleased, as on an

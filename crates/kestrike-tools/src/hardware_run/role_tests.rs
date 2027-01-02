@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -495,12 +498,14 @@ fn a_save_writes_a_new_file_and_renames_it_over_what_stands_at_the_receipt_s_nam
 
 /// What a role left whose one case the lane ran and then ended: the code by which the case
 /// halted the role ahead of that end, where it did, the case's entry as the receipt holds it,
-/// the role's end, and the path of the observer's log.
+/// the role's end, the path of the observer's log, and what the lane's unlock hook noted on that
+/// log.
 struct Behind {
     halt: Option<u8>,
     entry: Object,
     ended: Ended,
     log: PathBuf,
+    seen: Seen,
 }
 
 impl Behind {
@@ -567,12 +572,64 @@ fn behind(
         entry,
         ended,
         log: log(&bench),
+        seen: seen(&log(&bench)),
     }
+}
+
+/// What the unlock hooks of [`behind`]'s cases noted on one log: how many unlocks
+/// [`refused_behind`] turned down, and how many unlocks [`counted`] made through a descriptor
+/// that was opened for append.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Seen {
+    refused: usize,
+    appends: usize,
+}
+
+/// What the hooks noted, by the log's path as `/proc/self/fd` names it. A hook is a function
+/// with no state of its own, and the record is the process's, so it holds a call on whichever
+/// thread the lane unlocks; each case reads the entry of its own log, which no other case opens.
+static SEEN: Mutex<BTreeMap<PathBuf, Seen>> = Mutex::new(BTreeMap::new());
+
+/// Applies `note` to the record of the log open at `file`.
+///
+/// # Errors
+///
+/// The read of the descriptor's link, where it fails.
+fn noted(file: &File, note: impl FnOnce(&mut Seen)) -> io::Result<()> {
+    let log = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    note(seen.entry(log).or_default());
+    Ok(())
+}
+
+/// What the hooks noted on `log`, and nothing where no hook was called on it.
+fn seen(log: &Path) -> Seen {
+    let Ok(log) = fs::canonicalize(log) else {
+        return Seen::default();
+    };
+    let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.get(&log).copied().unwrap_or_default()
+}
+
+/// An unlock that unlocks as [`File::unlock`] does, and that first notes a descriptor opened for
+/// append, by the `flags` line of its `/proc/self/fdinfo` entry. The observer opens its log for
+/// append for an append alone: a read of the log, the lane's snapshot among them, opens it for
+/// reading, so a noted descriptor is one through which an append reached its lock.
+fn counted(file: &File) -> io::Result<()> {
+    let entry = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let flags = entry.lines().find_map(|line| line.strip_prefix("flags:"));
+    let flags = flags.and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok());
+    if flags.expect("the entry holds the descriptor's flags in octal") & libc::O_APPEND != 0 {
+        noted(file, |seen| seen.appends += 1)?;
+    }
+    file.unlock()
 }
 
 /// An unlock that fails with `ENOLCK` where the last line of the log open at `file` is an
 /// event of the kind `kind`, as it is behind the append that wrote that event's line, and
-/// that unlocks as [`File::unlock`] does otherwise.
+/// that unlocks as [`File::unlock`] does otherwise. It notes each unlock it turns down, so a
+/// case can tell a selector that matched one unlock from a selector that matched none, behind
+/// which the same events stand in the log.
 fn refused_behind(file: &File, kind: &str) -> io::Result<()> {
     let length = usize::try_from(file.metadata()?.len()).expect("the log's length fits");
     let mut text = vec![0; length];
@@ -581,6 +638,7 @@ fn refused_behind(file: &File, kind: &str) -> io::Result<()> {
     let kind = Value::String(Text::from(kind));
     let last = text.lines().last().map(parsed);
     if last.is_some_and(|event| event.get("kind") == Some(&kind)) {
+        noted(file, |seen| seen.refused += 1)?;
         refused(file)
     } else {
         file.unlock()
@@ -625,6 +683,7 @@ fn refused_whole(left: &Behind) {
 /// exits 0. A lane that takes the failed append for an event it could not record halts the
 /// role with the status 2 beside the exit event in the log, and its entry holds no `end`; a
 /// lane that appends the event again leaves two exit events.
+/// The unlock hook turned down one unlock, so the exit event's append is the one that failed.
 #[test]
 fn an_exit_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
 {
@@ -636,6 +695,7 @@ fn an_exit_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_o
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["start", "exit", "end"]);
     let read = [
@@ -683,6 +743,7 @@ fn an_exit_event_whose_append_left_no_whole_line_halts_the_role_with_no_end_in_t
 /// credited by its `end` event of the status 0. A lane that takes the failed append for a
 /// kill it could not record stores the append's error as `unrecorded` and fails the role
 /// beside the `killed` event in the log; a lane that appends the event again leaves two.
+/// The unlock hook turned down one unlock, so the `killed` event's append is the one that failed.
 #[test]
 fn a_killed_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
 {
@@ -701,6 +762,7 @@ fn a_killed_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["start", "ready", "killed", "exit", "end"]);
     let sigkill = super::super::case::integer(-i64::from(libc::SIGKILL));
@@ -713,6 +775,7 @@ fn a_killed_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_
 /// by its `end` event of the status 0. A lane that takes the failed append for an
 /// observation it could not record fails the role and leaves the entry without the event
 /// that the log holds; a lane that appends the event again leaves two.
+/// The unlock hook turned down one unlock, so the relayed event's append is the one that failed.
 #[test]
 fn an_observation_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
 {
@@ -727,6 +790,7 @@ fn an_observation_whose_append_failed_behind_its_whole_line_stands_in_the_entry_
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["start", "observed", "exit", "end"]);
     assert_eq!(left.entry.get("stop"), None, "{:?}", left.entry);
@@ -738,6 +802,7 @@ fn an_observation_whose_append_failed_behind_its_whole_line_stands_in_the_entry_
 /// `end` event of the status 0. A lane that takes the failed append for an event it could
 /// not record halts the role with the status 2 ahead of the case, beside a start event in
 /// the log; a lane that appends the event again leaves two start events.
+/// The unlock hook turned down one unlock, so the start event's append is the one that failed.
 #[test]
 fn a_start_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
 {
@@ -754,6 +819,7 @@ fn a_start_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_o
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["start", "exit", "end"]);
 }
@@ -783,6 +849,7 @@ fn a_start_event_whose_append_left_no_whole_line_halts_the_role_ahead_of_the_cas
 /// could not record stops the case and fails the role beside a `ready` event in the log,
 /// which a role that waits for this one acknowledges; a lane that appends the event again
 /// leaves two.
+/// The unlock hook turned down one unlock, so the readiness event's append is the one that failed.
 #[test]
 fn a_ready_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
 {
@@ -797,6 +864,7 @@ fn a_ready_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_o
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["start", "ready", "exit", "end"]);
     assert_eq!(left.entry.get("stop"), None, "{:?}", left.entry);
@@ -809,6 +877,7 @@ fn a_ready_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_o
 /// lane that takes the failed append for an error halts the role with the status 2 ahead of
 /// the case, beside an `ack` event in the log; a lane that appends the event again leaves
 /// two.
+/// The unlock hook turned down one unlock, so the acknowledgement's append is the one that failed.
 #[test]
 fn an_acknowledgement_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
  {
@@ -823,6 +892,7 @@ fn an_acknowledgement_whose_append_failed_behind_its_whole_line_stands_in_the_en
         "{}",
         left.ended.out
     );
+    assert_eq!(left.seen.refused, 1, "the unlocks the hook turned down");
     assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
     assert_eq!(left.kinds(), ["ready", "ack", "start", "exit", "end"]);
     let ready = left.ended.events[0].get("ordinal");
@@ -839,11 +909,14 @@ fn an_acknowledgement_whose_append_failed_behind_its_whole_line_stands_in_the_en
 /// role with the status 2 by that refusal, ahead of its start: the entry holds no `ack` and
 /// no `start`. A lane that turns the append's error into a wait that found no readiness
 /// stores a null `ack` and fails the role by `started without the first role's readiness`,
-/// with no halt.
+/// with no halt. The lane's unlock hook notes one descriptor that was opened for append, the one
+/// of the `ack` append, so the halt is that append's refusal: a lane whose snapshot turned the
+/// `ready` line down by the same words would leave the same halt and the same log, through
+/// descriptors opened for reading alone.
 #[test]
 fn an_acknowledgement_whose_append_left_no_whole_line_halts_the_role_ahead_of_the_case() {
     let following = profile(r#"{"after":"first"}"#, "{}");
-    let torn = behind("role-ack-torn", following, File::unlock, |bench| {
+    let torn = behind("role-ack-torn", following, counted, |bench| {
         publish(bench, "first", "ready");
         let log = log(bench);
         let text = fs::read_to_string(&log).expect("the log reads");
@@ -851,6 +924,7 @@ fn an_acknowledgement_whose_append_left_no_whole_line_halts_the_role_ahead_of_th
     });
     refused_whole(&torn);
     assert_eq!(torn.kinds(), ["ready"]);
+    assert_eq!(torn.seen.appends, 1, "the descriptors opened for append");
     let names = ["ack", "start"].map(|name| torn.entry.get(name));
     assert_eq!(names, [None, None], "{:?}", torn.entry);
 }
