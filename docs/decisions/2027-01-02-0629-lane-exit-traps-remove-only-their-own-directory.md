@@ -39,11 +39,6 @@ This entry answers no open item of the entry of 2026-12-28 in [Decisions](../DEC
 `workspace` lane's lab step builds into a directory": its item "a removal that fails fails the lane" stands
 unanswered and unchanged, and an earlier text of this entry that answered it is withdrawn.
 
-The eight rows of `verification/checkpoint-recovery/ledger.json` are open in this change because
-`scripts/rust-lane.sh`, a frozen path of `verification/checkpoint-recovery/project.yaml`, changes here, and
-[the file of that ledger's keeper](2027-01-02-0909-checkpoint-recovery-open-again.md), which this change
-takes byte for byte, names the file of his own change.
-
 Limits, none of which is new with this entry:
 
 - A stop between the making of a directory and its naming leaves that directory behind, as a lane that is
