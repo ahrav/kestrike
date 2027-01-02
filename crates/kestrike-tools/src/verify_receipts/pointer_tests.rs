@@ -2586,6 +2586,7 @@ fn reads_a_link_to_a_record_of(lane: &str) {
             r#"{"qualified": {"another": {"crate": "p", "target": "t"}}}"#,
             Some(undeclared),
         ),
+        ("null", Some(undeclared)),
     ] {
         let inventory = json::parse(&of_lane(inventory)).unwrap();
         let pointed = judgment(

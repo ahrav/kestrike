@@ -4655,6 +4655,7 @@
             "host::duties::capture_tests::absent_pair_tests::a_fill_under_a_trusted_reading_inside_the_contract_s_width_leaves_the_count_at_zero_and_the_row_quiet",
             "host::duties::capture_tests::absent_pair_tests::a_fill_under_an_untrusted_reading_raises_the_entry_s_count_and_fires_the_row_on_that_report",
             "host::duties::capture_tests::absent_pair_tests::a_fill_whose_live_deadline_has_passed_at_the_sample_counts_under_its_own_cause_and_leaves_the_field_and_the_row",
+            "host::duties::capture_tests::fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held",
             "host::duties::capture_tests::fallback_tests::a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_units_of_the_dropped_checkpoint",
             "host::duties::capture_tests::side_list_tests::an_overflow_gives_the_capture_side_list_row_and_a_budget_refusal_its_twin",
             "host::duties::capture_tests::wait_tests::an_idle_tenure_past_the_rows_number_fires_no_checkpoint_stale",

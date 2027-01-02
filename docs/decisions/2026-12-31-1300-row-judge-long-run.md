@@ -21,9 +21,11 @@ way. Reason: records of this lane state claims on seeded histories that no
   `qualified` entry the catalog takes a record of the job over ordinary tests,
   so `row` asks for the entry ahead of a stored run too, and `admit` refuses a
   row's link to a record of the job for the same gap.
-- **A credit rests on the lane's rule for its own cases.** The admission
+- **A credit rests on the lane's rule for its own cases.** `admit --base REF`
   compares the lane's `qualified` entry, with the rows that hold one of the
-  record's tests or a test of its controls, beside the record. A change of a
+  record's tests or a test of its controls, beside the record. `admit` alone
+  checks the row's link and has no earlier text to compare, so its pass says
+  nothing of a change under a credit. With the base, a change of a
   witness of such a row under a credit asks for a new judgment, and so does a
   case that is added to such a row: the ledger's row goes back to `open` ahead
   of it. A row that holds none of them is left out, so a separate row added to
