@@ -168,9 +168,10 @@ refuses that Start and holds such a release that a Start installed, and it admit
 const LABEL_STEP_WORK: &str = "\
 format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
 gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
-RB-activation; NOT KEPT for a build that no fresh report names: a Start or a Rollback is not turned down for \
-this alone, since its format check reads the builds that fresh reports name and passes over a host with none \
-(Gate::start), so such a release can be installed, and an Accepted shows no way across the two builds' rows";
+RB-activation; NOT KEPT for a zone in which one host's last report is stale and names a listed build whose set \
+fails the comparison with the target's, every fresh report names a listed build whose set passes it, and a Start \
+comes that no other check turns down: the Start is accepted and the release installed \
+(failover::rollout::tests::ways_on::a_listed_set_that_fails_the_comparison_passes_the_start_under_a_stale_report_and_halts_once_fresh)";
 
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),

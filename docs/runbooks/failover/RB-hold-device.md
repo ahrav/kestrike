@@ -420,14 +420,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   held device address or lock, and a line that names `SpdkAttachError::Geometry`, which the record's own
   fields alone can raise, with no read of the namespace: an earlier build printed it beside `ready`, and this
   build reports that refusal as `geometry-mismatch` with the line
-  `restart::Check::Driver driver=GeometryMismatch`, which the passage above routes. NOT KEPT for an install on
-  a withheld attachment beside a record of shared reach, which a lab build of `kestrike-owner` alone calls
-  (`Pending::install_restart`): a restart behind an install that refused with that error refuses at its ready
-  step and keeps the error as its cause
-  (`host::cause::tests::an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it`), so
-  such a build of this revision prints the line beside `ready` as well. The line does not say which of the
-  two builds wrote it, and no report does, since a report's `build.digest` is its agent's: the owner's
-  operator, who holds the lines, names the owner's executable. Beside a refusal that does name a cause of the device,
+  `restart::Check::Driver driver=GeometryMismatch`, which the passage above routes. NOT KEPT for a lab build of
+  `kestrike-owner`, a withheld attachment beside a record of shared reach, a size that changed between the
+  attach and the install, and a restart behind that install: the restart refuses at its ready step, its
+  check reads `ready`, and it keeps the install's error as its cause
+  (`host::cause::tests::an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it`).
+  Beside a refusal that does name a cause of the device,
   read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
   provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
   Where they show none, or one of them gave no answer, open no provider case and escalate the recurring
