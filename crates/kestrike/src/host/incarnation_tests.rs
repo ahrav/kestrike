@@ -11000,8 +11000,9 @@ fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [
 /// so this host's agent holds that one status through the whole bring-up. Where that status is older than the restart
 /// grace by the agent's clock and the record names a standby on another host, the host reads unhealthy from the first
 /// reading past the grace to the one that takes the tenure's first status, while its process lives and brings the
-/// volume up; it reads healthy exactly one grace behind the receipt, and again with that first status. The bring-up's
-/// first command of the device stands unmoved from its submit, behind reading 4, to the end of the halt. The two controls
+/// volume up; it reads healthy exactly one grace behind the receipt, and again with that first status. The commands
+/// that the device holds at reading 5 stand at readings 6 and 7 as that reading found them, to the end of the halt: the
+/// case dates their standing from reading 5 and reads no earlier state of them. The two controls
 /// read healthy throughout: the same record with an agent's clock inside the grace, and the same clock under a record
 /// that names no standby. The restart serves in each, bumps its record once and keeps the standby it names.
 #[test]
@@ -11044,7 +11045,7 @@ fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_it
                 _ => Vec::new(),
             };
             let silent = at < tenured && silent_from.is_some_and(|from| reading >= from);
-            // The command submitted behind reading 4 stands unmoved through the ticks of readings 5 and 6.
+            // The commands that reading 5 finds held stand at readings 6 and 7 as it found them.
             let expected = ((6..=7).contains(&reading), took, !silent);
             assert_eq!(*row, expected, "{name}: reading {reading}");
         }

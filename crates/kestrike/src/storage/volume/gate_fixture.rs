@@ -91,7 +91,8 @@ thread_local! {
 }
 
 /// Fixture authorities built on this thread while it lives take its Report period. Its drop sets back the period that
-/// stood ahead of it.
+/// stood ahead of it, so guards nest and the one made last drops first: a guard that drops ahead of a later one ends
+/// that one's period, and the later one's drop then leaves the earlier guard's period standing behind both.
 #[cfg(test)]
 pub(crate) struct ReportPeriod {
     prior_us: u64,
@@ -117,7 +118,7 @@ impl Drop for ReportPeriod {
 }
 
 /// Fixture bounds built on this thread while it lives have at most its window. Its drop sets back the limit that stood
-/// ahead of it.
+/// ahead of it, so guards nest and drop in the order that [`ReportPeriod`] states.
 #[cfg(test)]
 pub(crate) struct Windowed {
     prior_us: u64,
