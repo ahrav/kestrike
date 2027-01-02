@@ -642,6 +642,9 @@ enum Entry {
     Returns,
     /// In a body that panics: the dropping thread unwinds.
     Unwinds,
+    /// At the end of a body that first made the port's stop itself and caught its panic: the port comes to
+    /// its drop as that stop left it, on a thread that does not unwind.
+    Stopped,
 }
 
 /// What a port that was dropped left.
@@ -701,8 +704,17 @@ fn dropped(address: &str, fault: Fault, entry: Entry, arm: bool) -> Dropped {
     port.replay_to(&lines);
     supervisor.armed.store(arm, Ordering::SeqCst);
     let entered = UNWRITTEN.with(std::cell::Cell::get);
+    let counted = Arc::clone(&supervisor);
     let body = std::panic::AssertUnwindSafe(move || {
-        let _port = port;
+        let mut port = port;
+        if entry == Entry::Stopped {
+            let stop = std::panic::AssertUnwindSafe(|| Port::stop(&mut port));
+            let stopped = std::panic::catch_unwind(stop);
+            assert!(stopped.is_err(), "premise: the stop panicked");
+            let asked = counted.asked.load(Ordering::SeqCst);
+            assert_eq!(asked, 0, "premise: the stop came to no request");
+        }
+        // The port is dropped where the body ends: by its unwind, or at its return.
         if entry == Entry::Unwinds {
             std::panic::panic_any(BODY);
         }
@@ -777,14 +789,25 @@ fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
 /// thread that unwinds, makes the request once, the environment names the port, its address stays claimed,
 /// and the body's panic goes on with its own payload.
 ///
-/// The case rejects a drop that takes a port which reads lost for one that has asked, a loss that writes
-/// its reason more than once, and a drop that lets the panic of the reason's text leave in the place of
-/// the body's.
+/// The same holds for a port whose caller made the stop itself and caught its panic: the port comes to its
+/// drop lost and not asked, on a thread that does not unwind, and the drop makes the request once, with no
+/// panic of its own.
+///
+/// The case rejects a drop that takes a port which reads lost for one that has asked, a drop that asks
+/// only behind a stop of its own, a loss that writes its reason more than once, and a drop that lets the
+/// panic of the reason's text leave in the place of the body's.
 #[test]
 fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
     const ADDRESS: &str = "0000:7e:02.6";
     let left = dropped(ADDRESS, Fault::ReasonPanics, Entry::Unwinds, false);
     assert_eq!(left, asked_by_its_drop(ADDRESS, BODY));
+    const CAUGHT: &str = "0000:7e:04.6";
+    let left = dropped(CAUGHT, Fault::ReasonPanics, Entry::Stopped, false);
+    let quiet = Dropped {
+        payload: None,
+        ..asked_by_its_drop(CAUGHT, BODY)
+    };
+    assert_eq!(left, quiet);
 }
 
 /// A stop that panics inside a port's drop ends in one request, whichever way the drop was entered. Where

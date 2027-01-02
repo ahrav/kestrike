@@ -352,6 +352,26 @@ fn a_pause_that_answers_an_error_ends_the_walk_not_shown_at_either_wait() {
     }
 }
 
+/// A look for a pending request that answers an error, behind a reset that began and ended, ends the walk at
+/// its read-back, not shown, with that error: the pause of that look's wait comes back so where the host turns
+/// it down. Both writes of the reset were made.
+///
+/// The case rejects a read-back that takes a look it could not make for a function with no request pending.
+#[test]
+fn a_look_for_a_pending_request_that_answers_an_error_ends_the_read_back_not_shown() {
+    let planted = Planted::default();
+    let unmade = || Err(io::Error::from_raw_os_error(libc::EPERM));
+    let walked = reset_shown(|| Ok(QUIET), unmade, &planted, |_| Ok(()));
+    let (at, why) = walked.expect_err("the look was turned down");
+    assert_eq!(at, super::At::ReadBack);
+    assert_eq!(
+        crate::native::pci::Unallocated(&why).to_string(),
+        "Transactions Pending: permission denied (os error 1)"
+    );
+    let both = vec![Act::Control(DEV_RESET), Act::Control(0)];
+    assert_eq!(planted.card.acts(), both);
+}
+
 /// A device that states a reset timeout of 100 ms has each wait last at least that long. The case reads the host's
 /// clock around the walk of a stop, over a device that never shows its reset and over one that never ends it.
 #[test]
