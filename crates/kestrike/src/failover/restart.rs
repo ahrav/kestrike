@@ -108,8 +108,9 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
-//!   read behind Report #2 returned, so step 1's check of suffixes under no checkpoint (`suffix_only`) and step 2's
-//!   two last checks (`completable`) judge that record ahead of step 9. A record replaced at the bumped tenure
+//!   read behind Report #2 returned, so step 1's check of suffixes under no checkpoint (`suffix_only`) and then
+//!   `completable`, which asks the bound on the record's last LSN ahead of step 2's two last checks, judge that
+//!   record ahead of step 9. A record replaced at the bumped tenure
 //!   behind the bump that holds suffixes and names no checkpoint, or that names a checkpoint the volume record's
 //!   layout cannot hold, refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::SuffixOnly`] or of
 //!   [`Check::Named`]), since neither check alone carries a recovery hint, and one whose page cap lies below the
@@ -861,9 +862,10 @@ impl Restart<'_> {
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
             // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source, so step 1's
-            // check of suffixes under no checkpoint judges it ahead of step 2's two last checks. The page cap
-            // refuses as the completion's fencing would; any other refusal holds as the arm's confirmation, since
-            // `SuffixOnly` and `Named` alone carry no hint.
+            // check of suffixes under no checkpoint judges it ahead of `completable`, which asks the bound on the
+            // record's last LSN and then step 2's two last checks. The page cap refuses as the completion's fencing
+            // would; any other refusal holds as the arm's confirmation, since `SuffixOnly`, `PastLimit` and `Named`
+            // alone carry no hint.
             if suffix_only(read.value()) {
                 return Err(refuse(confirm(Check::SuffixOnly)));
             }

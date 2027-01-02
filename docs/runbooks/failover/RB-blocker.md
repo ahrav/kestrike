@@ -997,8 +997,10 @@ escalate to `{escalation_owner}`.
 ### Step X1: Confirm the record
 
 - **Effect:** READ-ONLY
-- **Precondition:** `entries.recovery.check` reads `suffix-only`, and the shard record states shared reach.
-- **Target proof:** the shard record of the alarm's shard.
+- **Precondition:** `entries.recovery.check` reads `suffix-only`, or
+  [step R1](#step-r1-observe-the-holds-recovery) sent the shard here with no such entry; and the shard record states
+  shared reach.
+- **Target proof:** the shard record of the alarm's shard, or of the shard that step R1 sent.
 - **Action:** read the shard record ([reading a store record](README.md#reading-a-store-record)) and confirm it
   names suffixes and no checkpoint.
 - **Expected invariant:** the volume stays active and retained.
@@ -1105,7 +1107,10 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   standby (a takeover) or to a fresh host. Over a holder whose entry on the active volume's record reads ended with no
   mark, `E` stays while the mark is missing; behind a fence's mark either can come. Behind an arm's confirmation
   that refused a checkpoint the layout cannot hold, `E` stays at the arm's bump: the rerun refuses `named` ahead
-  of its own bump and parks. The withdrawn tenure comes to the first of these by a rerun: the
+  of its own bump and parks. Behind one that refused suffixes under no checkpoint, `E` stays there as well: where no
+  earlier check of its first shard read refuses, the rerun refuses that record by `Check::SuffixOnly`, ahead of its
+  device and its bump, and parks with no entry that names the check. The withdrawn tenure comes to the first of
+  these by a rerun: the
   owner poll that reads a shard record still naming the tenure ends the incarnation (`Rerun::RecordedHolder` in
   `host/exit.rs`, returned by `act` in `host/duties.rs`), the next entry reads `entries.ended` `fault`, the label
   behind each served tenure that ended with no plan, and the next
@@ -1126,7 +1131,13 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   record names a checkpoint the volume record's layout cannot hold: every takeover of the record, and every restart of
   it that passes its record checks and its local-record step, refuses `named` until an operator rewrites the record or
   its volume is replaced (`Check::Named` in `failover/restart.rs`); escalate to `{escalation_owner}` with the two
-  records. For the withdrawn tenure: `entries.flip` turns true or `retirement-requested`
+  records. Where `E` stays at the arm's bump, the owner's entry leaves the reports and the shard record names suffixes and
+  no checkpoint: no further arm comes, and every takeover and every restart of that record refuses it at the first
+  shard read until an operator rewrites the record or its volume is replaced (`Check::SuffixOnly` in
+  `failover/restart.rs`). This host's park raises no alarm `suffix-only`, so wait for none: go to
+  [step X1](#step-x1-confirm-the-record) and then to [step X2](#step-x2-exit-of-a-suffix-only-record), and give its
+  escalation the held entry that read `recorded-holder` beside the decoded record. For the withdrawn tenure:
+  `entries.flip` turns true or `retirement-requested`
   pages: open [RB-retirement](RB-retirement.md). `entries.ended` reads `deposed`, or a later tenure appears in the shard record: record it, and stop once the owner it names passes [the serving check](README.md#the-serving-check); where it does not pass within `{recovery_wait}`, read the record again and resume this shard's pass at step 1. `entries.hold` reads `pending` or `superseded`: a deposing command status
   followed the hold, and the withdrawal keeps `recorded-holder`. With `pending` the Report that judges the holder
   after the status is owed (STATUS-REJUDGE). When it comes before the rerun and gives a retirement trigger that
