@@ -266,7 +266,7 @@ as a module's path. Beside it, the hardware tests name the module in two imports
 no module `gated`, so it compiles `medium` empty and no line of it names the module.
 `cell/arrival_tests.rs` stands whole in the macro in the same way, so that the cell start
 scan reads the file's cases as items and credits the one start among them to the crate's spawner. Its macro
-`over` is defined in `cell/mod.rs`, under `cfg(test)`: the test selector admits no macro's definition among the
+`over` is defined in `cell/over_support.rs`, under `cfg(test)`: the test selector admits no macro's definition among the
 tokens of a call. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
 the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
 The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
@@ -2553,3 +2553,25 @@ as no pair.
   own items, so the same text runs over either form. It does not run the same set of cases: the start form
   expands each `head_form!` body to nothing and compiles no file under `cell/binding/`, so its executable
   holds fewer cases of `cell/` than `cell_unit` does.
+
+## Lists whose inputs have moved
+
+`workload-ebs.json`, `workload-ebs-full.json`, `workload-nvme.json` and `workload-hdd.json` under
+`verification/measurement/targets/` name files of this directory under `inputs`. So do the copies
+`campaign-perf/bench/workload.json` and `campaign-perf/nvme/bench/workload.json`. Each list keeps the bytes of
+the commit at which its rows were stated, and rows of each name older bytes of these files than the tree holds.
+`bash scripts/tool.sh workload-inputs LIST` prints every such row and exits with a status other than 0. A run
+built from this tree under a list with such a row is no run of record: the owner of the measurement states the
+inputs anew at a seal first. `workload-io2.json` names a file of this directory too, and the table of later
+digests in `io2_journal/sealed_tests.rs` holds its rows.
+
+Of `workload-ebs.json` the tool prints fourteen rows. One of them is the row of `cell/mod.rs`, and three lines of
+that file are the reason for it: `#[cfg(test)]`, `#[macro_use]` and `pub(super) mod over_support;`, which name
+`cell/over_support.rs`, the file of the macro `over`. But for those three lines the file holds the bytes that the
+row states.
+
+`docs/DECISIONS.md`, in its entry of 2026-12-03 on a device kind's baseline, calls `cell/binding.rs` "the one
+harness file that names an item the start commit lacks". NOT KEPT: other files of this directory hold such
+names inside `head_form!`, and `cell/plan_tests/composed/measure.rs` names `WAIT_RECOVERY`, which
+`cell/wait.patch` gives the start tree. The sentence keeps its words until each name stands behind the binding
+file.
