@@ -164,7 +164,7 @@ fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() 
 /// passing.
 #[test]
 fn each_edited_snapshot_fails_by_its_own_fault() {
-    let cases: [(&str, Edit, Fault); 43] = [
+    let cases: [(&str, Edit, Fault); 44] = [
         (
             "an unreadable snapshot",
             |holdings, _| holdings.unreadable = Some(GATE),
@@ -284,6 +284,14 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
             |holdings, _| {
                 holdings.raw.retired -= 1;
                 holdings.raw.waste += 1;
+            },
+            Fault::RawHeld,
+        ),
+        (
+            "a reserved byte counted as retired",
+            |holdings, _| {
+                holdings.raw.reserved -= 1;
+                holdings.raw.retired += 1;
             },
             Fault::RawHeld,
         ),
