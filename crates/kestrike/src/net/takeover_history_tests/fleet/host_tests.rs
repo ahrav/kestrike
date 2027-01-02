@@ -15834,7 +15834,7 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
     assert_eq!(shard_owner_changes(report), [0, 0, 0, 0, 0, 0]);
     assert!(taken(report).is_empty(), "{:?}", taken(report));
     // Each held owner's rerun after the heal serves its own shard again, warm and whole.
-    for (at, shard) in report.shards.iter().enumerate().take(6).skip(3) {
+    for (at, shard) in report.shards[..6].iter().enumerate().skip(3) {
         let recoveries = &shard.recoveries;
         let (boot, rerun) = (recoveries.first().unwrap(), recoveries.last().unwrap());
         assert!(recoveries.len() >= 2, "s{at}: {recoveries:?}");
