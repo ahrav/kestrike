@@ -3241,6 +3241,25 @@ pub(crate) fn posture_through(host: &Host, _alias: &Path) -> Option<String> {
     posture_refused(host, true)
 }
 
+/// What `start` makes, called only where [`posture_refused`] gives no words for `host` under `early`; where it gives some, they are the refusal and `start` is not called.
+pub(crate) fn posture_started<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce() -> Result<E, Refused>,
+) -> Result<E, Refused> {
+    match posture_refused(host, early) {
+        Some(refused) => Err(Refused::new(refused)),
+        None => start(),
+    }
+}
+
+/// The policy a registration gets under `early`, the caller's allowance of a start with no IOMMU: the allowance as given. The crate's registration reads the posture and the roads of held frames itself, at each registration.
+pub(crate) fn posture_policy(early: bool) -> crate::native::DmaPolicy {
+    crate::native::DmaPolicy {
+        allow_no_iommu: early,
+    }
+}
+
 /// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.
 pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
     SpdkConfig {

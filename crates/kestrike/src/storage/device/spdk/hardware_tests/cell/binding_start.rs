@@ -3134,23 +3134,52 @@ fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. Under `early`, the caller's allowance of a start with no IOMMU, it leaves the roads unread only where a guest IOMMU reads present, which rules out a physical address for a device. Under every other reading of the guest IOMMU, one that did not read among them, it reads both, whatever VFIO's mode reads: the start commit's registration reads that mode again and holds no check of the roads, so a mode that read off here and reads on there would hand a device a page's physical address with no road read. With no guest IOMMU and the mode off, that registration admits no posture, so the read refuses no start that could succeed. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each name is looked up in the directory held ahead of it, through that directory's descriptor and with no link followed, so only a name that the held directory does not hold is the kernel's own absence: `sys`, `vm` and each file below the root of `proc`. A regular file is pinned, its type is read on the pin, and it is read through the pin's path under the descriptor alias, with no wait, where it stands on the mount of its root; a pin that does not open again is an error and no absence. `memory_failure_recovery` is never opened: its entry is judged by the metadata that the held `vm` gives for its name. A road opened behind the read is not seen. It reads nothing where `early` is clear and refuses nothing there: the start commit's registration refuses a posture it does not admit at its own mode step, behind the environment's start.
+/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. Under `early`, the caller's allowance of a start with no IOMMU, it leaves the roads unread only where a guest IOMMU reads present: a start that left them unread keeps no allowance for its registrations ([`posture_started`] and [`posture_policy`]), so the start commit's registration, which looks for the guest IOMMU again, refuses at its own mode step where that look finds none. Under every other reading of the guest IOMMU, one that did not read among them, it reads both, whatever VFIO's mode reads: the start commit's registration reads that mode again and holds no check of the roads, so a mode that read off here and reads on there would hand a device a page's physical address with no road read. With no guest IOMMU and the mode off, that registration admits no posture, so the read refuses no start that could succeed. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each name is looked up in the directory held ahead of it, through that directory's descriptor and with no link followed, so only a name that the held directory does not hold is the kernel's own absence: `sys`, `vm` and each file below the root of `proc`. A regular file is pinned, its type is read on the pin, and it is read through the pin's path under the descriptor alias, with no wait, where it stands on the mount of its root; a pin that does not open again is an error and no absence. `memory_failure_recovery` is never opened: its entry is judged by the metadata that the held `vm` gives for its name. A road opened behind the read is not seen. It reads nothing where `early` is clear and refuses nothing there: the start commit's registration refuses a posture it does not admit at its own mode step, behind the environment's start.
 pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
     if !early {
         return None;
     }
-    roads_refused(host, Path::new(state::ALIAS))
+    roads_read(host, Path::new(state::ALIAS)).err()
 }
 
 /// [`posture_refused`] under the allowance, with `alias` in the place of the root under which a thread opens a descriptor it holds again: a case hands it a root that does not stand.
 #[cfg(test)]
 pub(crate) fn posture_through(host: &Host, alias: &Path) -> Option<String> {
-    roads_refused(host, alias)
+    roads_read(host, alias).err()
 }
 
-fn roads_refused(host: &Host, alias: &Path) -> Option<String> {
+thread_local! {
+    /// Whether the last start of this thread, a call of [`posture_started`], read both roads, found both closed and got its environment. A thread with no start holds `false`.
+    static ROADS_CLOSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What `start` makes, called only where the read of [`posture_refused`] gives no words for `host` under `early`; where it gives some, they are the refusal and `start` is not called. The roads are read here, ahead of `start`, and at no registration. Each call makes its thread's answer anew, and [`posture_policy`] reads it: from the call's first line the answer allows nothing, and it holds that the start read both roads and found both closed only once `start` has made its environment. So a start under a clear allowance, a start that left the roads unread under a guest IOMMU, a start that the read refuses and a start that `start` refuses each leave an answer that allows nothing, whatever a start ahead of them left. The crate's environment belongs to the thread that initialized it, and a registration borrows it, so a registration runs on the thread of its start and no start of another thread changes its answer.
+pub(crate) fn posture_started<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce() -> Result<E, Refused>,
+) -> Result<E, Refused> {
+    ROADS_CLOSED.set(false);
+    let closed = match early {
+        true => roads_read(host, Path::new(state::ALIAS)).map_err(Refused::new)?,
+        false => false,
+    };
+    let started = start()?;
+    ROADS_CLOSED.set(closed);
+    Ok(started)
+}
+
+/// The policy a registration on this thread gets under `early`, the caller's allowance of a start with no IOMMU: the allowance only where the last start of this thread, a call of [`posture_started`], read both roads, found both closed and got its environment. The start commit's registration looks for the guest IOMMU again and reads no road, and its rule takes physical addresses where that look finds none, VFIO's mode reads on and the policy allows it. So where the start saw a guest IOMMU and left the roads unread, and where this thread made no start, the policy allows nothing, and a registration that finds no guest IOMMU refuses at its own mode step. The answer is a cell of the thread: no file is read here.
+pub(crate) fn posture_policy(early: bool) -> crate::native::DmaPolicy {
+    crate::native::DmaPolicy {
+        allow_no_iommu: early && ROADS_CLOSED.get(),
+    }
+}
+
+/// Whether a read under the allowance found both roads closed: `Ok(false)` where a guest IOMMU reads present and the roads stay unread, `Ok(true)` where it read both and both read closed, and the refusal's words where it read both and either does not.
+fn roads_read(host: &Host, alias: &Path) -> Result<bool, String> {
     if host.0.guest_iommu() == Some(true) {
-        return None;
+        return Ok(false);
     }
     let roads = [
         contiguous_road(&host.0.proc, alias),
@@ -3158,7 +3187,10 @@ fn roads_refused(host: &Host, alias: &Path) -> Option<String> {
     ];
     let roads: Vec<String> = roads.into_iter().flatten().collect();
     let opening = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses";
-    (!roads.is_empty()).then(|| format!("{opening}: {}", roads.join("; and ")))
+    match roads.is_empty() {
+        true => Ok(true),
+        false => Err(format!("{opening}: {}", roads.join("; and "))),
+    }
 }
 
 /// The most bytes a read of the roads takes of one file.
