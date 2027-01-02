@@ -1,4 +1,4 @@
-# 2027-01-02. In a lab build the zone reconciler service carries its plan out, behind a setting of its file, four premises of its start and one record of the zone's acting loop
+# 2027-01-02. In a lab build the zone reconciler service carries its plan out, behind a setting of its file, four premises of its start and one record of the zone's acting loop, and sends no detach of a loss fence
 
 A build under the lab cfg `kestrike_lab` compiles an acting start of the
 service (`crates/kestrike-reconciler/src/act/`). For a configuration
@@ -68,6 +68,18 @@ The choices, each with its reason.
    Reason: without it nothing built parts two hosts' acting loops. No
    reading of time takes a zone over, since no clock of this tree
    bounds a stopped loop's last call.
+7. The start sends no detach of a loss fence, the detach of an instance
+   from the volume that a replacement displaces. A round in which a
+   listed shard holds a receipt of a later generation than its record
+   is not carried out, whole, under a hold or not, and the start's own
+   adapter turns such a request down ahead of the provider and answers
+   that the outcome is unknown (`Witness::loss_fence` in
+   `crates/kestrike/src/failover/zone_loop/sources.rs`, `Effects` in
+   `crates/kestrike-reconciler/src/act/lab.rs`). Reason: no build
+   outside the tests writes the loss fence's mark, so a loop of this
+   start that detached for such a fence would wait under the fence's
+   alarm with the owner's volume taken from it. The takeover's detach,
+   an ended or relisted entry's and a leftover's go through.
 
 Forms not taken. A claim word in the zone's census would change a
 format that stands. A key of the record in the store client would
@@ -83,8 +95,12 @@ the former holder that began ahead of a takeover can still act for as
 long as one tick and one call last, so the person's check that one
 reconciler runs for each zone stays, and the guide has the former loop
 stopped first. No lane builds the acting start's cases
-(`crates/kestrike-reconciler/tests/acts.rs`): they run by hand under
-the lab cfg. Those cases give the report source, the words' judgment
+(`crates/kestrike-reconciler/tests/acts.rs` and the unit case of
+`act/lab_tests.rs`): they run by hand under
+the lab cfg. Only the kernel crate's test build makes the witness of a
+displaced instance, so the unit case gives the adapter's rule that
+witness's answer, and the kernel crate's cells hold the answer to each
+kind of witness a loop hands out. Those cases give the report source, the words' judgment
 and the fence mark's premise as values; no run on this tree shows a
 build that writes the mark into a receipt, a report source of the tree,
 or the program going on with every premise read from its own build. No

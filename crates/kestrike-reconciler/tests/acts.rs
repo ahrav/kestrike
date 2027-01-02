@@ -45,7 +45,10 @@ use fixture::Scratch;
 use kestrike::failover::acting_loop::ActingLoop;
 use kestrike::failover::assignment::{self, ASSIGNMENT_BYTES};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use kestrike::failover::records::{EventKind, Host, Namespace, Record, VolumeId, VolumeRecord};
+use kestrike::failover::loss::{Cause, Phase, Receipt, Request};
+use kestrike::failover::records::{
+    EventKind, Host, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+};
 use kestrike::failover::report::{HostState, Reader, ReportKey, VolumeEntry, Writer};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -57,6 +60,7 @@ use kestrike::failover::zone_loop::sources::{
     Unreachable, VolumeSource, Witness,
 };
 use kestrike::host::BuiltHere;
+use kestrike::net::ownership::ShardGeneration;
 use kestrike::storage::store::dynamo::{Exchange, Fault};
 use kestrike::storage::store::{Item, Version, Write};
 use kestrike_aws::CallFaults;
@@ -74,7 +78,10 @@ const FENCED_TWO: &str = include_str!("fixtures/fenced-zone-two-shards.json");
 
 /// Whether `scenario` runs over the zone of two shards.
 fn two_shards(scenario: &str) -> bool {
-    matches!(scenario, "create-refused" | "attach-refused")
+    matches!(
+        scenario,
+        "create-refused" | "attach-refused" | "receipt-pending" | "receipt-held"
+    )
 }
 
 /// Whether `scenario`'s directory lists two shards.
@@ -600,6 +607,39 @@ fn child() {
         };
         table.borrow_mut().items.insert(ACTING.to_owned(), item);
     }
+    // A receipt that an earlier loop wrote for shard 2, of the generation behind its record's: at its first
+    // phase, or issued and under a hold.
+    if scenario.starts_with("receipt-") {
+        let stored = |key: &str| table.borrow().items[key].value.clone();
+        let record = ShardRecord::decode(&stored("shard#2")).unwrap();
+        let volume = VolumeRecord::decode(&stored(&format!("volume#{VOLUME_TWO}"))).unwrap();
+        let generation = record.generation.get() + 1;
+        let held = scenario == "receipt-held";
+        let receipt = Receipt {
+            request: Request {
+                namespace: record.namespace,
+                shard: record.shard,
+                generation: ShardGeneration::new(generation).unwrap(),
+            },
+            layout: volume.layout,
+            attempt: 1,
+            phase: match held {
+                true => Phase::Issued,
+                false => Phase::Open,
+            },
+            held,
+            released: false,
+            fence: None,
+            judged: None,
+            cause: Cause::Loss,
+        };
+        let item = Item {
+            version: Version::FIRST,
+            value: receipt.encode(),
+        };
+        let mut table = table.borrow_mut();
+        table.items.insert("replacement#2".to_owned(), item);
+    }
     let quiet = scenario == "silent-running";
     let world: Shared = Rc::new(RefCell::new(World {
         now: Rc::clone(&now),
@@ -635,7 +675,7 @@ fn child() {
         scenario if quiet || scenario.starts_with("missing-") => 45,
         "word-fails" | "new-directory" | "unnamed-volume" | "on-owner" => 45,
         "disk-listed" | "absent-record" | "claim-race" | "taken-between" | "wrong-word" => 45,
-        "late-word" => 45,
+        "late-word" | "receipt-pending" | "receipt-held" => 45,
         _ => 140,
     };
     let opener = {
@@ -1344,6 +1384,38 @@ fn a_round_is_held_whole_over_a_listed_disk_and_over_a_shard_with_no_record() {
         );
         assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
+    }
+}
+
+/// NO-LOSS-FENCE: a round is held whole where a listed shard holds a receipt that has not ended, one of a later
+/// generation than the shard's record, at any phase and under a hold or not: the line names the shard and the
+/// phase, no round writes the zone's record, and the lost owner of the other shard is not ended. A service that
+/// held the receipt's own shard alone ends shard 1's owner and fails both rows; one that read a hold as an end
+/// fails the second.
+#[test]
+fn a_round_is_held_whole_beside_a_receipt_that_has_not_ended_with_or_without_a_hold() {
+    let rows = [
+        ("receipt-pending", "Open"),
+        ("receipt-held", "Issued, under a hold"),
+    ];
+    for (scenario, phase) in rows {
+        let ran = ran(scenario);
+        assert_eq!(ran.code, Some(0), "{scenario}: {:#?}", ran.lines);
+        assert_eq!(ran.opening(ACTS), [ACTS], "{scenario}");
+        let cause = format!(
+            "{HELD}shard 2 holds a receipt that has not ended, at phase {phase}, and this service carries \
+             nothing out beside a replacement; at_us="
+        );
+        let held = ran.opening(HELD);
+        assert_eq!(held.len(), 1, "{scenario}: {:#?}", ran.lines);
+        assert!(held[0].starts_with(&cause), "{scenario}: {held:?}");
+        assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
+        assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
+        assert!(
+            ran.opening("act: this service sends no detach").is_empty(),
+            "{scenario}: {:#?}",
+            ran.lines
+        );
     }
 }
 

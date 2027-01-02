@@ -23,6 +23,9 @@
 //! - OWN-HOST: the standby gate comes from the assignment of the host the service runs on (`lab::Own`). A
 //!   directory that lists no host of that assignment's instance keeps the service from acting, and a round
 //!   whose plan holds a step of a shard that the service's own host owns is not carried out, whole.
+//! - NO-LOSS-FENCE: a round in which a listed shard holds a receipt of a later generation than its record, a
+//!   replacement that has not ended, is not carried out, whole, and the effects of a round send no detach of a
+//!   loss fence (`lab::Effects`).
 //! - SHARED-REACH: a round whose directory lists a disk, or one of whose listed shards has no record that was
 //!   read and states a shared reach, is not carried out, whole.
 //! - A round that one of these rules holds prints its first cause where it differs from the round before, writes

@@ -7048,6 +7048,10 @@ sends the provider nothing. The causes:
 - the plan holds a step of a shard that the service's own host owns: a
   loop acts for a shard from another host than its owner's;
 - the plan holds a step of a shard whose volume no word names;
+- a listed shard holds a receipt that has not ended, one of a later
+  generation than the shard's record, at any phase and under a hold or
+  not: the line names the shard and the phase, and the start carries
+  nothing out beside a replacement;
 - the round's write of the zone's record was not acknowledged, or
   another host's loop holds the zone
   ([One acting loop a zone](#one-acting-loop-a-zone)).
@@ -7155,9 +7159,26 @@ lists again before it asks again.
 | Step of a plan | This start |
 | --- | --- |
 | `Reserve`, `Release`, `RecordAttach`, `Designate`, `End`, `ReleaseAttach` | Carried out: store writes of the loop. |
-| `Attach` | Carried out: one `AttachVolume`. A refusal of the provider is the step's wait `AttachRefused`, which doubles up to the loop's bound, and the road of the other steps goes on. |
-| `Detach` | Carried out: one graceful `DetachVolume`. |
-| `Replace` | Its store writes that need no create run as the loop has them. Every create is refused. |
+| `Attach` | Carried out: one `AttachVolume`. A refusal of the provider is the step's wait `AttachRefused`, which doubles up to the loop's bound, and the road of the other steps goes on. An attach of this start is a standby's enrollment: while the refusal lasts the shard reads `enrolling` with no enrolled standby, past `attach_stuck_us` the row `enrolling-past-stuck-bound` fires as a ticket ([the standby-capacity guide](../runbooks/failover/RB-route-standby-capacity.md)), and ahead of that bound no row fires for the refusal. |
+| `Detach` | Carried out: one graceful `DetachVolume`, for a takeover's deposed owner, for an ended or relisted entry and for a leftover. |
+| `Replace` | For a shard with no receipt, the loop's writes that need no create run as the loop has them, and every create is refused, so no receipt is written. A shard that holds a receipt that has not ended holds the whole round. The detach of a loss fence is never sent. |
+
+This start sends no detach of a loss fence, the detach of an instance
+from the volume that a replacement displaces. Two rules keep it so. A
+round in which a listed shard holds a receipt that has not ended is not
+carried out ([What holds a round](#what-holds-a-round)), so no round
+reaches the step that asks for that detach; a receipt under a correlated
+hold is such a receipt, and its release stays a person's
+([RB-correlated-hold](../runbooks/failover/RB-correlated-hold.md)). And
+the start's own adapter, the last place ahead of the provider, turns
+such a request down, sends nothing, answers the loop that the outcome is
+unknown, and prints
+`` act: this service sends no detach of a loss fence: the request for volume <v> and instance <i> was turned down and nothing was sent, <k> such requests in this run ``.
+The loop sends a detach from three places:
+`crates/kestrike/src/failover/zone_loop/reclaim.rs` for a leftover and
+for the `Detach` step, which go through, and
+`crates/kestrike/src/failover/zone_loop/replace.rs` for the loss fence,
+which does not.
 
 This start creates no volume. Its provider refuses every layout, so a
 step that would start a create writes no receipt and ends at the loop's

@@ -165,6 +165,16 @@ pub enum Witness<'a> {
 }
 
 impl Witness<'_> {
+    /// Whether the detach this witness asks for is the loss fence's: the detach of an instance from the
+    /// volume that a replacement displaces (`Displaced`). Every other kind asks for a detach of the
+    /// reclamation: a takeover's (`Deposed`), an ended or relisted entry's, or a leftover's.
+    pub fn loss_fence(&self) -> bool {
+        match self {
+            Self::Displaced(_) => true,
+            Self::Ended(_) | Self::Relisted(_) | Self::Deposed(_) | Self::Leftover(_) => false,
+        }
+    }
+
     pub fn volume(&self) -> VolumeId {
         match self {
             Self::Ended(witness) => witness.volume(),

@@ -540,12 +540,36 @@ impl World {
     }
 
     /// A `Displaced` witness marks a detach at a loss flip's fence, and a `Deposed` one a detach at a takeover's.
+    /// The witness states that it asks for the loss fence's detach (`Witness::loss_fence`) for a `Displaced`
+    /// one alone: each detach a loop of these cells sends holds that reading to its kind.
     pub(crate) fn check_detach(&mut self, witness: Witness<'_>) {
         match witness {
-            Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
-            Witness::Deposed(_) => self.check_deposed(witness.volume(), witness.instance()),
-            Witness::Leftover(_) => self.check_leftover(witness.volume(), witness.instance()),
+            Witness::Displaced(_) => {
+                assert!(
+                    witness.loss_fence(),
+                    "a displaced instance's detach is the loss fence's"
+                );
+                self.check_fenced(witness.volume(), witness.instance());
+            }
+            Witness::Deposed(_) => {
+                assert!(
+                    !witness.loss_fence(),
+                    "a takeover's detach is no loss fence's"
+                );
+                self.check_deposed(witness.volume(), witness.instance());
+            }
+            Witness::Leftover(_) => {
+                assert!(
+                    !witness.loss_fence(),
+                    "a leftover's detach is no loss fence's"
+                );
+                self.check_leftover(witness.volume(), witness.instance());
+            }
             Witness::Ended(_) | Witness::Relisted(_) => {
+                assert!(
+                    !witness.loss_fence(),
+                    "an ended or relisted entry's detach is no loss fence's"
+                );
                 self.check_dropped(witness.volume(), witness.instance());
             }
         }

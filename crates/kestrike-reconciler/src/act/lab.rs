@@ -7,6 +7,12 @@
 //! - TAKEOVER-ROAD: the effects the loop is given ([`Effects`]) attach and detach through the attacher and list
 //!   a volume's attachments through the listing they were built with, so each provider call is the adapter's
 //!   one request and each step's budget, settle time and alarm is the loop's own.
+//! - NO-LOSS-FENCE: the effects send no detach of a loss fence, the detach of an instance from the volume
+//!   that a replacement displaces (`Witness::loss_fence`). Such a request is turned down in the effects, the
+//!   last place ahead of the provider, with a line that names the volume and the instance and a count, and is
+//!   answered `Unknown`. A takeover's detach, an ended or relisted entry's and a leftover's go to the attacher.
+//!   A round in which a listed shard holds a receipt of a later generation than its record, a replacement
+//!   that has not ended, is not carried out, whole, so no round of this start reaches that request.
 //! - NO-CREATE: the effects' provider refuses every layout (`Provider::admits`), so a step that would start a
 //!   create writes no receipt and ends at the alarm the loop gives a refused layout, on each round, and an
 //!   issued receipt that the table holds goes to the settling read, which this provider leaves unread: an alarm
@@ -36,7 +42,7 @@ use std::rc::Rc;
 use kestrike::bind::Host as Machine;
 use kestrike::failover::assignment::{self, ASSIGNMENT_BYTES, AuthenticatedAssignment};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
-use kestrike::failover::loss::{CreateError, Provider};
+use kestrike::failover::loss::{CreateError, Phase, Provider, Receipt};
 use kestrike::failover::planned::REQUEST_LEN;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::{Host, Layout, LayoutRefusal, Reach, VolumeId};
@@ -67,13 +73,15 @@ use crate::file::{self, Access};
 use crate::run::{self, Exit};
 use crate::sources::{NoReports, Refused};
 
-/// The effects of an acting round (TAKEOVER-ROAD, NO-CREATE, NO-DELIVERY).
+/// The effects of an acting round (TAKEOVER-ROAD, NO-LOSS-FENCE, NO-CREATE, NO-DELIVERY).
 pub struct Effects<A, L> {
     attacher: A,
     lists: L,
     refused: Cell<u32>,
     creates: u32,
     undelivered: u32,
+    /// The count of detach requests of a loss fence that these effects turned down and did not send.
+    fences: u32,
     /// The count of attach and detach calls, and the last of them with its reply, both in words.
     calls: u32,
     last: Option<(String, String)>,
@@ -88,9 +96,39 @@ impl<A, L> Effects<A, L> {
             refused: Cell::new(0),
             creates: 0,
             undelivered: 0,
+            fences: 0,
             calls: 0,
             last: None,
         }
+    }
+
+    /// One detach request of the loop, for `instance` on `volume`: `send` makes the adapter's call, and
+    /// `loss_fence` says that the request is a loss fence's (`Witness::loss_fence`). A loss fence's request is
+    /// turned down ahead of the provider (NO-LOSS-FENCE): `send` is not called, the count and a line say so, and
+    /// the answer is `Unknown`, under which the loop lists the volume again before it asks again and sends
+    /// nothing on that answer's word.
+    fn asked(
+        &mut self,
+        loss_fence: bool,
+        (volume, instance): (VolumeId, InstanceId),
+        send: impl FnOnce(&mut A) -> DetachReply,
+    ) -> DetachReply {
+        if loss_fence {
+            self.fences = self.fences.saturating_add(1);
+            cli::report(format_args!(
+                "act: this service sends no detach of a loss fence: the request for volume {} and instance {} \
+                 was turned down and nothing was sent, {} such requests in this run",
+                volume.as_str(),
+                instance.as_str(),
+                self.fences
+            ));
+            return DetachReply::Unknown;
+        }
+        let reply = send(&mut self.attacher);
+        let call = format!("DetachVolume {} {}", volume.as_str(), instance.as_str());
+        self.calls = self.calls.saturating_add(1);
+        self.last = Some((call, format!("{reply:?}")));
+        reply
     }
 }
 
@@ -104,12 +142,10 @@ impl<A: Attacher, L> Attacher for Effects<A, L> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
-        let (volume, instance) = (witness.volume(), witness.instance());
-        let reply = self.attacher.detach(witness);
-        let call = format!("DetachVolume {} {}", volume.as_str(), instance.as_str());
-        self.calls = self.calls.saturating_add(1);
-        self.last = Some((call, format!("{reply:?}")));
-        reply
+        let pair = (witness.volume(), witness.instance());
+        self.asked(witness.loss_fence(), pair, |attacher| {
+            attacher.detach(witness)
+        })
     }
 }
 
@@ -342,6 +378,29 @@ where
                 Err(_) => format!("the record of shard {shard} was not read"),
             };
             return Some(cause);
+        }
+        for held in &view.shards {
+            let Ok(Some(records)) = &held.records else {
+                continue;
+            };
+            let pending =
+                |receipt: &&Receipt| receipt.request.generation > records.record.generation;
+            if let Some(receipt) = records.receipt.as_ref().filter(pending) {
+                let phase = match receipt.phase {
+                    Phase::Open => "Open".to_owned(),
+                    Phase::Issued => "Issued".to_owned(),
+                    Phase::Created(volume) => format!("Created {}", volume.as_str()),
+                };
+                let hold = match receipt.held {
+                    true => ", under a hold",
+                    false => "",
+                };
+                return Some(format!(
+                    "shard {} holds a receipt that has not ended, at phase {phase}{hold}, and this service \
+                     carries nothing out beside a replacement",
+                    held.shard.get()
+                ));
+            }
         }
         for step in steps {
             let (_, shard, _) = named(step);
@@ -854,3 +913,7 @@ where
     };
     serve(service, table, start, sources, (clock, wall), pause)
 }
+
+#[cfg(test)]
+#[path = "lab_tests.rs"]
+mod tests;
