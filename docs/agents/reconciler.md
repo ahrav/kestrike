@@ -6218,7 +6218,10 @@ of
 holds, a restore's or a takeover's: read
 the unit's holds first, under the unit's lock kept through both commands,
 as that step states. A restore's hold waits for the `end` line of its own
-run, and a takeover's hold has no end. A boot starts an
+run, and a takeover's hold has no end. Run neither command while the wait
+of a stopped put-back
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
+stands for the unit, and refer it to `{escalation_owner}`. A boot starts an
 enabled unit also where a runbook step stopped it, so that step disables
 the unit it holds. What the service manager keeps of a stopped unit's last
 run is stated under [Exit codes](#exit-codes): enablement at a later read

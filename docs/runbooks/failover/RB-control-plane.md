@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1119,7 +1119,10 @@
     and escalate to `{escalation_owner}` with each reply. Issue no start either where the journal read
     shows the unit's last two runs in a row, by the rule below, and the Deviation counts both, or where
     this step's evidence holds a stop by the Deviation and no later start by `{escalation_owner}`: the
-    Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Ahead of a start, where
+    Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Issue no start and enable nothing
+    while the wait of a stopped put-back
+    ([RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares))
+    stands for this unit, and refer it to `{escalation_owner}`. Ahead of a start, where
     step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
     object, which the start clears. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
