@@ -56,6 +56,8 @@ mod held_lease_tests;
 #[cfg(test)]
 mod monitor_tests;
 #[cfg(test)]
+mod orders_tests;
+#[cfg(test)]
 mod reach_tests;
 mod receipt;
 mod release;

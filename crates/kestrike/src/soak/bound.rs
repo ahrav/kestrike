@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::acceptance::behind;
-use super::inputs::shown;
+use super::failure::unordered;
+use super::inputs::{shown, whole};
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
 use super::release::{STEPS, left_line};
@@ -859,7 +860,7 @@ pub fn soak_bound(
         .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
         operator_serving(environment).map_err(|error| format!("serving inputs: {error}"))?;
-    let mut lock = owner_lock(mappings)?;
+    let mut lock = owner_lock(mappings).map_err(|line| unordered(None, line))?;
     let observed = || DmaObserved::read(&NativeDma);
     unmarked(&Host::system(), &lock, bound.allow_no_iommu, observed)?;
     let (receipt, host, prepared) = receipted(&Host::system(), &mut lock, receipt)?;
@@ -870,7 +871,7 @@ pub fn soak_bound(
         left: None,
     };
     let inputs = (reservations, serving);
-    guarded(receipt, config.patience, |guard, receipt| {
+    guarded(receipt, reach, config.patience, |guard, receipt| {
         bound_run(
             &lock,
             config,
@@ -885,14 +886,15 @@ pub fn soak_bound(
 }
 
 /// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns. Beside a failure stands the
-/// pair that `run` left.
+/// pair that `run` left. An error orders no further run on a shared `reach`, in the receipt as on standard error.
 pub(super) fn guarded<W: Concluding>(
     mut receipt: Begun<W>,
+    reach: Reach,
     patience: Duration,
     run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
 ) -> Result<Option<(SoakFailure, Option<Pair>)>, String> {
     let mut serving = None;
-    let outcome = run(&mut serving, &mut receipt);
+    let outcome = run(&mut serving, &mut receipt).map_err(|line| unordered(Some(reach), line));
     let left = receipt.left;
     let outcome = concluded(receipt, outcome, patience);
     drop(serving);
@@ -1438,7 +1440,7 @@ pub fn soak_status(
             };
             let lines = left.map_or_else(String::new, |own| left_line(own) + "\n")
                 + &failure_lines(&failure, &(steps + failure.remedy(reach)));
-            let receipt = shown(receipt.as_os_str());
+            let receipt = whole(receipt.as_os_str());
             let diagnostic = match failure {
                 SoakFailure::Receipt { error, .. } if error.exists() => format!(
                     "{lines}\nkestrike-soak: the receipt \"{receipt}\" holds no line of this run, and neither does the file of its name with .partial behind it: that entry appeared behind this run's open, is another writer's and keeps what it holds"
@@ -1553,14 +1555,27 @@ pub(super) fn receipted_under<W>(
     trusted: Trusted,
     receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
 ) -> Result<(W, RecordedHost, StorePrepared), String> {
+    let mut reach = None;
+    let taken = receipted_over(host, lock, trusted, receipt, &mut reach);
+    taken.map_err(|line| unordered(reach, line))
+}
+
+/// `reach` takes the recorded volume's reach once the record is read.
+fn receipted_over<W>(
+    host: &Host,
+    lock: &mut OwnerLock,
+    trusted: Trusted,
+    receipt: impl FnOnce(&Locked<'_>) -> Result<W, String>,
+    reach: &mut Option<Reach>,
+) -> Result<(W, RecordedHost, StorePrepared), String> {
     let locked = Locked::under(lock);
     let read = ruled(&locked, trusted)?.map_err(|error| unread_record(&locked, &error));
     if let Ok(Mappings {
         nvme: Some(nvme), ..
     }) = &read
     {
-        super::policy::admitted(nvme, super::store::reach(nvme))
-            .map_err(|refused| refused.to_string())?;
+        let recorded = *reach.insert(super::store::reach(nvme));
+        super::policy::admitted(nvme, recorded).map_err(|refused| refused.to_string())?;
     }
     let receipt = receipt(&locked)?;
     let held = locked.into_store();
@@ -1696,9 +1711,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
         match unmet.cause {
             Some(error) if error.kind() == std::io::ErrorKind::NotFound => format!(
-                "owner lock: {error}\nkestrike-soak: cause: no directory stands at {}, the state \
-                 directory that KESTRIKE_MAPPINGS names\nkestrike-soak: remedy: {BIND_FIRST}",
-                named.display()
+                "owner lock: {error}\nkestrike-soak: cause: no directory stands at \"{}\", the \
+                 state directory that KESTRIKE_MAPPINGS names\nkestrike-soak: remedy: {BIND_FIRST}",
+                shown(named.as_os_str())
             ),
             Some(error) => format!("state directory: {component:?}: {error}"),
             None => refused(&component),

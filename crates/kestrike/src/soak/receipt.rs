@@ -31,7 +31,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::inputs::InForce;
+use super::inputs::{InForce, shown};
 use super::output::{Descriptor, Threaded};
 use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
@@ -333,7 +333,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
                 .then(|| entry.stream())
                 .flatten();
             return Err(match stream {
-                Some(kind) => format!("{NO_READER}: {} is {kind}", path.display()),
+                Some(kind) => format!("{NO_READER}: \"{}\" is {kind}", shown(path.as_os_str())),
                 None => format!("receipt: {}: {error}", path.display()),
             });
         }

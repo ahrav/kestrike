@@ -569,9 +569,10 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
                  kestrike-soak: cause: a line of the receipt did not reach its file: {refused}\n\
                  kestrike-soak: remedy: the steps of RB-bind-volume, \"What the run leaves on the volume\", come first, \
                  ahead of a further run and ahead of giving the volume away. A further run starts only where they \
-                 allow it: this run is no verdict on the volume: a line of its receipt did not reach the \
-                 file, and the run ended at that line. Clear the cause the line above names: give the receipt's file \
-                 system room, make the receipt writable, or give its pipe a reader that stays. Then run again once \
+                 allow it: this run is no verdict on the volume: a line of its receipt is not confirmed, \
+                 and the run ended at that line. Clear the cause the line above names: give the receipt's file \
+                 system room, make the receipt writable, or give its pipe a reader that stays. Then, only where \
+                 the steps of RB-bind-volume allow a further run, run again once \
                  this process has exited. Where the receipt is a file, give that run a receipt path of its own: a \
                  run at this path replaces what this run wrote, and it is refused while the file of this \
                  receipt's name with .partial behind it stands\n\

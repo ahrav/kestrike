@@ -220,8 +220,9 @@ attachment with the record by `kestrike-inspect bind-record`.
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
-copy, whole, into an absent `soak-store`. Make and restore a copy with no
-run, bind or owner at work on the state directory.
+copy that no refused run made, whole, into an absent `soak-store`. Make and
+restore a copy with no run, bind or owner at work on the state directory,
+and start nothing until `sync -f` on the directory written has exited 0.
 
 The store's lock (`bind.lock`) holds only programs that take it: a program that
 ignores the lock, or one that replaces the file, can write the store beside a
@@ -268,13 +269,16 @@ fails `Metadata { outcome: OtherDevice }` at every run with no byte
 written. That store can be another volume's, an older copy of the store
 that formatted this volume, or a store that ended `StaleSession` at an
 earlier run, which marks it as one that formatted nothing. Behind that
-refusal this state directory alone may run again, over a restored store,
-and only where three things are shown: the volume is still given to this
-soak; no other owner of it runs or may start; and its registrants, read
-first, are none or this run's pair alone. Then, for an older
-copy and for a marked store, restore whole, into an absent `soak-store`,
-the copy made behind the last run that opened the volume: a copy made
-behind a refused run holds the refusal's label. Where one of the three
+refusal three things have to be shown ahead of any run: the volume is still
+given to this soak; no other owner of it runs or may start; and its
+registrants, read first, are none or this run's pair alone. Nor may a line of
+the refused run say that the label record could not be marked. Only with the
+three things shown may this state directory, and no other, run again over a
+restored store. For an
+older copy and for a marked store, restore whole, into an absent
+`soak-store` and as stated above, the copy made behind the last run that
+opened the volume: a copy made behind a refused run holds the refusal's
+label. Where one of the three
 cannot be shown, or another state directory's store formatted the volume,
 start no run, also none under that directory, and escalate:
 RB-bind-volume says why. A store that an earlier
@@ -282,11 +286,11 @@ build made holds no label record. Its
 first run under this build adopts the volume's roots where its earlier
 sessions cover them, writes the label ahead of any device write, and names
 the adopted format ID on standard error and in the receipt's lifecycle
-line. Where two state directories were ever used on one volume, and only
-where the three things are shown with the right one's pair as the one
-registrant there may be, run the
+line. Where two state directories were ever used on one volume, only ahead
+of any refusal `OtherDevice`, and only where the three things are shown with
+the right one's pair as the one registrant there may be, run the
 right one first under this build and move the other aside: the first to
-run keeps the volume.
+run keeps the volume. Behind such a refusal both stay unstarted.
 
 The soak store of an `st1` volume and of an instance's NVMe disk keeps
 that label in its shard record. An `st1` volume can be detached and
@@ -331,7 +335,8 @@ and the run's last lines on standard error follow it under each signal's
 inherited action. A drained
 stop exits 1 behind a teardown that succeeds, and the soak line of its
 receipt reads `lifecycle: drained` and its last line
-`"concluded": "failed"`. Its failure is `Interrupted`, whose act is a
+`"concluded": "failed"`. Its failure is `Interrupted`, whose act, on a
+shared reach only where RB-bind-volume allows a further run, is a
 rerun, or the failure that its close met where that failure's act names a
 step or keeps the volume: the run then prints that failure's three lines
 and names `Interrupted` on its `replaced:` line. A request that stands when
@@ -766,12 +771,14 @@ Exit status, each with what stands behind it:
      act was a rerun, a line `kestrike-soak: replaced:` ahead of the three
      names the earlier one. On a shared reach a run that sent no unregister
      prints a line `kestrike-soak: left on the volume:` ahead of the three
-     where its act is to run again or a line of its receipt failed. It names
+     where its act is a further run or a line of its receipt failed. It names
      the host ID and the key of a registration that may remain. On a shared
-     reach an act with a further run behind it names, on its own line, what
-     comes first, a receipt that failed behind a clean release included.
-     The act is one of three: the run proves nothing and runs
-     again, once this process has exited and with a receipt path of its
+     reach no act starts a run by itself. An act with a further run behind it
+     names ahead of that run what comes first, a receipt that failed behind a
+     clean release included, and RB-bind-volume, "What the run leaves on the
+     volume", says when none is allowed.
+     The act is one of three: the run proves nothing and asks for a further
+     one, once this process has exited and with a receipt path of its
      own; a named step comes first; or the receipt, a partial receipt
      beside it and the volume stay as they stand until someone has read
      them. A receipt that refuses the
@@ -800,7 +807,11 @@ Exit status, each with what stands behind it:
      recorded no failure. A run on a shared reach that recorded no failure
      and could not show its reservation registration removed ends with
      this status as well, behind one line that starts `kestrike-soak:
-     release: `. What stands behind it follows the place of the
+     release: `. On a shared reach, and ahead of the record that tells the
+     reach, a line that names how its cause is put right orders no run: the
+     line `kestrike-soak: this line orders no run:` stands behind it and names
+     the same part of RB-bind-volume. What stands behind an error follows the
+     place of the
      error. A refused word, a missing or invalid environment value, a
      refused environment name, a
      refused state directory, one on tmpfs or ramfs among them, a refused
@@ -949,7 +960,7 @@ controller stopped, or gave it no memory, removes the files and lifts the
 mark. A kill and a park leave both, and the mark then refuses the next run
 over the directory in that boot, ahead of its receipt, with exit status 2
 and a line that opens `kestrike-soak: cell-unstopped holds this boot's id`.
-Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
+Remove neither: a soak lifts no mark of an earlier start. Give the soak a
 host that serves nothing else. Behind a kill, and behind a park once SIGKILL
 has ended the process, start once the owner whose
 configuration names the state directory: it proves each recorded device

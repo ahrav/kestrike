@@ -810,7 +810,7 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
     };
     let run = body("\npub fn soak_bound(");
     let taken = run
-        .find("letmutlock=owner_lock(mappings)?;")
+        .find("letmutlock=owner_lock(mappings).map_err(|line|unordered(None,line))?;")
         .expect("the lock's place");
     let lent = run
         .find("bound_run(&lock,")
@@ -940,7 +940,7 @@ fn soaked(soak: &Soaked) -> Ended {
         begun: false,
         left: None,
     };
-    let outcome = guarded(begun, PATIENCE, |_, receipt| {
+    let outcome = guarded(begun, Reach::Shared, PATIENCE, |_, receipt| {
         let driven = drive(
             &mut storage,
             &arena,

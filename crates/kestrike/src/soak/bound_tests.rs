@@ -3902,6 +3902,7 @@ fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_i
         Duration::from_secs(120),
         || {
             use super::bound::{Begun, guarded};
+            use crate::failover::records::Reach;
             const ADDRESS: &str = "scripted:soak-stop-behind-failure";
             let (env, arena) = (Environment::detached(), serving_arena());
             let (mut storage, _log) = logged_soak_storage();
@@ -3920,7 +3921,7 @@ fn a_stop_refused_behind_a_recorded_failure_names_the_failure_in_its_error_and_i
                 begun: false,
                 left: None,
             };
-            let outcome = guarded(receipt, PATIENT.patience, |_, receipt| {
+            let outcome = guarded(receipt, Reach::Shared, PATIENT.patience, |_, receipt| {
                 let limits = (serving(), crate::storage::next_session());
                 let driven = drive(
                     &mut storage,
@@ -4845,6 +4846,10 @@ fn a_direct_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_re
             true => another_boot(&setup.state),
             false => another_instance(&setup.state),
         };
+        // The reach is shared, so the line orders no soak behind its bind, and the line on a further run stands
+        // behind it.
+        let refusal = refusal.replace(" and then the soak", "")
+            + "\nkestrike-soak: this line orders no run: a further run goes by RB-bind-volume, \"What the run leaves on the volume\", alone, which says when none is allowed";
         assert_eq!(ended.map(drop), Err(refusal));
         assert!(
             called.get(),
@@ -5603,7 +5608,14 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         let plain = printed(Reach::Instance, None).unwrap();
         let removed = printed(Reach::Shared, None).unwrap();
         let beside = printed(Reach::Shared, Some(super::release_tests::ran_pair())).unwrap();
-        assert_eq!(removed, plain.replacen(ACT, act, 1));
+        // A failed receipt's order has the condition in its own sentence as well.
+        let shared = (plain.replacen(ACT, act, 1))
+            .replace("did not reach the file, and", "is not confirmed, and")
+            .replace(
+                "Then run again",
+                "Then, only where the steps of RB-bind-volume allow a further run, run again",
+            );
+        assert_eq!(removed, shared);
         assert_eq!(beside, LEFT.to_owned() + &removed);
         let orders = beside.contains("run again") || beside.contains("run the soak again");
         assert_eq!(orders, act == STEPS, "{beside}");
@@ -5632,9 +5644,13 @@ fn two_receipts_whose_names_differ_in_an_odd_byte_read_apart_on_one_line_where_a
             withdrawn: None,
         };
         for (name, text) in [
-            (&b"/receipts/a\xfe"[..], r"/receipts/a\xfe"),
-            (b"/receipts/a\xff", r"/receipts/a\xff"),
-            (b"/receipts/a\nb", r"/receipts/a\nb"),
+            (&b"/receipts/a\xfe"[..], r"/receipts/a\xfe".to_owned()),
+            (b"/receipts/a\xff", r"/receipts/a\xff".to_owned()),
+            (b"/receipts/a\nb", r"/receipts/a\nb".to_owned()),
+            (
+                &[b"/", &[b'n'; 700][..]].concat(),
+                "/".to_owned() + &"n".repeat(700),
+            ),
         ] {
             let receipt = Path::new(std::ffi::OsStr::from_bytes(name));
             let ended = Ok(Some((failure, Reach::Instance, None)));
@@ -5645,6 +5661,32 @@ fn two_receipts_whose_names_differ_in_an_odd_byte_read_apart_on_one_line_where_a
             assert_eq!(printed.lines().count(), 4, "{printed}");
         }
     }
+}
+
+/// The case sets its own working directory, so each answer is worked by hand.
+#[test]
+fn the_last_line_of_a_failed_receipt_names_a_relative_path_from_the_working_directory() {
+    use super::bound::soak_status;
+    use crate::failover::records::Reach;
+    crate::exact_child::run(
+        "soak::bound_tests::the_last_line_of_a_failed_receipt_names_a_relative_path_from_the_working_directory",
+        Duration::from_secs(60),
+        || {
+            std::env::set_current_dir("/").unwrap();
+            let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+            let failure = SoakFailure::Receipt {
+                error: super::ReceiptError::of(&full),
+                withdrawn: None,
+            };
+            for (given, text) in [("runs/receipt", "/runs/receipt"), ("receipt", "/receipt")] {
+                let ended = Ok(Some((failure, Reach::Shared, None)));
+                let printed = soak_status(ended, Path::new(given)).1.unwrap();
+                let stated = format!("kestrike-soak: the receipt \"{text}\" is not confirmed");
+                let last = printed.lines().last().unwrap();
+                assert!(last.starts_with(&stated), "{stated}: {last}");
+            }
+        },
+    );
 }
 
 #[test]
@@ -5911,6 +5953,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
         Duration::from_secs(120),
         || {
             use super::bound::{Begun, announced, guarded};
+            use crate::failover::records::Reach;
             let default = (libc::SIG_DFL, false);
             assert_eq!(
                 signal_state(libc::SIGTERM),
@@ -5926,7 +5969,7 @@ fn a_sigterm_while_the_concluded_line_waits_for_its_receipt_leaves_the_run_its_o
                 begun: true,
                 left: None,
             };
-            let outcome = guarded(receipt, PATIENT.patience, |guard, _| {
+            let outcome = guarded(receipt, Reach::Shared, PATIENT.patience, |guard, _| {
                 *guard = Some(announced(Serving::installed(), Duration::from_secs(600)));
                 Ok(None)
             });
@@ -6064,19 +6107,21 @@ fn the_soak_s_two_sources_ask_frame_held_ahead_of_the_memory_a_device_is_given()
             && stepped.contains("step::<Spdk>("),
         "the step's park takes its act behind the look at the native library's files"
     );
-    for (source, head, behind) in [
+    for (source, head, lock, behind) in [
         (
             include_str!("bound.rs"),
             "\npub fn soak_bound(",
+            "lock=owner_lock(mappings).map_err(|line|unordered(None,line))?;",
             "receipted(&Host::system(),&mutlock,receipt)?;",
         ),
         (
             include_str!("acceptance.rs"),
             "\npub fn device_acceptance(",
+            "lock=owner_lock(mappings)?;",
             "Ok::<_,String>(lock)",
         ),
     ] {
-        let (_, locked) = asked_once(source, head, "lock=owner_lock(mappings)?;");
+        let (_, locked) = asked_once(source, head, lock);
         let (looked, _) = locked.split_once(behind).expect("the start's next step");
         assert!(
             looked.contains("unmarked(&") && looked.contains(",observed)?;"),

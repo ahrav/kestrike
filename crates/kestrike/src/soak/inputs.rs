@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
@@ -183,9 +184,7 @@ enum Taken {
 /// absolute form in a mark of its own. A path whose own bytes spell a cut mark behind as much text passes
 /// [`PATH_BYTES`] and is cut itself, so two paths never read alike.
 pub(super) fn shown(given: &OsStr) -> String {
-    let made = std::path::absolute(given);
-    let relative = made.as_ref().map_or(" [no absolute form]", |_| "");
-    let path = made.unwrap_or_else(|_| given.into());
+    let (path, relative) = absolute(given);
     let bytes = path.as_os_str().as_bytes();
     let mut written = 0;
     let fits = |byte: &&u8| {
@@ -202,6 +201,18 @@ pub(super) fn shown(given: &OsStr) -> String {
         .collect();
     let whole = bytes.len();
     format!("{text} [cut from {whole} bytes, SHA-256 {digest}]{relative}")
+}
+
+/// The path of [`shown`] with no cut, for a line whose reader has to find the file.
+pub(super) fn whole(given: &OsStr) -> String {
+    let (path, relative) = absolute(given);
+    format!("{}{relative}", path.as_os_str().as_bytes().escape_ascii())
+}
+
+fn absolute(given: &OsStr) -> (PathBuf, &'static str) {
+    let made = std::path::absolute(given);
+    let relative = made.as_ref().map_or(" [no absolute form]", |_| "");
+    (made.unwrap_or_else(|_| given.into()), relative)
 }
 
 impl InForce {

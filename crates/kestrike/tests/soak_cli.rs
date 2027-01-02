@@ -1368,23 +1368,33 @@ fn a_missing_state_directory_refuses_both_runs_at_the_owner_lock() {
 
 const BIND_FIRST: &str = "kestrike-soak: remedy: give KESTRIKE_MAPPINGS the mappings path of the state directory that the bind of this volume was made with, the bind's --state-dir; where no bind was made with it, make the bind first: see RB-bind-volume step 1\n";
 
+const FURTHER: &str = "kestrike-soak: this line orders no run: a further run goes by RB-bind-volume, \"What the run leaves on the volume\", alone, which says when none is allowed\n";
+
 #[test]
 fn a_missing_state_directory_names_the_directory_and_the_bind_s_state_directory_as_the_act() {
+    use std::os::unix::ffi::OsStrExt as _;
     let dir = scratch("missing-state-cause");
-    let absent = dir.join("absent");
-    let mappings = absent.join("mappings");
-    let expected = format!(
-        "kestrike-soak: owner lock: No such file or directory (os error 2)\n\
-         kestrike-soak: cause: no directory stands at {}, the state directory that KESTRIKE_MAPPINGS names\n\
-         {BIND_FIRST}",
-        absent.display()
-    );
-    for output in [
-        soak(&mappings, &dir.join("receipt"), "1"),
-        acceptance("1", Some(&mappings)),
+    for (name, printed) in [
+        (&b"absent"[..], "absent"),
+        (b"absent\xfe", r"absent\xfe"),
+        (b"absent\xff", r"absent\xff"),
+        (b"a\nb", r"a\nb"),
     ] {
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+        let mappings = dir.join(std::ffi::OsStr::from_bytes(name)).join("mappings");
+        let expected = format!(
+            "kestrike-soak: owner lock: No such file or directory (os error 2)\n\
+             kestrike-soak: cause: no directory stands at \"{}/{printed}\", the state directory that KESTRIKE_MAPPINGS names\n\
+             {BIND_FIRST}",
+            dir.display()
+        );
+        for (output, behind) in [
+            (soak(&mappings, &dir.join("receipt"), "1"), FURTHER),
+            (acceptance("1", Some(&mappings)), ""),
+        ] {
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr, expected.clone() + behind);
+        }
     }
     assert!(entries(&dir).is_empty(), "a refused run created a file");
 }
@@ -1405,7 +1415,7 @@ fn a_state_directory_with_no_record_names_the_directory_and_the_bind_s_state_dir
     assert_eq!(run.status.code(), Some(2), "{run:?}");
     assert_eq!(
         after_inputs(&String::from_utf8_lossy(&run.stderr)),
-        expected
+        expected.clone() + FURTHER
     );
     let accepted = acceptance("1", Some(&mappings));
     assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
@@ -1566,7 +1576,9 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
                 state.bytes().all(bare),
                 "premise: the scratch path {state:?} holds letters, digits and /._- alone"
             );
-            assert_eq!(printed.len(), 2, "{stderr}");
+            assert_eq!(printed.len(), 3, "{stderr}");
+            assert_eq!(printed[2], FURTHER.trim_end());
+            assert!(!printed[1].contains("then the soak"), "{stderr}");
             assert_eq!(printed[0], "kestrike-soak: mappings: Boot");
             let opening =
                 "kestrike-soak: remedy: the record is of an earlier boot of this instance; ";
@@ -1601,6 +1613,7 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
                      this output to the owner of the host's bindings, and leave the record {record} \
                      in place"
                 ),
+                FURTHER.trim_end().to_owned(),
             ];
             assert_eq!(printed, expected);
         }

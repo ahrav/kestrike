@@ -3186,7 +3186,7 @@ fn make_socket(path: &Path) {
 
 fn no_reader(receipt: &Path, kind: &str) -> String {
     format!(
-        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is {kind}",
+        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: \"{}\" is {kind}",
         receipt.display()
     )
 }
@@ -3242,7 +3242,8 @@ fn a_receipt_at_a_fifo_with_no_reader_or_a_socket_is_refused_inside_the_deadline
 }
 
 /// Where standard output is a stream socket, `/dev/stdout` names it through a link to the process's descriptor.
-/// `journal` models that descriptor link. For `relative`, the refusal preserves the `./` component.
+/// `journal` models that descriptor link. For `relative`, the refusal prints the same absolute path with no `./`
+/// component. Two names that differ in an odd byte read apart, and a line feed stays on the line.
 #[test]
 fn the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and_the_kind_of_stream()
  {
@@ -3258,6 +3259,18 @@ fn the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and
             std::os::unix::fs::symlink(&descriptor, &journal).unwrap();
             let kind = fs::metadata(&journal).map(|named| named.file_type().is_socket());
             let refusals = [&fifo, &journal, &relative].map(|receipt| open(receipt, &state).err());
+            for (name, printed) in [
+                (&b"odd\xfe"[..], r"odd\xfe"),
+                (b"odd\xff", r"odd\xff"),
+                (b"o\ndd", r"o\ndd"),
+            ] {
+                let odd = state.join(OsStr::from_bytes(name));
+                make_fifo(&odd);
+                let refused = open(&odd, &state).err().unwrap();
+                let stated = format!(": \"{}/{printed}\" is a FIFO", state.display());
+                assert!(refused.contains(&stated), "{stated}: {refused}");
+                fs::remove_file(&odd).unwrap();
+            }
             let entries = records(&state);
             drop((ours, theirs));
             remove(&state);
@@ -3270,17 +3283,17 @@ fn the_refusal_of_a_fifo_with_no_reader_or_a_socket_names_the_receipt_s_path_and
                 refusals,
                 [
                     Some(format!(
-                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a FIFO with no \
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: \"{}\" is a FIFO with no \
                          reader",
                         fifo.display()
                     )),
                     Some(format!(
-                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a socket",
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: \"{}\" is a socket",
                         journal.display()
                     )),
                     Some(format!(
-                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: {} is a socket",
-                        relative.display()
+                        "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket: \"{}\" is a socket",
+                        journal.display()
                     )),
                 ],
                 "the refusal of (a FIFO with no reader, a link to a stream socket's descriptor, that link \
