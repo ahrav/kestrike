@@ -417,9 +417,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let host_view = seen(view, host);
                     let report = host_view.and_then(|seen| seen.report.as_ref());
                     let waits = waits_on(report, shard, *volume) && !unjudged(view, host);
+                    // LISTED-STANDBY: the failure of an enrolled named standby stands through a survey that holds no
+                    // listing, as its clock does.
+                    let omitted = match view.listing(*volume) {
+                        Some(_) => shown(view, &held.active, host) == Some(false),
+                        None => {
+                            let named = held.record.standby == Some(host);
+                            named && held.active.enrolled(host).is_some()
+                        }
+                    };
                     *volume == held.record.active
                         && *of == host_view.map(|seen| seen.entry.instance)
-                        && (!waits || shown(view, &held.active, host) == Some(false))
+                        && (!waits || omitted)
                 }
                 Some(Ok(None) | Err(_)) => true,
                 None => false,

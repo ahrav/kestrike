@@ -40,6 +40,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::super::super::cell::boundary::Record;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::exercise::{Exercise, opening, ordinals, record_name};
 use super::super::super::cell::inputs::Base;
@@ -154,7 +155,14 @@ fn absent(kind: &str, ordinal: u64, step: &str) -> String {
 }
 
 impl Taken {
-    pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
+    /// `of` reads the records of the takeover that the start `ordinal` made. `marked` is the boundary record as the standing
+    /// check read it, for the forms whose former is on the other host.
+    pub(crate) fn of(
+        exercise: &Exercise,
+        ordinal: u64,
+        taking: Taking,
+        marked: Option<Record>,
+    ) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
         // A start that took the volume over from another host left a record of its takeover, also one that does not read, and
         // a fence that preempts another key than its own. No word of its check makes it the one tenure of a control.
@@ -168,7 +176,7 @@ impl Taken {
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
-            pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form)),
+            pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form, marked)),
             fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),

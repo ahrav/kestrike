@@ -864,11 +864,11 @@ fn packed(parts: &[Part]) -> Vec<u8> {
                     inserted,
                     place: None,
                 }
-                .write(&mut payload);
+                .write(None, &mut payload);
                 payload.extend(place.map(u64::to_le_bytes).into_iter().flatten());
             }
             Some(record) => {
-                changed(&record).write(&mut payload);
+                changed(&record).write(None, &mut payload);
                 let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
                 payload.extend(place.into_iter().flatten());
             }

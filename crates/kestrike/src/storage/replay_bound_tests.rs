@@ -421,12 +421,30 @@ fn dense(mut blocks: Vec<Box<[u8; UNIT_LEN]>>, limits: LoadLimits, what: &str) -
 
 const DENSE: u64 = (3 << 32) | 2;
 
+fn records_ended(blocks: &[Box<[u8; UNIT_LEN]>]) -> usize {
+    const HEADER: usize = 116;
+    const PARTS_AT: usize = 10;
+    const PART_HEADER: usize = 16;
+    let mut ended = 0;
+    for block in blocks {
+        let (payload, mut at) = (&block[HEADER..], PARTS_AT);
+        for _ in 0..payload[8] {
+            let word = |from| u16::from_le_bytes([payload[at + from], payload[at + from + 1]]);
+            ended += usize::from(word(12) + 1 == word(14));
+            at += PART_HEADER + usize::from(word(2));
+        }
+    }
+    ended
+}
+
 #[test]
 fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_entries_they_bring()
 {
     use crate::storage::recovery::delta::Block;
     use crate::storage::recovery::delta_tests::{packed_bodies, short_body};
     const BLOCKS: usize = 8 * 1_027;
+    const SAVED: usize = 100;
+    let saved = entries(SLOT);
     for (what, brings, a_block) in [("removals", false, 159), ("fills", true, 37)] {
         let count = BLOCKS * a_block;
         let mut limits = load_limits(SLOT);
@@ -434,8 +452,13 @@ fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_
         (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
         limits.extents = 1;
         let record = |serial: usize| {
-            let mut gone = suffix_entry(count + serial, SLOT, 5, 0, &limits);
-            gone.session = DENSE;
+            let gone = match saved[..SAVED].get(serial - 1) {
+                Some(entry) => entry.clone(),
+                None => CaptureEntry {
+                    session: DENSE,
+                    ..suffix_entry(count + serial, SLOT, 5, 0, &limits)
+                },
+            };
             let new = brings.then(|| suffix_entry(serial, SLOT, 5, 0, &limits));
             let new = new.as_ref().map(|new| (new, None));
             let body = short_body(&gone, Cause::Evict, DENSE, new);
@@ -448,8 +471,17 @@ fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_
         };
         let blocks = packed_bodies(BlockWrite::Atomic, first, (1..=count).map(record));
         assert!(blocks.len() > 8_000, "{what}: {} blocks", blocks.len());
+        let brought = if brings {
+            records_ended(&blocks[..blocks.len() - 1])
+        } else {
+            0
+        };
         let read = dense(blocks, limits, what);
-        assert_eq!((read.load.1, read.load.2), (0, true), "{what}: {read:?}");
+        assert_eq!(
+            read.load,
+            (SLOT - SAVED + brought, 0, true),
+            "{what}: {read:?}"
+        );
         assert!(charged(&read), "{what}: {read:?}");
     }
 }
