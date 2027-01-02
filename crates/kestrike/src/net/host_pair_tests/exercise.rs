@@ -6142,7 +6142,7 @@ fn held_stopped(
 fn held_through(
     unit: &str,
     child: Result<(), String>,
-    ((loaded, load), (shown, active)): ((Option<i32>, &str), (Option<i32>, &str)),
+    ((loaded, load), (shown, active)): (Shown<'_>, Shown<'_>),
     populated: Option<bool>,
 ) -> Result<(), String> {
     child?;
@@ -6174,6 +6174,10 @@ fn held_through(
 /// What a command of the service manager gave: its exit status and its standard output, as [`ran`]
 /// gives them.
 type Managed = (Option<i32>, String);
+
+/// What one read of a unit's property gave, as a look takes it: the status of the service manager's
+/// `show` and the value it printed.
+type Shown<'a> = (Option<i32>, &'a str);
 
 /// The acts ahead of the signal's command of a takeover's owner, in their order. `manager` runs the
 /// service manager
