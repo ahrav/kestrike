@@ -28,7 +28,9 @@ The check `bash scripts/tool.sh start-form-overlays` lays the harness of `HEAD` 
 file states it, with the head's lock adapted once, and compiles the library's test target there. A file of this
 directory that the start tree compiles and that names, outside the binding file and the macro `head_form!`, an
 item the start commit lacks fails it with that file and line. The files under `cell/binding/` are laid and stay
-text in the start tree, so the check reads none of them. It publishes nothing and runs no case.
+text in the start tree, so the check reads none of them. One file is excepted: sources of the cell take
+`cell/binding/kinds.rs` in as text, so a build reads it, and the list of the files that no build reads stands in
+`crates/kestrike-tools/src/tools/start_form_overlays/table.rs`. The check publishes nothing and runs no case.
 
 Three files of the executor may name an item of the crate's `bind` module, and no other does: `cell/binding.rs`, the
 binding file's head form, `cell/binding/kinds.rs`, the other kinds' file that the line `mod kinds;` of

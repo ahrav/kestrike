@@ -12,9 +12,11 @@
 //! two passes of `cargo check` over the package's library test target under the supervisor, the
 //! first with the test profile's debug assertions on and the second, behind a first that compiled,
 //! with them off, as the measured release build compiles. A pass compiles where its build ends
-//! well, names no error and shows that it compiled the overlay ([`shown`]): by Cargo's closing
-//! line, by the artifact line of the row's own unit, whose profile states the debug assertions
-//! the pass asked for, and by the unit's record, which holds a rule for the `.rmeta` file that
+//! well, names no error and shows that it compiled the overlay ([`shown`]), and where its
+//! control build ([`controlled`]) then fails by the marker's error of the mode that the pass
+//! asked for. What the build shows: Cargo's one closing
+//! line, the artifact line of the row's own unit, whose profile states the debug assertions
+//! the pass asked for, and the unit's record, which holds a rule for the `.rmeta` file that
 //! line names and names the exchanged file and each other laid source file but those
 //! the row states as read by no build of its start form, and none of those. The laid source
 //! files are one set for both passes, listed once behind the lay ([`listed`]). A build that ends
@@ -39,14 +41,14 @@
 //! ends, so a SIGKILL of the tool while the build runs reaches the supervisor as that signal, and
 //! the directory then stays. The delivery confirms no stop: a supervisor that did not end the
 //! build at the tool's own SIGTERM is sent the same signal again. The tool reads the record of
-//! signals behind the lay and behind each step ahead of the build, the reads of the Cargo
+//! signals behind the lay and behind each step ahead of the build, the listing of the laid
+//! source files, the reads of the Cargo
 //! configuration and of the host, the install's reads and the lock, and starts nothing further
-//! behind a signal. A child of such a step, a read of Cargo's, a digest script, a query of the
+//! behind a signal. A child of such a step, the listing's Git, a read of Cargo's, a digest script, a query of the
 //! install or `cargo
 //! metadata`, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
 //! ahead of the removal; a process that child started is not waited for. The lay's Git calls,
-//! the listing of the laid source files behind them
-//! and the Git read of `HEAD`'s lock run to their end. Ahead of the build a SIGKILL of the tool
+//! and the Git read of `HEAD`'s lock, run to their end. Ahead of the build a SIGKILL of the tool
 //! leaves the directory and the worktree, a Git of the lay, which runs to its end, and the child
 //! of the step in hand, which nothing stops: `cargo metadata` can wait on a registry for minutes
 //! and write `Cargo.lock` in the tree that stays.
@@ -67,7 +69,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -76,11 +78,12 @@ use std::time::Duration;
 use super::NAME;
 use super::install;
 use super::lock;
-use super::messages::{Place, Written, faults, sources, unit};
+use super::messages::{Fault, Named, Place, Written, faults, sources, unit};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
 use crate::json::Value;
-use crate::ownership::foreign_toolchain_paths;
+use crate::orderings::built::BOUND;
+use crate::ownership::{Opened, foreign_toolchain_paths, open_regular};
 use crate::process::{
     Interrupt, Interrupted, Overlong, captured_within, exit_code, exited_within, spawned_hooked,
 };
@@ -150,6 +153,8 @@ struct Laid {
     read: usize,
     /// How many of them the row states as read by no build of its start form.
     unread: usize,
+    /// The `.rmeta` file that the pass's artifact line names.
+    metadata: PathBuf,
 }
 
 fn no_verdict(cause: impl std::fmt::Display) -> Outcome {
@@ -170,15 +175,27 @@ fn git<S: AsRef<OsStr>>(children: &Environ, at: &Path, args: &[S]) -> Result<Str
     crate::git::git(children, &words).map_err(|error| error.to_string())
 }
 
-/// `whole` is [`git`] for a read that counts only where Git said nothing beside its answer: a Git
-/// that succeeds and writes on its standard error has warned, as of a directory it could not
-/// open, and what it printed is then not the whole of what it was asked for.
+/// `whole` is [`git`] for a read that counts only where Git said nothing beside its answer, by
+/// [`answered`].
 fn whole(children: &Environ, at: &Path, args: &[&str]) -> Result<String, String> {
     let mut words = vec![OsStr::new("-C"), at.as_os_str()];
     words.extend(args.iter().map(OsStr::new));
     let ran = crate::git::output(children, &words).map_err(|error| error.to_string())?;
+    answered(&words, args, ran)
+}
+
+/// `answered` returns the standard output of the Git that was started with `words`, whose words
+/// behind its directory are `args`, where Git said nothing beside its answer: a Git that
+/// succeeds and writes on its standard error has warned, as of a directory it could not open,
+/// and what it printed is then not the whole of what it was asked for.
+///
+/// # Errors
+///
+/// Git's words for a status other than 0 and for any text on its standard error, and `git ARGS
+/// printed no UTF-8`.
+fn answered(words: &[&OsStr], args: &[&str], ran: Output) -> Result<String, String> {
     if !ran.status.success() || !ran.stderr.is_empty() {
-        return Err(crate::git::failed(&words, &ran.stderr).to_string());
+        return Err(crate::git::failed(words, &ran.stderr).to_string());
     }
     String::from_utf8(ran.stdout)
         .map_err(|_| format!("{} printed no UTF-8", crate::git::label(args)))
@@ -445,72 +462,143 @@ pub(super) fn unconfirmed(ended: &io::Result<io::Result<ExitStatus>>) -> Option<
     }
 }
 
-/// One pass of a row's build: whether the test profile's debug assertions are on, and the names
-/// of the two files in the row's directory that take Cargo's messages and its standard error.
+/// One pass of a row's build: whether the test profile's debug assertions are on, the names of
+/// the two files in the row's directory that take Cargo's messages and its standard error, and
+/// the names of the two that take them for the pass's control build.
 struct Pass {
     assertions: bool,
     messages: &'static str,
     log: &'static str,
+    control: [&'static str; 2],
 }
 
-/// The two passes of a row's build, in their order. The first states the test profile's debug
-/// assertions as on. The second states them as off, as the measured release
-/// build compiles.
+/// The two passes of a row's build, in their order. The first states the debug assertions as on,
+/// so that a profile of the caller's Cargo configuration cannot turn them off; the second turns
+/// them off, as the measured release build compiles. A setting for the package itself stands
+/// above the profile's, and then the row gets no verdict: by the unit's artifact line, which
+/// states the other mode, ahead of the control build ([`controlled`]), which shows the mode the
+/// compiler ran in.
 const PASSES: [Pass; 2] = [
     Pass {
         assertions: true,
         messages: "messages.json",
         log: "cargo.log",
+        control: ["messages.control.json", "cargo.control.log"],
     },
     Pass {
         assertions: false,
         messages: "messages.unasserted.json",
         log: "cargo.unasserted.log",
+        control: [
+            "messages.unasserted.control.json",
+            "cargo.unasserted.control.log",
+        ],
     },
 ];
 
+/// What the lay left of a row, read once behind it and ahead of every build, so a build that
+/// takes a laid file away, makes a `.rs` file there or writes the exchanged file does not change
+/// what both passes are held to.
+struct Lay {
+    /// The row's laid source files, as [`listed`] gave them.
+    files: Vec<String>,
+    /// The exchanged form: the one laid file that stands in the start tree under the name of
+    /// `HEAD`'s form and holds the start form's bytes.
+    form: PathBuf,
+    /// The bytes the lay wrote there.
+    bytes: Vec<u8>,
+}
+
 /// `compiled` makes the two passes of [`PASSES`] over the row's start tree and returns the
 /// row's outcome: the row compiles where both passes do, each by what its build shows
-/// ([`shown`]), and the first pass that does not gives the row its lines. The second pass starts
-/// only behind a first one that compiled, and behind a
-/// read of the record of signals: a signal recorded by then ends the row. Both passes are held to
-/// `files`, the one set of the row's laid source files that [`built`] listed behind the lay.
-/// `stop` is the one [`pass`] takes.
+/// ([`shown`]) and by its control build ([`controlled`]), and the first pass that does not gives
+/// the row its lines. The second pass starts only behind a first one that compiled, and behind a
+/// read of the record of signals: a signal recorded by then ends the row. A line that names an
+/// item compiled under debug assertions alone passes the first and fails the second, as it fails
+/// the release build. Both passes are held to `lay`, what [`built`] read behind the lay, and the
+/// second to another `.rmeta` file than the first one's artifact line named. `stop` is the one
+/// [`pass`] takes.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
-    (cargo, files): (&Environ, &[String]),
+    (cargo, lay): (&Environ, &Lay),
     said: &mut dyn Write,
     stop: &mut Option<Unstopped>,
 ) -> Outcome {
     let [first, second] = &PASSES;
-    let outcome = pass(first, run, row, place, (cargo, files), said, stop);
-    if !matches!(outcome, Outcome::Compiles(_)) {
+    let outcome = pass((first, None), run, row, place, (cargo, lay), said, stop);
+    let Outcome::Compiles(laid) = &outcome else {
         return outcome;
-    }
+    };
     if run.interrupt.recorded().is_some() {
         return no_verdict("a signal ended the row");
     }
-    pass(second, run, row, place, (cargo, files), said, stop)
+    let earlier = Some(laid.metadata.as_path());
+    pass((second, earlier), run, row, place, (cargo, lay), said, stop)
 }
 
 /// `listed` returns the row's laid source files, the `.rs` files below its laid paths in the
 /// start tree at `tree`, in Git's order: the files there that the tree's Git does not track,
 /// read in the environment `children`. The lay held each to `HEAD`'s blob. [`built`] asks once,
 /// behind the lay and ahead of every build, so a build that takes a laid file away or makes a
-/// `.rs` file there does not change the set that both passes are held to.
+/// `.rs` file there does not change the set that both passes are held to. The Git is waited for
+/// under the tool's record of signals, by [`ended`]: a signal recorded in `interrupt` ends it.
 ///
 /// # Errors
 ///
-/// Git's refusal of the listing, by [`whole`].
-fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>, String> {
+/// A Git that did not start or whose wait failed, by the error's words, and Git's refusal of
+/// the listing, by [`answered`].
+fn listed(
+    row: &Row<'_>,
+    tree: &Path,
+    children: &Environ,
+    interrupt: &Interrupt,
+) -> Result<Vec<String>, String> {
     let untracked = ["ls-files", "--others", "-z", "--"];
-    let listing = whole(children, tree, &[&untracked[..], row.overlay.laid].concat())?;
+    let args = [&untracked[..], row.overlay.laid].concat();
+    let mut words = vec![OsStr::new("-C"), tree.as_os_str()];
+    words.extend(args.iter().map(OsStr::new));
+    let started = crate::git::git_spawned(children, |git| {
+        git.args(&words).stdin(Stdio::null());
+        git.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Ok(())
+    });
+    let ran = started.and_then(|git| ended(git, interrupt));
+    let ran = ran.map_err(|error| crate::git::GitError::Start(error).to_string())?;
+    let listing = answered(&words, &args, ran)?;
     let sources = listing
         .split_terminator('\0')
         .filter(|file| file.ends_with(".rs"));
     Ok(sources.map(str::to_owned).collect())
+}
+
+/// `recorded` returns the text of the unit's record at `record`. It opens the record as
+/// `ownership::open_regular` opens a regular file, so it waits at no pipe, and reads it up to
+/// [`BOUND`] bytes, the bound the orderings check has for such a file.
+///
+/// # Errors
+///
+/// `RECORD: KIND`, with the error's kind, for a record that is absent, that does not open or
+/// read, or that is no UTF-8; `RECORD is no regular file`; and `RECORD holds more than N bytes`.
+fn recorded(record: &Path) -> Result<String, String> {
+    let kind = |kind: io::ErrorKind| unread(record, &io::Error::from(kind));
+    let file = match open_regular(record) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent) => return Err(kind(io::ErrorKind::NotFound)),
+        Ok(Opened::Other) => return Err(format!("{} is no regular file", record.display())),
+        Err(error) => return Err(unread(record, error.error())),
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(BOUND + 1).read_to_end(&mut bytes);
+    read.map_err(|error| unread(record, &error))?;
+    if bytes.len() as u64 > BOUND {
+        return Err(format!(
+            "{} holds more than {BOUND} bytes",
+            record.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| kind(io::ErrorKind::InvalidData))
 }
 
 /// `shown` holds a pass whose build ended well with no error to what shows that it compiled the
@@ -518,32 +606,35 @@ fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>,
 /// end well and show less: one whose target compiles none of the
 /// overlay's module, and one whose profile a Cargo configuration gave other debug assertions than
 /// the pass stated, as a profile setting for the package itself does, which stands above the one
-/// the pass gives. The pass counts where Cargo's `messages` hold the closing line of a build that
-/// succeeded and the one artifact line of the row's own unit, the library test target of its
-/// package (`messages::unit`), where that line's profile states the debug assertions of `which`,
-/// and where the unit's record shows the overlay. The check of the debug assertions compares
-/// that one value, the profile's `debug_assertions` as Cargo reports it for the unit, and not the
-/// mode the compiler ran in.
+/// the pass gives. The pass goes on to its control build where Cargo's `messages` hold the one
+/// closing line of the build, as their last message and with its success, and the one artifact
+/// line of the row's own unit, the library test target of its package (`messages::unit`), where
+/// that line's profile states the debug assertions of `which`, and where the unit's record shows
+/// the overlay. The mode the compiler ran in, and that it compiled the exchanged file, are the
+/// control build's to show ([`controlled`]).
 ///
 /// The record is the dependency file the compiler wrote beside the unit's `.rmeta` file, and it
-/// is read as the record of that file where two things hold. The `.rmeta` file that the line
+/// is read as the record of that file where three things hold. The `.rmeta` file that the line
 /// names stands below the row's target directory ([`target_directory`]), by the name's members:
 /// the name opens with that directory's, and each member behind them is a plain name, so a name
-/// that leaves the directory by `..` is outside it. And the record holds a rule whose output is
-/// that file, member for member. Neither check reads the disk, and the record's read follows a
-/// link below the target directory. That the record at a pass's name is of that pass, and of no
-/// older build, rests on Cargo's naming, which gives the two passes two names: the tool compares
-/// no date.
+/// that leaves the directory by `..` is outside it. It is another file than `earlier`, the one
+/// that the first pass's artifact line named: Cargo names the two passes' files apart, and a
+/// second pass under the first one's name would be read by the first one's record. And the
+/// record holds a rule whose output is that file, member for member. None of the three reads
+/// the disk. The record is read by [`recorded`], which follows a link below the target
+/// directory. That the record at a pass's name is of that pass, and of no older build, rests on
+/// the two names: the tool compares no date.
 ///
 /// The record then has to name the exchanged file at its path inside the start tree at `tree`,
 /// and to agree with the row's list of unread files over `files`, the row's laid source files as
-/// [`listed`] gave them behind the lay, one set for both passes. Each entry of the list
+/// [`listed`] gave them behind the lay, one set for both passes. A name of the record counts for
+/// a laid file where the file system reaches that file by it (`messages::sources`). Each entry
+/// of the list
 /// (`Row::unread`) has to be one of them, once. The record has to name each of them that the
 /// list does not state, and none that it does, so a list that no longer fits the sources ends
 /// the row in either direction. The function returns how many the build read and how many the
-/// row states as unread. The record says that the compiler read a file and not that it compiled
-/// the file as a module: a source that takes a file in as text, by `include_str!`, names it
-/// there as well.
+/// row states as unread, with the `.rmeta` file's name. Of a laid source file other than the
+/// exchanged one the record says that the compiler read it, by a `mod` line or as text.
 ///
 /// # Errors
 ///
@@ -552,8 +643,11 @@ fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>,
 /// library test target at ROOT with them HAD`, with `on` or `off` for each and `unstated` for a
 /// line that states none; `the artifact of the library test target at ROOT names no one .rmeta
 /// file, so its record is not found`; `the artifact of the library test target at ROOT names
+/// FILE, whose name does not open with lib, so its record is not found`; `the artifact of the
+/// library test target at ROOT names
 /// FILE, which is no absolute path below the row's target directory DIRECTORY, so its record is
-/// not read`; the record's path and the error's kind for a record that does not read; the
+/// not read`; `both passes' artifacts of the library test target at ROOT name FILE, so the
+/// record there is not known as the second pass's own`; the errors of [`recorded`]; the
 /// record's path and the words of `messages::sources` for one that is no dependency file of one
 /// build; `the record RECORD holds no rule for the output FILE, so it does not show what the
 /// build of the library test target at ROOT read`; `the record RECORD does not name FILE, so the
@@ -565,7 +659,7 @@ fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>,
 /// name it, for a file off the row's list, or `the record RECORD names FILE, which the row
 /// states as read by no build of its start form`, for one on it.
 fn shown(
-    which: &Pass,
+    (which, earlier): (&Pass, Option<&Path>),
     row: &Row<'_>,
     tree: &Path,
     files: &[String],
@@ -585,10 +679,20 @@ fn shown(
             worded(unit.assertions)
         ));
     }
-    let Some(Written { metadata, record }) = unit.written else {
-        return Err(format!(
-            "the artifact of {target} names no one .rmeta file, so its record is not found"
-        ));
+    let Written { metadata, record } = match unit.named {
+        Named::One(written) => written,
+        Named::Unprefixed(file) => {
+            return Err(format!(
+                "the artifact of {target} names {}, whose name does not open with lib, so its \
+                 record is not found",
+                file.display()
+            ));
+        }
+        Named::Other => {
+            return Err(format!(
+                "the artifact of {target} names no one .rmeta file, so its record is not found"
+            ));
+        }
     };
     let directory = target_directory(tree);
     let below = metadata.strip_prefix(&directory).is_ok_and(|rest| {
@@ -603,7 +707,14 @@ fn shown(
             directory.display()
         ));
     }
-    let text = fs::read_to_string(&record).map_err(|error| unread(&record, &error))?;
+    if earlier == Some(metadata.as_path()) {
+        return Err(format!(
+            "both passes' artifacts of {target} name {}, so the record there is not known as \
+             the second pass's own",
+            metadata.display()
+        ));
+    }
+    let text = recorded(&record)?;
     let (outputs, read) =
         sources(tree, &text).map_err(|words| format!("{} {words}", record.display()))?;
     if !outputs.iter().any(|output| Path::new(output) == metadata) {
@@ -653,40 +764,87 @@ fn shown(
             }
         }
     }
+    laid.metadata = metadata;
     Ok(laid)
 }
 
-/// `pass` builds the library's test target of the row's package in the start tree, at the
+/// What one build of a pass gave, where the tool has the supervisor's end and Cargo's messages.
+struct Ran {
+    /// The supervisor's exit, or the error of its start or of the wait for it.
+    ended: io::Result<ExitStatus>,
+    /// Whether the supervisor stopped the build at the run's limit.
+    timed_out: bool,
+    /// Cargo's messages, and the empty text behind a supervisor that gave no exit.
+    read: String,
+}
+
+/// The line of a build that the supervisor stopped at the run's limit.
+fn limit(run: &Run<'_>) -> String {
+    format!("no verdict: the build passed its limit of {}", run.limit)
+}
+
+/// `worded` words one error of a build for a row's line, with whether it stands in a laid file:
+/// `FILE:LINE: ERROR` for one that does, `an error outside the laid files: FILE:LINE: ERROR` and
+/// `an error with no place: ERROR`.
+fn worded(fault: &Fault) -> (bool, String) {
+    let text = &fault.text;
+    match &fault.place {
+        Place::Laid(file, line) => (true, format!("{file}:{line}: {text}")),
+        Place::Outside(file, line) => (
+            false,
+            format!("an error outside the laid files: {file}:{line}: {text}"),
+        ),
+        Place::Nowhere => (false, format!("an error with no place: {text}")),
+    }
+}
+
+/// `unnamed` shows the last [`SHOWN`] lines of Cargo's standard error in `log` on `said` and
+/// returns the words for a build that failed and named no compiler error, by Cargo's exit.
+fn unnamed(ended: ExitStatus, log: &Path, said: &mut dyn Write) -> String {
+    let shown = fs::read(log).unwrap_or_default();
+    let shown = String::from_utf8_lossy(&shown);
+    let lines: Vec<&str> = shown.lines().collect();
+    let last = lines[lines.len().saturating_sub(SHOWN)..].join("\n");
+    // The row's line follows whether or not standard error took Cargo's lines.
+    let _ = writeln!(said, "{last}");
+    format!(
+        "failed with no compiler error, Cargo's exit {}",
+        exit_code(ended)
+    )
+}
+
+/// `ran` builds the library's test target of the row's package in the start tree, at the
 /// check depth, under the supervisor and the run's limit, stating the test profile's debug
 /// assertions as `which` has them, and reads Cargo's messages. Cargo's
-/// standard output and its standard error go to the two files of `which`, both in the
-/// row's directory. `cargo` is the environment of [`pinned`], and `files` the row's laid source
-/// files as [`listed`] gave them. A build that ended well and named
-/// no error is a pass that compiled only where [`shown`] finds what shows it, and gets no
-/// verdict with that function's words otherwise. A build that the supervisor stopped
-/// at its limit always gets the limit's line, behind each error the compiler had reported by then.
-/// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
-/// whatever the supervisor's exit, and the limit's line behind it at the limit: no row is judged on
-/// messages that were not read. Where the supervisor's end does not confirm the build's stop,
-/// `stop` takes the words of [`unconfirmed`] for it. Where the supervisor still runs behind the
-/// tool's SIGTERM ([`Waited::Running`]), `stop` takes that cause with the mark that the tree
-/// stays, and the function returns with no read of the build's files, which the build can still
-/// write.
-fn pass(
-    which: &Pass,
+/// standard output and its standard error go to the two files `names`, both in the
+/// row's directory. `cargo` is the environment of [`pinned`]. A pass and its control build both
+/// start here, so the control build's command, environment, directory, supervisor and limit are
+/// the pass's own. Where the supervisor's end does not confirm the build's stop,
+/// `stop` takes the words of [`unconfirmed`] for it.
+///
+/// # Errors
+///
+/// The outcome of a row that ends here, with no verdict: the row's directory and the error's
+/// kind where a file of `names` is not made; `a signal ended the row` where the supervisor
+/// still runs behind the tool's SIGTERM ([`Waited::Running`]), with that cause in `stop` and the
+/// mark that the tree stays, and with no read of the build's files, which the build can still
+/// write; and, for messages that do not read behind a supervisor that gave an exit, the
+/// messages' path and the error's kind, whatever the supervisor's exit, and the limit's line
+/// behind it at the limit: no row is judged on messages that were not read.
+fn ran(
+    (which, names): (&Pass, [&str; 2]),
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
-    (cargo, files): (&Environ, &[String]),
-    said: &mut dyn Write,
+    cargo: &Environ,
     stop: &mut Option<Unstopped>,
-) -> Outcome {
-    let [messages, log] = [which.messages, which.log].map(|name| place.directory.join(name));
+) -> Result<Ran, Outcome> {
+    let [messages, log] = names.map(|name| place.directory.join(name));
     let assertions = format!("profile.test.debug-assertions={}", which.assertions);
     let opened = File::create(&messages).and_then(|taken| Ok((taken, File::create(&log)?)));
     let (taken, kept) = match opened {
         Ok(files) => files,
-        Err(error) => return no_verdict(unread(&place.directory, &error)),
+        Err(error) => return Err(no_verdict(unread(&place.directory, &error))),
     };
     let started = spawned_hooked(run.image, cargo, Overlong::Refused, &mut |supervisor| {
         supervisor.arg(run.top);
@@ -707,7 +865,7 @@ fn pass(
     let ended = match waited {
         Ok(Waited::Running(words)) => {
             *stop = Some(Unstopped { words, stays: true });
-            return no_verdict("a signal ended the row");
+            return Err(no_verdict("a signal ended the row"));
         }
         Ok(Waited::Ended(ended)) => Ok(ended),
         Err(error) => Err(error),
@@ -717,7 +875,6 @@ fn pass(
         stays: false,
     });
     let ended = ended.and_then(|ended| ended);
-    let limit = || format!("no verdict: the build passed its limit of {}", run.limit);
     let timed_out =
         matches!(&ended, Ok(ended) if ended.code() == Some(i32::from(lane_supervise::TIMED_OUT)));
     let read = match (fs::read(&messages), &ended) {
@@ -727,58 +884,222 @@ fn pass(
         (Err(error), Ok(_)) => {
             let mut lines = vec![format!("no verdict: {}", unread(&messages, &error))];
             if timed_out {
-                lines.push(limit());
+                lines.push(limit(run));
             }
-            return Outcome::Lines {
+            return Err(Outcome::Lines {
                 broken: false,
                 lines,
-            };
+            });
         }
     };
-    let read = String::from_utf8_lossy(&read);
-    let found = faults(row, &place.tree, &read);
+    Ok(Ran {
+        ended,
+        timed_out,
+        read: String::from_utf8_lossy(&read).into_owned(),
+    })
+}
+
+/// `pass` makes one pass of a row: a build by [`ran`], whose messages and standard error go to
+/// the two files of `which`, and, behind a build that shows its compile, the pass's control
+/// build. `lay` is what [`built`] read behind the lay, and `earlier` the `.rmeta` file that the
+/// first pass's artifact line named, for the second. A build that ended well and named
+/// no error is a pass that compiled only where [`shown`] finds what shows it and the control
+/// build ([`controlled`]) then counts, and gets no verdict with those functions' words
+/// otherwise. A build that the supervisor stopped
+/// at its limit always gets the limit's line, behind each error the compiler had reported by then.
+/// `stop` is the one [`ran`] takes.
+fn pass(
+    (which, earlier): (&Pass, Option<&Path>),
+    run: &Run<'_>,
+    row: &Row<'_>,
+    place: &RowTree,
+    (cargo, lay): (&Environ, &Lay),
+    said: &mut dyn Write,
+    stop: &mut Option<Unstopped>,
+) -> Outcome {
+    let names = [which.messages, which.log];
+    let ran = match ran((which, names), run, row, place, cargo, stop) {
+        Ok(ran) => ran,
+        Err(outcome) => return outcome,
+    };
+    let found = faults(row, &place.tree, &ran.read);
     if found.is_empty() {
-        return match ended {
-            Ok(ended) if ended.success() => match shown(which, row, &place.tree, files, &read) {
-                Ok(laid) => Outcome::Compiles(laid),
-                Err(missing) => no_verdict(missing),
-            },
-            Ok(_) if timed_out => Outcome::Lines {
+        return match ran.ended {
+            Ok(ended) if ended.success() => {
+                let shown = shown((which, earlier), row, &place.tree, &lay.files, &ran.read);
+                let counted = shown.map_err(no_verdict).and_then(|laid| {
+                    controlled(which, run, row, place, (cargo, lay), said, stop).map(|()| laid)
+                });
+                counted.map_or_else(|outcome| outcome, Outcome::Compiles)
+            }
+            Ok(_) if ran.timed_out => Outcome::Lines {
                 broken: false,
-                lines: vec![limit()],
+                lines: vec![limit(run)],
             },
             Ok(ended) => {
-                let shown = fs::read(&log).unwrap_or_default();
-                let shown = String::from_utf8_lossy(&shown);
-                let lines: Vec<&str> = shown.lines().collect();
-                let last = lines[lines.len().saturating_sub(SHOWN)..].join("\n");
-                // The row's line follows whether or not standard error took Cargo's lines.
-                let _ = writeln!(said, "{last}");
-                no_verdict(format!(
-                    "the build failed with no compiler error, Cargo's exit {}",
-                    exit_code(ended)
-                ))
+                let log = place.directory.join(which.log);
+                no_verdict(format!("the build {}", unnamed(ended, &log, said)))
             }
             Err(error) => no_verdict(format!("the build's supervisor: {:?}", error.kind())),
         };
     }
     let mut broken = false;
-    let lines = found.iter().map(|fault| match &fault.place {
-        Place::Laid(file, line) => {
+    let lines = found.iter().map(|fault| match worded(fault) {
+        (true, line) => {
             broken = true;
-            format!("{file}:{line}: {}", fault.text)
+            line
         }
-        Place::Outside(file, line) => format!(
-            "no verdict: an error outside the laid files: {file}:{line}: {}",
-            fault.text
-        ),
-        Place::Nowhere => format!("no verdict: an error with no place: {}", fault.text),
+        (false, line) => format!("no verdict: {line}"),
     });
     let mut lines: Vec<String> = lines.collect();
-    if timed_out {
-        lines.push(limit());
+    if ran.timed_out {
+        lines.push(limit(run));
     }
     Outcome::Lines { broken, lines }
+}
+
+/// The texts of the two errors of a control build's marker: the one a compiler gives that runs
+/// with debug assertions, and the one of a compiler that runs without them.
+const MARKED: [&str; 2] = [
+    "start-form-overlays control: debug assertions on",
+    "start-form-overlays control: debug assertions off",
+];
+
+/// `marker` returns what a control build appends to the exchanged form, and the lines at which
+/// its two errors stand in a file that held `bytes` ahead of it: a `compile_error!` with the
+/// first text of [`MARKED`] under `cfg(debug_assertions)`, and one with the second under
+/// `cfg(not(debug_assertions))`. The marker opens with a line feed, so its first item starts a
+/// line of its own whatever the last byte of the file is.
+fn marker(bytes: &[u8]) -> (String, [u64; 2]) {
+    let [on, off] = MARKED;
+    let text = format!(
+        "\n#[cfg(debug_assertions)]\ncompile_error!(\"{on}\");\n\
+         #[cfg(not(debug_assertions))]\ncompile_error!(\"{off}\");\n"
+    );
+    let above = bytes.iter().filter(|byte| **byte == b'\n').count() as u64;
+    (text, [above + 3, above + 5])
+}
+
+/// `controlled` makes the control build of the pass `which`, behind a build of that pass that
+/// ended well and showed its compile ([`shown`]), and ahead of any word that the pass counts.
+/// Such a build leaves two things open. Its record says that the compiler read the exchanged
+/// form, and a source can take that file in as text. And its artifact line states the debug
+/// assertions of the unit's profile, and a flag of the operator's Cargo configuration can set
+/// the compiler's own behind the profile's. So the tool appends the marker of [`marker`] to
+/// the exchanged form, in the start tree alone, and runs the pass's own command again by
+/// [`ran`], with two message files of its own. The pass counts only where that build fails and
+/// its messages (`messages::faults`) hold the marker's text of the mode that the pass asked
+/// for, as an error whose place is the exchanged form at that item's line, and do not hold the
+/// other text. Behind the build, on each way out, the tool writes the bytes that the lay wrote
+/// back to the exchanged form, reads the file and compares, ahead of any further build. It
+/// writes no other file of the start tree and none of the checkout.
+///
+/// A signal recorded ahead of the control build ends the row with no build. A signal, the limit
+/// and a stop that is not confirmed end the row in a control build as they do in a pass.
+///
+/// # Errors
+///
+/// The outcome of a row that ends here, each with no verdict and in this order: `a signal ended
+/// the row`; the exchanged form's path and the error's kind for a marker that was not written;
+/// the outcomes of [`ran`]; the exchanged form's path and the error's kind where its bytes are
+/// not written back or not read, and `the exchanged form FORM does not hold the bytes that the
+/// lay wrote, behind CONTROL`, with `CONTROL` as `the control build of the pass with debug
+/// assertions ASKED`; `the stop of CONTROL is not confirmed: WORDS`, with the words that `stop`
+/// took; the limit's line; `the build's supervisor: KIND`; `CONTROL ended well, so
+/// the build read the exchanged form FORM and did not compile it`; `the pass asked for debug
+/// assertions ASKED, and the compiler of its control build ran with them OTHER`; and, for a
+/// build that failed without either text, `CONTROL failed without the marker's error: LINE`,
+/// with the first error as [`worded`] words it, or `CONTROL failed with no compiler error,
+/// Cargo's exit N` behind the last lines of Cargo's standard error.
+fn controlled(
+    which: &Pass,
+    run: &Run<'_>,
+    row: &Row<'_>,
+    place: &RowTree,
+    (cargo, lay): (&Environ, &Lay),
+    said: &mut dyn Write,
+    stop: &mut Option<Unstopped>,
+) -> Result<(), Outcome> {
+    if run.interrupt.recorded().is_some() {
+        return Err(no_verdict("a signal ended the row"));
+    }
+    let (marker, lines) = marker(&lay.bytes);
+    let marked = fs::OpenOptions::new().append(true).open(&lay.form);
+    let marked = marked.and_then(|mut form| form.write_all(marker.as_bytes()));
+    let ran = marked
+        .map_err(|error| no_verdict(unread(&lay.form, &error)))
+        .and_then(|()| ran((which, which.control), run, row, place, cargo, stop));
+    let restored = fs::write(&lay.form, &lay.bytes).and_then(|()| fs::read(&lay.form));
+    let Ran {
+        ended,
+        timed_out,
+        read,
+    } = ran?;
+    let asked = usize::from(!which.assertions);
+    let mode = ["on", "off"];
+    let control = format!(
+        "the control build of the pass with debug assertions {}",
+        mode[asked]
+    );
+    let module = row.overlay.module();
+    let [form, start_form] = row.overlay.form.map(|name| format!("{module}/{name}"));
+    match restored {
+        Err(error) => return Err(no_verdict(unread(&lay.form, &error))),
+        Ok(stands) if stands != lay.bytes => {
+            return Err(no_verdict(format!(
+                "the exchanged form {form} does not hold the bytes that the lay wrote, behind \
+                 {control}"
+            )));
+        }
+        Ok(_) => {}
+    }
+    if let Some(unstopped) = stop {
+        return Err(no_verdict(format!(
+            "the stop of {control} is not confirmed: {}",
+            unstopped.words
+        )));
+    }
+    if timed_out {
+        return Err(Outcome::Lines {
+            broken: false,
+            lines: vec![limit(run)],
+        });
+    }
+    let ended =
+        ended.map_err(|error| no_verdict(format!("the build's supervisor: {:?}", error.kind())))?;
+    if ended.success() {
+        return Err(no_verdict(format!(
+            "{control} ended well, so the build read the exchanged form {form} and did not \
+             compile it"
+        )));
+    }
+    let found = faults(row, &place.tree, &read);
+    let says = |mode: usize| format!("error: {}", MARKED[mode]);
+    if found.iter().any(|fault| fault.text == says(1 - asked)) {
+        return Err(no_verdict(format!(
+            "the pass asked for debug assertions {}, and the compiler of its control build ran \
+             with them {}",
+            mode[asked],
+            mode[1 - asked]
+        )));
+    }
+    let marked = Fault {
+        text: says(asked),
+        place: Place::Laid(start_form, lines[asked]),
+    };
+    if found.contains(&marked) {
+        return Ok(());
+    }
+    Err(no_verdict(match found.first() {
+        Some(fault) => format!(
+            "{control} failed without the marker's error: {}",
+            worded(fault).1
+        ),
+        None => {
+            let log = place.directory.join(which.control[1]);
+            format!("{control} {}", unnamed(ended, &log, said))
+        }
+    }))
 }
 
 /// The row's target directory, `target` inside its start tree at `tree`. [`pinned`] names it to
@@ -927,12 +1248,13 @@ fn hosted(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<(), Str
 }
 
 /// `built` lays the row's overlay of `head` into the row's directory, lists the laid source files
-/// ([`listed`]), refuses a configured build
+/// ([`listed`]) and reads the exchanged form's bytes as the lay wrote them, refuses a
+/// configured build
 /// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
 /// compiles. It reads the record of signals behind the lay and behind each of those steps, and
 /// starts nothing further behind a recorded signal: the row ends with no build. The lay's Git
-/// calls and the listing run to their end; each child of a later step is waited for under the record, by
-/// [`hosted`] and by [`ended`]. `stop` is the one [`compiled`] takes.
+/// calls run to their end; the listing's Git and each child of a later step are waited for under
+/// the record, by [`ended`] and by [`hosted`]. `stop` is the one [`compiled`] takes.
 fn built(
     run: &Run<'_>,
     row: &Row<'_>,
@@ -950,13 +1272,19 @@ fn built(
     if signalled() {
         return ends();
     }
-    let files = match listed(row, &place.tree, children) {
+    let files = match listed(row, &place.tree, children, run.interrupt) {
         Ok(files) => files,
         Err(words) => return no_verdict(words),
     };
     if signalled() {
         return ends();
     }
+    let form = place.tree.join(row.overlay.module());
+    let form = form.join(row.overlay.form[0]);
+    let lay = match fs::read(&form) {
+        Ok(bytes) => Lay { files, form, bytes },
+        Err(error) => return no_verdict(unread(&form, &error)),
+    };
     let cargo = pinned(children, &place.tree);
     if let Err(cause) = hosted(&cargo, &place.tree, run.interrupt) {
         return no_verdict(cause);
@@ -986,7 +1314,7 @@ fn built(
     if signalled() {
         return ends();
     }
-    compiled(run, row, place, (&cargo, &files), said, stop)
+    compiled(run, row, place, (&cargo, &lay), said, stop)
 }
 
 /// `judged` judges one row and returns its outcome with the one text for standard error on the

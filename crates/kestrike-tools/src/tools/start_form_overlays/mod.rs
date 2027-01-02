@@ -6,13 +6,21 @@
 //! as a worktree in a scratch directory, lays `HEAD`'s blobs through the lay of the tool
 //! `baseline-executor`, and runs `cargo check` of the package's library test target there, with
 //! the test profile's debug assertions on and then off. A pass counts as compiled only on what
-//! shows it: the build ends well and names no error, Cargo's messages hold the closing line of a
-//! build that succeeded and the one artifact line of the row's own unit, that line states the
+//! shows it: the build ends well and names no error, Cargo's messages hold the one closing line
+//! of the build, as their last message and with its success, and the one artifact line of the
+//! row's own unit, that line states the
 //! debug assertions the pass asked for, and the record the compiler wrote beside the unit's
 //! `.rmeta` file holds a rule for that file and names the exchanged file and each other laid
 //! source file of the row, but those the row states as read by no build of its start form, of
 //! which it names none. A build
-//! that ends well without one of them gives the row no verdict.
+//! that ends well without one of them gives the row no verdict. Behind them the tool makes the
+//! pass's control build: it appends a marker of two `compile_error!` items to the exchanged file
+//! in the start tree, one under `cfg(debug_assertions)` and one under
+//! `cfg(not(debug_assertions))`, starts the pass's own command once more, and counts the pass
+//! only where that build fails by the error of the mode the pass asked for, at the marker's
+//! line in the exchanged file, and by no error of the other mode. A control build that ends
+//! well read the exchanged file and did not compile it, and one that names the other mode ran
+//! the compiler in another mode than the pass asked for: each gives the row no verdict.
 //!
 //! One line a row goes to standard output, `ROW: compiles over START: the build read N laid
 //! source files, and the row states M as unread`, or one line for each error:
@@ -23,15 +31,12 @@
 //! SIGTERM or SIGHUP, and 120 where standard output takes no line. A pass says that both library
 //! test targets compile in both passes: the tool generates no code, links nothing and runs no case.
 //!
-//! Two limits stand on what the record shows. It says that the compiler read a file, and not by
-//! which road: a file that a source takes in as text alone, by `include_str!`, meets the record's
-//! rule and is shown as read, not as compiled. Three laid files are known to be named that way
+//! Two limits stand on what the record shows. Of a laid source file other than the exchanged one
+//! it says that the compiler read the file, by a `mod` line or as text: a source takes a file in
+//! as text by `include_str!`. Three laid files are known to be named that way
 //! alone: the cell's `binding_start.rs` under its own name, its `binding/kinds.rs`, and
-//! `cell_form.start.rs` of the row `io2`. Each row's exchanged file is taken in that way as
-//! well: `binding.rs` by `binding_tests.rs` and `arrival_tests.rs` of the cell, and
-//! `cell_form.rs` by `measure_tests.rs` and `pass_tests.rs` of `io2`. So the exchanged file's
-//! name in the record shows that the compiler read it, and does not show that it was compiled
-//! as a module. And a laid source file that the compiler reads in no build of the start form
+//! `cell_form.start.rs` of the row `io2`. The compile of the exchanged file is the control
+//! build's to show. And a laid source file that the compiler reads in no build of the start form
 //! stands in no record, and the build shows nothing about it. A row states each such file by name
 //! (`unread` of `table.rs`), and the tool holds that list as a set of the row's laid source
 //! files: an entry that is no such file or that stands twice, a laid source file off the list

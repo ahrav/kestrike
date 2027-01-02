@@ -62,8 +62,9 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 /// A check of a package with no plan gives the good answer of a build, the function `good`, which
 /// a plan calls for the same answer. It is three functions of the stand-in in their order, and a
 /// plan calls one of them alone for a part of it. `record` writes the dependency file of the
-/// package's library test target under the target directory, beside the place of the unit's
-/// `.rmeta` file, with a rule for that file and one for each file of its words; `artifact` prints
+/// unit that the variable `unit` names, beside that `.rmeta` file and under its name without
+/// `lib` and without its ending, with a rule for that file and one for each file of its words;
+/// `artifact` prints
 /// the unit's artifact line for the library root, the test profile's mark and the debug
 /// assertions of its three words; and `closing` prints the closing line of a build that
 /// succeeded. The good answer names the library root `src/lib.rs` of the working directory and
@@ -77,6 +78,15 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 /// `artifact` prints the library root and the unit's `.rmeta` file as JSON strings, with each
 /// backslash and each double quote behind a backslash and each control character but a line
 /// feed as `\u00XX`.
+///
+/// A check that finds an item `compile_error!` in the exchanged form of the fixture's rows,
+/// `src/kind/form.rs` of the working directory, is a control build. It is answered by the plan
+/// `control` where one stands, and else by the function `refused`, as a compiler answers that
+/// file: the error of the `compile_error!` item that stands under the attribute of the debug
+/// assertions the start asked for, with the item's own text as its message and its own line in
+/// the exchanged form as its primary place, then the closing line of a build that failed, and
+/// exit 101. `refused` with a word, `true` or `false`, answers for that mode in the place of the
+/// one that was asked. The stand-in reads both from the file and holds no text of the tool's.
 const CARGO: &str = "#!/bin/sh\n\
     case \"$1\" in -Zunstable-options|-vV)\n\
     printf '%s: %s\\n' \"$(pwd)\" \"$*\" >> \"$0.probes\"\n\
@@ -95,9 +105,10 @@ const CARGO: &str = "#!/bin/sh\n\
     unit=$CARGO_TARGET_DIR/debug/deps/lib$plan-$hash.rmeta\n\
     record() {\n\
     mkdir -p \"${unit%/*}\"\n\
+    name=${unit##*/}; name=${name#lib}\n\
     files=$(printf '%s\\n' \"$@\" | sed 's/ /\\\\ /g')\n\
     { printf '%s: %s\\n\\n' \"$unit\" \"$(printf '%s' \"$files\" | tr '\\n' ' ')\"\n\
-    printf '%s\\n' \"$files\" | sed 's/$/:/'; } > \"${unit%/*}/$plan-$hash.d\"\n\
+    printf '%s\\n' \"$files\" | sed 's/$/:/'; } > \"${unit%/*}/${name%.*}.d\"\n\
     }\n\
     controls=$(n=1; while [ $n -lt 32 ]; do [ $n -eq 10 ] || \
     printf 's/\\\\x%02x/\\\\\\\\u%04x/g;' $n $n; n=$((n + 1)); done)\n\
@@ -116,6 +127,24 @@ const CARGO: &str = "#!/bin/sh\n\
     artifact \"$(pwd)/src/lib.rs\" true \"$asked\"\n\
     closing\n\
     }\n\
+    form=src/kind/form.rs\n\
+    refused() {\n\
+    mode=${1:-$asked}\n\
+    attribute='#[cfg(debug_assertions)]'\n\
+    [ \"$mode\" = false ] && attribute='#[cfg(not(debug_assertions))]'\n\
+    found=$(awk -v attribute=\"$attribute\" \
+    'held && /^compile_error!/ { print NR \":\" $0 } { held = ($0 == attribute) }' \"$form\")\n\
+    text=$(printf '%s' \"$found\" | sed 's/^[0-9]*:compile_error!(\"\\(.*\\)\");$/\\1/')\n\
+    printf '{\"reason\":\"compiler-message\",\"message\":{\"message\":\"%s\",\"code\":null,\
+    \"level\":\"error\",\"spans\":[{\"file_name\":\"%s\",\"line_start\":%s,\"is_primary\":true,\
+    \"expansion\":null}]}}\\n' \"$text\" \"$form\" \"${found%%:*}\"\n\
+    printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":false}'\n\
+    exit 101\n\
+    }\n\
+    if [ \"$word\" = check ] && grep -q '^compile_error!' \"$form\" 2>/dev/null; then\n\
+    [ -f \"$0.control\" ] || refused\n\
+    . \"$0.control\"; exit\n\
+    fi\n\
     [ -f \"$0.$plan\" ] || { [ \"$word\" != check ] || good; exit 0; }\n\
     . \"$0.$plan\"\n";
 
@@ -123,14 +152,15 @@ fn leaked(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
-/// The two starts of Cargo for the build of `package`, as the stand-in records them: the pass
-/// with the test profile's debug assertions on, and then the pass with them off.
+/// The four starts of Cargo for the build of `package`, as the stand-in records them: the pass
+/// with the test profile's debug assertions on and its control build, which is the same start,
+/// and then the pass with them off and its control build.
 fn pair(package: &str) -> String {
     let check = format!(
         "check --locked -p {package} --lib --profile test --message-format=json --config \
          profile.test.debug-assertions="
     );
-    format!("{check}true\n{check}false\n")
+    format!("{check}true\n{check}true\n{check}false\n{check}false\n")
 }
 
 fn host_git() -> PathBuf {
@@ -244,31 +274,40 @@ impl Fixture {
     /// `compiled_by_cargo` is a fixture whose row a real Cargo builds, where the
     /// tool's rules admit its scratch directory ([`Fixture::admit`]): the package `one`, with no
     /// dependency and a lock of its own, whose library root is `lib` at the start commit and
-    /// whose module `src/kind` is laid with `start_form` as the form for the start commit. The
+    /// whose module `src/kind` is laid, with `module` as its root file and `start_form` as the
+    /// form for the start commit. The
     /// tool's supervisor is the stand-in. The directory of the program that the variable `CARGO`
     /// names stands ahead on the fixture's `PATH`, and the tool starts `cargo` by name, so the
     /// search path gives the build the `cargo` of that directory where one stands there, and a
     /// compiler likewise: the tool gives a child no other variable
-    /// of the toolchain. The Cargo home under the fixture's home keeps Cargo off the network,
-    /// since the tool's words for a build hold no `--offline`, and holds `profiles`, the
-    /// profile tables of the case.
-    fn compiled_by_cargo(lib: &str, start_form: &str, profiles: &str) -> Option<Self> {
-        let cargo = std::env::var_os("CARGO").expect("Cargo names itself to the cases");
+    /// of the toolchain. Where the run gives the case no `CARGO`, as a start of the test
+    /// executable by hand, the program is the Cargo that built the case. The Cargo home under
+    /// the fixture's home keeps Cargo off the network,
+    /// since the tool's words for a build hold no `--offline`. `config` is the Cargo
+    /// configuration of the start commit, `.cargo/config.toml` at its top, and none for an
+    /// empty text: it stands in the start tree, below every other configuration file that
+    /// Cargo reads for the build, so a setting it states is the one in effect whatever a file
+    /// above the fixture says.
+    fn compiled_by_cargo(lib: &str, [module, start_form]: [&str; 2], config: &str) -> Option<Self> {
+        let built_by = || OsString::from(env!("CARGO"));
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(built_by);
         let mut fixture = Self::rooted();
         fixture.write("Cargo.toml", MANIFEST);
         fixture.write("Cargo.lock", MANIFEST_LOCK);
         fixture.write("src/lib.rs", lib);
         fixture.write("src/last.rs", "");
+        if !config.is_empty() {
+            fixture.write(".cargo/config.toml", config);
+        }
         fixture.start = leaked(fixture.committed());
-        fixture.write("src/kind/mod.rs", "mod form;\n");
+        fixture.write("src/kind/mod.rs", module);
         fixture.write("src/kind/form.rs", "pub fn call() {}\n");
         fixture.write("src/kind/form.start.rs", start_form);
         fixture.committed();
         installed(&fixture.root.join("bin/tools"), SUPERVISOR);
         let home = fixture.root.join("home/.cargo");
         fs::create_dir(&home).unwrap();
-        let config = format!("[net]\noffline = true\n{profiles}");
-        fs::write(home.join("config.toml"), config).unwrap();
+        fs::write(home.join("config.toml"), "[net]\noffline = true\n").unwrap();
         let mut path = OsString::from(Path::new(&cargo).parent().expect("Cargo has a directory"));
         path.push(":");
         path.push(crate::environ::get(&fixture.caller, "PATH").expect("the fixture has a PATH"));
@@ -432,6 +471,17 @@ impl Fixture {
         out: &mut dyn Write,
     ) -> (u8, String) {
         let _unsignalled = unsignalled();
+        self.run_held(rows, caller, interrupt, out)
+    }
+
+    /// `run_held` is [`Fixture::run_into`] for a caller that holds the suite's guard.
+    fn run_held(
+        &self,
+        rows: &[Row<'_>],
+        caller: &Environ,
+        interrupt: &Interrupt,
+        out: &mut dyn Write,
+    ) -> (u8, String) {
         let image = self.root.join("bin/tools");
         let run = Run {
             rows,
@@ -452,6 +502,40 @@ impl Fixture {
         let mut caller = self.caller.clone();
         set(&mut caller, "TMPDIR", value.into());
         caller
+    }
+
+    /// `run_signalled` runs the tool's core over `rows` and records SIGTERM in the run's record
+    /// of signals once a stand-in has made the file `mark`, then makes the file `release`, which
+    /// that stand-in waits for; it returns what [`Fixture::run`] returns. It takes the suite's
+    /// guard first, so the minute it waits for `mark` starts behind the guard and not while
+    /// another case holds it.
+    fn run_signalled(&self, rows: &[Row<'_>], [mark, release]: [&Path; 2]) -> (u8, String, String) {
+        let limit = std::time::Duration::from_secs(60);
+        let interrupt = Interrupt::new();
+        let _unsignalled = unsignalled();
+        let mut out = Vec::new();
+        let (exit, said) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                if stands_within(mark, limit) {
+                    interrupt.record(libc::SIGTERM);
+                }
+                fs::write(release, "").unwrap();
+            });
+            self.run_held(rows, &self.caller, &interrupt, &mut out)
+        });
+        let out = String::from_utf8(out).expect("the tool writes text");
+        (exit, out, said)
+    }
+
+    /// `waiting_git` puts the stand-in for a Git that waits ([`WAITING`]) ahead of the host's on
+    /// the fixture's `PATH`, with the host's Git as the one it hands each call to and `at` as
+    /// the call it waits at.
+    fn waiting_git(&self, at: &str) {
+        let bin = self.root.join("bin");
+        installed(&bin.join("git"), WAITING);
+        let host = host_git();
+        fs::write(bin.join("git.host"), host.as_os_str().as_encoded_bytes()).unwrap();
+        fs::write(bin.join("git.at"), at).unwrap();
     }
 
     /// `plan` gives the stand-in for Cargo the shell text it runs for `package`.
@@ -535,13 +619,18 @@ fn failing(messages: &[String]) -> String {
 /// the build read and how many the row states as unread, the run exits 0, and no directory and no
 /// worktree is left. The build is two passes of `cargo check` over the package's library test
 /// target at the test profile, with the debug assertions on and then off and with Cargo's JSON
-/// messages, each under the supervisor and the limit, in a start tree that
+/// messages, each under the supervisor and the limit and each followed by its control build,
+/// the same start once more, in a start tree that
 /// holds the overlay: the module's line ahead of the line the row names, the start form over the
-/// exchanged file, the patched file and the file laid beside the module. Cargo starts with its
+/// exchanged file, the patched file and the file laid beside the module. The plan of the first
+/// row keeps those files as its last build that is no control build finds them, the second
+/// pass, so the exchanged file holds the start form's bytes again behind the first pass's
+/// control build. Cargo starts with its
 /// target directory, its build directory and its lock's path inside that tree. Each pass is read
 /// as compiled on the good answer of the stand-in: the closing line of a build that succeeded,
 /// the artifact line of the row's own unit with the debug assertions that pass asked for, and
-/// the unit's record, which names each laid source file. A warning in a laid file, printed ahead of
+/// the unit's record, which names each laid source file; and on the stand-in's answer to the
+/// control build. A warning in a laid file, printed ahead of
 /// that answer, changes nothing of a pass.
 #[test]
 fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
@@ -579,7 +668,8 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
     let trees: Vec<&str> = cwd.lines().collect();
     let under = format!("{}/kestrike-start-form-", fixture.tmp.display());
     let rowed = |tree: &&str| tree.starts_with(&under) && tree.ends_with("/tree");
-    let twice = trees.len() == 4 && trees[0] == trees[1] && trees[2] == trees[3];
+    let one = |trees: &[&str]| trees.iter().all(|tree| *tree == trees[0]);
+    let twice = trees.len() == 8 && one(&trees[..4]) && one(&trees[4..]) && trees[0] != trees[4];
     assert!(twice && trees.iter().all(rowed), "{trees:?}");
     let places: String = trees
         .iter()
@@ -673,7 +763,8 @@ fn a_build_that_fails_by_no_error_in_a_laid_file_gets_no_verdict_with_its_cause(
 /// A row whose build's messages do not read gets `no verdict` with the messages' path and the
 /// read's error, whatever the build's exit. Behind an error in a laid file, a check that took a
 /// failed read for no message would name a build that failed with no compiler error; behind a
-/// build that ended well it would print a pass; and at the supervisor's limit the limit's line
+/// build that ended well it would name messages that hold no closing line; and at the
+/// supervisor's limit the limit's line
 /// still follows the read's. The stand-in for Cargo removes the file its standard output goes to,
 /// and the expected path is the working directory it recorded.
 #[test]
@@ -720,11 +811,14 @@ fn a_build_whose_messages_were_not_read_gets_no_verdict_whatever_its_exit() {
 /// that names an item compiled under debug assertions alone, is the row's line at exit 1, where
 /// one pass would print the row as compiling; an error of the first pass ends the row with no
 /// second pass, so a single pass with the assertions off would miss it; and a row that passes
-/// both prints one line. The stand-in for Cargo reads the pass from the last word it was
+/// both prints one line. Each pass that compiles is followed by its control build, the same
+/// start once more. The stand-in for Cargo reads the pass from the last word it was
 /// started with. The row that passes both gets the same line once more under a scratch
 /// directory whose name holds a tab, which then stands in the row's build directory and in both
 /// paths of the artifact line: a stand-in that prints a path into its JSON line as it is
-/// writes a line that does not read, and the row gets `no verdict`.
+/// writes a line that does not read, and the row gets `no verdict`. Under that directory one
+/// answer is turned down as well, a build that writes no record: the row's line names the
+/// record below the directory, with the tab as the tool prints it, `\t`.
 #[test]
 fn a_row_compiles_where_both_of_its_passes_do() {
     let Some(fixture) = Fixture::admitted() else {
@@ -756,8 +850,8 @@ fn a_row_compiles_where_both_of_its_passes_do() {
     assert_eq!(failing_at("false"), broken, "an error of the second pass");
     assert_eq!(
         fixture.recorded("cargo.args"),
-        format!("{on}{off}"),
-        "the second pass follows a first one that compiled"
+        format!("{on}{on}{off}"),
+        "the second pass follows a first one that compiled, behind its control build"
     );
     assert_eq!(failing_at("true"), broken, "an error of the first pass");
     assert_eq!(
@@ -769,7 +863,10 @@ fn a_row_compiles_where_both_of_its_passes_do() {
     fixture.plan("one", "good\n");
     let passed = format!("one: compiles over {}{READ}\n", fixture.start);
     assert_eq!(fixture.run(&rows), (0, passed, String::new()), "both pass");
-    assert_eq!(fixture.recorded("cargo.args"), format!("{on}{off}"));
+    assert_eq!(
+        fixture.recorded("cargo.args"),
+        format!("{on}{on}{off}{off}")
+    );
     assert_eq!(fixture.left(), (Vec::new(), 1));
 
     let tabbed = fixture.root.join("a\ttab");
@@ -787,27 +884,60 @@ fn a_row_compiles_where_both_of_its_passes_do() {
     assert!(tree.starts_with(&tabbed), "{cwd:?}");
     assert_eq!(names_in(&tabbed), [""; 0], "nothing is left there");
     assert_eq!(fixture.left(), (Vec::new(), 1));
+
+    fixture.plan(
+        "one",
+        "artifact \"$(pwd)/src/lib.rs\" true \"$asked\"\nclosing\n",
+    );
+    let found = fixture.run_in(&rows, &fixture.caller_at(&tabbed), &Interrupt::new());
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.lines().last().expect("the build started");
+    assert!(Path::new(tree).starts_with(&tabbed), "{cwd:?}");
+    let unrecorded = format!(
+        "one: no verdict: {}/target/debug/deps/one-0123456789abcdef.d: NotFound\n",
+        tree.replace('\t', "\\t")
+    );
+    assert_eq!(
+        found,
+        (NO_VERDICT, unrecorded, String::new()),
+        "a build with no record under a tab in the build directory's name"
+    );
+    assert_eq!(names_in(&tabbed), [""; 0], "nothing is left there");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
 /// A build that ends well and names no error is a pass only on what shows that it compiled the
-/// row's unit: Cargo's closing line of a build that succeeded, the one artifact line of the
+/// row's unit: Cargo's one closing line, as the last message and with its success, the one
+/// artifact line of the
 /// library test target at the row's library root, with the debug assertions the pass asked for,
 /// and the unit's record, which holds a rule for the `.rmeta` file that line names, below the
 /// row's target directory, and names the exchanged file and each other laid source file.
-/// Three answers hold the tool to one line of the unit, to stated debug
+/// Answers hold the tool to one line of the unit, to stated debug
 /// assertions and to the `.rmeta` file the line names: a check that judges the first of two
-/// artifact lines, one that takes a line with no stated assertions for the ones it asked for,
-/// and one that makes a record's name from another file of the line each print `compiles over`
-/// for its answer.
+/// artifact lines, one that takes a line with no stated assertions, by a `null` or by no such
+/// member, for the ones it asked for,
+/// and one that makes a record's name from another file of the line, or from the first of two
+/// `.rmeta` files, each print `compiles over`
+/// for its answer. The line that names a `.rlib` file alone has a whole record beside it whose
+/// output rule is that file. A `.rmeta` file whose name does not open with `lib` has a whole
+/// record too, under its own name, and gets words of its own.
 ///
-/// Six answers hold the record to the pass and the laid files to one set. A record whose one
+/// Three answers hold the closing line. A closing line of a build that failed, alone, is none
+/// of a build that succeeded. Behind a closing line that states success, a second one that
+/// states failure, and the unit's artifact line, each give `no verdict`: a reader that takes
+/// the first closing line prints `compiles over` for both.
+///
+/// Seven answers hold the record to the pass and the laid files to one set. A record whose one
 /// output rule names another file, and one of per-file rules alone, are no record of the file
 /// the line names: a check that reads whatever stands at the record's name prints `compiles
 /// over` for both. An artifact line whose `.rmeta` file stands outside the row's target
 /// directory, by a name that enters that directory and leaves it by `..`, with a whole record
 /// beside it, passes a check that reads the record wherever the line puts it. A second pass
 /// that names its own artifact and writes no record gets `no verdict` by that record's name,
-/// while the first pass's record stands. A laid file that the build takes away and that the
+/// while the first pass's record stands. A second pass that names the first pass's `.rmeta`
+/// file, with the record that stands there, gets `no verdict` by that name, where a check that
+/// does not compare the two names prints `compiles over`. A laid file that the build takes
+/// away and that the
 /// record does not name
 /// is still one of the row's laid source files: a check that lists them behind the build
 /// prints `compiles over` with a count of three. And a record that leaves out one laid file
@@ -815,23 +945,31 @@ fn a_row_compiles_where_both_of_its_passes_do() {
 /// name: a check that counts each laid file off the row's list as read passes it.
 ///
 /// Two answers pass. A record
-/// that names laid source files behind `./` and by their whole paths passes. And the
-/// artifact line of another unit beside the row's own changes nothing, where a check that
-/// counts every artifact line of the messages for its rule of one line gives `no verdict`. Each
-/// expected path is below the working directory the stand-in recorded.
+/// that names laid source files behind `./` and by their whole paths passes. And two lines
+/// beside the row's own change nothing: the artifact line of another unit, which names a
+/// `.rmeta` file and a record of its own that names no laid file, and an artifact line that
+/// states a target's name and nothing else, where a check that
+/// counts every artifact line of the messages for its rule of one line gives `no verdict`, and
+/// one that judges the first line reads the other unit's record. Each
+/// expected path is below the working directory the stand-in recorded, and each answer is held
+/// to its count of Cargo starts: one, or three where the first pass and its control build
+/// stand ahead of a second pass that is turned down, and four for an answer that passes.
 #[test]
 fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() {
     let Some(fixture) = Fixture::admitted() else {
         return;
     };
     let rows = [fixture.row("one")];
-    // The answers whose row did not get the one line of its cause, each with what the run gave.
-    let mut differing = Vec::new();
+    // The answers whose row did not get the one line of its cause behind its count of Cargo
+    // starts, each with what the run gave.
+    let differing = std::cell::RefCell::new(Vec::new());
     // A build whose stand-in runs `plan` gets the row's line of `cause` at exit 3, the value the
     // guide states and not the tool's constant, with the record's path for `RECORD` there and
-    // the start tree's for `TREE`. The record's path goes in as a text that opens with `TREE`,
-    // so the tree's own path goes in once and is scanned for neither word.
-    let mut lacks = |plan: &str, cause: &str, context: &str| {
+    // the start tree's for `TREE`, behind `starts` starts of Cargo. The record's path goes in
+    // as a text that opens with `TREE`, so the tree's own path goes in once and is scanned for
+    // neither word.
+    let answered = |plan: &str, cause: &str, context: &str, starts: usize| {
+        let _ = fs::remove_file(fixture.root.join("bin/cargo.args"));
         fixture.plan("one", &format!("{plan}\n"));
         let found = fixture.run(&rows);
         let cwd = fixture.recorded("cargo.cwd");
@@ -839,13 +977,20 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
         let record = "TREE/target/debug/deps/one-0123456789abcdef.d";
         let cause = cause.replace("RECORD", record).replace("TREE", tree);
         let line = format!("one: no verdict: {cause}\n");
-        if found != (3, line, String::new()) {
-            differing.push(format!("{context}: {found:?}"));
+        let started = fixture.recorded("cargo.args").lines().count();
+        if found != (3, line, String::new()) || started != starts {
+            let differs = format!("{context}: {started} starts of Cargo, {found:?}");
+            differing.borrow_mut().push(differs);
         }
     };
+    // An answer that the first pass is turned down for, and one that the second pass is turned
+    // down for, behind a first pass and its control build.
+    let lacks = |plan: &str, cause: &str, context: &str| answered(plan, cause, context, 1);
+    let later = |plan: &str, cause: &str, context: &str| answered(plan, cause, context, 3);
     let named = "record src/lib.rs src/kind/deep/part.rs src/kind/form.rs \
                  src/kind/form.start.rs src/kind/measure.rs";
     let own = "artifact \"$(pwd)/src/lib.rs\" true \"$asked\"";
+    let failed = "printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":false}'";
     let unclosed = "Cargo's messages hold no closing line of a build that succeeded";
     let unnamed = "Cargo's messages name no artifact of the library test target at src/lib.rs";
 
@@ -864,6 +1009,21 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
         "the library's artifact line outside the test profile",
     );
     lacks(&format!("{named}; {own}"), unclosed, "no closing line");
+    lacks(
+        &format!("{named}; {own}; {failed}"),
+        unclosed,
+        "a closing line of a build that failed, alone",
+    );
+    lacks(
+        &format!("{named}; {own}; closing; {failed}"),
+        "Cargo's messages hold 2 closing lines, and one build prints one",
+        "a closing line that states success ahead of one that states failure",
+    );
+    lacks(
+        &format!("{named}; closing; {own}"),
+        "Cargo's closing line is not the last of its messages",
+        "a closing line ahead of the unit's artifact line",
+    );
     let unit = "the library test target at src/lib.rs";
     lacks(
         &format!("{named}; {own}; {own}; closing"),
@@ -883,21 +1043,40 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
         &differs("on", "off"),
         "a first pass without the debug assertions",
     );
-    lacks(
+    later(
         &asserted("true"),
         &differs("off", "on"),
         "a second pass with the debug assertions",
     );
-    let starts = fixture.recorded("cargo.args").lines().count();
     lacks(
         &asserted("null"),
         &differs("on", "unstated"),
         "an artifact line that states no debug assertions",
     );
     lacks(
-        &format!("{named}; unit=${{unit%.rmeta}}.rlib; {own}; closing"),
-        &format!("the artifact of {unit} names no one .rmeta file, so its record is not found"),
+        &format!("{named}; {own} | sed 's/\"debug_assertions\":[a-z]*,//'; closing"),
+        &differs("on", "unstated"),
+        "an artifact line with no member for the debug assertions",
+    );
+    let unfound =
+        format!("the artifact of {unit} names no one .rmeta file, so its record is not found");
+    lacks(
+        &format!("unit=${{unit%.rmeta}}.rlib; {named}; {own}; closing"),
+        &unfound,
         "an artifact line that names no .rmeta file",
+    );
+    lacks(
+        &format!("{named}; {own} | sed 's|\"]}}$|\",\"/second/libone.rmeta\"]}}|'; closing"),
+        &unfound,
+        "an artifact line that names two .rmeta files",
+    );
+    lacks(
+        &format!("unit=${{unit%/*}}/one-$hash.rmeta; {named}; {own}; closing"),
+        &format!(
+            "the artifact of {unit} names TREE/target/debug/deps/one-0123456789abcdef.rmeta, \
+             whose name does not open with lib, so its record is not found"
+        ),
+        "an artifact line whose .rmeta file has no lib ahead of its name",
     );
     lacks(&format!("{own}; closing"), "RECORD: NotFound", "no record");
     lacks(
@@ -918,7 +1097,8 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
                    what the build of the library test target at src/lib.rs read";
     lacks(
         &format!(
-            "held=$unit; unit=${{unit%/*}}/libother-$hash.rmeta; {named}; unit=$held; {own}; \
+            "held=$unit; unit=${{unit%/*}}/libother-$hash.rmeta; {named}; \
+             mv \"${{unit%/*}}/other-$hash.d\" \"${{unit%/*}}/one-$hash.d\"; unit=$held; {own}; \
              closing"
         ),
         unruled,
@@ -939,10 +1119,19 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
          absolute path below the row's target directory TREE/target, so its record is not read",
         "an artifact line whose .rmeta file stands outside the target directory",
     );
-    lacks(
+    later(
         &format!("case $asked in true) good;; *) {own}; closing;; esac"),
         "TREE/target/debug/deps/one-fedcba9876543210.d: NotFound",
         "a second pass that writes no record of its own",
+    );
+    later(
+        "hash=0123456789abcdef; unit=$CARGO_TARGET_DIR/debug/deps/lib$plan-$hash.rmeta; good",
+        &format!(
+            "both passes' artifacts of {unit} name \
+             TREE/target/debug/deps/libone-0123456789abcdef.rmeta, so the record there is not \
+             known as the second pass's own"
+        ),
+        "a second pass that names the first pass's .rmeta file",
     );
     lacks(
         &format!(
@@ -962,30 +1151,36 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
          test target at src/lib.rs did not read that laid file",
         "a record that leaves out one laid file that is not the exchanged one",
     );
-    assert_eq!(differing, Vec::<String>::new());
-    assert_eq!(
-        starts, 9,
-        "in the first eight answers, the second pass started behind the one first pass that \
-         showed its compile"
-    );
+    assert_eq!(differing.into_inner(), Vec::<String>::new());
 
+    // An answer that passes gives the row's good line behind the four starts of a row.
+    let passes = |plan: &str, context: &str| {
+        fs::remove_file(fixture.root.join("bin/cargo.args")).unwrap();
+        fixture.plan("one", &format!("{plan}\n"));
+        let passed = format!("one: compiles over {}{READ}\n", fixture.start);
+        assert_eq!(fixture.run(&rows), (0, passed, String::new()), "{context}");
+        assert_eq!(fixture.recorded("cargo.args"), pair("one"), "{context}");
+        assert_eq!(fixture.left(), (Vec::new(), 1), "{context}");
+    };
     // A record that names each laid source file behind
     // `./` or by its whole path, but for one that stands plain, passes.
     let spelled = "record \"$(pwd)/src/lib.rs\" ./src/kind/deep/part.rs ./src/kind/form.rs \
                    \"$(pwd)/src/kind/form.start.rs\" src/kind/measure.rs";
-    fixture.plan("one", &format!("{spelled}; {own}; closing\n"));
-    let passed = format!("one: compiles over {}{READ}\n", fixture.start);
-    assert_eq!(fixture.run(&rows), (0, passed, String::new()));
-    assert_eq!(fixture.left(), (Vec::new(), 1));
-    // The artifact line of another unit beside the row's own changes nothing.
-    fixture.plan("one", &format!("{named}; {other}; {own}; closing\n"));
-    let beside = format!("one: compiles over {}{READ}\n", fixture.start);
-    assert_eq!(
-        fixture.run(&rows),
-        (0, beside, String::new()),
-        "another unit's artifact line beside the row's own"
+    passes(
+        &format!("{spelled}; {own}; closing"),
+        "a record that names files behind ./ and by their whole paths",
     );
-    assert_eq!(fixture.left(), (Vec::new(), 1));
+    // Another unit's artifact line, with an output and a record of its own that names no laid
+    // file, and a line with a target's name alone, both ahead of the row's own, change nothing.
+    let beside = format!(
+        "held=$unit; unit=${{unit%/*}}/libother-$hash.rmeta; record other/src/lib.rs; {other}; \
+         unit=$held; printf '%s\\n' '{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\
+         \"one\"}}}}'; {named}; {own}; closing"
+    );
+    passes(
+        &beside,
+        "two lines of no unit of the row beside the row's own",
+    );
 }
 
 /// A row's list of unread files is held as a set of the row's laid source files. An entry that
@@ -1049,21 +1244,35 @@ const ASSERTED: &str = "#[cfg(debug_assertions)]\npub fn asserted() {}\nmod last
 /// A start form that calls the item of [`ASSERTED`], on its second line.
 const CALLS: &str = "pub fn call() {\n    crate::asserted();\n}\n";
 
+/// The root file of the laid module of a case that Cargo builds, where it declares the
+/// exchanged form as a module.
+const DECLARES: &str = "mod form;\n";
+
+/// The Cargo configuration of a start tree that sets the debug assertions of the test profile
+/// for the package itself, which stands above the value of the profile.
+fn asserting(value: bool) -> String {
+    format!("[profile.test.package.one]\ndebug-assertions = {value}\n")
+}
+
 /// A pass counts where the profile of its unit states the debug assertions it asked for. The
 /// tool states them on
-/// Cargo's command line, and a profile setting for the package itself stands above that: under a
-/// Cargo home that turns the debug assertions on for the package, the second pass compiles the
-/// unit with them on, ends well and names no error in a laid line that calls an item compiled
+/// Cargo's command line, and a profile setting for the package itself stands above that. Each
+/// of the two rows states that setting in the Cargo configuration of its own start tree, one on
+/// and one off, so no configuration file above the tree decides it. With the setting on, the
+/// second pass compiles the
+/// unit with the debug assertions on, ends well and names no error in a laid line that calls an
+/// item compiled
 /// under debug assertions alone. Cargo's artifact line states the assertions of the unit's
 /// profile,
 /// and the row gets `no verdict` by them, where a check of the exit and the errors alone prints
-/// `compiles over`. Without that setting the second pass names the error in the laid file, by
+/// `compiles over`. With the setting off, the first pass compiles the unit without them and
+/// names the error in the laid file, by
 /// the start form's path at `HEAD`, at exit 1. A real Cargo runs both builds
 /// ([`Fixture::compiled_by_cargo`]), and neither row compiles.
 #[test]
 fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets_no_verdict() {
-    let asserting = "[profile.test.package.one]\ndebug-assertions = true\n";
-    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, CALLS, "") else {
+    let module = [DECLARES, CALLS];
+    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, module, &asserting(false)) else {
         return;
     };
     let (exit, out, said) = fixture.run(&[fixture.cargo_row()]);
@@ -1072,7 +1281,7 @@ fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets
     assert_eq!((exit, said), (BROKEN, String::new()), "{out}");
     assert_eq!(fixture.left(), (Vec::new(), 1));
 
-    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, CALLS, asserting) else {
+    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, module, &asserting(true)) else {
         return;
     };
     let unasked = "one: no verdict: the pass asked for debug assertions off, and the build \
@@ -1084,20 +1293,73 @@ fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// A pass counts where its control build shows the mode that the compiler ran in. A flag of
+/// the start tree's Cargo configuration, `-C debug-assertions=yes` among the `rustflags` of the
+/// table `target.'cfg(all())'`,
+/// stands behind the profile's own flag on the compiler's command line. That table holds on
+/// every host and is joined with a target table of a file above the tree, where
+/// `build.rustflags` gives way to such a table, as to the one of this repository's own
+/// configuration on aarch64. The second pass's
+/// artifact line states the debug assertions off, as the pass asked, its build ends well, and
+/// the compiler ran with them on. The control build's marker gives the error of that mode, and
+/// the row gets `no verdict` by it, where a check of what the build states prints `compiles
+/// over`. A real Cargo runs the builds ([`Fixture::compiled_by_cargo`]).
+#[test]
+fn a_pass_whose_compiler_ran_in_the_other_mode_gets_no_verdict_by_its_control_build() {
+    let flagged = "[target.'cfg(all())']\nrustflags = [\"-C\", \"debug-assertions=yes\"]\n";
+    let module = [DECLARES, "pub fn call() {}\n"];
+    let Some(fixture) = Fixture::compiled_by_cargo("mod last;\n", module, flagged) else {
+        return;
+    };
+    let other = "one: no verdict: the pass asked for debug assertions off, and the compiler of \
+                 its control build ran with them on\n";
+    assert_eq!(
+        fixture.run(&[fixture.cargo_row()]),
+        (NO_VERDICT, other.to_owned(), String::new())
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A pass counts where its control build shows that the compiler compiled the exchanged form.
+/// The laid module takes the exchanged form in as text alone, by `include_str!`, and the start
+/// form holds an error of type. Each build of a pass ends well and its record names the
+/// exchanged form, which the compiler read and did not compile. The marker is text there as
+/// well, so the control build ends well, and the row gets `no verdict` by that, where a check
+/// of the record alone prints `compiles over`. A real Cargo runs the builds
+/// ([`Fixture::compiled_by_cargo`]).
+#[test]
+fn an_exchanged_form_that_the_build_reads_as_text_alone_gets_no_verdict() {
+    let includes = "pub const FORM: &str = include_str!(\"form.rs\");\n";
+    let mistyped = "pub fn call() -> u32 {\n    \"no number\"\n}\n";
+    let module = [includes, mistyped];
+    let Some(fixture) = Fixture::compiled_by_cargo("mod last;\n", module, "") else {
+        return;
+    };
+    let text = "one: no verdict: the control build of the pass with debug assertions on ended \
+                well, so the build read the exchanged form src/kind/form.rs and did not compile \
+                it\n";
+    assert_eq!(
+        fixture.run(&[fixture.cargo_row()]),
+        (NO_VERDICT, text.to_owned(), String::new())
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
 /// A pass counts where the build read the exchanged file. With the module's line laid behind a
 /// condition that is false on the host, the record of the row's unit does not name the
 /// exchanged file: the
 /// row gets `no verdict` with the record and the file named, where a check of the exit and the
-/// errors alone prints `compiles over`. With the condition true the row compiles, and its line
+/// errors alone prints `compiles over`. With the condition true the row compiles, behind the
+/// control build of each pass, and its line
 /// counts the start form under its own name, which no `mod` line names, as the one laid file
 /// the row states as unread. A real Cargo runs both builds
-/// ([`Fixture::compiled_by_cargo`]), and this row is the one of the two cases that prints the
-/// good line.
+/// ([`Fixture::compiled_by_cargo`]), and this row is the one of the cases it builds that prints
+/// the good line.
 #[test]
 fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
-    let form = "pub fn call() {}\n";
+    let module = [DECLARES, "pub fn call() {}\n"];
     let gated = |condition: &str| format!("#[cfg({condition})]\nmod last;\n");
-    let Some(fixture) = Fixture::compiled_by_cargo(&gated("target_os = \"linux\""), form, "")
+    let Some(fixture) = Fixture::compiled_by_cargo(&gated("target_os = \"linux\""), module, "")
     else {
         return;
     };
@@ -1113,7 +1375,7 @@ fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
     assert_eq!(fixture.left(), (Vec::new(), 1));
 
     let lib = gated("not(target_os = \"linux\")");
-    let Some(fixture) = Fixture::compiled_by_cargo(&lib, form, "") else {
+    let Some(fixture) = Fixture::compiled_by_cargo(&lib, module, "") else {
         return;
     };
     let (exit, out, said) = fixture.run(&[fixture.cargo_row()]);
@@ -1126,6 +1388,223 @@ fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
     let named = out.starts_with(&record) && out.ends_with(unread) && out.lines().count() == 1;
     assert!(named, "{out}");
     assert_eq!((exit, said), (NO_VERDICT, String::new()), "{out}");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// What a control build appends to the exchanged form, as the guide states it: a line feed,
+/// and two items, each an attribute of the debug assertions and a `compile_error!` with the
+/// text of its mode.
+const MARKER: &str = "\n#[cfg(debug_assertions)]\n\
+    compile_error!(\"start-form-overlays control: debug assertions on\");\n\
+    #[cfg(not(debug_assertions))]\n\
+    compile_error!(\"start-form-overlays control: debug assertions off\");\n";
+
+/// A pass counts only behind its control build. The tool appends the marker to the exchanged
+/// form in the start tree, starts the pass's own build once more and counts the pass where
+/// that build fails by the marker's error of the mode the pass asked for, at the marker's line
+/// in the exchanged form, and by no error of the other mode; then the exchanged form holds the
+/// start form's bytes again, ahead of the next build. The stand-in for Cargo answers a control
+/// build as a compiler answers the file it finds, and the first row keeps the exchanged form
+/// as each of the four builds found it.
+///
+/// Each other answer to a control build gives the row `no verdict` at exit 3, with the pass
+/// named, and starts no further build. A control build that ends well read the exchanged form
+/// and did not compile it: a check with no control build prints `compiles over`. The error of
+/// the other mode, alone or beside the one that was asked for, says that the compiler ran in
+/// the other mode, in the first pass and in the second. A control build that fails by another
+/// error, by the marker's text at another line or by no compiler error gives its first error's
+/// line or Cargo's exit. A control build at the supervisor's limit gives the limit's line, and
+/// one whose stop the supervisor's end does not confirm ends the row and is said on standard
+/// error. And an exchanged form that does not take its bytes back ends the row by its path.
+#[test]
+fn a_pass_counts_only_behind_a_control_build_that_fails_by_the_marker_of_its_mode() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    fixture.plan("control", "cat \"$form\" > \"$0.marked.$asked\"\nrefused\n");
+    fixture.plan("one", "cat \"$form\" >> \"$0.forms\"\ngood\n");
+    let passed = format!("one: compiles over {}{READ}\n", fixture.start);
+    assert_eq!(fixture.run(&rows), (0, passed, String::new()));
+    let marked = format!("{START_FORM}{MARKER}");
+    for asked in ["true", "false"] {
+        let found = fixture.recorded(&format!("cargo.marked.{asked}"));
+        assert_eq!(
+            found, marked,
+            "the exchanged form of the control build of {asked}"
+        );
+    }
+    assert_eq!(
+        fixture.recorded("cargo.forms"),
+        START_FORM.repeat(2),
+        "each pass builds the bytes the lay wrote"
+    );
+    assert_eq!(fixture.recorded("cargo.args"), pair("one"));
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+
+    let exit_file = fixture.root.join("bin/tools.exit");
+    // The row's line of `cause`, with the start tree's path for `TREE`, what standard error
+    // took and the count of Cargo starts, for a row whose builds run `plan` and whose control
+    // builds run `control`.
+    let turned_down = |plan: &str, control: &str, cause: &str, said: &str, starts: usize| {
+        let _ = fs::remove_file(&exit_file);
+        fs::remove_file(fixture.root.join("bin/cargo.args")).unwrap();
+        fixture.plan("one", plan);
+        fixture.plan("control", control);
+        let found = fixture.run(&rows);
+        let cwd = fixture.recorded("cargo.cwd");
+        let tree = cwd.lines().last().expect("the build started");
+        let line = format!("one: no verdict: {}\n", cause.replace("TREE", tree));
+        let said = said.replace("TREE", tree);
+        assert_eq!(found, (3, line, said), "{control}");
+        let started = fixture.recorded("cargo.args").lines().count();
+        assert_eq!(started, starts, "the starts of Cargo: {control}");
+        assert_eq!(fixture.left(), (Vec::new(), 1), "{control}");
+    };
+    let control =
+        |asked: &str| format!("the control build of the pass with debug assertions {asked}");
+    let ran = |asked: &str, had: &str| {
+        format!(
+            "the pass asked for debug assertions {asked}, and the compiler of its control build \
+             ran with them {had}"
+        )
+    };
+    let text = format!(
+        "{} ended well, so the build read the exchanged form src/kind/form.rs and did not \
+         compile it",
+        control("on")
+    );
+    turned_down("good\n", "good\n", &text, "", 2);
+    turned_down("good\n", "refused false\n", &ran("on", "off"), "", 2);
+    turned_down("good\n", "refused true\n", &ran("off", "on"), "", 4);
+    let both = "(refused true) | head -n 1\nrefused false\n";
+    turned_down("good\n", both, &ran("on", "off"), "", 2);
+    let laid = message(
+        "E0599",
+        "no method named ring",
+        Some(("src/kind/measure.rs", 4)),
+        None,
+    );
+    let unmarked = format!(
+        "{} failed without the marker's error: src/kind/measure.rs:4: error[E0599]: no method \
+         named ring",
+        control("on")
+    );
+    turned_down("good\n", &failing(&[laid]), &unmarked, "", 2);
+    let moved = "(refused) | sed 's/\"line_start\":[0-9]*/\"line_start\":1/'\nexit 101\n";
+    let elsewhere = format!(
+        "{} failed without the marker's error: src/kind/form.start.rs:1: error: \
+         start-form-overlays control: debug assertions on",
+        control("on")
+    );
+    turned_down("good\n", moved, &elsewhere, "", 2);
+    let silent = "echo 'error: could not compile' >&2\nexit 101\n";
+    let unnamed = format!(
+        "{} failed with no compiler error, Cargo's exit 101",
+        control("on")
+    );
+    turned_down("good\n", silent, &unnamed, "error: could not compile\n", 2);
+    // The stand-in for the supervisor reads its exit file at its start, so a file that the
+    // pass's build writes is the exit of the control build's supervisor.
+    let at_exit = |code: u8| format!("good\necho {code} > \"${{0%cargo}}tools.exit\"\n");
+    let limit = format!("the build passed its limit of {LIMIT}");
+    turned_down(&at_exit(124), "refused\n", &limit, "", 2);
+    let unconfirmed = format!(
+        "the stop of {} is not confirmed: the supervisor's exit 125",
+        control("on")
+    );
+    let unstopped = "start-form-overlays: TREE: the build's stop is not confirmed (the \
+                     supervisor's exit 125), so a process of it can still run and write there\n";
+    turned_down(&at_exit(125), "refused\n", &unconfirmed, unstopped, 2);
+    let taken = "(refused)\nrm \"$form\"\nmkdir \"$form\"\nexit 101\n";
+    turned_down(
+        "good\n",
+        taken,
+        "TREE/src/kind/form.rs: IsADirectory",
+        "",
+        2,
+    );
+}
+
+/// The unit's record is opened as a regular file of a bounded size. A record that is a pipe
+/// gives the row `no verdict` by its path and ends the run: the tool's core runs in a second
+/// process of the test executable, and a read that opens the record as it stands waits at the
+/// pipe for a writer that never comes, past the case's bound. A record above the bound of 16
+/// MiB gives the row `no verdict` by its path as well, where a read of the whole file takes
+/// each byte and then names a file that is no dependency file. The expected record is below
+/// the working directory the stand-in recorded.
+#[test]
+fn a_record_that_is_a_pipe_or_passes_the_bound_gets_no_verdict_by_its_path() {
+    const NAME: &str = "a_record_that_is_a_pipe_or_passes_the_bound_gets_no_verdict_by_its_path";
+    if started_again(SIGNAL_START).is_some() {
+        signal_role();
+    }
+    let limit = std::time::Duration::from_secs(60);
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let record = "\"${unit%/*}/one-$hash.d\"";
+    let named = |cause: &str| {
+        let cwd = fixture.recorded("cargo.cwd");
+        let tree = cwd.lines().last().expect("the build started");
+        format!("one: no verdict: {tree}/target/debug/deps/one-0123456789abcdef.d {cause}\n")
+    };
+    fixture.plan("one", &format!("good\nrm {record}\nmkfifo {record}\n"));
+    let said = fixture.root.join("role.stderr");
+    let defaults = ["--default-signal=INT,HUP,TERM"];
+    let (mut role, start) = role_of(NAME, &fixture, &defaults, &[], &said);
+    let ended = ended_within(&mut role, limit / 3);
+    start.expect_taken();
+    let ended = ended.expect("the open of a record that is a pipe does not wait for a writer");
+    let out = fs::read_to_string(fixture.root.join("role.stdout")).unwrap_or_default();
+    let said = fs::read_to_string(&said).unwrap();
+    let found = (ended.code(), out, said);
+    let pipe = named("is no regular file");
+    assert_eq!(found, (Some(3), pipe, String::new()));
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+
+    let rows = [fixture.row("one")];
+    fixture.plan(
+        "one",
+        &format!("good\nhead -c 16777217 /dev/zero > {record}\n"),
+    );
+    let found = fixture.run(&rows);
+    let large = named("holds more than 16777216 bytes");
+    assert_eq!(found, (3, large, String::new()));
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A name of the record counts for a laid file only where the file system reaches that file
+/// by it. The build makes a link below the laid module to a directory outside the start tree,
+/// and its record names `src/kind/link/../measure.rs` in the place of the laid
+/// `src/kind/measure.rs`: the text of that name cancels to the laid file's, and the file system
+/// reaches a file beside the link's target. The row gets `no verdict` by the laid file's name,
+/// where a check that compares the name's text prints `compiles over`. The expected record is
+/// below the working directory the stand-in recorded.
+#[test]
+fn a_name_of_the_record_that_is_a_laid_file_s_by_its_text_alone_does_not_count() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    fixture.plan(
+        "one",
+        "mkdir -p ../away/deep\n: > ../away/measure.rs\n\
+         ln -s ../../../away/deep src/kind/link\n\
+         record src/lib.rs src/kind/deep/part.rs src/kind/form.rs src/kind/form.start.rs \
+         src/kind/link/../measure.rs\n\
+         artifact \"$(pwd)/src/lib.rs\" true \"$asked\"\nclosing\n",
+    );
+    let found = fixture.run(&rows);
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.lines().last().expect("the build started");
+    let unnamed = format!(
+        "one: no verdict: the record {tree}/target/debug/deps/one-0123456789abcdef.d does not \
+         name src/kind/measure.rs, so the build of the library test target at src/lib.rs did \
+         not read that laid file\n"
+    );
+    assert_eq!(found, (3, unnamed, String::new()));
+    assert_eq!(fixture.recorded("cargo.args").lines().count(), 1);
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
@@ -1299,8 +1778,7 @@ fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_o
 }
 
 /// The tool brings each path that a compiler message names to one form ahead of every match, so
-/// a file is known by its path's one form and not by the words the compiler wrote: a path that
-/// enters a laid
+/// a file is known by where it stands and not by its path's text: a path that enters a laid
 /// directory and leaves it by `..` is outside the laid files, and a laid file behind `./` or
 /// behind the start tree's own path is laid. The exchanged file is named by the start form's path
 /// behind the same form, a call site goes through it as a primary span does, and a path that `..`
@@ -1406,7 +1884,7 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
     );
     assert_eq!(
         fixture.recorded("cargo.args").lines().count(),
-        4,
+        6,
         "no build of that row"
     );
     let more = cut.replace(
@@ -1422,7 +1900,7 @@ fn a_lock_that_cargo_adapts_by_adding_or_moving_a_package_refuses_the_row() {
     );
     assert_eq!(
         fixture.recorded("cargo.args").lines().count(),
-        5,
+        7,
         "no build of that row"
     );
     assert_eq!(fixture.left(), (Vec::new(), 1));
@@ -2087,7 +2565,7 @@ fn a_stop_of_the_build_that_is_not_confirmed_is_said_behind_the_removal_and_keep
         unnamed(-9),
         fixture.start
     );
-    let line = unstopped(&tree(2), "signal 9 ended the supervisor");
+    let line = unstopped(&tree(4), "signal 9 ended the supervisor");
     assert_eq!(
         (exit, out, said),
         (NO_VERDICT, both, format!("\n{line}")),
@@ -2734,7 +3212,7 @@ fn a_supervisor_that_does_not_end_at_the_tool_s_sigterm_keeps_the_tree() {
 /// SIGTERM to the tool alone ends the tool's wait for it, the tool ends that child and reaps it,
 /// removes the tree and exits 143 with no build; a wait for the child with no look at the record
 /// fails at the case's bound. In the second row the signal is recorded while the read of the
-/// Cargo configuration runs, the first step behind the lay: the lock's step behind it does not
+/// Cargo configuration runs: the lock's step behind it does not
 /// start, where one look behind the last step would still run `cargo metadata`.
 #[test]
 fn a_signal_ahead_of_the_build_ends_the_step_in_hand_and_starts_no_further_one() {
@@ -2819,61 +3297,59 @@ fn a_signal_ahead_of_the_build_ends_the_step_in_hand_and_starts_no_further_one()
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
-/// The stand-in for a Git that waits in the lay: it records each call's words beside itself and
-/// hands each call to the host's Git, whose path takes the place of `HOST_GIT`. At the call
-/// whose words hold `hash-object`, the lay's last, it first marks the call's start and waits
-/// until the file `git.signalled` stands beside it, or for a minute.
-const LAYING: &str = "#!/bin/sh\n\
+/// The stand-in for a Git that waits at one call: it records each call's words beside itself
+/// and hands each call to the host's Git, whose path stands in the file `git.host` beside it
+/// and is one argument of its `exec`. The tool starts Git as `git -C DIRECTORY SUBCOMMAND
+/// WORDS`, so the subcommand is the third word and its first word the fourth. At the call whose
+/// third and fourth words are the two that the file `git.at` states, it first marks the call's
+/// start by the file `git.waiting` and waits until the file `git.release` stands beside it, or
+/// for a minute.
+const WAITING: &str = "#!/bin/sh\n\
     printf '%s\\n' \"$*\" >> \"$0.args\"\n\
-    case \" $* \" in *' hash-object '*)\n\
-    : > \"$0.laying\"\n\
+    if [ \"$3 $4\" = \"$(cat \"$0.at\")\" ]; then\n\
+    : > \"$0.waiting\"\n\
     n=0\n\
-    while [ ! -f \"$0.signalled\" ] && [ \"$n\" -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done;;\n\
-    esac\n\
-    exec HOST_GIT \"$@\"\n";
+    while [ ! -f \"$0.release\" ] && [ \"$n\" -lt 3000 ]; do sleep 0.02; n=$((n + 1)); done\n\
+    fi\n\
+    exec \"$(cat \"$0.host\")\" \"$@\"\n";
 
 /// A signal that is recorded by the end of the lay ends the row there: the run exits 143 with
 /// the signal's line and no line of the row, and the tool starts no Git for the listing of the
 /// laid source files and no read of Cargo's. The case records the signal while the lay's last
-/// Git call runs. A `built` that lists first starts that Git and waits for its end ahead of its
+/// Git call runs, `hash-object`, and its wait for that call starts behind the suite's guard
+/// ([`Fixture::run_signalled`]). A `built` that lists first starts that Git and waits for its
+/// end ahead of its
 /// read of the record. The same stand-in records the one start of the listing in a run with no
 /// signal, where the row compiles.
 #[test]
 fn a_signal_recorded_by_the_end_of_the_lay_ends_the_row_and_starts_no_listing() {
-    let limit = std::time::Duration::from_secs(60);
     let Some(fixture) = Fixture::admitted() else {
         return;
     };
-    let host = host_git();
-    let host = host.to_str().expect("the host's Git has a path of text");
-    installed(
-        &fixture.root.join("bin/git"),
-        &LAYING.replace("HOST_GIT", host),
-    );
+    fixture.waiting_git("hash-object --no-filters");
     let rows = [fixture.row("one")];
-    let [laying, signalled] =
-        ["git.laying", "git.signalled"].map(|name| fixture.root.join("bin").join(name));
-    // How many starts of Git the stand-in recorded whose words hold `words`.
+    let [waiting, release] =
+        ["git.waiting", "git.release"].map(|name| fixture.root.join("bin").join(name));
+    // How many starts of Git the stand-in recorded whose subcommand, with its first word, is
+    // `words`: the third and the fourth word of a start.
     let starts = |words: &str| {
         let recorded = fixture.recorded("git.args");
-        let held = |line: &&str| format!(" {line} ").contains(words);
+        let held = |line: &&str| {
+            let called: Vec<&str> = line.split(' ').skip(2).take(2).collect();
+            called.join(" ") == words
+        };
         recorded.lines().filter(held).count()
     };
-    let interrupt = Interrupt::new();
-    let found = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            if stands_within(&laying, limit) {
-                interrupt.record(libc::SIGTERM);
-            }
-            fs::write(&signalled, "").unwrap();
-        });
-        fixture.run_in(&rows, &fixture.caller, &interrupt)
-    });
+    let found = fixture.run_signalled(&rows, [&waiting, &release]);
     let signal = "start-form-overlays: signal 15\n".to_owned();
     assert_eq!(found, (143, String::new(), signal));
-    assert_eq!(starts(" hash-object "), 1, "the lay ran to its last call");
     assert_eq!(
-        starts(" ls-files --others "),
+        starts("hash-object --no-filters"),
+        1,
+        "the lay ran to its last call"
+    );
+    assert_eq!(
+        starts("ls-files --others"),
         0,
         "no listing starts behind a signal recorded by the end of the lay"
     );
@@ -2892,8 +3368,54 @@ fn a_signal_recorded_by_the_end_of_the_lay_ends_the_row_and_starts_no_listing() 
         (0, passed, String::new()),
         "with no signal"
     );
-    assert_eq!(starts(" ls-files --others "), 1, "the one listing of a row");
+    assert_eq!(starts("ls-files --others"), 1, "the one listing of a row");
     assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// The listing of the laid source files ends at a signal. The Git of the listing does not end
+/// by itself inside the case's bound: SIGTERM to the tool alone, sent while that Git waits,
+/// ends the tool's wait for it, and the tool ends, with its exit 143, the signal's line, no
+/// line of the row, its directory and its worktree gone, and no start of Cargo behind the
+/// listing. A listing that waits for its Git with no look at the record of signals fails at
+/// the case's bound. The tool's core runs in a second process of the test executable, with the
+/// tool's own handlers.
+#[test]
+fn a_signal_while_the_listing_s_git_waits_ends_the_tool_and_starts_no_cargo() {
+    const NAME: &str = "a_signal_while_the_listing_s_git_waits_ends_the_tool_and_starts_no_cargo";
+    if started_again(SIGNAL_START).is_some() {
+        signal_role();
+    }
+    let limit = std::time::Duration::from_secs(60);
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    fixture.waiting_git("ls-files --others");
+    let said = fixture.root.join("role.stderr");
+    let defaults = ["--default-signal=INT,HUP,TERM"];
+    let (mut role, start) = role_of(NAME, &fixture, &defaults, &[], &said);
+    let waiting = stands_within(&fixture.root.join("bin/git.waiting"), limit);
+    let sent = Command::new("kill")
+        .args(["-s", "TERM", &role.id().to_string()])
+        .status();
+    let ended = ended_within(&mut role, limit / 3);
+    assert!(waiting, "the role started the listing's Git");
+    assert!(sent.is_ok_and(|sent| sent.success()), "SIGTERM is sent");
+    start.expect_taken();
+    let ended = ended.expect("a recorded signal ends the wait for the listing's Git");
+    assert_eq!(ended.code(), Some(143), "128 plus SIGTERM's number");
+    assert_eq!(
+        fs::read_to_string(&said).unwrap(),
+        "start-form-overlays: signal 15\n"
+    );
+    let out = fs::read_to_string(fixture.root.join("role.stdout")).unwrap_or_default();
+    assert_eq!(out, "", "no line of the row");
+    assert_eq!(
+        fixture.recorded("cargo.probes"),
+        "",
+        "no read of Cargo's starts"
+    );
+    assert_eq!(fixture.recorded("cargo.args"), "", "no build starts");
+    assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left");
 }
 
 const QUERY_START: &str = "KESTRIKE_START_FORM_QUERY_START";

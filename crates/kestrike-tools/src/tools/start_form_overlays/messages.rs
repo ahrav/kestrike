@@ -6,18 +6,22 @@
 //! fails with no such message gives no error here and its caller words the failure by the exit.
 //!
 //! Of a build that ended well with no such message the tool reads what shows that it compiled the
-//! row's overlay: the closing line of a build that succeeded and the one artifact line of the
+//! row's overlay: the one closing line of the build, as its last message and with its success,
+//! and the one artifact line of the
 //! row's own unit, the library test target of its package ([`unit`]), and the outputs and the
 //! files that the unit's record names ([`sources`]). The record is the dependency file the
 //! compiler writes beside the unit's `.rmeta` file, with a rule for that file. It names each file
-//! the compiler read and not the road a file came by: a file that a source takes in as text, by
-//! `include_str!`, stands there as a module's file does.
+//! the compiler read.
 //!
-//! A file is known by its path's text and not by a read of the disk. The limit holds in both
-//! directions: a name
-//! that reaches a laid file through a link is not known as that file, and a name whose `link/..`
-//! cancels in the text can read as a laid file that the file system does not reach.
+//! A file is known by where it stands and not by its path's text: each path a span names is
+//! brought to one form ([`formed`]) ahead of every match with the row's laid paths, and a row's
+//! line prints that form. A name of the record is held to the file system beside that form: it
+//! counts for a file of the start tree where the file system reaches that
+//! file by it, so a name whose `..` stands behind a link, and that reads as a laid file by its
+//! text alone, names none.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::table::Row;
@@ -179,30 +183,44 @@ pub(super) struct Written {
     pub(super) record: PathBuf,
 }
 
+/// What the artifact line of the row's unit names as its `.rmeta` file.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Named {
+    /// One `.rmeta` file whose name opens with `lib`, with the unit's record.
+    One(Written),
+    /// One `.rmeta` file whose name does not open with `lib`: the record's name is the file's
+    /// without that opening, so the tool knows no record for it.
+    Unprefixed(PathBuf),
+    /// No `.rmeta` file, or several.
+    Other,
+}
+
 /// What a build's messages state of the row's own unit, the library test target of its package.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unit {
     /// The debug assertions of the unit's profile, as its artifact line states them, and `None`
     /// where the line states none.
     pub(super) assertions: Option<bool>,
-    /// The one `.rmeta` file the unit's artifact line names, with the unit's record. `None` where
-    /// the line names no such file, or several.
-    pub(super) written: Option<Written>,
+    /// The `.rmeta` file the unit's artifact line names.
+    pub(super) named: Named,
 }
 
 /// `unit` reads from the build's `messages` what a build that compiled the row's unit prints: the
-/// closing line of a build that succeeded, a line that reads as a JSON object whose `reason` is
-/// `build-finished` and whose `success` is true, and the one artifact line of the row's own unit,
+/// one closing line of the build, a line that reads as a JSON object whose `reason` is
+/// `build-finished`, which has to be the last line that reads as a JSON object and to state a
+/// `success` that is true, and the one artifact line of the row's own unit,
 /// one whose `reason` is `compiler-artifact`, whose `target.src_path` is the row's library root
-/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. One such
-/// closing line is enough, also where another closing line stands beside it: Cargo prints one
-/// closing line for one call. The library
+/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. Cargo prints
+/// one closing line for one call, behind every other message, so a second closing line and a
+/// message behind the closing line are no print of one build. The library
 /// root tells the unit from every other package's, and the test profile's mark tells it from the
 /// same library compiled for another target of the package.
 ///
 /// # Errors
 ///
-/// `Cargo's messages hold no closing line of a build that succeeded`; and, behind such a line,
+/// `Cargo's messages hold no closing line of a build that succeeded`, for no closing line and
+/// for one that states no success; `Cargo's messages hold N closing lines, and one build prints
+/// one`; `Cargo's closing line is not the last of its messages`; and, behind the closing line,
 /// `Cargo's messages name no artifact of the library test target at ROOT` and `Cargo's messages
 /// name N artifacts of the library test target at ROOT, and the tool judges one`, since two such
 /// lines can state two answers.
@@ -213,12 +231,19 @@ pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, S
         Some(Value::Bool(stated)) => Some(*stated),
         _ => None,
     };
-    let finished = |line: &Value| {
-        string(line, "reason") == Some("build-finished")
-            && stated(member(line, "success")) == Some(true)
-    };
-    if !read.iter().any(finished) {
+    let closing = |line: &Value| string(line, "reason") == Some("build-finished");
+    let closings = read.iter().filter(|line| closing(line)).count();
+    let succeeded = |line: &&Value| closing(line) && stated(member(line, "success")) == Some(true);
+    if closings > 1 {
+        return Err(format!(
+            "Cargo's messages hold {closings} closing lines, and one build prints one"
+        ));
+    }
+    if !read.iter().any(|line| succeeded(&line)) {
         return Err("Cargo's messages hold no closing line of a build that succeeded".to_owned());
+    }
+    if !read.last().is_some_and(closing) {
+        return Err("Cargo's closing line is not the last of its messages".to_owned());
     }
     let profile = |line: &Value, key: &str| stated(member(member(line, "profile")?, key));
     let units: Vec<&Value> = read
@@ -250,25 +275,41 @@ pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, S
             .collect(),
         _ => Vec::new(),
     };
-    let written = match named.as_slice() {
-        &[metadata] => metadata
-            .file_stem()
-            .and_then(|stem| stem.to_str()?.strip_prefix("lib"))
-            .map(|name| Written {
-                metadata: metadata.to_owned(),
-                record: metadata.with_file_name(format!("{name}.d")),
-            }),
-        _ => None,
+    let named = match named.as_slice() {
+        &[metadata] => {
+            let name = metadata.file_stem().and_then(|stem| stem.to_str());
+            match name.and_then(|name| name.strip_prefix("lib")) {
+                Some(name) => Named::One(Written {
+                    metadata: metadata.to_owned(),
+                    record: metadata.with_file_name(format!("{name}.d")),
+                }),
+                None => Named::Unprefixed(metadata.to_owned()),
+            }
+        }
+        _ => Named::Other,
     };
     Ok(Unit {
         assertions: profile(line, "debug_assertions"),
-        written,
+        named,
     })
+}
+
+/// Whether the file system reaches the file at `form` inside the start tree at `tree` by `name`,
+/// a name of a record as the compiler wrote it, relative to that tree or absolute: both name
+/// one file of one device. A name that reaches no file reaches none of the tree.
+fn reaches(tree: &Path, name: &str, form: &str) -> bool {
+    let file = |path: PathBuf| {
+        let status = fs::metadata(path).ok()?;
+        Some((status.dev(), status.ino()))
+    };
+    let named = file(tree.join(name));
+    named.is_some() && named == file(tree.join(form))
 }
 
 /// `sources` returns what the dependency file `record` names: the outputs of its rules, in the
 /// order of those rules, and its files in the order of its per-file rules, each in its one form
-/// inside the start tree at `tree` ([`formed`]); a file outside that tree is left out. An output
+/// inside the start tree at `tree` ([`formed`]); a file outside that tree is left out, and so is
+/// a name by which the file system does not reach the file at its form ([`reaches`]). An output
 /// stands as its rule writes it.
 ///
 /// # Errors
@@ -279,6 +320,7 @@ pub(super) fn sources<'a>(
     record: &'a str,
 ) -> Result<(Vec<&'a str>, Vec<String>), String> {
     let (outputs, files) = ruled(record)?;
-    let files = files.iter().filter_map(|file| formed(tree, file)).collect();
+    let reached = |file: &String| formed(tree, file).filter(|form| reaches(tree, file, form));
+    let files = files.iter().filter_map(reached).collect();
     Ok((outputs, files))
 }
