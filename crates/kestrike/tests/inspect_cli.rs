@@ -6203,6 +6203,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// whose body cannot run does. Behind the control the dispatch owes its answers under the limit: bare
     /// `formats` its usage with status 2, so a dispatch that passes the limit fails the case and is no
     /// `not run`, and every other end of `compare` fails the case, a refusal of the long name among them.
+    /// The directory is read back directly behind the start under the limit that the control makes, ahead
+    /// of the skip, and behind the probe: a start under the limit that left a file there fails the case,
+    /// whether or not the program then ran, and is no `not run`.
     #[test]
     fn compare_delivers_every_verdict_of_a_report_above_its_memory_limit() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
@@ -6246,6 +6249,11 @@ family=SuffixBound reads=1-2 writes=2-2
         let control = limited(&["--version"], Stdio::piped())
             .wait_with_output()
             .unwrap();
+        assert_eq!(
+            listing(&files.0),
+            before,
+            "the start under the limit changed the directory"
+        );
         if said(&control) != said(&version) {
             let reason = "the program does not start under an address space limit of 256 MiB";
             assert!(
@@ -6258,6 +6266,11 @@ family=SuffixBound reads=1-2 writes=2-2
         let probe = limited(&["formats"], Stdio::piped())
             .wait_with_output()
             .unwrap();
+        assert_eq!(
+            listing(&files.0),
+            before,
+            "the probe under the limit changed the directory"
+        );
         assert_eq!(
             said(&probe),
             usage,
