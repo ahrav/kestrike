@@ -1,9 +1,11 @@
 //! The GET bound: an owner whose request table holds more slots than its reads back admits a GET only while the live GET records stand below the read-backed count, and refuses the next one `RequestPressure` while slots stand free for PUTs.
 
+use super::datagram::PeerId;
 use super::frame::{Header, Kind, Status};
 use super::owner::{MAINTAIN_REST_US, OwnerConfig};
-use super::owner_tests::{OWNER, PRINCIPALS};
+use super::owner_tests::{MEASURED_OWNER, OWNER, PRINCIPALS};
 use super::put_tests::{Scene, request, scene_over, scene_with};
+use super::requests::PeerCensus;
 use super::serve::{PressureRefusals, STATUSES};
 use super::session::Caps;
 
@@ -473,6 +475,38 @@ fn a_table_whose_every_slot_a_read_backs_refuses_at_the_bound_as_it_does_without
         let past = refused_at_its_repeat(&mut scene, 0, request(1, 2));
         assert_eq!(past, [Status::RequestPressure]);
         assert_eq!(scene.owner.serve_report().waited, 1);
+        let causes = PressureRefusals {
+            busy: 0,
+            peer: 1,
+            table: 0,
+            reads: 0,
+        };
+        assert_eq!(scene.owner.serve_report().refused_pressure, causes);
+    });
+}
+
+/// Under the standard owner's table in a session of four wire slots ([`MEASURED_OWNER`]), the four GETs that fill the table are all active: two of each peer, each with its read at the device, and no record drains. A GET of peer 0 on a third wire slot, which no request binds, keeps the share's refusal and counts under `peer`, not under `table` or `reads`.
+#[test]
+fn a_get_past_a_share_of_active_gets_on_a_free_wire_slot_keeps_the_share_s_refusal() {
+    scene_with(MEASURED_OWNER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        for (peer, slot) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let get = scene.get(peer, request(slot, 1), 1);
+            scene.inject(peer, &get);
+            scene.polls(2);
+        }
+        assert_eq!((scene.live(), scene.owner.live_gets()), (4, 4));
+        let active = PeerCensus {
+            active: 2,
+            draining: 0,
+        };
+        assert_eq!(scene.owner.peer_census(PeerId(0)), active);
+        let past = refused_at_its_repeat(&mut scene, 0, request(2, 1));
+        assert_eq!(past, [Status::RequestPressure]);
+        assert_eq!(
+            scene.owner.peer_census(PeerId(0)),
+            active,
+            "the refusal stands beside two active records and none that drains"
+        );
         let causes = PressureRefusals {
             busy: 0,
             peer: 1,

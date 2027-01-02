@@ -11,7 +11,9 @@ use super::frame::{Header, Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig};
-use super::owner_tests::{Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool};
+use super::owner_tests::{
+    MEASURED_OWNER, Mux, ONE_REPLY_RING, OWNER, PRINCIPALS, entries, key, payload, pool,
+};
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
     Scene, error, fragmentable_storage, pin_holes, ready_upload_from, refusal_parts, request,
@@ -27,6 +29,20 @@ const TURN_US: u64 = 100;
 
 /// Peer 0's two GETs fill its share and the table. After CANCEL on wire slot 1, the draining GET still counts against both limits while the device holds its read.
 fn saturate(scene: &mut Scene<'_, '_>) {
+    fill(scene, [request(0, 1), request(1, 3)]);
+    let cancel = super::window_tests::cancel_frame(scene, 0, request(1, 3));
+    scene.inject(0, &cancel);
+    scene.polls(2);
+    let census = scene.owner.census();
+    assert_eq!(
+        (census.active, census.draining),
+        (1, 1),
+        "the cancelled GET drains while the device holds its read"
+    );
+}
+
+/// Retires two of the table's four request slots and brings two GETs of peer 0 live under the wire identities `at`, their reads at the device: the two fill the peer's share and the table.
+fn fill(scene: &mut Scene<'_, '_>, at: [u64; 2]) {
     for slot in [0, 1] {
         scene.owner.start_request_slot_at(slot, GENERATION_LIMIT);
     }
@@ -38,7 +54,7 @@ fn saturate(scene: &mut Scene<'_, '_>) {
     }
     assert_eq!(scene.owner.census().retired, 2);
     scene.refresh(0);
-    for at in [request(0, 1), request(1, 3)] {
+    for at in at {
         let get = scene.get(0, at, 1);
         scene.inject(0, &get);
     }
@@ -47,15 +63,6 @@ fn saturate(scene: &mut Scene<'_, '_>) {
         scene.owner.census().live(),
         2,
         "peer 0 fills its share and the table"
-    );
-    let cancel = super::window_tests::cancel_frame(scene, 0, request(1, 3));
-    scene.inject(0, &cancel);
-    scene.polls(2);
-    let census = scene.owner.census();
-    assert_eq!(
-        (census.active, census.draining),
-        (1, 1),
-        "the cancelled GET drains while the device holds its read"
     );
 }
 
@@ -130,6 +137,48 @@ fn each_get_refusal_counts_once_under_its_status_and_pressure_cause() {
         );
         assert_eq!(scene.owner.census(), census);
         attributed(&ring);
+    });
+}
+
+/// In a session of four wire slots, peer 0's two GETs on wire slots 2 and 3 fill its share and the table, both active with their reads at the device and none draining. A GET of peer 0 on wire slot 1, which no request binds, waits behind the two that read and is refused at its repeat, counted once under the peer's share; a GET of peer 1 counts once under the table.
+#[test]
+fn a_get_refused_past_a_share_of_active_gets_counts_once_under_the_peer_s_share() {
+    let config = OwnerConfig {
+        caps: MEASURED_OWNER.caps,
+        ..ONE_REPLY_RING
+    };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        fill(&mut scene, [request(2, 1), request(3, 1)]);
+        let quiet = scene.owner.serve_report();
+        assert_eq!(pressure(&quiet), (0, 0, 0));
+
+        let census = scene.owner.census();
+        assert_eq!(
+            (census.active, census.draining),
+            (2, 0),
+            "both GETs of the share are active"
+        );
+        let peer = scene.get(0, request(1, 1 << 20), 1);
+        let repeat = scene.get(0, request(1, 1 << 20), 1);
+        let table = scene.get(1, request(1, 1), 1);
+        scene.inject(0, &peer);
+        scene.inject(0, &repeat);
+        scene.inject(1, &table);
+        scene.polls(1);
+        let one_turn = scene.owner.serve_report();
+        assert_eq!(
+            scene.owner.census(),
+            census,
+            "the refusals leave the census"
+        );
+        assert_eq!(
+            (pressure(&one_turn), one_turn.waited),
+            ((0, 1, 1), quiet.waited + 1),
+            "peer 0's GET waits behind its GETs that read, and the owner refuses its repeat for the peer's share"
+        );
+        assert_eq!(one_turn.refused_of(Status::RequestPressure), 2);
+        assert_eq!(one_turn.requests, quiet.requests);
+        attributed(&one_turn);
     });
 }
 

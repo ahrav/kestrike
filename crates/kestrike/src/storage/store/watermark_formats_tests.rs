@@ -2239,8 +2239,9 @@ fn a_new_mark_behind_the_reload_of_a_full_format_2_table_replaces_the_file_whole
 /// A table of one slot more than the most is refused in either format. The decoder refuses it with `Length`
 /// ahead of its first slot, where a table of the most slots is read to that slot's digest. The log's load and
 /// reload refuse a format 2 file of that many sealed free slots, which the count alone refuses, where the file of
-/// the most slots loads no mark; and they refuse a format 3 file of that table, which is also longer than any
-/// file the log reads, by its size: neither call takes a buffer of that file's length.
+/// the most slots loads no mark, and each call over either file takes a buffer of the file's length or more; and
+/// they refuse a format 3 file of that table, which is also longer than any file the log reads, by its size:
+/// neither call takes a buffer of that file's length, and the two together stay under the bound of one.
 #[test]
 fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     for (version, width) in [(2, SLOT), (3, WIDE)] {
@@ -2279,8 +2280,31 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         // The longer file is no longer than the longest file the log reads, so its size admits it and its
         // count of slots refuses it.
         assert!(std::fs::metadata(&path).unwrap().len() <= LOAD_LIMIT);
-        let loaded = [log.load(), log.reload()].map(|mark| mark.map(empty).map_err(read));
+        // Each call's allocations are measured apart, outside every assertion.
+        let [load, reload] = ["load", "reload"].map(|call| {
+            let before = crate::instrument::allocated_bytes();
+            let mark = match call {
+                "load" => log.load(),
+                _ => log.reload(),
+            };
+            (
+                mark,
+                crate::instrument::allocated_bytes().wrapping_sub(before),
+            )
+        });
+        let taken = [("load", load.1), ("reload", reload.1)];
+        let loaded = [load.0, reload.0].map(|mark| mark.map(empty).map_err(read));
         assert_eq!(loaded, [expected, expected], "format 2, {what} slots");
+        // Each call reads the file whole, into a buffer of the file's length or more, so the two together take
+        // two such buffers: a call that refused the longer file on its header's count, with no body read,
+        // takes less.
+        let whole = SLOT * (1 + slots);
+        for (call, taken) in taken {
+            assert!(
+                taken >= whole,
+                "format 2, {what} slots: the {call} took {taken} bytes"
+            );
+        }
         std::fs::remove_file(&path).unwrap();
     }
     drop(free);
@@ -2288,7 +2312,9 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
     let file = std::fs::File::options().write(true).open(&path).unwrap();
     file.set_len((WIDE * (2 + MOST)) as u64).unwrap();
     let mut log = FileLog::new(path.clone()).unwrap();
-    // The file's size refuses it: each call, read apart, takes no buffer of the file's length.
+    // The file's size refuses it: each call, read apart, takes no buffer of the file's length, and the two
+    // calls together stay under the bound of one.
+    let mut together = 0;
     for call in ["load", "reload"] {
         let before = crate::instrument::allocated_bytes();
         let sized = match call {
@@ -2299,7 +2325,12 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
         let sized = sized.map(|_| true).map_err(|error| error.kind());
         assert_eq!(sized, invalid, "format 3: the {call}");
         assert!(taken < 1 << 20, "format 3: the {call} took {taken} bytes");
+        together += taken;
     }
+    assert!(
+        together < 1 << 20,
+        "format 3: the load and the reload took {together} bytes"
+    );
 }
 
 #[test]

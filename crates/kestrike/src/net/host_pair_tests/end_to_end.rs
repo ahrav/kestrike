@@ -523,6 +523,22 @@ const NO_TEXT: &str = "printf '\\377\\n'\n";
 /// leave such a stand-in running until its sleep ends.
 const STAYING: &str = "echo \"$# $*\" >> \"${0%/*}/started\"\nexec sleep 60\n";
 
+/// The body of a stand-in that first writes its own line of `/proc/PID/stat`, as it stands at its
+/// launch, into the file `pinned` beside it, by the shell's own words and no child, and then
+/// does what [`STAYING`] does. The line's number and start time name the stand-in's one
+/// process: the `exec` keeps both, and a later process of the same number started later.
+const PINNED: &str = "read -r own < \"/proc/$$/stat\"\necho \"$own\" > \"${0%/*}/pinned\"\n\
+                      echo \"$# $*\" >> \"${0%/*}/started\"\nexec sleep 60\n";
+
+/// The number and the start time, in the system's clock ticks since the boot, that a line of
+/// `/proc/PID/stat` states: its first value, and the twentieth behind the command's name.
+fn pin(stat: &str) -> Option<(u32, u64)> {
+    let number = stat.split(' ').next()?.parse().ok()?;
+    let (_, values) = stat.rsplit_once(')')?;
+    let started = values.split_whitespace().nth(19)?.parse().ok()?;
+    Some((number, started))
+}
+
 /// Shares in milliseconds that no stand-in reaches.
 const WIDE: [u64; 3] = [120_000; 3];
 
@@ -801,9 +817,14 @@ fn a_program_s_error_stream_reaches_no_line_of_the_case_and_a_missing_digest_lin
 
 /// NO SIGNAL TO THE PROGRAM: a program past its share fails the case with its process number
 /// and still runs, until this case ends it, and no later child starts; a tool past its share
-/// fails the case with its process number and the reap of a child that signal 9 ended. (The
+/// fails the case with its process number and the reap of a child that signal 9 ended, and is
+/// gone. The tool's stand-in pins itself at its launch ([`PINNED`]); the sentence names that
+/// process, and behind the run no entry of its number and start time stands under `/proc`, so
+/// it has ended and its parent has waited for it: a child that ended unwaited keeps its entry.
+/// A later process that took the number started later and turns nothing red. (The
 /// case rejects a build that reaps the tool at another status and names its error file with
-/// the words `unix_wait_status(9)`.)
+/// the words `unix_wait_status(9)`, a build that writes the reap's words and leaves the tool
+/// standing, and one that kills the tool and waits for no end.)
 #[test]
 fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone() {
     let (program, lines, nothing) = (printing(PROGRAM, 0), printing(PASSING, 0), printing("", 0));
@@ -825,11 +846,11 @@ fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone()
     fs::remove_dir_all(dir).unwrap();
 
     let shares = ("none", [120_000, 300, 120_000]);
-    let (dir, ended, _, started) = ran([&program, STAYING, &nothing], HELD, shares);
+    let (dir, ended, _, started) = ran([&program, PINNED, &nothing], HELD, shares);
     let failed = ended.expect_err("the run fails");
     assert!(failed.standing.is_none(), "a tool is not handed back");
     let numbered = failed.said.strip_prefix("measure-pair, process ");
-    let (_, rest) = numbered
+    let (process, rest) = numbered
         .and_then(|rest| rest.split_once(", "))
         .expect(&failed.said);
     let killed = "did not end inside its share of 300ms and was killed, Ok(";
@@ -840,6 +861,15 @@ fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone()
         .expect(&failed.said);
     assert!(reaped.starts_with(killed), "{}", failed.said);
     assert!(reaped.contains("unix_wait_status(9)"), "{}", failed.said);
+    let launched = fs::read_to_string(dir.join("pinned")).expect("the stand-in's pin");
+    let tool = pin(&launched).expect(&launched);
+    assert_eq!(
+        process,
+        tool.0.to_string(),
+        "the sentence names the stand-in"
+    );
+    let stands = fs::read_to_string(format!("/proc/{process}/stat")).unwrap_or_default();
+    assert_ne!(pin(&stands), Some(tool), "{process} stands: {stands}");
     assert!(!started.contains("measure-compare"), "{started}");
     fs::remove_dir_all(dir).unwrap();
 }
