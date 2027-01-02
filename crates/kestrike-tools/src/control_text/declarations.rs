@@ -429,11 +429,33 @@ impl<'c> Depths<'c> {
     }
 }
 
-/// The masked code of one scope text with its outermost delimiter groups, which every name's
-/// lookup in that text shares. The first lookup that needs the groups computes them.
+#[cfg(test)]
+thread_local! {
+    /// How often a [`Scan`] has run [`HEADER`] over its code on this thread.
+    static HEADER_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One match of [`HEADER`] in a text's masked code: a `mod` that is a word of its own.
+struct Keyword {
+    /// Where the match starts: at the line's start for a header that opens its line, and at
+    /// the keyword for every other.
+    start: usize,
+    /// The keyword's offset.
+    at: usize,
+    /// The length of the character of [`SPACE`] behind the keyword, or 0 where none stands
+    /// there.
+    space: usize,
+    /// The run of attributes above a header that opens its line, from the line's start.
+    lined: Option<Range<usize>>,
+}
+
+/// The masked code of one scope text with its outermost delimiter groups and its `mod`
+/// keywords, which every name's lookup in that text shares. The first lookup that needs
+/// the groups computes them, and the first lookup of a name finds the keywords.
 pub(super) struct Scan {
     code: String,
     groups: OnceCell<Vec<Range<usize>>>,
+    keywords: OnceCell<Vec<Keyword>>,
 }
 
 impl Scan {
@@ -441,11 +463,34 @@ impl Scan {
         Self {
             code: rust_text::code(source),
             groups: OnceCell::new(),
+            keywords: OnceCell::new(),
         }
     }
 
     fn groups(&self) -> &[Range<usize>] {
         self.groups.get_or_init(|| nested(&self.code))
+    }
+
+    /// Each match of [`HEADER`] in the code, in source order, by one pass of the pattern
+    /// for every name that is looked up in the text: which `mod` keywords a text holds does
+    /// not depend on the name asked for. A lookup of one name then reads the name behind
+    /// each keyword, and searches the text for none.
+    fn keywords(&self) -> &[Keyword] {
+        self.keywords.get_or_init(|| {
+            #[cfg(test)]
+            HEADER_PASSES.with(|passes| passes.set(passes.get() + 1));
+            let found = HEADER.captures_iter(&self.code).map(|header| {
+                let end = header.get_match().end();
+                let space = header.get(2).map_or(0, |space| space.len());
+                Keyword {
+                    start: header.get_match().start(),
+                    at: end - space - "mod".len(),
+                    space,
+                    lined: header.get(1).map(|run| run.range()),
+                }
+            });
+            found.collect()
+        })
     }
 
     /// The span between the brace at `open`, which stands at the text's outer depth, and the
@@ -564,28 +609,26 @@ fn heads(source: &str, code: &str, keyword: usize, name: &str) -> Option<(Range<
 /// lexer, so every other header of the name's word at the text's outer depth, read by its
 /// tokens ([`heads`]), is a declaration too: [`Declaration::Unseen`], with the run of
 /// [`unseen_run`]. So is a header that is read so and whose brace never closes. One pass of
-/// [`HEADER`] over the text finds them all, and each header's name is parsed and compared
+/// [`HEADER`] over the text finds them all, for every name that is looked up in the text
+/// ([`Scan::keywords`]), and each header's name is parsed and compared
 /// with `name` once.
 /// The answer is in source order, each declaration at the offset of its header's keyword.
 pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Gated<'a>> {
     let code = &scan.code;
     let mut result = Vec::new();
-    let mut at = 0;
-    while let Some(c) = HEADER.captures_at(code, at) {
-        let header = c.get_match();
-        at = header.end();
-        let space = c.get(2).map_or(0, |space| space.len());
-        let keyword = header.end() - space - "mod".len();
+    for found in scan.keywords() {
+        let (keyword, space) = (found.at, found.space);
         let Some((named, certified)) = heads(source, code, keyword, name) else {
             continue;
         };
         // The reader of a line's start takes a header that opens its line, with a space
         // behind its keyword and its name and its delimiter behind spaces alone, under a
         // spelling of the name that the listing certifies.
-        let lined = c.get(1).filter(|_| space > 0 && certified);
+        let lined = found.lined.clone().filter(|_| space > 0 && certified);
         let taken = lined.and_then(|attrs| {
             let rest = code[named.end..].trim_start_matches(spaces);
-            let spaced = code[header.end()..named.start].chars().all(spaces);
+            let behind = keyword + "mod".len() + space;
+            let spaced = code[behind..named.start].chars().all(spaces);
             (spaced && rest.starts_with([';', '{'])).then_some((attrs, rest))
         });
         let unseen = |result: &mut Vec<Gated<'a>>| {
@@ -599,16 +642,15 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
             continue;
         };
         let delimiter = code.len() - rest.len();
-        at = delimiter + 1;
-        if !outermost(scan.groups(), header.start()) {
+        if !outermost(scan.groups(), found.start) {
             continue;
         }
-        let run = &source[attrs.range()];
-        let path = match owned_path(source, code, attrs.range(), header.start()) {
+        let run = &source[attrs.clone()];
+        let path = match owned_path(source, code, attrs.clone(), found.start) {
             Override::Default => None,
             Override::File(path) => Some(path),
             Override::Unread => {
-                let unread = if starts_item(&code[..header.start()]) {
+                let unread = if starts_item(&code[..found.start]) {
                     Declaration::Unknown
                 } else {
                     Declaration::Unowned
@@ -617,11 +659,11 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
                 continue;
             }
         };
+        let masked = &code[attrs];
         if path.is_none()
-            && attrs
-                .as_str()
+            && masked
                 .match_indices("path")
-                .any(|(i, _)| word_edges(attrs.as_str(), i, i + 4))
+                .any(|(i, _)| word_edges(masked, i, i + 4))
         {
             result.push((run, keyword, Declaration::Unknown));
         } else if rest.starts_with(';') {
@@ -643,7 +685,40 @@ mod tests {
     use crate::rust_text::code;
 
     use super::super::items::COMPARED;
-    use super::{COMMENT_READ, Declaration, Depths, Scan, declarations, opens_inner};
+    use super::{
+        COMMENT_READ, Declaration, Depths, HEADER_PASSES, Scan, declarations, opens_inner,
+    };
+
+    /// Which headers a scope text holds does not depend on the name that is looked up in
+    /// it, so the pattern of a header runs over the text once for every name: each lookup
+    /// reads the name behind each keyword that the one pass found. A reader that runs the
+    /// pattern for each name reads a text of many modules once a module, and gives the same
+    /// declarations.
+    #[test]
+    fn the_headers_of_a_text_are_found_by_one_pass_for_every_name() {
+        let source = "mod a {\n}\n#[cfg(test)]\nmod b;\nfn f() {} mod c {}\nmod r#mod;\n";
+        let scan = Scan::new(source);
+        let before = HEADER_PASSES.get();
+        for (name, kind) in [
+            ("a", "inline"),
+            ("b", "file"),
+            ("c", "unseen"),
+            ("r#mod", "file"),
+            ("d", "none"),
+            ("a", "inline"),
+        ] {
+            let found = declarations(source, &scan, name);
+            let read = match &found[..] {
+                [] => "none",
+                [(_, _, Declaration::Inline(..))] => "inline",
+                [(_, _, Declaration::File(None))] => "file",
+                [(_, _, Declaration::Unseen)] => "unseen",
+                _ => "other",
+            };
+            assert_eq!(read, kind, "{name}");
+        }
+        assert_eq!(HEADER_PASSES.get() - before, 1, "the passes of six lookups");
+    }
 
     /// One header's name is parsed and compared with the listed name once, whatever the
     /// walk then takes the header for. The comparison is of normal forms, so a name the
