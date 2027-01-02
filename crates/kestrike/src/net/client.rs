@@ -6,7 +6,7 @@
 //! - Every received datagram is parsed with its truncation flag and authenticated under the owner's key. Every frame but an ownership frame is admitted by the session table before any request state reads it. A response frame is then admitted by the shared shard route, which raises the shard's high-water to the session's tenure and admits the frame only while the route is Bound to that tenure; once it refuses, the poll ends the session's GETs with `SessionMismatch` and its uploads, and requests on the session are refused with `Unrouted` until a later poll finds the route Bound to the session's tenure or a READY activates another session. Ownership frames (Holder, WrongOwner, Heartbeat and ProbeReply) merge into the shard routes on authentication alone, and a repeated one merges to the route it already produced; one withdraws a binding only as a WrongOwner of the active session, admitted above every sequence that session admitted and naming its tenure, while that session made the route's latest binding admission (`ShardRoutes::reply`). A client that holds a declared shard (`Client::declare`) hands the routes the frames of that shard alone: a READY of another shard activates a session that is withheld for its whole life, and an ownership frame of another shard is dropped. A receive batch authenticates its parsed datagrams two at a time, in order, each with the verdict it gets alone.
 //! - The session opens through HELLO, CHALLENGE, CONFIRM and READY. The client resends its bootstrap frame after `bootstrap_retry_us`, at most `bootstrap_attempts` times per opening or accepted CHALLENGE, so an absent owner ends the opening with [`SessionState::Failed`]; a CHALLENGE that still arrives reopens it. A resend repeats the pending handshake's CONFIRM up to [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) times and then sends a fresh HELLO, so an opening whose CONFIRM keeps mismatching restarts the handshake when `bootstrap_attempts` exceeds that bound. A GET needs the active session, and replacing a session, or spending its send sequence, ends its GETs with `SessionMismatch` and its PUTs `Unknown`, or `NotStarted` when no send call reached any of their frames.
 //! - [`initialize`](Client::initialize) accepts only caps the wire can carry and a receive pool whose buffers' data room holds a complete protocol datagram, so every opening can encode its HELLO and every DATA frame can arrive whole, and whose configured control reserve holds the device ring's posted buffers plus one batch, so at initialization the data buffers that grants count and the buffers the ring and one batch hold are separate buffers. A retirement after initialization lowers the pool's data cap by one, and data leases live at that moment may exceed the cap, which leaves the reserve short by the excess until they drain ([`PacketPoolReport::reserve_shortfall`](super::PacketPoolReport::reserve_shortfall)).
-//! - The caller's thread owns the client and runs it to completion: it calls [`poll`](Client::poll) in its own loop, and [`next_deadline_us`](Client::next_deadline_us) names the earliest retry, expiry or bootstrap deadline, or 0 while a frame is due and the transport takes sends; a refused send is due again one retry interval later, so every due frame has a finite deadline.
+//! - The caller's thread owns the client and runs it to completion: it calls [`poll`](Client::poll) in its own loop, and [`next_deadline_us`](Client::next_deadline_us) names the earliest retry, expiry or bootstrap deadline, or 0 while a frame is due and the transport takes sends; a refused send is due again one retry interval later, so every due frame has a finite deadline. NOT KEPT in the two states that the one rule on the put-back in the module text of [`fetch`](super::fetch) names, where a refused frame is due no longer.
 //! - Fragment leases borrow the caller's receive pool and release board, which outlive the client, so a lease stays valid after poll, timeout, cancel and close until the application drops it.
 
 // The tests of this module and of the modules below it build in the
@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold. At a client that holds a declared shard (`Client::declare`), also the frames that reach no route: each response frame that the session table admits on a session whose READY named another shard, and each ownership frame of another shard.
     pub unrouted: u32,
-    /// The transport refused a send, which stays due for the next poll.
+    /// The transport refused a send, which stays due for the next poll. NOT KEPT in the two states that the one rule on the put-back in the module text of [`fetch`](super::fetch) names: the flag says what the transport returned in this poll.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
@@ -1517,7 +1517,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             Sent::Failed(None).record(report);
             *refused_retry_us = Some(now_us.saturating_add(config.upload.retry_us));
         }
-        // Only the sealed prefix goes to the transport; every staged frame past the ones it took or lost is due again and stays due where its request and its session outlast the turn, but for a final ACK whose kept receipt does not outlast the poll, as the fetch core's module text states.
+        // Only the sealed prefix goes to the transport; every staged frame past the ones it took or lost stays due. NOT KEPT in the two states that the fetch core's module text names at its one rule on the put-back.
         let total = data + sealed;
         // Where the datagram that starts at the poll's first frame ends: the GET block when it starts there.
         let first = if block.contains(&0) {
@@ -1567,7 +1567,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 (false, _) => config.upload.retry_us,
             };
             *refused_retry_us = Some(now_us.saturating_add(retry_us));
-            // The frames the transport refused are due again for the next sending poll where their request and its session outlast this turn: a session whose send sequence ran out in it is ended behind this put-back, with its requests. A final ACK stays due only where its kept receipt outlasts this poll, which is the fetch core's exception.
+            // The frames the transport refused stay due for the next sending poll. NOT KEPT in the two states that the fetch core's module text names at its one rule on the put-back.
             for frame in &asked[done.min(fetched)..] {
                 fetch.unsend(requests, *frame);
             }
@@ -2227,7 +2227,8 @@ fn seal_tagged<'b>(
 /// Returns `(done, reached)` in frames, each at a datagram's end: `done` counts the frames the transport took or lost,
 /// and `reached` the frames that some call carried. A failed call loses its leading datagram whole: its frames count
 /// in `done` and add nothing to [`PollReport::sent`], and the next call starts at the datagram after it. The
-/// transport reported none of the frames from `done` on taken, and the caller keeps them due.
+/// transport reported none of the frames from `done` on taken, and the caller keeps them due. NOT KEPT in the two
+/// states that the fetch core's module text names at its one rule on the put-back.
 ///
 /// A call fills an array of [`SEND_CHUNK`] datagrams, except a call whose first datagram carries every frame that
 /// is left, which passes that one datagram through [`send_one`]. That is the call of a poll whose one frame is a

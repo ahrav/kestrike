@@ -225,7 +225,7 @@ pub struct Upload {
     phase: Phase,
     serial: u64,
     shape: Option<Shape>,
-    /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
+    /// The first fragment's length. NOT KEPT for an object shorter than this value, whose first fragment is the object's whole length: the value is the cut, the limit that `cut_fragment` holds the first fragment to. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
     cut: u32,
     ahead: u32,
     lead: bool,
@@ -1170,7 +1170,7 @@ impl<'a> UploadCore<'a> {
         requests.upload(id)?.outcome
     }
 
-    /// The first-fragment cut of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise. The cut is the geometry's limit on the first fragment's length and not that fragment's length: the first fragment of an object shorter than the cut is shorter.
+    /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise. NOT KEPT for an object shorter than the returned value: the value is the upload's cut, the limit on the first fragment's length, and that object's first fragment is the object's whole length. `Some` names the phase in which `supply_with` takes fragments and reserves no source slot: `supply_with` can still refuse with `SupplyRefused::Slots`.
     ///
     /// # Panics
     ///

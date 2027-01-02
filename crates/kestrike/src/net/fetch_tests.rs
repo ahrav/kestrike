@@ -1996,7 +1996,7 @@ pub(super) fn deliver_at<'p>(
     client.data(session, &header, lease, now_us);
 }
 
-/// The DATA frame `frame` encoded under the epoch of `session` and parsed again: the header parsed from the datagram's bytes, and those bytes, with `body` behind the header. The header is a parsed one whose epoch matches the session's, and no more: the helper runs no session table, and [`datagram`] fixes the frame's transport fields, its sequence at 1. A case that hands the core a DATA header beside a lease takes both from here, so the two are one frame's.
+/// The DATA frame `frame` encoded under the epoch of `session` and parsed again: the header parsed from the datagram's bytes, and those bytes, with `body` behind the header. The header is a parsed one whose epoch matches the session's, and no more: the helper runs no session table, and [`datagram`] fixes the frame's transport fields, its sequence at 1. The header and the bytes that the helper returns are one frame's, so a case that hands the core that header beside a lease of those bytes hands over one frame. `every_client_path_allocates_nothing` builds its pairs itself, and its oversize row rewrites the header's request ID and leaves the lease's bytes, so the header in that lease names the other request.
 fn admitted_data(crc: Crc32c, session: Admitted, frame: Header, body: &[u8]) -> (Header, Vec<u8>) {
     let bytes = datagram(crc, frame, session.epoch, 1, [body, &[]]);
     let header = parse(crc, &bytes, false)
@@ -3801,7 +3801,7 @@ fn a_core_refuses_another_boards_namespace() {
     ours.core.tick(&mut theirs.requests, 0);
 }
 
-/// `take` of a kept core refuses a successor on its own board. The successor's own fetch runs ahead of the crossed call and raises nothing, and the pairing's panic is held to the kept core's call alone.
+/// `take` of a kept core refuses a successor on its own board. The successor's own fetch runs ahead of the crossed call and raises nothing, and the pairing's panic is held to the kept core's call alone. The check takes the panic's words as a `&str` payload alone: the same words raised as a `String` fail it.
 #[test]
 fn a_kept_core_hands_out_nothing_from_a_successor() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -3823,7 +3823,7 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     );
 }
 
-/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header is one a caller can hand over: decoded from a DATA datagram of one whole fragment, encoded under the session's epoch. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, one whose check stands behind its route lookup returns from the second, and a panic of the successor's own calls fails the case where it is raised.
+/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header is one a caller can hand over: decoded from a DATA datagram of one whole fragment, encoded under the session's epoch. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, and one whose check stands behind the early return of its route lookup returns from the second. A check that stands behind the lookup and ahead of that return panics in both rows. So the rows do not show that the check comes ahead of the first read of the namespace: the body of `destined` shows that. Each row takes the panic's words as a `&str` payload alone, and the same words raised as a `String` fail it. A panic of the successor's own calls fails the case where it is raised.
 #[test]
 fn a_kept_core_names_no_destination_in_a_successor() {
     let crc = Crc32c::detect();
@@ -3897,7 +3897,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
-/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, and the row behind it a wire ID of the same wire slot that their namespace routes to no request. Each of the two sees whether the call raises the pairing's panic and nothing of what it returns: a `destined` without the check raises it in neither, and one whose check stood behind the route lookup does not raise it in the second. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
+/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, and the row behind it a wire ID of the same wire slot that their namespace routes to no request. Each of the two sees whether the call raises the pairing's panic and nothing of what it returns: a `destined` without the check raises it in neither, and one whose check stood behind the early return of the route lookup does not raise it in the second. One whose check stood behind the lookup and ahead of that return raises it in both. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
     ours: &mut Fetcher<'p>,

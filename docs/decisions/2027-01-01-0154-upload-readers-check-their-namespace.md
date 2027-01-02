@@ -10,8 +10,20 @@ than the one the core was built with, the two readers now panic with
 the pairing's words. Until now `first` read the given namespace's
 upload and returned its first-fragment cut while that upload takes
 data, and `holds_share` held the given table's census against the
-core's own count of uploads, both with no check. The cut that `first`
-returns for the core's own namespace does not change.
+core's own count of uploads, both with no check. The value that
+`first` returns for the core's own namespace does not change.
+
+That value is the upload's cut: the limit to which
+`FragmentGeometry::cut_fragment` of
+`crates/kestrike/src/net/geometry.rs` holds the first fragment's
+length. The doc of `first` says "The first fragment's length
+of upload `id`", and the doc of the field `cut` says "The first
+fragment's length." NOT KEPT for an object shorter than the cut: its
+first fragment is the object's whole length. Both docs keep their
+sentence and carry that mark. `Some` names the phase in which
+`supply_with` takes fragments and reserves no source slot. The
+request driver hands the value to `cut_fragment` and cuts no buffer
+by it alone.
 
 Reason: the upload core's check already says that the core requires
 the namespace used at construction and that a mismatch panics, and

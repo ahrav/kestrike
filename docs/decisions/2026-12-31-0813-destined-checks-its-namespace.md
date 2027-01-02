@@ -17,11 +17,37 @@ narrower text that names the methods with the check and leaves
 such method refuses, returns another namespace's request with an
 offset or indexes past the core's own window. The check holds one
 invariant: a core reads and indexes by the namespace it was built
-with, and by no other. It says nothing of a frame's origin: for its
-own namespace `destined` names a destination for a header whose
-routing fields match a live GET, which lies in that GET's window and
-whose window entry is empty, and the frame is taken only behind
-authentication and session admission.
+with, and by no other. It says nothing of a frame's origin, and it
+enforces no order between a lookup and a frame's authentication or
+its session's admission. For its own namespace `destined` names a
+destination for a header whose routing fields match a live GET, which
+lies in that GET's window and whose window entry is empty.
+
+The rule on that order stands untouched, in two module texts. The module
+text of `crates/kestrike/src/net/client.rs` says: "Every frame but an
+ownership frame is admitted by the session table before any request
+state reads it." The module text of `crates/kestrike/src/net/mod.rs`
+says: "Every received frame is authenticated per principal by a
+[`KeyRing`] before [`Sessions`] or any request state reads it".
+NOT KEPT for one lookup and one copy, which the entry of 2026-12-30 in
+`docs/DECISIONS.md` on a fragment's body put ahead of the check.
+
+- The lookup. `Inbox::aim` hands `destined` the parsed header of a
+  DATA frame with a body. `destined` reads the route, the request and
+  the window entry that the header names. No key has checked the frame
+  then, and no session has admitted it.
+- The copy. Where the caller's sink lends the place in the get's buffer
+  that the lookup named, the tag check that follows copies the frame's
+  body to it ahead of its verdict. A frame whose tag fails leaves no
+  byte there: the case
+  `a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination`
+  of `crates/kestrike/src/net/client_tests.rs` holds that.
+
+Three acts stand behind authentication, which `Inbox::alone` or the
+pair's check gives, and behind the session's and the route's
+admission, which `Inbox::dispatch` gives. Acceptance: the fetch core
+takes the fragment. Retention: its window holds the fragment's lease.
+Exposure: the application reads the fragment.
 
 No path of the product reaches a mismatch. The one caller outside
 tests, `Inbox::aimed` of `crates/kestrike/src/net/client.rs`, holds the
