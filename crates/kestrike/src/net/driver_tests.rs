@@ -2,7 +2,7 @@
 //!
 //! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -4277,12 +4277,20 @@ fn refusal_and_table(
         drawn += 1;
         fixed(if stand.one_nonce { 0xC0 } else { 0xC0 + drawn })(nonce)
     };
+    let live = crate::instrument::live_bytes();
     let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
+    HELD.set(crate::instrument::live_bytes().wrapping_sub(live));
+
     let refused = built.err();
     if let Some(refused) = refused {
         assert_eq!(*budget, before, "{refused:?} left the budget charged");
     }
     (refused, drawn, [ahead, (table.held(), table.refused())])
+}
+
+thread_local! {
+    /// The bytes that the last build of [`refusal_and_table`] on this thread left live on it, by the allocator's own count: the live bytes behind the build's return, with its result standing, less those ahead of its call.
+    static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
 /// [`refusal_and_table`] without the table's counts.
@@ -4303,6 +4311,26 @@ fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<Driver
         assert_eq!(drawn > 0, reached, "{refused:?}");
     }
     refused
+}
+
+/// THE BUILD HOLDS THE BYTES IT DEBITS, by the allocator's own count, the place of its counts of refused puts and invalidates among them. A driver of one client is built over a budget that holds it, at a table of one entry and at the cases' table. The bytes that the build left live on its thread, the live bytes behind its return less those ahead of its call, are the bytes the budget was debited, less the list of the one peer's memory, which the fixture allocated ahead of the build and the build consumed. The allocator's count comes from no function that sizes a charge.
+///
+/// The case rejects a charge that leaves out the place of the counts, which the build allocates all the same: the build then holds more bytes than it debited, by the size of that place. It rejects a place that is debited and not allocated, which holds fewer.
+#[test]
+fn the_build_holds_live_the_bytes_it_debits_the_place_of_its_counts_among_them() {
+    for entries in [1, ENTRIES] {
+        let mut budget = EngineBudget::new(1 << 24);
+        let config = DriverConfig {
+            entries,
+            ..config()
+        };
+        assert_eq!(refusal(config, &mut budget), None, "the build fits");
+        assert_eq!(
+            HELD.get() + size_of::<PeerMemory<'_>>(),
+            budget.used(),
+            "{entries} entries: the bytes the build left live, with the list of one peer's memory that it consumed, beside the bytes it debited"
+        );
+    }
 }
 
 /// A driver of one client takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build. The build's three charges are told apart by the refusals at their boundaries: a budget of one byte is refused for the table's charge, a budget of exactly that charge is refused for the request table's, which equals the endpoint's own account of it, and a budget of exactly the two is refused by the client's first charge with both charged. A build that charged the request table to another budget, or that tested a charge against the budget and did not keep it, fails at the second or the third boundary.
