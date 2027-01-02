@@ -50,6 +50,7 @@ mod successor;
 mod survey;
 mod takeover_detach;
 mod takeover_fence;
+mod takeover_hold;
 mod takeover_set;
 mod tick;
 mod turns;

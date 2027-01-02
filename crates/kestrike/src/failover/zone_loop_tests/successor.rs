@@ -1966,7 +1966,7 @@ pub(super) fn held_round(cell: &mut Cell, holds: Host) -> Option<Host> {
     slot_host(cell, 1)
 }
 
-fn hold_zone(cell: &mut Cell, held: bool) {
+pub(super) fn hold_zone(cell: &mut Cell, held: bool) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     listing.version += 1;
     listing.zone_hold = held;
