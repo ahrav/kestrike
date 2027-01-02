@@ -87,7 +87,7 @@
 //! whole, and the owner's source ports with the count of answers taken from each and the count of
 //! datagrams from every other source. It passes on a whole fill, read back: the load ended as the
 //! parent's passes, it filled a key, that key read back exact, and one such datagram or more left.
-//! A load whose objects hold two fragments, 16,384 bytes or more, sends one in every PUT. A fill
+//! A load whose objects hold one whole fragment, 8,192 bytes or more, sends one in every PUT. A fill
 //! that a stop ended ahead of its first PUT filled no key and read none back: its closing line says
 //! so and ends in `status=fail`.
 //!
@@ -256,15 +256,26 @@
 //! show a hosted client reconnecting or a standby taking over."
 //!
 //! Beside that sentence: every datagram of the observer leaves from one source port, where a hosted
-//! endpoint sends from eight, so the owner's receive is shown on one flow. The writer's keys are never
-//! read back, and the one record of its acknowledged PUTs is its own lines. `check` gives `ok` where
-//! every key misses behind a warm or a cold open. No code here holds that a restart happened, and the
-//! `TENURE` line decides nothing. That the owner served over its native path rests on the run's
+//! endpoint sends from eight, so the owner's receive is shown on one flow. The keys of `write` are
+//! never read back, and the one record of its acknowledged PUTs is its own lines; `write_on` keeps
+//! a record, which `read_back` reads. `check` gives `ok` where every key misses behind a warm or a
+//! cold open. No code here holds that a restart happened, and the `TENURE` line decides nothing.
+//! That the owner served over its native path rests on the run's
 //! setup. The first hit's time runs over the kernel's path with no bring-up, and compares with no
 //! time of the hosted client's row. The reader's times run over the kernel's path as well, from one
 //! source port. The time from a signal to the first answer of the later tenure holds the opening of a
 //! session and is no finer than the longest wait of one GET, which a GET in flight at the owner's
 //! return can last.
+//!
+//! Across a change of owner three further entry points stand beside the four, and one that judges
+//! over files: `write_on` writes on behind a PUT that is not published and keeps a record of each
+//! PUT, `read_back` reads that record's acknowledged keys back from the next owner, `ask_on` asks
+//! the former owner by the clock to the end of its time, and `judge_asked` names the answers of the
+//! former owner that lie behind the next owner's first answer. Each is ignored by default and run
+//! by hand as the four are. Their bodies, their words and their lines stand in the child module
+//! `across`, whose text states them.
+
+mod across;
 
 use std::cell::Cell;
 use std::io::ErrorKind;
@@ -1649,6 +1660,41 @@ fn read() {
         })
     });
     ended(ran.unwrap_or_else(|unwound| std::panic::resume_unwind(unwound)));
+}
+
+/// Writes the keys of the parent's text on to the owner at `KESTRIKE_PEER` through a kernel UDP
+/// socket, behind each PUT that is not published as behind one that is, to the end of its seconds,
+/// and keeps a record of each PUT (the text of the module `across` states the words and the lines).
+#[test]
+#[ignore = "needs a real owner: the client host's data address and base port named by KESTRIKE_OBSERVER, the serving owner's by KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, the KESTRIKE_EXERCISE_* values and the KESTRIKE_WRITER_* words of the text of the module across"]
+fn write_on() {
+    across::write_on();
+}
+
+/// Reads the acknowledged keys of a writer's record back from the owner at `KESTRIKE_PEER` through
+/// a kernel UDP socket and prints the `ACKED` and the `RESULT` line (the text of the module
+/// `across` states the words and the lines).
+#[test]
+#[ignore = "needs a real owner: the client host's data address and base port named by KESTRIKE_OBSERVER, the next owner's by KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, its open file named by KESTRIKE_OPEN_LINE, a writer's record named by KESTRIKE_WRITER_RECORD and the KESTRIKE_EXERCISE_* values of the text of the module across"]
+fn read_back() {
+    across::read_back();
+}
+
+/// Asks the owner at `KESTRIKE_PEER` through a kernel UDP socket, by the clock and to the end of
+/// its seconds, for a filled key, for a PUT of a key of its own and for the late key (the text of
+/// the module `across` states the words and the line).
+#[test]
+#[ignore = "needs a real owner: the client host's data address and base port named by KESTRIKE_OBSERVER, the former owner's by KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, the KESTRIKE_EXERCISE_* values, the KESTRIKE_ASKER_* words and KESTRIKE_LATE_KEY of the text of the module across"]
+fn ask_on() {
+    across::ask_on();
+}
+
+/// Names the answers of an asker's line that lie behind the next owner's first answer, over files
+/// and with no owner (the text of the module `across` states the words and the line).
+#[test]
+#[ignore = "needs the lines of a run: an asker's line in the file named by KESTRIKE_ASKED_LINE, the next owner's first answer in the file named by KESTRIKE_FIRST_ANSWER and the clock error of KESTRIKE_CLOCK_ERROR_US, as the text of the module across states them"]
+fn judge_asked() {
+    across::judge_asked();
 }
 
 /// The microseconds one turn of a case's pump moves its clock.
