@@ -5564,9 +5564,16 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
 /// three fragments, and each link holds one transmit reference at a time,
 /// so the fragments reach a client one by one. Client 1 asks for the
 /// object and is cancelled behind the first fragment a step of its get
-/// took, so its driver ends the get cancelled with the mark of a take. With the record of the bytes armed, the bytes
+/// took, so its driver ends the get cancelled with the mark of a take:
+/// the case holds the terminal handed out to `Cancelled` under no
+/// endpoint, with no outcome of an engine. With the record of the bytes
+/// armed, the bytes
 /// are a prefix of the upload and the get counts as refused with no
-/// failure. Under clients that arm no record of the bytes, the same get
+/// failure. Under a record whose entry holds another first byte, the
+/// bytes are a prefix of no upload, and the get fails the rule on bytes
+/// that no one upload of its key wrote: a cancelled get's bytes are held
+/// to a prefix, and are not waved through for the ending. Under clients
+/// that arm no record of the bytes, the same get
 /// fails the rule on an incomplete GET that exposed none, and so it does
 /// under a record that keeps the get's entry with no byte in it: an entry
 /// of no byte says as little of what the take handed out as no entry.
@@ -5577,15 +5584,30 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
 /// check no prefix.
 #[test]
 fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check() {
+    use crate::net::driver::Outcome as Ended;
+    /// What the clients hand a partition as the record of the get's bytes.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Record {
+        Kept,
+        Garbled,
+        Unarmed,
+        Emptied,
+    }
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
     let one_by_one = crate::net::link::LinkLimits {
         tx_slots: 1,
         ..crate::net::link::UNBOUNDED
     };
-    for (armed, emptied) in [(true, false), (false, false), (true, true)] {
-        let _unarmed = (!armed).then(super::clients::unarmed);
-        let _emptied = emptied.then(super::clients::emptied);
+    for record in [
+        Record::Kept,
+        Record::Garbled,
+        Record::Unarmed,
+        Record::Emptied,
+    ] {
+        let _unarmed = (record == Record::Unarmed).then(super::clients::unarmed);
+        let _emptied = (record == Record::Emptied).then(super::clients::emptied);
+        let _garbled = (record == Record::Garbled).then(super::clients::garbled);
         let mut judged = false;
         super::partitioned(
             (&setups[..2], &draws, false),
@@ -5609,6 +5631,7 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
                     checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
                     "the premise: owner 0 published key 0's upload"
                 );
+                let _witness = super::clients::witnessing();
                 let get = cells[0].get(1, 0, (0, 0), false, now);
                 assert_eq!(get, super::APPLIED);
                 driven_together(
@@ -5630,18 +5653,34 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
                     &mut now,
                     |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
                 );
-                let lost = Some(super::Failure::Violation(
-                    Obligation::Bytes,
-                    cataloged("an incomplete GET exposed no bytes"),
-                ));
+                assert_eq!(
+                    (
+                        super::clients::witnessed(),
+                        super::clients::witnessed_engines()
+                    ),
+                    (vec![(Ended::Cancelled, None)], vec![None]),
+                    "{record:?}: the premise: the driver ended the get cancelled, with no outcome of an engine"
+                );
+                let failed = |rule| {
+                    Some(super::Failure::Violation(
+                        Obligation::Bytes,
+                        cataloged(rule),
+                    ))
+                };
                 assert_eq!(
                     (checker.first.get(), checker.reached.refused, checker.last),
-                    if armed && !emptied {
-                        (None, 1, None)
-                    } else {
-                        (lost, 0, None)
+                    match record {
+                        Record::Kept => (None, 1, None),
+                        Record::Garbled => {
+                            let rule =
+                                "an incomplete GET exposed bytes no one upload of its key wrote";
+                            (failed(rule), 0, None)
+                        }
+                        Record::Unarmed | Record::Emptied => {
+                            (failed("an incomplete GET exposed no bytes"), 0, None)
+                        }
                     },
-                    "armed {armed}, emptied {emptied}: a cancelled get behind a take"
+                    "{record:?}: a cancelled get behind a take"
                 );
                 judged = true;
             },

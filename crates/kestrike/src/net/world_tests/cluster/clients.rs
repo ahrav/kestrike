@@ -186,6 +186,10 @@ thread_local! {
     /// the driver's mark still says that a step of the get took a
     /// fragment.
     static EMPTIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case's planted defect: the record of a get's bytes that the
+    /// clients hand a partition holds its first byte changed, so the bytes
+    /// are a prefix of no upload.
+    static GARBLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One terminal the clients handed a partition: its outcome and the
@@ -194,8 +198,10 @@ type HandedOut = (Outcome, Option<u32>);
 
 thread_local! {
     /// A case's record of each terminal the clients hand a partition, in
-    /// the order handed, once a case has asked for it.
-    static HANDED_OUT: RefCell<Option<Vec<HandedOut>>> = const { RefCell::new(None) };
+    /// the order handed, once a case has asked for it, each beside the
+    /// outcome an engine gave its operation.
+    static HANDED_OUT: RefCell<Option<Vec<(HandedOut, Option<Fetched>)>>> =
+        const { RefCell::new(None) };
 }
 
 /// A case's record of the terminals handed out, which ends where this
@@ -219,7 +225,20 @@ pub(super) fn witnessing() -> Witnessing {
 
 /// The record [`witnessing`] started, so far.
 pub(super) fn witnessed() -> Vec<HandedOut> {
-    HANDED_OUT.with_borrow(|record| record.clone().unwrap_or_default())
+    HANDED_OUT.with_borrow(|record| {
+        let handed = record.iter().flatten();
+        handed.map(|(terminal, _)| *terminal).collect()
+    })
+}
+
+/// The outcome an engine gave the operation of each terminal that
+/// [`witnessed`] lists, in the same order: `None` for an operation that
+/// its driver ended with no outcome of an engine.
+pub(super) fn witnessed_engines() -> Vec<Option<Fetched>> {
+    HANDED_OUT.with_borrow(|record| {
+        let handed = record.iter().flatten();
+        handed.map(|(_, engine)| *engine).collect()
+    })
 }
 
 /// The planted defect of [`naming`], taken out again where this drops.
@@ -254,6 +273,23 @@ impl Drop for Emptied {
 pub(super) fn emptied() -> Emptied {
     EMPTIED.set(true);
     Emptied
+}
+
+/// The planted defect of [`garbled`], taken out again where this drops.
+pub(super) struct Garbled;
+
+impl Drop for Garbled {
+    fn drop(&mut self) {
+        GARBLED.set(false);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, a record of the engines' fragments whose entry for a get
+/// holds another first byte than the engine handed out.
+pub(super) fn garbled() -> Garbled {
+    GARBLED.set(true);
+    Garbled
 }
 
 /// The planted defect of [`unadmitting`], taken out again where this drops.
@@ -424,7 +460,7 @@ impl<'m> Clients<'m> {
         let (_, mut terminal, engine) = self.decided.remove(at);
         HANDED_OUT.with_borrow_mut(|record| {
             if let Some(record) = record {
-                record.push((terminal.outcome, terminal.endpoint));
+                record.push(((terminal.outcome, terminal.endpoint), engine));
             }
         });
         if let Some(named) = NAMING.get() {
@@ -437,6 +473,11 @@ impl<'m> Clients<'m> {
         let mut exposed = driver::take_exposed(&terminal);
         if let Some(exposed) = exposed.as_mut().filter(|_| EMPTIED.get()) {
             exposed.bytes.clear();
+        }
+        if let Some(first) = (exposed.as_mut().filter(|_| GARBLED.get()))
+            .and_then(|exposed| exposed.bytes.first_mut())
+        {
+            *first ^= 1;
         }
         Some(Decided {
             terminal,
