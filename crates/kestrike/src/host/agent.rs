@@ -97,8 +97,10 @@
 //!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
 //!   the agent, which keeps it in memory only. It clears as well where the agent's caller states that the volume's
-//!   store was erased ([`Agent::erased`]), which drops the volume's row and each status kept of it for a later
-//!   report with the latch: the lab build's supervisor alone says so, where its record reads emptied. A `Starting` status with no entry is its incarnation's first, so one
+//!   store was erased ([`Agent::erased`]), which drops each status kept of the volume for a later report with the
+//!   latch, and takes the volume's row out of the rows: the lab build's supervisor alone says so, where its record
+//!   reads emptied. The row's status keeps its entry in the reports while it is fresh (AGENT of the host report's
+//!   record), so a final held status, which seals from its latch alone, seals none behind that word. A `Starting` status with no entry is its incarnation's first, so one
 //!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
 //!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
@@ -689,6 +691,11 @@ pub struct Agent {
     /// (INCARNATION-ORDER).
     newest: Vec<Newest>,
     left: Vec<Left>,
+    /// The row of each volume whose store the agent's caller said was erased ([`Agent::erased`]), as the row stood
+    /// at that word, one a volume. A seal reads its status where it reads a fresh row, and nothing else reads it.
+    /// It stays until its status is more than the freshness bound old from its receipt or until the agent takes
+    /// a status of its volume, whichever comes first.
+    stayed: Vec<Received>,
     unserved: Vec<Unserved>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
@@ -805,6 +812,7 @@ impl Agent {
             noticed: Vec::new(),
             newest: Vec::new(),
             left: Vec::new(),
+            stayed: Vec::new(),
             unserved: Vec::new(),
             synced: None,
             gaps: Gaps {
@@ -1179,7 +1187,9 @@ impl Agent {
         };
         // A volume gives a report at most one candidate, since the report's codec refuses a second entry of one
         // volume: the status kept of it for a later report, else its latch, else its row. A stale row gives one only
-        // for a start that began short, and a row that is a final held status gives none. The first `MAX_ENTRIES`
+        // for a start that began short, and a row that is a final held status gives none. A row that stayed behind
+        // an erased store (`Agent::erased`) gives one as a fresh row does, behind the fresh rows of its pass: its
+        // volume holds no kept status, no latch and no row. The first `MAX_ENTRIES`
         // candidates that seal are the report's.
         let (entries, refused): (Vec<VolumeEntry>, u64) = {
             // What a candidate seals: its status's own entry, or the one the agent makes for a start that began
@@ -1245,8 +1255,13 @@ impl Agent {
                         && !placed(held)
                 })
             };
+            let stayed = || {
+                let fresh = |kept: &&Received| kept.fresh_at(now, self.stale_us);
+                (self.stayed.iter().filter(fresh)).map(|kept| &kept.status)
+            };
             let pass = |first: bool| {
                 (self.fresh(now).filter(move |row| listed(row) == first))
+                    .chain(stayed().filter(move |row| listed(row) == first))
                     .filter_map(|row| {
                         match (self.latched.iter()).find(|held| held.volume == row.volume) {
                             Some(held) => stands_at(row).then_some(held),
@@ -1285,8 +1300,10 @@ impl Agent {
                 .filter_map(seals)
                 .take(MAX_ENTRIES)
                 .collect();
-            // The count runs over every fresh row and every standing latch, whatever place the passes give it.
-            let read = (self.fresh(now).filter(|row| !Self::final_held(row)))
+            // The count runs over every fresh row, every row that stayed behind an erased store while it is as
+            // fresh, and every standing latch, whatever place the passes give it.
+            let read = (self.fresh(now).chain(stayed()))
+                .filter(|row| !Self::final_held(row))
                 .chain(self.latched.iter().filter(standing));
             let left_out = read.filter(|status| status.entry.is_some() && seals(status).is_none());
             (entries, left_out.count() as u64)
@@ -1560,7 +1577,8 @@ impl Agent {
     }
 
     fn expire(&mut self, now: u64) {
-        let grace = self.grace();
+        let (grace, stale_us) = (self.grace(), self.stale_us);
+        (self.stayed).retain(|kept| kept.fresh_at(now, stale_us));
         (self.left).retain(|left| match &left.kept {
             Stays::Exit(_) => true,
             Stays::Final(_, taken) | Stays::Last(_, taken) => now.saturating_sub(*taken) <= grace,
@@ -1584,24 +1602,53 @@ impl Agent {
         self.noticed.retain(|&(of, _)| of != volume);
     }
 
-    /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
-    /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
-    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
-    /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
-    /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
+    /// Ends what the agent holds of `volume` beyond a fresh status: its latch with the grace that runs on it
+    /// (HELD-RESTART-LATCH), and each exit, final status and last status that the agent kept of the volume for a
+    /// later report. The caller says so where the store those statuses spoke of was erased under an agent that
+    /// runs on, as the lab build's supervisor does where its record reads emptied by a `reset`. The volume's row
+    /// leaves the rows, so the receipt of a later status, the health bit and a heartbeat read no row of the
+    /// volume, and its status stays for the seal alone: each later report carries its entry, as the status gave
+    /// it, while the status is at most the freshness bound old from its receipt and the agent has taken no later
+    /// status of the volume, which ends it as a status that takes a row ends the row's. A final held status seals
+    /// from its latch alone, so behind the call it seals no entry. The entry says what its status said of the
+    /// store ahead of the call and nothing of the store behind it; the agent makes no store act and no device
+    /// act, of this entry as of every other. The order of
     /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
     /// stay: they are the agent's boot's and its processes' and not the store's, so a late status of an
     /// incarnation below the volume's newest is dropped behind the call as ahead of it. The one caller's agent is
-    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and what
-    /// HOST-HEALTH then reads of a role whose row the call dropped is held by no case.
+    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and
+    /// HOST-HEALTH reads no row of the volume until the agent takes its next status, a held one included.
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "the supervisor's sealer alone calls it")
     )]
     pub(crate) fn erased(&mut self, volume: VolumeId) {
         self.unlatch(volume);
-        (self.statuses).retain(|kept| kept.status.volume != volume);
         (self.left).retain(|left| left.volume != volume);
+        let row = (self.statuses.iter()).position(|kept| kept.status.volume == volume);
+        if let Some(at) = row {
+            (self.stayed).retain(|kept| kept.status.volume != volume);
+            self.stayed.push(self.statuses.remove(at));
+        }
+    }
+
+    /// Whether the agent holds at `now` a status of `volume` that stayed behind its caller's word that the
+    /// volume's store was erased ([`Agent::erased`]) and whose entry a seal at `now` can carry: the status is at
+    /// most the freshness bound old, it is no final held status, its entry is its own ([`Agent::own_entry`]) and
+    /// it encodes under the status's phase and exit label ([`Agent::stamped`]). The supervisor's sealer asks
+    /// behind the turn that said the word, for the line its shell says of the entries of the erased cycle.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "the supervisor's sealer alone calls it")
+    )]
+    pub(crate) fn stays(&self, volume: VolumeId, now: u64) -> bool {
+        let seals = |status: &Status| {
+            let encodes = |own| Self::stamped(status, own).encode().is_ok();
+            !Self::final_held(status) && Self::own_entry(status).is_some_and(encodes)
+        };
+        (self.stayed.iter()).any(|kept| {
+            kept.status.volume == volume && kept.fresh_at(now, self.stale_us) && seals(&kept.status)
+        })
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -1691,6 +1738,8 @@ impl Agent {
             else {
                 continue;
             };
+            // A status the receipt takes ends the row that stayed of its volume behind an erased store.
+            (self.stayed).retain(|kept| kept.status.volume != status.volume);
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
             let ended = Self::final_held(status);

@@ -4608,20 +4608,32 @@ pub(super) fn sealer_over(stage: &Stage) -> (super::agent::Sealer, Record, Statu
 /// that is first given `statuses`: a seal is due in the turn that takes them, so the agent holds them
 /// fresh at it, by times the case sets. Returns the report that the turn installed.
 fn sealed_report(
-    (sealer, record, cell): &mut (super::agent::Sealer, Record, StatusCell),
+    over: &mut (super::agent::Sealer, Record, StatusCell),
     stage: &Stage,
     nth: u64,
     statuses: &[Status],
 ) -> HostReport {
+    told_report(over, stage, nth, statuses).1
+}
+
+/// [`sealed_report`], with what the turn returned of an emptied record ahead of its report: the volumes
+/// of which the agent still holds an entry of the erased cycle, and `None` for a turn that read no
+/// emptying.
+fn told_report(
+    (sealer, record, cell): &mut (super::agent::Sealer, Record, StatusCell),
+    stage: &Stage,
+    nth: u64,
+    statuses: &[Status],
+) -> (Option<Vec<VolumeId>>, HostReport) {
     for status in statuses {
         assert!(cell.publish(*status), "turn {nth}");
     }
     let turned = sealer.turn(&[(stage.volume(), cell)], record, nth * STATUS_US);
-    assert!(turned.is_ok(), "turn {nth}: {turned:?}");
+    assert!(turned.sealed.is_ok(), "turn {nth}: {turned:?}");
     assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
     let report = sealed(stage).expect("a report behind each turn");
     assert_eq!(report.sequence, nth, "a seal was due in turn {nth}");
-    report
+    (turned.emptied.map(|emptied| emptied.0), report)
 }
 
 /// What the report of [`sealed_report`]'s turn says ([`attempts`]).
@@ -4755,7 +4767,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
         }
         assert!(cell.publish(status), "{name}");
         let turned = sealer.turn(&[(stage.volume(), &cell)], &mut record, now_us);
-        assert!(turned.is_ok(), "{name}: {turned:?}");
+        assert!(turned.sealed.is_ok(), "{name}: {turned:?}");
         assert_eq!(cell.take(), None, "{name}: the turn took the status");
         let report = sealed(&stage).expect("a report behind the first turn");
         sequence += u64::from(reads.is_some());
@@ -4890,7 +4902,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
         }
         let at_us = sequence * STATUS_US + behind_us;
         let turned = sealer.turn(&[(stage.volume(), &cell)], &mut record, at_us);
-        assert!(turned.is_ok(), "{name}: {turned:?}");
+        assert!(turned.sealed.is_ok(), "{name}: {turned:?}");
         let report = sealed(&stage).expect("a report behind the first turn");
         assert_eq!(report.sequence, sequence, "{name}");
         assert_eq!(
@@ -5152,7 +5164,10 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
             }
             let at_us = half * STATUS_US / 2;
             let turned = sealer.turn(&[(stage.volume(), &cell)], &mut record, at_us);
-            assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
+            assert!(
+                turned.sealed.is_ok(),
+                "{name}, half period {half}: {turned:?}"
+            );
             let report = sealed(&stage).expect("a report behind the first turn");
             assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
             let turn = half / 2;
@@ -5169,69 +5184,170 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
     }
 }
 
-/// A reset's emptied record ends each entry the agent held of the volume: no report sealed behind it
-/// carries a status of the store cycle the reset erased. A sealer stands over a stage's record, which holds
-/// a child's `start` line, and is given one status of that child at turn 1: in one row the final status of
-/// a restart that held, which the agent latches, and in the other a setup fault's final status, which the
-/// agent holds as the volume's fresh row. The reports of turns 1 and 2 carry that status's entry. The
-/// record is then emptied in place, by the two functions a reset empties it by, and in the second row the
-/// next child's `start` line is appended behind the emptying, as a shell writes it ahead of its agent's
-/// next turn; the first row appends none. The reports of turns 3 and 4 carry no entry, and a late status
-/// of an earlier incarnation, given at turn 4, is dropped as it was before the reset. The next child's
-/// own held final status, given at turn 5, stands in the reports of turns 5 to 7 with the boot's attempt
-/// count, 2. A supervisor whose
-/// agent kept what it held would carry the first status's entry in turn 3; one that dropped a latch alone
-/// would carry the fresh row's; one that held the record's length to a reading behind its last append
-/// would miss an emptying that an append followed; one whose record told its emptying at every turn
-/// would lose the second child's entry at turn 6; and one that built its agent anew would take the late
-/// status at turn 4 and say 1 for the count at turn 5.
+/// A reset's emptied record ends the latch of the volume and leaves a fresh status its entry: behind the
+/// emptying a report carries no final held status of the store cycle the reset erased, and it carries the
+/// entry of a status the agent took within three status periods, for those periods. A sealer stands over a
+/// stage's record, which holds a child's `start` line, and is given one status of that child at turn 1, the
+/// turns standing a status period apart: in the first row the final status of a restart that held, which the
+/// agent latches, and in the others a setup fault's final status, which the agent holds as the volume's
+/// fresh row. The reports of turns 1 and 2 carry that status's entry. The record is then emptied in place,
+/// by the two functions a reset empties it by, and the report file still holds the seal of turn 2, which
+/// was made ahead of the emptying. In the second and the third row the next child's `start` line is
+/// appended behind the emptying, as a shell writes it ahead of its agent's next turn; the first row appends
+/// none. Turn 3 is the turn that reads the emptying. In the first row the reports of turns 3 to 5 carry no
+/// entry: the latch ended with the reading, and a final held status seals from its latch alone. In the
+/// second row the reports of turns 3 and 4 carry the fresh row's entry as its status gave it, turn 4
+/// standing three status periods behind the status's receipt, and the report of turn 5 carries none. In the
+/// third row the next child's own setup fault's final status is given in turn 3, which takes it ahead of
+/// its question to the record: the reports of turns 3 to 5 carry that status's entry, with the boot's
+/// attempt count, 2, and none of the first child's. A late status of an earlier incarnation, given at turn
+/// 4, is dropped in each row as it was before the reset. A later child's own held final status, given at
+/// turn 6, stands in the reports of turns 6 to 8 with the boot's attempt count, 2, and 3 in the third row.
+/// A supervisor whose agent dropped the volume's fresh row at the reading would carry no entry in turn 3 of
+/// the second row; one whose agent kept what it held would carry the latched status's entry in turn 3 of
+/// the first; one whose agent kept a fresh row past its three periods would carry its entry in turn 5; one
+/// whose agent kept the first child's status beside the next child's would seal the first's entry in turn
+/// 3 of the third row; one that held the record's length to a reading behind its last append would miss an
+/// emptying that an append followed; one whose record told its emptying at every turn would lose the later
+/// child's entry at turn 7; and one that built its agent anew would take the late status at turn 4 and say
+/// 1 for the count at turn 6.
 #[test]
-fn a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume() {
+fn a_reset_s_emptied_record_ends_the_latch_and_leaves_a_fresh_status_its_entry() {
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let command = [OsString::from("owner"), OsString::from("run")];
     type Held = fn(&Stage, Incarnation) -> Status;
     let latched: Held = |stage, run| held_restart(stage, run, 1);
-    let rows: [(&str, Held, bool); 2] = [
-        ("a latched final status", latched, false),
-        ("a fresh row", attempted, true),
+    // A row names the first child's status, whether its entry stands behind the emptying, whether the next
+    // child's `start` line is appended there, and whether that child's status is given in turn 3.
+    let rows: [(&str, Held, bool, bool, bool); 3] = [
+        ("a latched final status", latched, false, false, false),
+        ("a fresh row", attempted, true, true, false),
+        (
+            "a fresh row and a status in turn 3",
+            attempted,
+            true,
+            true,
+            true,
+        ),
     ];
-    for (name, held, appended) in rows {
+    for (name, held, stays, appended, taken) in rows {
         let stage = Stage::keyed("supervise-reset-sign");
         let mut over = sealer_over(&stage);
         let written = over.1.started(run(2), 1, (7, None, None), &command);
         written.expect("the first child's start line");
         let first = held(&stage, run(2));
         for (nth, given) in [(1, &[first][..]), (2, &[])] {
-            let report = sealed_report(&mut over, &stage, nth, given);
+            let (told, report) = told_report(&mut over, &stage, nth, given);
             assert_eq!(report.entries, [carried(&first)], "{name}, turn {nth}");
+            assert_eq!(told, None, "{name}, turn {nth}: no emptying is read");
         }
         let records = reset_files(over.1.state(), &[]).expect("the record's file");
         emptied_in_place(records).expect("the emptying");
+        let ahead = sealed(&stage).expect("the report of turn 2");
+        assert_eq!(
+            (ahead.sequence, ahead.entries),
+            (2, vec![carried(&first)]),
+            "{name}: the seal made ahead of the emptying"
+        );
         if appended {
             let written = over.1.started(run(3), 2, (8, None, None), &command);
             written.expect("the second child's start line");
         }
+        let next = attempted(&stage, run(3));
+        let mut own = carried(&next);
+        own.recovery.attempts = Some(2);
         let late = held_restart(&stage, run(1), 1);
-        let none: [VolumeEntry; 0] = [];
-        for (nth, given) in [(3, &[][..]), (4, &[late])] {
-            let report = sealed_report(&mut over, &stage, nth, given);
+        let behind: [(u64, &[Status], Vec<VolumeEntry>); 3] = match (taken, stays) {
+            (true, _) => [
+                (3, &[next], vec![own]),
+                (4, &[late], vec![own]),
+                (5, &[], vec![own]),
+            ],
+            (false, true) => [
+                (3, &[], vec![carried(&first)]),
+                (4, &[late], vec![carried(&first)]),
+                (5, &[], vec![]),
+            ],
+            (false, false) => [(3, &[], vec![]), (4, &[late], vec![]), (5, &[], vec![])],
+        };
+        // What the turn that reads the emptying returns for the shell's line: the volume, where the agent
+        // still holds an entry of the erased cycle behind that turn.
+        let held: Vec<VolumeId> = match stays && !taken {
+            true => vec![stage.volume()],
+            false => Vec::new(),
+        };
+        for (nth, given, carries) in behind {
+            let (told, report) = told_report(&mut over, &stage, nth, given);
             assert_eq!(
-                report.entries, none,
+                report.entries, carries,
                 "{name}, appended {appended}, turn {nth}"
             );
+            assert_eq!(
+                told,
+                (nth == 3).then(|| held.clone()),
+                "{name}, appended {appended}, turn {nth}: what the turn tells of the emptying"
+            );
         }
-        let second = held_restart(&stage, run(3), 1);
+        let second = held_restart(&stage, run(if taken { 4 } else { 3 }), 1);
         let mut stands = carried(&second);
-        stands.recovery.attempts = Some(2);
-        for (nth, given) in [(5, &[second][..]), (6, &[]), (7, &[])] {
-            let report = sealed_report(&mut over, &stage, nth, given);
+        stands.recovery.attempts = Some(if taken { 3 } else { 2 });
+        for (nth, given) in [(6, &[second][..]), (7, &[]), (8, &[])] {
+            let (told, report) = told_report(&mut over, &stage, nth, given);
             assert_eq!(
                 report.entries,
                 [stands],
                 "{name}, appended {appended}, turn {nth}"
             );
+            assert_eq!(told, None, "{name}, turn {nth}: the emptying is told once");
         }
     }
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let said = |held: &[VolumeId]| super::agent::Emptied(held.to_vec()).to_string();
+    assert_eq!(
+        said(&[]),
+        "the record reads emptied, as a reset leaves it; entries of the erased cycle still held: 0"
+    );
+    assert_eq!(
+        said(&[volume]),
+        "the record reads emptied, as a reset leaves it; entries of the erased cycle still held: 1, of \
+         volume vol-0a; a report carries such an entry for at most three status periods behind its \
+         status, and it says nothing of the store behind the reset"
+    );
+}
+
+/// The shell says once what its agent's turn returns of an emptied record, and no more for it. A
+/// supervision stands over a keyed stage whose child sends no status, so its agent holds no entry. Behind
+/// the first start and a first report the record's file is cut to no byte in place, as a reset leaves it,
+/// and the script waits for two more reports, so the turn that read the emptying has returned. What the
+/// shell said is one line: the record reads emptied, and the agent holds no entry of the erased cycle. A
+/// shell that dropped what the turn returned would say nothing, and one that said it at each later turn
+/// would say the line twice.
+#[test]
+fn the_shell_says_once_that_its_record_reads_emptied_and_what_its_agent_still_holds() {
+    exact_child::run(
+        "bind::supervise::tests::the_shell_says_once_that_its_record_reads_emptied_and_what_its_agent_still_holds",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-reset-said");
+            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                until("the first start", || stage.starts().first().cloned());
+                let first = until("a first report", || sealed(stage));
+                let named = stage.state.join(RECORD_NAME);
+                let record = fs::OpenOptions::new().write(true).open(&named).unwrap();
+                record.set_len(0).unwrap();
+                drop(record);
+                until("two reports behind the emptying", || {
+                    sealed(stage).filter(|report| report.sequence >= first.sequence + 2)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(
+                said,
+                "kestrike-owner: supervise: the record reads emptied, as a reset leaves it; entries of \
+                 the erased cycle still held: 0\n"
+            );
+        },
+    );
 }
 
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's

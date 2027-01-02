@@ -17,6 +17,7 @@ use crate::failover::report::{
     Ended, HostReport, MAX_ENTRIES, Phase, Recovery, VolumeEntry, Withdrawal,
 };
 use crate::failover::serving::State;
+use crate::host::duties::STATUS_US;
 use crate::host::gone::{Gone, Named};
 use crate::host::link::{Incarnation, Status};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
@@ -83,17 +84,21 @@ impl Host {
     }
 
     fn turn(&mut self, statuses: &[Status]) -> HostReport {
+        let at_us = (self.turns + 1) * STEP_US;
+        self.turn_at(statuses, at_us)
+    }
+
+    /// [`Host::turn`] at the reading `at_us` of the boot clock, which stands behind the turn before it.
+    fn turn_at(&mut self, statuses: &[Status], at_us: u64) -> HostReport {
         for status in statuses {
             frames::write(status, &mut self.write).expect("an empty pipe has room for one status");
             self.reads();
         }
         self.turns += 1;
-        let turned = self.sealer.turn(
-            &self.volumes.cells(),
-            &mut self.record,
-            self.turns * STEP_US,
-        );
-        turned.expect("a report is due each turn");
+        let turned = self
+            .sealer
+            .turn(&self.volumes.cells(), &mut self.record, at_us);
+        turned.sealed.expect("a report is due each turn");
         let report = sealed(&self.stage).expect("a report behind each turn");
         assert_eq!(report.sequence, self.turns);
         report
@@ -389,8 +394,17 @@ fn a_range_silent_in_three_lives_of_the_child_counts_as_unstarted_beside_its_ser
     assert_eq!(life(&mut unspawned, 2, &[]), Some(2));
 }
 
+/// A reset's emptied record leaves the fresh entry of each range of a shared drive, and a later status
+/// brings its own. A sealer over two ranges takes a serving status of each in one turn and seals both
+/// entries. The record is then emptied in place, by the two functions a reset empties it by. The turn one
+/// status period behind the statuses' receipt reads the emptying and seals both entries as the statuses
+/// gave them; the next turn, twenty status periods behind the receipt, seals none; and a later status of the second
+/// range seals that range's entry alone. A sealer that kept the status of its first range alone would seal
+/// one entry in the turn that reads the emptying, one that dropped each range's row there would seal none,
+/// and one that kept a status past its three status periods would seal an entry in the turn behind them.
 #[test]
-fn a_reset_s_emptied_record_ends_the_entry_of_each_range_and_a_later_status_brings_its_own_back() {
+fn a_reset_s_emptied_record_leaves_the_fresh_entry_of_each_range_and_a_later_status_brings_its_own()
+{
     let mut host = Host::new("range-reset", 2);
     let command = [OsString::from("owner"), OsString::from("run")];
     let written = host
@@ -399,12 +413,12 @@ fn a_reset_s_emptied_record_ends_the_entry_of_each_range_and_a_later_status_brin
     written.expect("the child's start line");
     let entry = own_entries(&met_rows()[0], "clean")[0];
     let both = [0, 1].map(|at| host.own(at, entry, 2));
-    assert_eq!(
-        host.turn(&both).entries,
-        both.map(|status| carried(&status))
-    );
+    let carries = both.map(|status| carried(&status));
+    assert_eq!(host.turn(&both).entries, carries);
     let files = reset_files(host.record.state(), &[]).expect("the record's file");
     emptied_in_place(files).expect("the emptying");
+    let behind = host.turn_at(&[], STEP_US + STATUS_US);
+    assert_eq!(behind.entries, carries, "the turn that reads the emptying");
     assert_eq!(host.turn(&[]).entries, [] as [VolumeEntry; 0]);
     let next = host.own(1, entry, 3);
     assert_eq!(host.turn(&[next]).entries, [carried(&next)]);

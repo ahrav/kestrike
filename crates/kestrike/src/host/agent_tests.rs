@@ -5935,17 +5935,25 @@ fn a_final_held_status_is_judged_against_the_sync_of_its_own_turn() {
     assert_eq!(agent.latched.len(), 1, "the kept sync supports the status");
 }
 
-/// [`Agent::erased`] drops what the agent holds of the volume it is told and nothing of another. An agent with no
-/// sync takes the final status of a held restart of shard 1's volume and of shard 2's, which it latches, and a
-/// serving status of shard 3's volume with its entry, a fresh row: its first report carries the three entries.
-/// Told that the stores of the first and the third volume were erased, it seals shard 2's entry alone, in the next
-/// report, where the third volume's row would still be fresh, and in each later one. A final held status of an
-/// incarnation below the first volume's newest, taken behind the word, sets no latch, as ahead of it, and the
-/// final held status of a later incarnation latches. An agent that dropped every volume's statuses would seal no
-/// entry of shard 2; one that cleared the latch and kept the row would seal shard 3's entry; and one that forgot
-/// its order of incarnations would latch the late status.
+/// [`Agent::erased`] ends the latch of the volume it is told, with the count that runs on it, and leaves the
+/// entry of a status the agent took within three status periods; it changes nothing of another volume. An
+/// agent with no sync takes the final status of a held restart of shard 1's volume and of shard 2's, which it
+/// latches, and a serving status of shard 3's volume with its entry, a fresh row: its first report carries the
+/// three entries. A `Starting` status labelled `held` of a later incarnation of the first volume then starts the
+/// restart grace of that volume's latch. Told that the stores of the first and the third volume were erased,
+/// the agent holds no count of the first volume and seals shard 2's entry and shard 3's, the third volume's as
+/// its status gave it, in each report through three status periods behind that status's receipt, and shard 2's
+/// alone behind them. A second word for the third volume inside those periods changes nothing of that. A final
+/// held status of an incarnation below the first volume's newest, taken behind the
+/// word, sets no latch, as ahead of it, and the final held status of a later incarnation latches. An agent that
+/// dropped every volume's statuses would seal no entry of shard 2; one that dropped the third volume's row with
+/// the word would seal shard 2's entry alone in the first report behind it; one that kept the latch would seal
+/// shard 1's entry there; one whose second word dropped the status that stays would seal shard 2's entry alone
+/// at three status periods; one that kept the row past its three periods would seal shard 3's entry behind them;
+/// and one that forgot its order of incarnations would latch the late status.
 #[test]
-fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of_incarnations() {
+fn erased_ends_the_latch_of_its_volume_alone_and_leaves_a_fresh_status_its_entry_for_three_status_periods()
+ {
     let records = [record(1, OWN, None), record(2, OWN, None)];
     let (first, second) = (
         held_final(&records[0], run(7)),
@@ -5953,27 +5961,86 @@ fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of
     );
     let row = reporting_status(3);
     let mut agent = agent();
-    let shards = |agent: &mut Agent, nth: u64, statuses: &[Status]| {
-        let entries = sealed_entries(agent, nth * REPORT_US, statuses, None);
-        let mut shards: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
-        shards.sort_unstable();
-        shards
+    let sealed = |agent: &mut Agent, now: u64, statuses: &[Status]| {
+        let mut entries = sealed_entries(agent, now, statuses, None);
+        entries.sort_unstable_by_key(|entry| entry.shard.get());
+        entries
     };
-    assert_eq!(shards(&mut agent, 0, &[first, second, row]), [1, 2, 3]);
+    let shards = |entries: &[VolumeEntry]| -> Vec<u32> {
+        entries.iter().map(|entry| entry.shard.get()).collect()
+    };
+    let before = sealed(&mut agent, 0, &[first, second, row]);
+    assert_eq!(shards(&before), [1, 2, 3]);
+    let started = starting_behind(&records[0], 8, Some(Ended::Held));
+    assert_eq!(
+        shards(&sealed(&mut agent, REPORT_US, &[started])),
+        [1, 2, 3]
+    );
+    assert_eq!(
+        agent.carried.len(),
+        1,
+        "the restart grace runs on the latch"
+    );
     agent.erased(first.volume);
+    agent.erased(row.volume);
+    assert!(
+        agent.carried.is_empty() && agent.noticed.is_empty(),
+        "no count of the first volume runs on"
+    );
+    let behind = sealed(&mut agent, 2 * REPORT_US, &[]);
+    assert_eq!(shards(&behind), [2, 3], "the first report behind the word");
+    assert_eq!(behind[1], before[2], "the entry as its status gave it");
+    let stated = (
+        row.volume,
+        row.shard,
+        row.tenure,
+        Some(row.phase),
+        row.ended,
+    );
+    let carried = &behind[1];
+    assert_eq!(
+        (
+            carried.volume,
+            carried.shard,
+            carried.tenure,
+            carried.phase,
+            carried.ended
+        ),
+        stated
+    );
+    let late = held_final(&records[0], run(6));
+    assert_eq!(
+        shards(&sealed(&mut agent, 3 * REPORT_US, &[late])),
+        [2, 3],
+        "a late status"
+    );
+    // A second word inside the three status periods finds no row of the volume and leaves the status that stays.
     agent.erased(row.volume);
     const {
         assert!(
-            REPORT_US < STALE_US,
-            "the third volume's row would be fresh"
+            3 * REPORT_US < STALE_US,
+            "the row is fresh through each turn above"
         )
     };
-    assert_eq!(shards(&mut agent, 1, &[]), [2]);
-    let late = held_final(&records[0], run(6));
-    assert_eq!(shards(&mut agent, 2, &[late]), [2], "a late status");
-    let later = held_final(&records[0], run(8));
-    assert_eq!(shards(&mut agent, 3, &[later]), [1, 2]);
-    assert_eq!(shards(&mut agent, 4, &[]), [1, 2]);
+    assert_eq!(
+        shards(&sealed(&mut agent, STALE_US, &[])),
+        [2, 3],
+        "three status periods behind the row's receipt"
+    );
+    assert_eq!(
+        shards(&sealed(&mut agent, STALE_US + REPORT_US, &[])),
+        [2],
+        "behind the three status periods"
+    );
+    let later = held_final(&records[0], run(9));
+    assert_eq!(
+        shards(&sealed(&mut agent, STALE_US + 2 * REPORT_US, &[later])),
+        [1, 2]
+    );
+    assert_eq!(
+        shards(&sealed(&mut agent, STALE_US + 3 * REPORT_US, &[])),
+        [1, 2]
+    );
 }
 
 /// [`Agent::erased`] drops the exit of an ended incarnation that the agent keeps of its volume for a later
@@ -5982,8 +6049,8 @@ fn erased_drops_the_row_and_the_latch_of_its_volume_alone_and_keeps_the_order_of
 /// agent keeps each exit for the entries of the volume's next incarnation, and no report has carried
 /// either as an ended exit. Told that the store of the first volume was erased, the agent takes a
 /// successor's status of each volume, and the report it then seals carries the kept exit in shard 2's
-/// entry and none in shard 1's. An agent whose word dropped the row and the latch and left the kept exits
-/// would carry shard 1's as well.
+/// entry and none in shard 1's. An agent whose word ended the latch and left the kept exits would carry
+/// shard 1's as well.
 #[test]
 fn erased_drops_the_exit_kept_of_its_volume_for_a_later_report_and_leaves_another_volume_s() {
     use crate::failover::report::{ExitStatus, Restart};
@@ -6001,6 +6068,141 @@ fn erased_drops_the_exit_kept_of_its_volume_for_a_later_report_and_leaves_anothe
         .collect();
     exits.sort_unstable_by_key(|&(shard, _)| shard);
     assert_eq!(exits, [(1, None), (2, Some(kept))]);
+}
+
+/// A fresh row beside the latch of a held load seals its own entry once [`Agent::erased`] ended that latch. An
+/// agent with no sync takes a waiting standby's status with its entry, a fresh row, and then the final status of
+/// a bring-up held on a collided or a metadata-failed load of the same volume, which latches beside the row and
+/// takes none: the report carries the final entry alone for the volume. Told that the volume's store was
+/// erased, the agent seals the standby's own entry, in each report through three status periods behind that
+/// status's receipt and in none behind them. An agent whose word dropped the row with the latch would seal no
+/// entry of the volume behind the word, and one that kept the latch would seal the final entry.
+#[test]
+fn a_fresh_row_beside_a_held_load_s_latch_seals_its_own_entry_behind_erased() {
+    use crate::failover::report::Metadata;
+    let records = [record(2, OWN, Some(11))];
+    let waiting = waiting_status(2);
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let mut agent = agent();
+        let own = sealed_entries(&mut agent, 0, &[waiting], None);
+        assert_eq!(own.len(), 1, "{ending:?}: the standby's own entry");
+        let held = unrefused_load_final(&records[0], waiting.run(), ending);
+        let latched = sealed_entries(&mut agent, REPORT_US, &[held], None);
+        assert_eq!(
+            latched,
+            [held.entry.unwrap()],
+            "{ending:?}: the final entry alone"
+        );
+        agent.erased(waiting.volume);
+        for now in [2 * REPORT_US, STALE_US] {
+            let behind = sealed_entries(&mut agent, now, &[], None);
+            assert_eq!(behind, own, "{ending:?}: the row's entry at {now}");
+        }
+        let stale = sealed_entries(&mut agent, STALE_US + REPORT_US, &[], None);
+        assert_eq!(stale, [], "{ending:?}: behind the three status periods");
+    }
+}
+
+/// A status that stays behind [`Agent::erased`] ends at the next status of its volume that the agent takes, and
+/// the agent keeps it as no last status. An agent with no sync seals a serving tenure's count of 3 unanswered
+/// commands and then takes, where no seal is due, that tenure's status with a count of 4, which no report
+/// carried. Told that the volume's store was erased, the agent seals that status's entry with its 4 in the next
+/// report where it takes no status; where it takes the first status of the shard's next tenure, that report
+/// carries the successor's entry with its zero; and where it takes a `Starting` status of a later incarnation,
+/// which carries no entry, that report carries no entry of the shard. An agent whose word dropped the row would
+/// seal no entry in the first history, and one whose word left the row in its place would keep the ended
+/// tenure's last status for its count of 4 and seal that entry in the successor's place in the second.
+#[test]
+fn a_status_that_stays_behind_erased_ends_at_the_next_status_of_its_volume_and_is_kept_as_no_last_status()
+ {
+    let records = [record(1, OWN, Some(11))];
+    let first = reporting_status(1).tenure.expect("a serving tenure");
+    // The next attempt of the shard: an activated epoch is twice its attempt count.
+    let second = (first.0, ActivatedEpoch::new(first.1.get() + 2).unwrap());
+    let of = |tenure, count: u32| {
+        let serving = reporting_status(1);
+        let entry = VolumeEntry {
+            tenure: Some(tenure),
+            unanswered: Some(count),
+            ..serving.entry.unwrap()
+        };
+        Status {
+            tenure: Some(tenure),
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let turned = |agent: &mut Agent, now: u64, statuses: &[Status]| {
+        let inputs = Inputs {
+            statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        agent.turn(now, inputs).report
+    };
+    let sealed = |agent: &mut Agent, now: u64, statuses: &[Status]| {
+        let report = turned(agent, now, statuses).expect("a sealed report");
+        let report = Reader::default().accept(&report, reader_key).unwrap();
+        let entry = report.entries.iter().find(|entry| entry.shard.get() == 1);
+        entry.map(|entry| (entry.tenure, entry.unanswered))
+    };
+    let later = starting_behind(&records[0], reporting_status(1).run().0 + 1, None);
+    let histories: [(&str, &[Status], Option<_>); 3] = [
+        ("no status", &[], Some((Some(first), Some(4)))),
+        (
+            "the next tenure's first status",
+            &[of(second, 0)],
+            Some((Some(second), Some(0))),
+        ),
+        ("a later incarnation's Starting status", &[later], None),
+    ];
+    for (name, next, carried) in histories {
+        let mut agent = agent();
+        assert_eq!(
+            sealed(&mut agent, 0, &[of(first, 3)]),
+            Some((Some(first), Some(3))),
+            "{name}: a report carries the running tenure's count"
+        );
+        assert_eq!(
+            turned(&mut agent, H, &[of(first, 4)]),
+            None,
+            "{name}: no seal is due"
+        );
+        agent.erased(records[0].active);
+        assert_eq!(sealed(&mut agent, REPORT_US, next), carried, "{name}");
+    }
+}
+
+/// HOST-HEALTH reads the rows alone, so behind [`Agent::erased`] it reads no row of the volume, also while the
+/// status that stays keeps its entry in the reports. An agent whose sync lists it owner of shards 1 and 3, each
+/// with a standby on another host, takes the final status of a held restart of shard 1's volume and a serving
+/// status of shard 3's volume with its entry: the held row makes the host unhealthy. Told that both stores
+/// were erased, the agent reads healthy, in its health function and in the report it seals next, and that
+/// report carries shard 3's entry. An agent whose word left the rows in their place would go on reading the
+/// held row and stay unhealthy, and so would one that read the statuses that stay for its health.
+#[test]
+fn erased_leaves_host_health_no_row_of_its_volume_under_a_sync() {
+    let records = [record(1, OWN, Some(11)), record(3, OWN, Some(11))];
+    let held = held_final(&records[0], run(7));
+    let serving = reporting_status(3);
+    let mut agent = synced(&records, &[held, serving]);
+    assert!(!agent.healthy(0), "the held process reads held");
+    agent.erased(held.volume);
+    agent.erased(serving.volume);
+    assert!(agent.healthy(0), "no row of either volume is read");
+    let inputs = Inputs {
+        clock: clock(REPORT_US),
+        ..Inputs::NONE
+    };
+    let out = agent.turn(REPORT_US, inputs);
+    let report = Reader::default()
+        .accept(out.report.as_ref().expect("a sealed report"), reader_key)
+        .unwrap();
+    assert_eq!(report.host.health, Some(Health::Healthy));
+    let shards: Vec<u32> = (report.entries.iter())
+        .map(|entry| entry.shard.get())
+        .collect();
+    assert_eq!(shards, [3], "the status that stays keeps its entry");
 }
 
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the

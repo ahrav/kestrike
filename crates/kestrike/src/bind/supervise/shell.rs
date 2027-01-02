@@ -165,7 +165,7 @@ use kept_threads::Workers;
 
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
-use super::agent::Sealer;
+use super::agent::{Sealer, Turned};
 use super::child::{Child, LINE_BYTES, Launch, image, launch};
 use super::keyed;
 use super::record::{Record, Waited};
@@ -594,8 +594,9 @@ impl Shell<'_> {
 
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
     /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
-    /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
-    /// left undone is said and changes nothing else.
+    /// turn at a reading of the clock and the install of a sealed report. Where the turn read the record
+    /// emptied, the shell says the entries of the erased cycle that the agent still holds, once and as
+    /// context alone. What the turn returns as left undone is said and changes nothing else.
     fn turn(&mut self) {
         if self.sealer.is_none() {
             return;
@@ -603,7 +604,13 @@ impl Shell<'_> {
         let now_us = self.now_us();
         let (cells, record) = (self.volumes.cells(), &mut self.record);
         let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, record, now_us));
-        if let Some(Err(unsealed)) = turned {
+        let Some(Turned { emptied, sealed }) = turned else {
+            return;
+        };
+        if let Some(emptied) = emptied {
+            self.say(emptied);
+        }
+        if let Err(unsealed) = sealed {
             self.say(unsealed);
         }
     }

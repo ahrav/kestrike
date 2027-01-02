@@ -94,12 +94,24 @@
 //!   supervisor that runs, and takes no lock of the supervisor. It erases the store and then empties the
 //!   supervisor's record in place. Each call of [`Sealer::turn`] that gives the agent a turn first asks
 //!   the record whether it reads shorter than the shell's own appends left it (`Record::emptied`,
-//!   EMPTYING-TOLD of `record`), and where it does, the agent drops what it holds of the record's volume
-//!   from the statuses it took: the volume's row, its latch with the grace that runs on it and what it
+//!   EMPTYING-TOLD of `record`), and where it does, the agent ends what it holds of the record's volume
+//!   beyond a fresh status: its latch with the grace that runs on it and what it
 //!   kept of an ended incarnation or tenure for a later report (`Agent::erased` of `host::agent`). The
 //!   turn's own takes are then received as every turn's. Every seal is made in such a call, so no report
-//!   that a turn seals behind its reading of an emptied record carries an entry of a status the agent
-//!   took ahead of that reading. What is the writer boot's and the processes' stays: the agent's order of
+//!   that a turn seals behind its reading of an emptied record carries the entry of a latched status or
+//!   of a kept one that the agent took ahead of that reading. A status that the agent took within three
+//!   status periods keeps its entry in those reports, as the status gave it, until it is three status
+//!   periods old or the agent takes a later status of its volume, as every fresh status does (AGENT of
+//!   the host report's record); a final held status seals from its latch alone and so seals none. Such
+//!   an entry says what its status said of the store ahead of the reset and nothing of the store behind
+//!   it. The record beside the report tells the reset: the reset emptied it, so each line in it is of
+//!   the cycle behind the reset and it holds no `status` line of a status taken ahead of the emptying
+//!   (EMPTYING-TOLD). The shell tells it too: the call that reads the emptying returns the volumes of
+//!   which the agent still holds such an entry behind its turn ([`Emptied`]), and the shell says them
+//!   with their count in one line on its error stream, once, which nothing reads. Neither the entry nor
+//!   the record's reading starts an act: the seal goes to the
+//!   report file alone (LOCAL-ALONE, LATEST-INSTALLED), and nothing of the record's answer reaches a
+//!   start. What is the writer boot's and the processes' stays: the agent's order of
 //!   incarnations, its baselines and progress totals, its counts of refused frames and the boot's count of
 //!   recovery attempts (ATTEMPTS-SINCE-BOOT). The owner lock orders a child's work on the store and the
 //!   reset: a child takes the lock inside its start, ahead of its first read of the store, and holds it
@@ -191,6 +203,43 @@ const WATCH: WatchBounds = WatchBounds {
     self_suspect: SELF_SUSPECT,
     sync: None,
 };
+
+/// What one call of [`Sealer::turn`] leaves its shell to say.
+#[derive(Debug)]
+pub(super) struct Turned {
+    /// Where the call read the record emptied (ERASED-ON-RESET): what the agent still holds of the erased
+    /// cycle behind its turn.
+    pub(super) emptied: Option<Emptied>,
+    /// What the call left undone (LATEST-INSTALLED).
+    pub(super) sealed: Result<(), Unsealed>,
+}
+
+/// The volumes of which the agent, behind a turn that read the record emptied, still holds a status it took
+/// ahead of that reading and whose entry its next reports carry, one entry a volume (ERASED-ON-RESET). The
+/// shell says it once, as context for a reader of those reports; nothing reads the line.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Emptied(pub(super) Vec<VolumeId>);
+
+impl fmt::Display for Emptied {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let held = self.0.len();
+        write!(
+            f,
+            "the record reads emptied, as a reset leaves it; entries of the erased cycle still held: {held}"
+        )?;
+        for (nth, volume) in self.0.iter().enumerate() {
+            let lead = if nth == 0 { ", of volume" } else { "," };
+            write!(f, "{lead} {}", volume.as_str())?;
+        }
+        if held == 0 {
+            return Ok(());
+        }
+        f.write_str(
+            "; a report carries such an entry for at most three status periods behind its status, and it \
+             says nothing of the store behind the reset",
+        )
+    }
+}
 
 /// What a turn of the agent left undone (LATEST-INSTALLED).
 #[derive(Debug)]
@@ -337,13 +386,13 @@ impl Sealer {
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
     /// (TWO-TAKES) and, where they gave a status, a notice of [`Sealer::unread`] stands or the agent has work
-    /// due (DUE-TURN), the question to `record` whether it was emptied, with the agent's drop of the
-    /// volume's statuses where it was (ERASED-ON-RESET), the agent's turn over what the takes gave, the
+    /// due (DUE-TURN), the question to `record` whether it was emptied, with the end of the volume's
+    /// latch and of what the agent kept of the volume where it was (ERASED-ON-RESET), the agent's turn over what the takes gave, the
     /// notice and the cell's count (COUNT-ONCE, ATTEMPTS-SINCE-BOOT), and the install of a report the turn
     /// sealed as the report file of the record's state directory (LATEST-INSTALLED).
     ///
-    /// # Errors
-    ///
+    /// Returns, where the call read the record emptied, the volumes of which the agent still holds an entry
+    /// of the erased cycle behind its turn ([`Emptied`]), and beside it what the turn left undone:
     /// [`Unsealed::Seal`] for a due seal the writer refused, and [`Unsealed::Install`] for a sealed report
     /// that did not replace the file, each for the first such turn behind the construction or behind an
     /// install that succeeded (LATEST-INSTALLED).
@@ -352,7 +401,7 @@ impl Sealer {
         cells: &[(VolumeId, &StatusCell)],
         record: &mut Record,
         now_us: u64,
-    ) -> Result<(), Unsealed> {
+    ) -> Turned {
         self.attempts.resize(cells.len(), Attempts::default());
         let twice = |(_, cell): &(VolumeId, &StatusCell)| {
             let first = cell.take();
@@ -361,9 +410,13 @@ impl Sealer {
         let takes: Vec<[Option<Status>; 2]> = cells.iter().map(twice).collect();
         let idle = takes.iter().flatten().all(Option::is_none) && self.unread.is_empty();
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
-            return Ok(());
+            return Turned {
+                emptied: None,
+                sealed: Ok(()),
+            };
         }
-        if record.emptied() {
+        let emptied = record.emptied();
+        if emptied {
             cells
                 .iter()
                 .for_each(|(volume, _)| self.agent.erased(*volume));
@@ -390,12 +443,22 @@ impl Sealer {
         };
         let turned = self.agent.turn(now_us, inputs);
         self.due_us = turned.deadline;
+        let stays = |(volume, _): &(VolumeId, &StatusCell)| {
+            (self.agent.stays(*volume, now_us)).then_some(*volume)
+        };
+        let emptied = emptied.then(|| Emptied(cells.iter().filter_map(stays).collect()));
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
             (None, Some(report)) => install(record.state(), &report).map_err(Unsealed::Install),
-            (None, None) => return Ok(()),
+            (None, None) => {
+                return Turned {
+                    emptied,
+                    sealed: Ok(()),
+                };
+            }
         };
         let repeated = std::mem::replace(&mut self.failed, sealed.is_err());
-        if repeated { Ok(()) } else { sealed }
+        let sealed = if repeated { Ok(()) } else { sealed };
+        Turned { emptied, sealed }
     }
 }
