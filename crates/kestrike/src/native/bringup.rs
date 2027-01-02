@@ -1714,14 +1714,16 @@ impl<P: Platform> Stages<P> for Native {
 /// claim that unwinds does so ahead of the start's reservation, with nothing
 /// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
-/// stays unproven, and no port is closed. A stop that itself panics ahead
-/// of that request, as the pause in its wait for the function's pending
-/// request can where the host's system call policy refuses the sleep, ends
-/// in the drop's catch, and the drop then asks the supervisor in the
-/// stop's place, once. Where the supervisor returns or panics there, the
-/// unwind goes on with its own payload: it then shows the clear of bus
-/// mastering read back and does not show a request of the function's own
-/// gone, and the port keeps its lease, so the arena stays registered and
+/// stays unproven, and no port is closed. A pause of that stop that the
+/// host's system call policy turns down, as the one in its wait for the
+/// function's pending request, hands the system's error back: the stop
+/// ends unproven with that error as its reason, with the clear of bus
+/// mastering read back and a request of the function's own not shown gone,
+/// and the port asks from its loss. A stop that itself panics ahead of that
+/// request ends in the drop's catch, and the drop then finishes the port's
+/// loss and asks the supervisor in the stop's place, once. Where the
+/// supervisor returns or panics there, the unwind goes on with its own
+/// payload, and the port keeps its lease, so the arena stays registered and
 /// mapped while the process lives. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
 /// as a held release leaves them, and an environment that had started
@@ -1739,6 +1741,25 @@ impl<P: Platform> Stages<P> for Native {
 /// returns. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
 /// life of the process, as behind a held release.
+///
+/// WHERE MEMORY IS SHORT: a port of the start whose stop is not shown calls
+/// its supervisor before a step of this crate on the stopping thread can
+/// end the process for want of memory or unwind past the call. From the
+/// entry of the port's stop to the first statement of the supervisor's
+/// `contain`, no such step asks the allocator in a way whose being turned
+/// down ends the process, and none panics on an answer of the kernel; a
+/// line that a native library logs there is dropped and counted where its
+/// copy gets no memory. So a caller can rely on this: the call that sends
+/// a supervisor's request, or that parks, is reached ahead of such an end
+/// of the process. The call is an attempt to ask. Whether a request goes
+/// out, and what the supervisor asks of the allocator on the way, is the
+/// supervisor's own rule, which `ControllerSupervisor` states for itself.
+/// The rule holds for a port, in the release, in a recovery and in the
+/// port's drop. It does not hold for the end of a start that attached no
+/// port, whose stop of the functions it was allowed makes its reasons as
+/// text; for the native libraries' own memory; or for an end of the
+/// process by another cause, as a signal, an abort inside a native library
+/// or another thread's refused allocation.
 ///
 /// THE DIRECT CALLER'S RULE: a caller of this function lets its process
 /// end only with the network function shown stopped, or on a

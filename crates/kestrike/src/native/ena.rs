@@ -51,25 +51,34 @@
 //!   Pending reads set, for the wait's bound of reads at most, about a
 //!   second; that pause is the quiesced recovery's, outside every
 //!   steady-state turn bound.
-//! - NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: a stop
-//!   that is not shown asks the supervisor with nothing asked of the
-//!   process's allocator by this crate's steps on the stopping thread
-//!   between the stop's entry and the first statement of `contain`, on each
-//!   road to the loss: a clear of bus mastering that fails, a driver's stop
-//!   that fails, and a reset that neither the device nor the kernel shows,
-//!   both of which are tried. The reasons travel as values of fixed size
-//!   and are written out into the line's storage alone, which the port made
-//!   where it was lent its writer. The environment's record of its first
-//!   lost address takes over a copy that the port made where it took its
-//!   claim. What the line states of the supervisor was read where the port
-//!   was made, so the loss calls nothing of the supervisor ahead of
-//!   `contain` (`EnaPort::lost`). A line that a native library logs on the
-//!   way is dropped and counted where its copy gets no memory (`log`). So
-//!   no refused allocation of this crate's steps ends the process between
-//!   the stop's entry and its request. Outside the rule stand the native
-//!   driver's own heap, what `contain` asks, which is its supervisor's
-//!   rule, and an end of the process by another cause, as a signal or
-//!   another thread's refused allocation.
+//! - NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: a port
+//!   whose stop is not shown asks for containment before this crate can end
+//!   the process or unwind past the request for want of memory. From the
+//!   entry of the port's stop to the first statement of its supervisor's
+//!   `contain`, no step of this crate on that thread asks the allocator in
+//!   a way whose being turned down ends the process, and no step panics on
+//!   an answer of the kernel. That holds on each road to the loss: a clear
+//!   of bus mastering that fails, a wait that the host turns down, a
+//!   driver's stop that fails, and a reset that neither the device nor the
+//!   kernel shows, both of which are tried. The port's own steps ask the
+//!   allocator for nothing. The reasons travel as values of fixed size and
+//!   are written out into the line's storage alone, which the port took
+//!   where it was lent its writer, with the two answers of its supervisor
+//!   by which the line states its act; a port that was lent no writer
+//!   writes no line and no reason. The environment's record of its first
+//!   lost address names the storage of the port's claim. Each wait is
+//!   `idle` of the bind module, which hands the answer of its `poll` back
+//!   and reads the monotonic clock, a read that makes no system call on
+//!   the platforms this crate builds for. One step on the road does ask:
+//!   the queue's copy of a line that a native library logs there, by a
+//!   call that hands its answer back. Turned down, it loses that one line,
+//!   which is counted, and changes nothing else (`log`). A stop that
+//!   panics inside the port's drop ends in the loss and the call as well,
+//!   however the drop was entered. The call is the port's attempt to ask:
+//!   whether a request goes out, and what `contain` asks of the allocator,
+//!   is its supervisor's rule. Outside the rule stand as well the native
+//!   driver's own heap and an end of the process by another cause, as a
+//!   signal or another thread's refused allocation.
 //! - A restart after a proven stop resets the function, which clears the
 //!   device's queues, before bus mastering returns, then re-initializes,
 //!   reconfigures and starts the driver; it requires function-level reset
@@ -1633,7 +1642,7 @@ impl EnaPort<'_> {
 
     /// Marks the stop as unproven, records the port with [`Registrations::lose`], offers the line of the unshown stop where the port was lent a writer, and asks the supervisor to contain where the port's queues may reference arena memory ([`ask`](Self::ask)).
     ///
-    /// NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: from the entry of this call to the first statement of the supervisor's `contain` the port asks the allocator for nothing and calls nothing of its supervisor, and its caller hands it `why` unformatted. A refused allocation ends the process, and between a stop that is not shown and the request to contain it that would end the one process whose answer the device's containment waits on. So `why` is formatted where it is written, with an error of the system by its kind and its number ([`Unallocated`]); the line goes into storage the port made where it was lent its writer, which the writer's queue takes as it stands ([`Handoff::offer_made`]); the environment's record takes over the copy of the address that the port made with its claim; and the line states its act by what the supervisor answered where the port was made.
+    /// NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST: from the entry of this call to the first statement of the supervisor's `contain` the port asks the allocator for nothing and calls nothing of its supervisor, and its caller hands it `why` unformatted. A refused allocation ends the process, and between a stop that is not shown and the call that asks for its containment that would end the one process whose answer the device's containment waits on. So `why` is formatted where it is written, with an error of the system by its kind and its number ([`Unallocated`]); the line goes into storage the port took where it was lent its writer, which the writer's queue takes as it stands ([`Handoff::offer_made`]); the environment's record names the storage of the port's claim, which the port keeps from here on for the life of the process ([`PortClaim::kept`]); and the line states its act by what the supervisor answered where the port was lent its writer. A port that was lent no writer writes no line and formats no reason.
     ///
     /// The record stands ahead of the line and the request because a supervisor may hold this thread for good, and a record behind such a call would never refuse a later attach in the environment. The line is offered ahead of the request for the same reason. The native driver's stop has a heap of its own. Another thread's refused allocation, a signal and every other end of the process can come ahead of the request. What `contain` asks of the allocator is its supervisor's rule.
     fn lost(&mut self, why: fmt::Arguments<'_>) {

@@ -1,13 +1,17 @@
 //! A port whose stop is not shown while the process can get no memory, and its twins whose stop is shown.
 //!
-//! The property: between the entry of a port's stop and the first statement of its supervisor's `contain`, the
-//! stopping thread asks the allocator for nothing and calls nothing else of its supervisor, on each road to
-//! the port's loss: a clear of bus mastering that fails, a driver's stop that fails, and a reset that neither
-//! the device nor the kernel shows. A refused allocation ends a Rust process, and there it would end one
-//! whose device is not shown stopped, ahead of its request to contain the device. The port's environment
-//! names the lost address by then, and the port's writer was offered the line. A port whose stop is shown,
-//! by the device's own reset or by the kernel's behind it, asks for no containment, with every allocation
-//! refused as well.
+//! The property: from the entry of a port's stop to the first statement of its supervisor's `contain`, no
+//! step of this crate on the stopping thread asks the allocator in a way whose being turned down ends the
+//! process, and none panics on an answer of the kernel, on each road to the port's loss: a clear of bus
+//! mastering that fails, a wait that the host turns down, a driver's stop that fails, and a reset that
+//! neither the device nor the kernel shows. The port's own steps ask the allocator for nothing and call
+//! nothing else of the supervisor; a line that a native library logs on the way asks once for each part,
+//! by a call that hands its answer back. A refused allocation ends a Rust process, and there it would end
+//! one whose device is not shown stopped, ahead of the call that asks for its containment. The port's
+//! environment names the lost address by then, and the port's writer was offered the line. A port whose
+//! stop is shown, by the device's own reset or by the kernel's behind it, asks for no containment, with
+//! every allocation refused as well. A stop that panics inside a port's drop ends in the loss and the call,
+//! however the drop was entered.
 //!
 //! The cases that refuse every allocation of the process run in a child of the test executable, in a build
 //! whose allocator can refuse ([`refused`]).

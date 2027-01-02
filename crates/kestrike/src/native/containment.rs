@@ -26,15 +26,19 @@
 //! reader over one, whose buffer is made with the reader.
 //!
 //! What stands ahead of that first statement is the caller's. A port whose
-//! stop is not shown asks with nothing asked of the allocator by this
-//! crate's steps on its thread since that stop began, and with nothing
-//! else of its supervisor called (NOTHING OF THE PORT'S OWN IS ALLOCATED
-//! AHEAD OF THE REQUEST, `ena`), and a watchdog's worker asks from under its
-//! lock and its clock. So the request is written before a refused
-//! allocation of this crate's steps can end the process. Ahead of the
-//! request, and outside both rules, stand the native driver's own heap and
-//! every end of the process by another cause, as a signal or another
-//! thread's refused allocation.
+//! stop is not shown calls `contain` before a step of this crate on its
+//! thread can end the process for want of memory: from the entry of the
+//! port's stop to this first statement no such step asks the allocator in a
+//! way whose being turned down ends the process, none panics on an answer
+//! of the kernel, and nothing else of the supervisor is called (NOTHING OF
+//! THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST, `ena`). A watchdog's
+//! worker calls from under its lock and its clock. The call is an attempt
+//! to ask. The request is out once the channel has taken its frame, and
+//! where the channel is lost the caller is parked: both stand behind the
+//! first statement, under this supervisor's own rule. Ahead of the call,
+//! and outside both rules, stand the native driver's own heap and every
+//! end of the process by another cause, as a signal or another thread's
+//! refused allocation.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
