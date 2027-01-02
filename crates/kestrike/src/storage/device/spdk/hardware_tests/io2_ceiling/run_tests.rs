@@ -386,6 +386,7 @@ fn a_print_is_waited_for_to_its_bound_and_no_further() {
                     let exit = {
                         let _guard = AdmittedDir::at(&state).expect("the guard");
                         let _lock = OwnerLock::acquire(&state).expect("the owner lock");
+                        let out = (out, || Some(5 + HOUR_US - 1));
                         reported(whole_end(), out, (&mut clock, &mut pause), || {
                             assert!(OwnerLock::acquire(&state).is_err(), "premise: held");
                             assert!(taken.lock().unwrap().is_empty(), "premise: not taken");
@@ -412,6 +413,68 @@ fn a_print_is_waited_for_to_its_bound_and_no_further() {
     });
 }
 
+/// A print is whole by the bound only where its last write ended by then, on the clock that the wait reads. Each print of the case is taken between the wait's last look ahead of the bound and its first look behind it, so each look finds the same: nothing, and then a whole print. One that ends at the bound leaves the end's own exit and no line. One that ends a tick behind it, and one whose end finds no time to read, leave exit 1 and a line that says which, though standard output holds every byte of it: a wait that dates a print by its own look takes all three alike. No step waits for a time, and the case has descriptor 2 of a process of its own.
+#[test]
+fn a_print_that_ends_behind_its_bound_is_no_good_run() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "a_print_that_ends_behind_its_bound_is_no_good_run",
+    );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        const BOUND_US: u64 = 5 + 3_600_000_000;
+        let dir = Dir::new();
+        let said = dir.path().join("said");
+        let printed = |end: Option<u64>| -> (i32, String, String) {
+            let errors = std::fs::File::create(&said).unwrap();
+            let taken = Arc::new(Mutex::new(Vec::new()));
+            let ((open, gate), (told, done)) = (channel(), channel());
+            let out = Gated {
+                gate,
+                taken: Arc::clone(&taken),
+                _done: told,
+            };
+            // The one clock of the wait and of the print's thread, which the case sets.
+            let now = Arc::new(Mutex::new(Some(5)));
+            let (waits, prints) = (Arc::clone(&now), Arc::clone(&now));
+            let mut reads = 0;
+            let mut clock = || {
+                reads += 1;
+                if reads == 2 {
+                    *waits.lock().unwrap() = Some(BOUND_US - 1);
+                }
+                *waits.lock().unwrap()
+            };
+            let mut open = Some(open);
+            let mut pause = || {
+                *now.lock().unwrap() = end;
+                drop(open.take().expect("one wait"));
+                assert!(done.recv().is_err(), "the writer has ended");
+                *now.lock().unwrap() = Some(BOUND_US + 2);
+            };
+            let dated = move || *prints.lock().unwrap();
+            let run =
+                || queued(|| reported(whole_end(), (out, dated), (&mut clock, &mut pause), || ()));
+            let exit = crate::exact_child::on_standard_error(errors.as_fd(), run);
+            let exit = exit.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let text = String::from_utf8(taken.lock().unwrap().clone()).unwrap();
+            (exit, text, std::fs::read_to_string(&said).unwrap())
+        };
+        let whole = "\nRECORD {}\n";
+        let late = "characterize: standard output took no whole print within 3600 seconds behind the run, so what it took is no result\n";
+        let undated = "characterize: the clock was not read at the print's end or ahead of the wait for it, so what standard output took is no result\n";
+        for (end, exit, line) in [
+            (Some(BOUND_US), 0, ""),
+            (Some(BOUND_US + 1), 1, late),
+            (None, 1, undated),
+        ] {
+            let expected = (exit, whole.to_owned(), line.to_owned());
+            assert_eq!(printed(end), expected, "{end:?}");
+        }
+    });
+}
+
 /// A standard output that refuses a write gives exit 1 with no wait, behind the hold.
 #[test]
 fn a_print_that_is_refused_ends_with_exit_1() {
@@ -432,7 +495,8 @@ fn a_print_that_is_refused_ends_with_exit_1() {
         Some(0)
     };
     let mut pause = || panic!("a wait");
-    let exit = reported(whole_end(), Refused(told), (&mut clock, &mut pause), || {
+    let out = (Refused(told), || Some(0));
+    let exit = reported(whole_end(), out, (&mut clock, &mut pause), || {
         held = true;
     });
     assert_eq!((held, exit), (true, 1));
@@ -478,6 +542,7 @@ fn ended_at_once(id: &str, end: fn() -> std::io::Error, line: &str) {
         let mut pause = || pauses += 1;
         let run = || {
             queued(|| {
+                let out = (out, || Some(0));
                 let exit = reported(whole_end(), out, (&mut clock, &mut pause), || ());
                 (exit, std::fs::read_to_string(&said).unwrap())
             })

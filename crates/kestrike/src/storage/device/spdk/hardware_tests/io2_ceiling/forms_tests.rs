@@ -99,14 +99,14 @@ const CURED: [(&str, &str); 26] = [
         "held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
         "(self.childless)((&mut *clock, limit_us)).map_err(|why| { let writer = Writer::Exited; Stopped { why, writer } })?; held(&mut *clock).map_err(Stopped::behind_exit_0)?; match (self.node)()",
     ),
-    // A print that standard output does not take holds no write of the mark, and holds the locks for no longer than its bound.
+    // A print that standard output does not take holds no write of the mark, and holds the locks for no longer than its bound, and one that ends behind that bound is dated so by its own thread.
     (
         "match raw.run(&stated, &mut clock_us, &load)",
         "let mut pause = || std::thread::sleep(MARK_PAUSE / 10); match raw.run(&stated, &mut clock_us, &load)",
     ),
     (
         "Ok((ended, proven)) => { let exit = printed(&ended, &mut Printed); if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } exit }",
-        "Ok((ended, proven)) => reported(ended, Printed, (&mut clock_us, &mut pause), || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } }),",
+        "Ok((ended, proven)) => reported(ended, (Printed, clock_us), (&mut clock_us, &mut pause), || { if !proven { raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE)); } },),",
     ),
     // The volume is read by this module's probe, which reads the serial as the node's check does and holds the volume to the serial that the caller names, by the driver's one read of it. `PROBED` lists where it departs from the cell's.
     (

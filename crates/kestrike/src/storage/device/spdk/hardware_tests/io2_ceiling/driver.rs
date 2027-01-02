@@ -38,37 +38,52 @@ pub(super) fn lines_written(ended: &Ended, out: &mut impl Write) -> std::io::Res
 }
 
 /// Prints `ended` on `out` beside `hold`, which writes the mark of an unproven end until it stands, and gives the exit: the end's own, or 1 where a write fails, where no thread starts for the print, where that thread ends with no result, which ends the wait at once, and where the print is not whole [`PRINT_WAIT_US`] behind the hold's end by `clock`, which is read ahead of each look with a `pause` between two. Of each of the four it says one line on the caller's thread, whose queue keeps it until the locks are free. The hold has no bound. A print that is not taken keeps its thread, which ends with the process and holds no lock.
+///
+/// The print's thread dates its end by `dated`, one read of the clock that `clock` reads, behind the last write. A print is whole by the bound where that time lies at or ahead of it, whatever the time of the look that finds it: a look ahead of the bound can find nothing and the next one a print that ended between the bound and that look. A print whose end or whose bound has no time is no good run, with a line of its own.
 pub(super) fn reported(
     ended: Ended,
-    mut out: impl Write + Send + 'static,
+    (mut out, dated): (
+        impl Write + Send + 'static,
+        impl FnOnce() -> Option<u64> + Send + 'static,
+    ),
     (clock, pause): (&mut dyn FnMut() -> Option<u64>, &mut dyn FnMut()),
     hold: impl FnOnce(),
 ) -> i32 {
     let exit = ended.exit;
     let (told, taken) = mpsc::channel();
-    let print = move || drop(told.send(lines_written(&ended, &mut out)));
+    let print = move || {
+        let wrote = lines_written(&ended, &mut out);
+        drop(told.send((wrote, dated())));
+    };
     let started = std::thread::Builder::new().spawn(print);
     hold();
-    let bound = clock().map_or(0, |now| now.saturating_add(PRINT_WAIT_US));
-    let refused = |error: std::io::Error| Err(format!("standard output: {:?}", error.kind()));
+    let bound = clock().map(|now| now.saturating_add(PRINT_WAIT_US));
+    let untaken = || {
+        let seconds = PRINT_WAIT_US / 1_000_000;
+        format!(
+            "standard output took no whole print within {seconds} seconds behind the run, so what it took is no result"
+        )
+    };
     let whole = match started {
         Err(error) => Err(format!(
             "the print's thread did not start, so nothing is printed: {:?}",
             error.kind()
         )),
         Ok(_) => loop {
-            let late = !inside(clock(), bound);
+            let late = !bound.is_some_and(|bound| inside(clock(), bound));
             match taken.try_recv() {
-                Ok(wrote) => break wrote.or_else(refused),
+                Ok((Err(error), _)) => break Err(format!("standard output: {:?}", error.kind())),
+                Ok((Ok(()), end)) => {
+                    break match end.zip(bound) {
+                        Some((end, bound)) if end <= bound => Ok(()),
+                        Some(_) => Err(untaken()),
+                        None => Err("the clock was not read at the print's end or ahead of the wait for it, so what standard output took is no result".to_owned()),
+                    };
+                }
                 Err(TryRecvError::Disconnected) => {
                     break Err("the print's thread ended ahead of the whole print, so what standard output took is no result".to_owned());
                 }
-                Err(_) if late => {
-                    let seconds = PRINT_WAIT_US / 1_000_000;
-                    break Err(format!(
-                        "standard output took no whole print within {seconds} seconds behind the run, so what it took is no result"
-                    ));
-                }
+                Err(_) if late => break Err(untaken()),
                 Err(_) => pause(),
             }
         },
@@ -82,7 +97,7 @@ pub(super) fn reported(
     }
 }
 
-/// Runs the class `characterization` over the variables `var` and prints a line for each row of `table` and then `RECORD`, on standard output alone. It gives the exit: 0 with every line; 1 with `RECORD` and no line for a run that a tool, a check or the limit ended, whether or not a tool started, and 1 where standard output refuses a write or takes no whole print within [`PRINT_WAIT_US`], behind the lines it took, with `RECORD` missing, cut short or, at that bound, whole; 2 for a refusal ahead of the run's mark or at its install, that of a table that [`table_admitted`] refuses among them, which reads no variable. At the bound it returns while the print's thread is still in its write, so a reader that then takes the rest can hold every line and a whole `RECORD` beside the exit 1. So take a `RECORD` as a result at exit 0 alone.
+/// Runs the class `characterization` over the variables `var` and prints a line for each row of `table` and then `RECORD`, on standard output alone. It gives the exit: 0 with every line; 1 with `RECORD` and no line for a run that a tool, a check or the limit ended, whether or not a tool started, and 1 where standard output refuses a write or takes no whole print within [`PRINT_WAIT_US`], behind the lines it took, with `RECORD` missing, cut short or, at that bound, whole, and where the print's end is not dated; 2 for a refusal ahead of the run's mark or at its install, that of a table that [`table_admitted`] refuses among them, which reads no variable. At the bound it returns while the print's thread is still in its write, so a reader that then takes the rest can hold every line and a whole `RECORD` beside the exit 1. So take a `RECORD` as a result at exit 0 alone.
 ///
 /// It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD`, makes the process the parent of each descendant that is left in its PID namespace, and takes the end of every child. At an unproven end it does not return until the mark stands. Over the cell of the io2 kind's start commit the wait behind a kill at the limit has no bound, so a tool that does not leave the kernel holds the call past its limit, with no `RECORD`. So a caller whose variables the admission can pass is an ignored case of its own, which calls `said::entered` first, runs this inside `queued` and ends its process with the exit, since libtest's own failure exits 101.
 pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
@@ -124,11 +139,16 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
     };
     let mut pause = || std::thread::sleep(MARK_PAUSE / 10);
     match raw.run(&stated, &mut clock_us, &load) {
-        Ok((ended, proven)) => reported(ended, Printed, (&mut clock_us, &mut pause), || {
-            if !proven {
-                raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE));
-            }
-        }),
+        Ok((ended, proven)) => reported(
+            ended,
+            (Printed, clock_us),
+            (&mut clock_us, &mut pause),
+            || {
+                if !proven {
+                    raw.mark_held(&mut || std::thread::sleep(MARK_PAUSE));
+                }
+            },
+        ),
         Err(reason) => usage(&reason),
     }
 }
