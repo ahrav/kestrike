@@ -140,10 +140,10 @@
 //! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
 //! one.
 //!
-//! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], six hours, so an object ends its
-//! life six hours of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
-//! one that was lost: either reads as a miss, `check:miss` behind a fresh open and no fault behind a warm
-//! or a cold one.
+//! Each PUT of a fill asks for the module's time to live, [`PUT_TTL_MS`], six hours of the owner's clock,
+//! and the owner keeps the object's end in whole seconds, rounded down. `check` cannot tell a key that
+//! ended its life from one that was lost: either reads as a miss, `check:miss` behind a fresh open and no
+//! fault behind a warm or a cold one.
 //!
 //! `check` reads keys 0 to the count less one at the generation it is given and prints
 //! `RESULT {...}` on standard output, one JSON object of six members and no other:
