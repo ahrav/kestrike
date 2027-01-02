@@ -55,10 +55,15 @@ impl<C: Clocks> Lane<'_, C> {
                 supervised.keep_in_custody();
                 (status, Ok(()))
             }
-            Ok(Sent::Withheld) => (
-                None,
-                self.close(case, entry, supervised, controller, seconds),
-            ),
+            Ok(Sent::Withheld(why)) => {
+                // A kill that the lane withheld at the kill point is no clean close, however
+                // the case then ends: the close keeps the reason with the handle.
+                supervised.withhold(why);
+                (
+                    None,
+                    self.close(case, entry, supervised, controller, seconds),
+                )
+            }
             Err(error) => (None, Err(error)),
         }
     }
@@ -108,12 +113,12 @@ impl<C: Clocks> Lane<'_, C> {
             ));
             let withheld = "kill withheld: its marker could not be written";
             entry.insert("stop", Value::String(Text::from(withheld)));
-            return Ok(Sent::Withheld);
+            return Ok(Sent::Withheld("its marker could not be written".to_owned()));
         }
         if let Some(signal) = self.interrupt.recorded() {
             unmark_sentinel(&self.directory, &name);
             entry.insert("stop", Value::String(text!("lane signal ", signal)));
-            return Ok(Sent::Withheld);
+            return Ok(Sent::Withheld(format!("lane signal {signal}")));
         }
         // An unreaped leader keeps its group ID valid, so `killpg` succeeds after every member has
         // ended. The liveness check reserves SIGKILL and the `killed` event for groups with a live
@@ -252,7 +257,9 @@ enum Sent {
     Status(Option<i32>),
     /// The group still stands behind its SIGKILL and is in the lane's custody.
     Left(Option<i32>),
-    Withheld,
+    /// The lane withheld the kill at the kill point, for the reason in words: the kill
+    /// marker that could not be written, or a lane signal.
+    Withheld(String),
 }
 
 pub(super) fn members_of(proc: &std::path::Path, pgid: u32) -> Result<Vec<Value>, Error> {

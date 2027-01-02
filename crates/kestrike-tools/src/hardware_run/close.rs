@@ -40,6 +40,10 @@ pub(super) const OUTLIVED: &str = "the ready case outlived its grace behind SIGT
 /// group, or left a group whose census failed.
 const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with no clean close";
 
+/// Why that stop is unproven where the close found the ready case's leader ended at its read
+/// ahead of its SIGTERM: the exit is no answer to the signal.
+const AHEAD: &str = "the ready case had ended ahead of the close's SIGTERM";
+
 /// Why that stop is unproven where a close read clean, the leader's exit 0 inside its grace with
 /// no other member read in its group, and the ending step then returned an error or held the
 /// group.
@@ -152,11 +156,22 @@ impl<C: Clocks> Lane<'_, C> {
         if let Some(read) = withheld {
             supervised.leave(|| format!("the case's kill was withheld at its kill point: {read}"));
         }
+        // A kill that the lane's kill withheld, for its marker's write or a lane signal, is
+        // no clean close either: the case stood at its kill point, and no kill was sent.
+        let unsent = supervised.withheld_at_the_kill();
         let closed = self.closed(case, entry, supervised, child, controller, seconds);
         match &closed {
-            Ok(Closed::Clean) if withheld.is_none() => supervised.show(Shown::Clean),
+            Ok(Closed::Clean) if withheld.is_none() && unsent.is_none() => {
+                supervised.show(Shown::Clean);
+            }
             Ok(Closed::Contained(true)) => supervised.keep_in_custody(),
-            Ok(Closed::Clean | Closed::Contained(false)) => {}
+            Ok(Closed::Clean) => {
+                if let Some(why) = unsent {
+                    supervised
+                        .leave(|| format!("the case's kill was withheld at its kill point: {why}"));
+                }
+            }
+            Ok(Closed::Contained(false)) => {}
             Err(error) => supervised.leave(|| format!("{UNCLOSED}: {error}")),
         }
         closed.map(drop)
@@ -176,13 +191,16 @@ impl<C: Clocks> Lane<'_, C> {
     ) -> Result<Closed, Error> {
         let mut exit = None;
         let mut outlived = false;
+        let mut ahead = false;
         let grace = if !case.closes_on_sigterm {
             "not requested: the case does not close on SIGTERM"
         } else if entry.get("ready").is_none() {
             "not requested: the case had not reported the readiness its close handler prints"
         } else {
             let now = self.clocks.monotonic_ns().map_err(Error::Clock)?;
-            status(child.id())?;
+            // A leader that had ended at this read did not end by the close's SIGTERM: its
+            // exit is no answer to that signal, whatever its status.
+            ahead = status(child.id())?.is_some();
             let leader = Leader::new(child).map_err(Error::Custody)?;
             entry.insert(
                 "close_requested",
@@ -218,13 +236,17 @@ impl<C: Clocks> Lane<'_, C> {
             let unproven = device_stop(entry, OUTLIVED);
             entry.insert("device_stop", Value::String(unproven));
         }
-        // A clean close is an exit 0 inside the grace that left no member of the group.
+        // A clean close is an exit 0 inside the grace, behind the close's SIGTERM, that left
+        // no member of the group.
         let clean = match exit {
-            Some(0) => self.survivors(child, entry).map(|left| !left),
+            Some(0) if !ahead => self.survivors(child, entry).map(|left| !left),
             _ => Ok(false),
         };
         if matches!(clean, Ok(true)) {
             return Ok(Closed::Clean);
+        }
+        if ahead {
+            supervised.leave(|| AHEAD.to_owned());
         }
         if exit.is_some() {
             supervised.leave(|| UNCLEAN.to_owned());

@@ -118,6 +118,10 @@ pub struct Supervised {
     /// functions is not shown. It is words for the row of a fence that stays, and no part of
     /// the fence: a case with none is fenced as one with a cause.
     unproven: Mutex<Option<String>>,
+    /// Why [`Lane::kill`] withheld the case's kill at the kill point, where it did: the kill
+    /// marker that could not be written, or a lane signal. A case with such a reason has no
+    /// clean close, however it then ends.
+    withheld: Mutex<Option<String>>,
     /// What the lane has been shown of the case, by which [`Lane::end`] lifts the fence.
     shown: Mutex<Shown>,
     /// The name of the case's fence: the sentinel that the lane wrote ahead of the start.
@@ -217,6 +221,19 @@ impl Supervised {
         self.left_killed.store(true, Ordering::Relaxed);
     }
 
+    /// [`Lane::kill`] withheld the case's kill at the kill point for `why`.
+    pub(super) fn withhold(&self, why: String) {
+        *self.withheld.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+    }
+
+    /// Why [`Lane::kill`] withheld the case's kill at the kill point, where it did.
+    pub(super) fn withheld_at_the_kill(&self) -> Option<String> {
+        self.withheld
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// A road of the lane that finds the stop of the case's device functions not shown calls
     /// `leave` with the cause it knows. The first cause stands; a later one is dropped.
     pub(super) fn leave(&self, why: impl FnOnce() -> String) {
@@ -239,7 +256,8 @@ impl Supervised {
     /// point: the words of its stop behind `kill withheld: `, a custody notice in the output or
     /// an output that cannot be read. None for every other end of a supervision, among them a
     /// case that ended as [`Ended::Kill`] and whose kill [`Lane::kill`] then withheld for its
-    /// marker's write or a lane signal, which is no reading of the case's output.
+    /// marker's write or a lane signal, which is no reading of the case's output and stands
+    /// with the handle by [`Supervised::withhold`].
     pub(super) fn kill_withheld(&self) -> Option<&str> {
         match &self.ended {
             Ok(Ended::Stopped(stop)) => stop.to_str()?.strip_prefix(WITHHELD),
@@ -444,6 +462,7 @@ impl<C: Clocks> Lane<'_, C> {
             close_started: AtomicBool::new(false),
             left_killed: AtomicBool::new(false),
             unproven: Mutex::new(None),
+            withheld: Mutex::new(None),
             shown: Mutex::new(Shown::Nothing),
             sentinel,
             marked,

@@ -1545,3 +1545,116 @@ fn the_files_of_a_live_peer_do_not_refuse_a_start() {
     peer.kill().expect("the peer is killed");
     peer.wait().expect("the peer is reaped");
 }
+
+/// The case of a kill role that closes on SIGTERM with a grace of 5 s.
+fn closing_case() -> Case {
+    declared(
+        r#"{"id":"the::case","deadline":60,"grace":5,"closes_on_sigterm":true,"restoration":"none"}"#,
+    )
+}
+
+/// A kill that the lane's kill withheld for its marker's write is no clean close, however the
+/// case then ends. The role's kill point stands at its readiness, and a directory at the
+/// kill marker's name fails the marker's write, so the kill is withheld and the case takes
+/// the close. The case closes on SIGTERM: its leader exits 0 inside its grace and leaves no
+/// member. The ending step passes, and the fence stays with the withheld kill as its cause.
+/// A sweep of another episode that then asks admission is refused for the fence.
+///
+/// The case rejects a close that reads such a case clean, as it reads one whose kill nobody
+/// withheld: the ending step then lifts the fence of a case that stood at its kill point,
+/// with no kill sent and no controller asked.
+#[test]
+fn a_kill_withheld_for_its_marker_s_write_is_no_clean_close_however_the_case_ends() {
+    let place = Place::new("kill-withheld-clean");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let script = "trap 'exit 0' TERM; echo READY; while :; do /usr/bin/sleep 0.05; done";
+    let case = closing_case();
+    let mut entry = entry();
+    let (argv, environ) = (shell(script), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut supervised = match lane.supervise(&case, &mut entry, &start) {
+        Ok(supervised) => supervised,
+        Err(error) => panic!("the case starts: {error}"),
+    };
+    let _group = Group::new(supervised.pid());
+    assert!(matches!(supervised.ended(), Ok(Ended::Kill)));
+    let taken = place.custody.join(KILLED);
+    fs::create_dir_all(&taken).expect("a directory takes the marker's name");
+    let (status, acted) = lane.kill(&case, &mut entry, &mut supervised, None, 30.0);
+    assert!(acted.is_ok(), "{acted:?}");
+    assert_eq!(status, None);
+    assert_eq!(member(&entry, "grace"), text("exited within grace"));
+    let ended = lane.end(&mut supervised, &mut entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    let why = "the case's kill was withheld at its kill point: its marker could not be written";
+    assert_eq!(lane.held(), [fenced(why)]);
+    fs::remove_dir(&taken).expect("the directory at the marker's name goes");
+    let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+    crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
+}
+
+/// A leader that had ended ahead of the close's SIGTERM is no clean close. A lane signal
+/// stops a ready case that closes on SIGTERM. Ahead of the close the leader exits 0 by
+/// itself, on its cue, and leaves no member: the close finds it ended ahead of its signal,
+/// so the exit 0 is no answer to that signal. The ending step passes, and the fence stays
+/// with that cause. A sweep of another episode that then asks admission is refused for it.
+///
+/// The case rejects a close that reads each exit 0 that it finds inside the grace as the
+/// case's clean close: it then lifts the fence for an exit that the watch did not read and
+/// that no SIGTERM of the lane brought about.
+#[test]
+fn a_leader_that_had_ended_ahead_of_the_close_s_sigterm_is_no_clean_close() {
+    let place = Place::new("kill-ended-ahead");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let host = place.host(place.observer.as_os_str());
+    let ready = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = match Lane::new(&host, ready, &interrupt, System) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made over the live table: {error}"),
+    };
+    let case = closing_case();
+    let mut entry = entry();
+    let (argv, environ) = (shell(SERVE), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let log = place.observer.join("e1.jsonl");
+    let supervised = thread::scope(|scope| {
+        scope.spawn(|| {
+            until("the lane records the readiness", || {
+                fs::read_to_string(&log).is_ok_and(|log| log.contains("\"ready\""))
+            });
+            interrupt.record(libc::SIGTERM);
+        });
+        lane.supervise(&case, &mut entry, &start)
+    });
+    let mut supervised = supervised.unwrap_or_else(|error| panic!("the case starts: {error}"));
+    let pid = supervised.pid();
+    let _group = Group::new(pid);
+    assert!(matches!(supervised.ended(), Ok(Ended::Stopped(_))));
+    cue.give();
+    until("the leader ends on its cue", || {
+        held(pid).ok() == Some(Held::Ended(0))
+    });
+    let closed = lane.close(&case, &mut entry, &supervised, None, 30.0);
+    assert!(closed.is_ok(), "{closed:?}");
+    let ended = lane.end(&mut supervised, &mut entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    let why = "the ready case had ended ahead of the close's SIGTERM";
+    assert_eq!(lane.held(), [fenced(why)]);
+    let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+    crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
+}
