@@ -5,7 +5,9 @@ endpoint whose record reads up, and that endpoint holds the slot's route
 when it is read behind the attempt to send the question, the request
 driver shows each endpoint of the slot that then reads as not holding the
 route an unrouted refusal. One whose record reads up goes down, and its
-next opening falls due one opening time behind the showing at the latest.
+next opening falls due one opening time behind the showing at the latest, and
+no later than the silence deadline that the record held when it was shown, so a
+question puts off no opening that was due sooner.
 `Unrouted` itself changes no record that is down or opening, which is the rule
 of that signal and not of the slot. Where the shared route moves between the
 reads, an endpoint so shown can leave up as one that held the route, and the

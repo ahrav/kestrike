@@ -2532,6 +2532,75 @@ fn negative_control_a_showing_for_each_purge_that_waits_opens_the_standby_more_o
     the_standby_beside_a_slow_page_write();
 }
 
+/// A purge's question puts off no opening that a standby's silence deadline brings sooner. The silence floor is 150 ms here. Endpoint 1's owner serves under the first tenure and then takes no turn more. A get is admitted there, draws no datagram and ends at its deadline of 20 ms, so endpoint 1's record reads up with an opening due 150 ms behind the get's admission, which every time here counts from. Endpoint 0's owner then takes the slot under the second tenure and writes no coverage page, and a purge is admitted there at `purged_us`.
+///
+/// The purge's question is due 9 ms behind its admission and takes endpoint 1's record down with its next opening at `opens_us`, where the due tick then opens it; the HELLO leaves one round later. Worked by hand: a purge at 140 ms asks at 149 ms, and one opening time of 25 ms behind that is 174 ms, so the deadline of 150 ms comes first. A purge at 100 ms asks at 109 ms, and the question's own opening at 134 ms comes ahead of the deadline.
+fn a_purge_beside_a_silence_deadline(purged_us: u64, opens_us: u64) {
+    let policy = SessionPolicy {
+        silence_floor_us: 150_000,
+        ..POLICY
+    };
+    let (slots, sizes) = (one_slot(&[0, 1]), (2, 2));
+    owners_with(policy, &[], ENTRIES, 0x6E21, &slots, sizes, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the second endpoint serves", |scene| scene.serves(1));
+        scene.cells[1].silent = true;
+        let began_us = scene.now();
+        let get = scene.submit(key(100), Request::Get, &[], 20_000);
+        assert_eq!(scene.end(get, 400).outcome, Outcome::Expired);
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(800, "the first endpoint serves", |scene| scene.serves(0));
+        scene.cells[0].coverage = None;
+        while scene.now() < began_us + purged_us {
+            scene.round();
+        }
+        assert_eq!(
+            (bound(&scene), scene.driver.record_of(1).standing),
+            (
+                Some(2),
+                Standing::Up {
+                    silence_us: Some(began_us + 150_000)
+                }
+            ),
+            "premise: the route has left the standby, whose record holds the get's silence deadline"
+        );
+        let asked = scene.driver.questions();
+        let purge = scene.submit(key(102), purge_of(1), &[], 400_000);
+        while scene.now() <= began_us + purged_us + 9_000 {
+            scene.round();
+        }
+        assert_eq!(
+            (scene.driver.questions() - asked, down(&scene, 1)),
+            (1, Some(began_us + opens_us)),
+            "the standby's next opening in the turn of the question"
+        );
+        let hellos = scene.cells[1].hellos.len();
+        while scene.now() <= began_us + opens_us {
+            scene.round();
+        }
+        assert_eq!(
+            scene.driver.record_of(1).standing,
+            Standing::Opening {
+                began_us: began_us + opens_us
+            },
+            "the standby's opening at its time"
+        );
+        scene.round();
+        assert_eq!(
+            scene.cells[1].hellos.len(),
+            hellos + 1,
+            "the HELLO toward the standby, one round behind its opening"
+        );
+        assert!(matches!(scene.driver.take(purge), Taken::Pending));
+    });
+}
+
+#[test]
+fn a_purges_question_puts_off_no_opening_that_a_standbys_silence_deadline_brings_sooner() {
+    a_purge_beside_a_silence_deadline(140_000, 150_000);
+    a_purge_beside_a_silence_deadline(100_000, 134_000);
+}
+
 /// With nothing waiting and no standby recovery at work, a slot's move opens no session and asks nothing. Behind [`the_slot_moves`] endpoint 0's owner acknowledges one purge, and endpoint 1's owner still stands. Over twice the policy's backoff ceiling, 200 ms, no HELLO leaves toward either endpoint and no question leaves. A driver that shows an endpoint the refusal at the poll that withholds its session opens one with endpoint 1 one opening time behind the move.
 fn an_idle_service_behind_a_move() {
     owners(0x6E1D, &one_slot(&[0, 1]), 2, 2, |mut scene| {

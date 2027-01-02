@@ -198,6 +198,22 @@ impl Record {
             ..self
         }
     }
+
+    /// Keeps for this record, which a purge's question left of `shown`, the opening that `shown` was due: where `shown` read up with a silence deadline and this record reads down, its next opening comes no later than that deadline. It stands outside [`decide`] as [`hastened`](Self::hastened) does: it returns no action, moves a next-open time only earlier and leaves every other record as it is. A record that reads down holds no silence, so a datagram accepted behind the question does not take the opening away.
+    pub(super) fn keeping(self, shown: Self) -> Self {
+        let standing = match (shown.standing, self.standing) {
+            (
+                Standing::Up {
+                    silence_us: Some(silence_us),
+                },
+                Standing::Down { next_open_us },
+            ) => Standing::Down {
+                next_open_us: next_open_us.min(silence_us),
+            },
+            (_, standing) => standing,
+        };
+        Self { standing, ..self }
+    }
 }
 
 /// What a turn observed, one signal a decision.
