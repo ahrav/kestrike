@@ -11,8 +11,10 @@ and the usage, ahead of every lock, record and count.
   the argument behind a known word as that word's value, so a word whose
   value was left out took the next word, and the refusal could name what
   stood behind that: `--page --node 0` read `0 is no word of this step`.
-  On a line that gave every word a value, as `--hugepage-dir --node`
-  beside a `--node 0`, it took the word as the value and named nothing.
+  On a line that gave every word a value it took the word as the value,
+  and the word's own reader then judged that text: `--hugepage-dir`,
+  whose reader takes any text, took `--node` beside a `--node 0`, and
+  the parse named nothing.
   The test is the step's own list of words, for a start, a request word
   and `check requests` alike.
 - **Every missing word in one refusal.** A line that lacks required
@@ -29,9 +31,12 @@ and the usage, ahead of every lock, record and count.
   the line or the usage. The reader still cuts the line into words ahead
   of the missing words and refuses a word that is no word of the step,
   that is no text or that has no value; it now refuses a word of the
-  step in a value's place there as well. So does the refusal of `--` in
-  a start's line and in a `check requests`'s. A request word that gives
-  `--state` names its missing words ahead of its refusal of `--`.
+  step in a value's place there as well. Ahead of the missing words
+  stands also the refusal of `--` in an option name's place of a
+  start's line and of a `check requests`'s; in a value's place `--` is
+  that word's value, as it was. A request word that gives `--state`
+  names its missing words ahead of its refusal of `--` in an option
+  name's place.
 - **The arena's validator at the parse.** The parse calls
   `BufferConfig::validate` on the buffer configuration a start's words
   give, the one function the bring-up and the hosted configuration call,
@@ -39,9 +44,17 @@ and the usage, ahead of every lock, record and count.
   by the name of the word that gave the refused value and the sentence
   the hosted module words for that error
   (`crates/kestrike/src/native/hosted/worded.rs`). Before, such a line
-  passed the parse, and a start that got past its credential and its
-  locks removed the earlier start's `end` and `ready` records and ended
-  at status 1 with an `end` record whose `failed` read `Arena`.
+  passed the parse, and the start went as far as it got: it took its
+  locks, removed the earlier start's `end` and `ready` records and ended
+  at status 1 with an `end` record whose `failed` read `Arena`, each
+  where it got that far.
+
+The checks stand in this order, and the first that refuses returns: the
+reader; `--` in an option name's place of a start or of a `check
+requests`; the missing words; the typed words, in the order in which the
+step reads them, with a word given twice, a word outside its grammar, a
+zero deadline, a third `--endpoint` and a request word's `--` in an
+option name's place among them; and, for a start, the arena's validator.
 
 Which word each refusal of the validator names:
 
@@ -77,49 +90,67 @@ for a directory of such a name, since each directory word takes an
 absolute path and the hosted configuration refuses a relative hugepage
 directory. A command line whose pools the validator refuses ends where
 the program reads its words, ahead of the start, so it writes no `end`
-record and removes none. Behind each of the case's two such runs the
-two planted records alone stand in the state directory, byte for byte,
-and the mappings' directory holds no entry.
+record and removes none. Behind each of the case's four such runs, two
+lines over two pairs of planted records, the two planted records alone
+stand in the state directory, byte for byte, and the mappings' directory
+holds no entry.
 
-What this decision does not keep. Three sentences of the program's text
-before it are not kept, each for one input, and each holds for every
-other input. The program's text said that words which give the arena no
-valid configuration end the start at status 1 with an `end` record
-whose `failed` reads `Arena`: for a command line whose `--pool` words
-give the arena no valid configuration, an operator who relied on that
-now gets a status 2 in the place of the status 1, no `end` record of
-the refused start, and the earlier start's records still in place, so
-a `check` behind the refused line judges that earlier start; the
-sentence holds for a start that is built with such an arena by other
-means. The parse's text said that a refusal names the first word that
-is missing, repeated, unknown or outside its grammar: for a line that
-lacks a required word and also holds a word given twice or outside its
-grammar, or, for a request word, a `--`, an operator now gets the list
-of every missing word in the place of that other word's sentence, at
-status 2 as before. The reader's text said that each word takes one
-value: for a value spelled exactly as a word of its step, an operator
-now gets a status 2 with the name of the word that takes the value; for
-`--hugepage-dir`, whose value the parse took and the hosted
-configuration refused as no absolute path, that is a status 2 in the
-place of a status 1, with no `end` record of the refused start and the
-earlier start's records still in place.
+What this decision does not keep. Sentences of the texts before it are
+not kept for five kinds of line, on which the program now answers
+otherwise.
 
-Two entries of `docs/DECISIONS.md` state a refusal that the missing
-words now stand ahead of: the entry of 2026-12-26 that opens "The client
-program refuses a recovery or a teardown deadline of zero where it reads
-the word", by which a zero word ends at status 2 with the word's name,
-and the entry of 2026-12-30 that opens "A start of `kestrike-client`
-serves its one slot over the owners its `--peer` words name", by which
-a third `--endpoint` ends at 2 with its own sentence. Each entry keeps
-every word and holds as it stands on a line that lacks no required
-word. Where the line lacks a required word as well, the missing words
-are named first: a start's line without `--no-iommu` that gives
-`--recovery-ms 0`, or a third `--endpoint`, reads `--no-iommu is
-required`. The parse did the same before this decision for the words
-that it read earlier, as `--mappings`, whose read, `let mappings =
-words.path("--mappings")?`, stood ahead of both: such a line without
-`--mappings` read `--mappings is required`. Neither bound changes, nor
-the status, nor what stands ahead of the locks.
+- A value spelled exactly as a word of its step, where the reader
+  refuses nothing ahead of it in the line. The reader's text said that
+  each word takes the argument behind it as its value. An operator now
+  gets a status 2 with the name of the word that takes the value; for
+  `--hugepage-dir`, whose value the parse took and the hosted
+  configuration refused as no absolute path, that is a status 2 in the
+  place of a status 1, with no `end` record of the refused start and the
+  earlier start's records still in place.
+- A line that the reader and the `--` of a start or of a `check
+  requests` pass and that lacks more than one word. The parse's text
+  said that a refusal names the first word that is missing, repeated,
+  unknown or outside its grammar. An operator now gets the list of every
+  missing word in the place of one word's sentence, at status 2 as
+  before: `fill --state /s` read `--seed is required` and reads `--seed
+  and --limit-ms are required`.
+- Such a line that lacks one word and holds a fault that the parse read
+  ahead of the missing word: a word given twice, a word outside its
+  grammar, a zero deadline, a third `--endpoint` or, for a request word,
+  a `--` in an option name's place. The same text of the parse is not
+  kept there: an operator now gets the missing word's sentence in the
+  place of that fault's, at status 2 as before. A line that lacks one
+  word and has no other fault reads as it did.
+- A line that lacks no word and holds, beside a zero deadline or a third
+  `--endpoint`, a value spelled as a word of the step at a word that the
+  parse read behind that check or whose reader takes any text, as
+  `--hugepage-dir --node`. Two entries of `docs/DECISIONS.md` state the
+  refusal that such a line no longer gets, and neither does a line of
+  the kind before it whose fault is a zero deadline or a third
+  `--endpoint`: the entry of 2026-12-26 that opens "The client program
+  refuses a recovery or a teardown deadline of zero where it reads the
+  word", by which a zero word ends at status 2 with the word's name, and
+  the entry of 2026-12-30 that opens "A start of `kestrike-client`
+  serves its one slot over the owners its `--peer` words name", by
+  which a third `--endpoint` ends at 2 with its own sentence. Each entry
+  keeps every word, and a notice behind it names the two checks that now
+  stand ahead of its own: the reader's refusal of a value spelled as a
+  word, and the missing words. A start's line without `--no-iommu` that
+  gives `--recovery-ms 0`, or a third `--endpoint`, reads `--no-iommu is
+  required`, and a line that lacks no word and gives `--hugepage-dir
+  --node` beside either reads `--hugepage-dir takes a value, not the
+  word --node`.
+- A start's line that lacks no word, that no earlier check refuses and
+  whose pools the arena's validator refuses. The program's text said
+  that words which give the arena no valid configuration end the start
+  at status 1 with an `end` record whose `failed` reads `Arena`, and the
+  case `words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage`
+  said of its row of such an arena: "Words that give the arena no valid
+  configuration read the arena's stage, as the bring-up names an invalid
+  arena, with no stage called either." An operator who relied on that
+  now gets a status 2 in the place of the status 1, no `end` record of
+  the refused start, and the earlier start's records still in place, so
+  a `check` behind the refused line judges that earlier start.
 
 The guarantee that a refused `--pool` word has no effect is this
 program's. The C program of the host exercise,
@@ -127,14 +158,28 @@ program's. The C program of the host exercise,
 `kestrike-client serve` with that program's words, by the entry of
 2026-12-24 in `docs/DECISIONS.md` that opens "The C program of the host
 exercise is the service half alone". It reads its words with a reader of
-its own and goes on taking a pool that the arena's validator refuses, as
-`read-response:0x16384`: it takes its lock, removes the records of the
-start before it and ends at status 1 with the library's answer. That is
-one more place where the two programs differ on one line of words. The
-entry keeps its words, and no line of C changes.
+its own, `start_read` in `crates/kestrike-c/native/c_words.h`, and the
+two programs differ on two kinds of line, each under a condition. On a
+line whose pools the arena's validator refuses, as
+`read-response:0x16384`, the C program's reader holds a pool to the
+word's grammar and to no rule of the arena, so the line goes past it
+where that reader takes the line's other words; of the pools it refuses
+a seventh `--pool` pair alone, at status 2 with nothing touched. A line
+that gives `--hugepage-dir --node` beside `--node 0`, which this program
+now refuses at status 2, goes past the C program's reader the same way:
+it reads its words in pairs and takes `--node` as the directory. A line
+that its reader takes goes on to the C
+program's admission, which is the key file's read, the state
+directory's opening, the look for a service that is up, the lock and
+the look at the `requests` entry. Where that succeeds, the C program
+removes the records of the start before it and ends at status 1 with
+the library's answer; where it fails, the C program ends at status 1
+with nothing removed. The entry keeps its words, and no line of C
+changes.
 
-Not shown: the cases run the parse and, for four lines, the built
-program where no mappings file stands. These cases run no start on a
+Not shown: the cases run the parse and, for four lines, each over two
+pairs of planted records, the built program where no mappings file
+stands. These cases run no start on a
 device. The rows of the two largest refusals hold on a host
 whose `usize` is 64 bits wide.
 

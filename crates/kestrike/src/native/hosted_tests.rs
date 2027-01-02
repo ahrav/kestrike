@@ -759,7 +759,13 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
             continue;
         }
         let many = ["--peer", "--endpoint"].contains(&name_of(at).as_str());
-        assert_eq!(twice.is_ok(), many, "a second {}", name_of(at));
+        if many {
+            assert!(twice.is_ok(), "a second {}", name_of(at));
+            continue;
+        }
+        // A word that a start takes once is refused by its own name where it stands twice: a program that names another word for it fails here.
+        let refused = format!("{} is given once", name_of(at));
+        assert_eq!(twice, Err(refused), "a second {}", name_of(at));
     }
     let mut fourth = good.clone();
     fourth.extend(["--pool", "maintenance:2x8192"].map(OsString::from));
@@ -852,7 +858,7 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 ///
 /// Each line whose pools the arena's validator refuses is held to `--pool` ahead of the sentence written out here for that refusal: a kind given twice, a count of zero, a length of zero, a length that is no power of two, under `serve` and under `start-fail`, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A line with a length with a leading zero, which the word's grammar does not take, is held to `--pool does not take` and the value. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and a pool of four buffers of 1 GiB each is taken under pages of 1 GiB: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
 ///
-/// The check rejects a parse that changes one of the sentences written out here or one of the two starts that it is held to. Among these is a cap of 2 GiB on the pools' backing laid behind the validator, which refuses the four buffers of 1 GiB; the check does not reject every second bound, and a cap of 8 GiB there passes both taken rows. The one change that a commit plants is the control's, a reader that names the first missing word alone. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
+/// The check rejects a parse that changes one of the sentences written out here or one of the two starts that it is held to. Among these is a cap of 2 GiB on the pools' backing laid behind the validator, which refuses the four buffers of 1 GiB; the check does not reject every second bound, and a cap of 8 GiB there passes both taken rows. The negative control keeps only the first missing name. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
 ///
 /// # Panics
 ///
@@ -7221,12 +7227,14 @@ fn a_start_of_an_owner_and_its_standby_comes_up_where_its_pools_hold_both_client
 /// request slots, whose 64 fetch boxes are more than the 32 receive
 /// buffers the reserve leaves, and a
 /// reserve at the receive pool's count, which
-/// the bring-up's own view stage refused behind the first stages. A start
-/// whose arena has no valid configuration reads the arena's stage, as
-/// the bring-up names an invalid arena, with no stage called either. No
-/// command line gives that start, since the parse refuses its words by
-/// the rows of [`named_by_word`], so the case builds it: the cases' start
-/// with one pool of no buffer in the place of its pools. A
+/// the bring-up's own view stage refused behind the first stages. Words
+/// that give the arena no valid configuration read the arena's stage, as
+/// the bring-up names an invalid arena, with no stage called either. NOT
+/// KEPT for a command line: the parse refuses such words, by the rows of
+/// [`named_by_word`], and the program ends at 2 with no start run. The
+/// sentence stays kept for a start that is built with such an arena by
+/// other means, so the case builds one: the cases' start with one pool
+/// of no buffer in the place of its pools. A
 /// deadline word of zero is no row here: the words' reader refuses it, so
 /// it reaches no check of the configuration.
 #[cfg_attr(

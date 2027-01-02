@@ -269,9 +269,10 @@
 //! such word in the usage line's order, as `--seed and --limit-ms are required` for a `fill`
 //! that gives `--state` alone. The refusal of a word that is no word of the step, that is no
 //! text, or that has no value or a word of the step in its value's place stands ahead of that
-//! sentence, and so does the refusal of `--` in a start's line and in a
-//! `check requests`'s. The sentence stands ahead of the refusal of a word that is given twice or
-//! is outside its grammar, and ahead of a request word's refusal of `--`.
+//! sentence, and so does the refusal of `--` in an option name's place of a start's line and of a
+//! `check requests`'s; in a value's place `--` is that word's value. The sentence stands ahead of
+//! the refusal of a word that is given twice or is outside its grammar, and ahead of a request
+//! word's refusal of `--` in an option name's place.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!

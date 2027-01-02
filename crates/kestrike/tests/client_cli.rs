@@ -706,6 +706,7 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let dir = scratch("refused");
+    // The ready record holds three keys alone: no count, no start's time and no stage's time. No `serve` publishes that text, and the program's reader takes it as no ready record of a start that came up; it stands here as bytes for the comparison.
     fs::write(
         dir.join("ready"),
         "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\n",
@@ -949,9 +950,9 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2, prints nothing on standard output and writes its one sentence and, behind it, the marks of the usage that the case looks for: the usage's first words, a later clause of it, which says where the `--pool` words are judged, the first and the last words of its last line, and the line feed at its end. Each line has a state directory and a mappings' directory of its own, the two apart, and the case reads both behind the run. The state directory holds two records that the case plants, the ready and the end record of one `serve` that came up and stopped, whole as the program's writer makes the pair: each key in the writer's order, the time of every stage in both and the view's count in the end record. Behind the run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise.
+/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2, prints nothing on standard output and writes its one sentence and, behind it, the marks of the usage that the case looks for: the usage's first words, a later clause of it, which says where the `--pool` words are judged, the first and the last words of its last line, and the line feed at its end. Each line runs twice, each run with a state directory and a mappings' directory of its own, the two apart, and the case reads both behind the run. The state directory holds two records that the case plants, the ready and the end record of one `serve` that came up and stopped. In one run they stand as this file's cases of a `check` plant them: a ready record of two stages' times beside an end record that holds no count behind the view's drop and no stage's time, which the program reads as a start that made no such reading. In the other they stand whole as the program's writer makes the pair: each key in the writer's order, the time of every stage in both and the view's count in the end record. Behind each run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise, with its pair.
 ///
-/// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; a program that holds its `--pool` words to the arena's validator inside its start alone, or at its words for `serve` alone, which does not end at 2 on each of the two lines; and a program whose error stream lacks one of those marks of the usage. The case does not hold the usage whole: a usage that lacks a line between its marks passes it.
+/// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; a program that holds its `--pool` words to the arena's validator inside its start alone, or at its words for `serve` alone, which does not end at 2 on each of the two lines; and a program whose error stream lacks one of those marks of the usage. The two pairs tell apart a program that changes an end record of one form alone behind a refused line: one that cuts an end record with no `view` key passes over the whole pair and fails over the other. The case does not hold the usage whole: a usage that lacks a line between its marks passes it.
 #[test]
 fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directory_as_it_stood() {
     fn page_unvalued(mut line: Vec<&OsStr>) -> Vec<&OsStr> {
@@ -1003,16 +1004,36 @@ fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directo
         "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command",
     );
     let mut faults = Vec::new();
-    for (row, step, changed, sentence) in rows {
+    // Each line runs over two pairs of records: the pair that this file's cases of a `check` plant, a ready record of two stages' times beside an end record with no count behind the view's drop and no stage's time, and the pair whole as the program's writer makes it.
+    let pairs = [
+        "a ready record of two stages' times and an end record with no view",
+        "the writer's whole pair",
+    ];
+    let runs = rows
+        .into_iter()
+        .flat_map(|row| pairs.map(|pair| (row, pair)));
+    for ((row, step, changed, sentence), pair) in runs {
         let dir = scratch("named");
         let [state, bound] = ["state", "bound"].map(|name| dir.join(name));
         for made in [&state, &bound] {
             fs::create_dir(made).unwrap();
             mode(made, 0o700);
         }
-        let [ready, end] = served_pair(A);
-        written(&state.join("ready"), &ready);
-        written(&state.join("end"), &end);
+        if pair == pairs[0] {
+            let (ten, six) = ("2048kB:10", "2048kB:6");
+            written(&state.join("ready"), &ready_text(A, ten, six));
+            end_record(
+                &state.join("end"),
+                ("serve", A),
+                [ten, six, ten],
+                "none",
+                true,
+            );
+        } else {
+            let [ready, end] = served_pair(A);
+            written(&state.join("ready"), &ready);
+            written(&state.join("end"), &end);
+        }
         let stood = files(&state);
         let mappings = bound.join("mappings");
         let output = client(&changed(start(step, &state, &mappings)));
@@ -1029,7 +1050,7 @@ fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directo
         let silent = output.stdout.is_empty();
         if status != Some(2) || !marked || !silent || !untouched {
             faults.push(format!(
-                "{row}: status {status:?}, the state directory's entries {left:?}, the mappings' directory's entries {beside:?}, the records as they stood: {untouched}, no standard output: {silent}, the sentence and the usage's marks: {marked}, and the error stream reads: {stderr}"
+                "{row}, over {pair}: status {status:?}, the state directory's entries {left:?}, the mappings' directory's entries {beside:?}, the records as they stood: {untouched}, no standard output: {silent}, the sentence and the usage's marks: {marked}, and the error stream reads: {stderr}"
             ));
         }
         let _ = fs::remove_dir_all(&dir);

@@ -57,10 +57,11 @@
 //!   usage's order. The reader's refusals stand ahead of that one: it
 //!   cuts the line into words and refuses a word that is no word of the
 //!   step, that is no text, or that has no value or a word of the step
-//!   in its value's place. So does the refusal of `--` in
-//!   a start's line and in a `check requests`'s. Behind it stand the
+//!   in its value's place. So does the refusal of `--` in an option
+//!   name's place of a start's line and of a `check requests`'s; in a
+//!   value's place `--` is that word's value. Behind it stand the
 //!   refusal of a word that is given twice or is outside its grammar
-//!   and a request word's refusal of `--`.
+//!   and a request word's refusal of `--` in an option name's place.
 //!   A pool's buffer length is a power of two of at least 4,096 bytes
 //!   that divides the page size. That rule and every other bound of the
 //!   arena are stated once, in the arena's validator, which the bring-up
@@ -227,8 +228,11 @@
 //!   valid configuration reads the arena's stage. NOT KEPT for a command
 //!   line: the parse refuses words that give the arena no valid
 //!   configuration (WORDS), at status 2 with no record written, so no
-//!   command line gives that reading; it stays kept for a start that is
-//!   built with such an arena by other means. A served start that
+//!   command line gives that reading for an arena with no valid
+//!   configuration; a start of pools that the validator takes and whose
+//!   arena stage fails still reads it. The sentence stays kept for a
+//!   start that is built with such an arena by other means. A served
+//!   start that
 //!   came up and whose service of the request words then failed reads
 //!   `Service` there beside `ready=true`: ready is a fact of the start's
 //!   history, and the verdict is held to both. `start_us` runs from
@@ -1119,15 +1123,27 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// The first word that is no step, missing, repeated, unknown to its step
 /// or outside its grammar, as a sentence for the program's error stream.
-/// NOT KEPT for a line that lacks words its step requires: the refusal
-/// names every such word, in the usage's order, ahead of a word that is
-/// repeated or outside its grammar and of a request word's refusal of
-/// `--`; it stays kept for every other line, where the first check that
-/// fails returns, which need not be the leftmost word at fault. Two kinds
-/// of refusal stand beside those: a word that has a word of its step in
-/// its value's place, by its own name, and a start whose words give the
-/// arena no valid configuration, by the arena's validator's sentence
-/// behind the name of the word that gave the refused value.
+/// The checks stand in five phases at the most, and the first refusal
+/// returns. The reader cuts the line into words and refuses, from the
+/// left, a name that is no text, a name that is no word of the step, a
+/// name with no value and a value spelled exactly as a word of the step.
+/// A start and a `check requests` then refuse `--` in an option name's
+/// place. The missing words of a start, of a request word and of a
+/// `check requests` follow, every one in one sentence, in the usage's
+/// order. The step then reads its words one by one, in an order of its
+/// own, and refuses a word that is given twice or is outside its
+/// grammar; a request word refuses `--` in an option name's place there,
+/// behind the value of `--state`. Last, a start's words are held to the
+/// arena's validator, whose sentence stands behind the name of the word
+/// that gave the refused value.
+/// NOT KEPT for a line that reaches the missing words' phase and lacks
+/// more than one word: the refusal names every missing word and not the
+/// first. NOT KEPT for a line that reaches that phase, lacks one word
+/// and holds a fault that the fourth phase reads ahead of the missing
+/// word: the refusal names the missing word and not that fault. The
+/// sentence stays kept for every other line, one that lacks one word and
+/// has no other fault among them: there the first check that fails
+/// returns, which need not be the leftmost word at fault.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;

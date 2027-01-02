@@ -240,10 +240,14 @@ flight, and its receive buffers stay sized by what it asked.
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 Where the `--pool` words of a command line give such a length, the program
-refuses the line where it reads its words: it exits 2 ahead of every effect,
-with no lock taken and no record written or removed. A start that is built
-with such an arena by other means is refused by its own check, at status 1
-with an `end` record whose `failed` reads `Arena`. An operator corrects the
+`kestrike-client` refuses the line where it reads its words: it exits 2 ahead
+of every effect, with no lock taken and no record written or removed. A start
+that is built with such an arena by other means is refused by the start's own
+check. The program's runner of a start, `guarded` and under it `started` in
+`crates/kestrike/src/native/hosted.rs`, then writes an `end` record whose
+`failed` reads `Arena` and ends at status 1; a start through the library is
+returned the refusal as a typed error, and the library writes no record. An
+operator corrects the
 word that the refusal names and starts again; the records of the start before
 it still stand. The
 program writes its sentence and the usage line as a best
