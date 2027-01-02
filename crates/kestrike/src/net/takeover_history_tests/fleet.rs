@@ -1925,7 +1925,8 @@ pub(crate) struct FaultedDuty {
 
 /// `Opened` pairs the checkpoint restored at activation with a checkpoint captured during the resulting tenure.
 /// `omitted` counts the entries of `restored` that `named` lacks where each has a ground of its own, up to `u32::MAX`.
-/// It is 0 where one has none, and where `named` holds an entry that has one ([`Cell::opened`]).
+/// It is 0 where one has none, and where `named` holds an entry that has one or that its load never restored
+/// ([`Cell::opened`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Opened {
     pub(crate) shard: crate::net::ownership::Shard,
@@ -3899,7 +3900,8 @@ impl Cell {
     ///
     /// The run fails where the history shows neither, and also where it cannot tell: an `Invalidate` row names no label,
     /// so it is no ground without the page. It fails too where the new one holds an entry that has a ground, which the
-    /// load had to leave out. Any other entry beyond the restored one's is no fault here: other rules judge what a load
+    /// load had to leave out, or one that no `Restore` row of the load names, and where either holds an entry twice. An
+    /// entry beyond the restored one's that the load did restore is no fault here: the history oracle judges what a load
     /// brings back.
     fn opened(&self) -> Vec<Opened> {
         use super::{Event, Left};
@@ -3955,8 +3957,17 @@ impl Cell {
                 };
                 rows.filter_map(entry).collect::<Vec<_>>()
             };
-            let (mut lacked, own) = (entries(source, activated), entries(cut, 0));
-            lacked.retain(|entry| !own.contains(entry));
+            let (held, own) = (entries(source, activated), entries(cut, 0));
+            let lacking = held.iter().copied().filter(|entry| !own.contains(entry));
+            let lacked: Vec<_> = lacking.collect();
+            let twice = |of: &[_]| (1..of.len()).any(|next| of[next..].contains(&of[next - 1]));
+            let loaded = |&(n, label, _): &_| {
+                let restore = |event: &Event| {
+                    matches!(event, Event::Restore { n: of, label: under, tenure, .. }
+                        if (*of, *under, *tenure) == (n, label, publisher))
+                };
+                events[activated..at].iter().any(restore)
+            };
             let grounded = |&(n, label, version): &_| {
                 let ahead = &events[..activated];
                 let names = |of: &u8, under: &_| (*of, *under) == (n, label);
@@ -3971,7 +3982,9 @@ impl Cell {
                     self.page_excludes(publisher, n, version) || ahead[from..].iter().any(removed)
                 })
             };
-            let omitted = match lacked.iter().all(grounded) && !own.iter().any(grounded) {
+            let owed = lacked.iter().all(grounded) && !own.iter().any(grounded);
+            let whole = own.iter().all(loaded) && !twice(&held) && !twice(&own);
+            let omitted = match owed && whole {
                 true => lacked.len(),
                 false => 0,
             };

@@ -9907,11 +9907,20 @@ fn a_publish_at_an_open_passes_only_where_its_load_omitted_an_entry_and_its_cut_
         edit(&mut altered);
         hosts::checkpoint_outcome(&altered)
     };
-    let unowed = |r: &mut Report| r.evidence.opened[0].omitted = 0;
+    let unowed = |r: &mut Report| {
+        r.evidence.opened[0].omitted = 0;
+        r.evidence.captures[0][1].1 = 8;
+    };
     assert_eq!(
         judged(&unowed),
         replaced,
-        "a Publish at an open with nothing omitted"
+        "a Publish at an open of all eight restored entries, with nothing omitted"
+    );
+    let unlanded = |r: &mut Report| r.evidence.captures[0][0].2 = None;
+    assert_eq!(
+        judged(&unlanded),
+        replaced,
+        "a restored checkpoint whose capture never landed"
     );
     let unrecorded = |r: &mut Report| {
         r.evidence.captures[0].pop();
@@ -9923,13 +9932,12 @@ fn a_publish_at_an_open_passes_only_where_its_load_omitted_an_entry_and_its_cut_
     );
 }
 
-/// The checkpoint rule's word on the host loss of root 1, played by `play`: how many entries of the restored checkpoint
-/// shard 1's new one lacks, or the failure. The takeover's load leaves object 1 out by its page and restores the other
+/// The host loss of root 1, played by `play`. The takeover's load leaves object 1 out by its page and restores the other
 /// seven of eight. With `recorded`, shard 1's record also names a suffix that removes one of those ([`seeded_suffix`]).
 fn at_an_open(
     recorded: bool,
     play: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
-) -> Result<u32, Verdict> {
+) -> Report {
     let config = Config::host_loss(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
     let _guards = super::guards(&config);
@@ -9947,19 +9955,28 @@ fn at_an_open(
         commit_shard(&fleet, &record);
     }
     let played = fleet.play_script_with(draws, play);
-    let report = played.expect("a run inside the limits");
+    played.expect("a run inside the limits")
+}
+
+/// The checkpoint rule's word on a run of [`at_an_open`]: how many entries of the restored checkpoint shard 1's new one
+/// lacks, or the failure.
+fn word(report: &Report) -> Result<u32, Verdict> {
     let row = report.evidence.opened[0];
     assert_eq!(row.shard.get(), 1, "premise: the takeover published");
-    hosts::checkpoint_outcome(&report).map_or(Ok(row.omitted), Err)
+    hosts::checkpoint_outcome(report).map_or(Ok(row.omitted), Err)
 }
 
 /// [`at_an_open`] with shard 1's history changed by hand behind the run.
-fn laid(edit: impl FnOnce(&mut Cell)) -> Result<u32, Verdict> {
+fn changed_by_hand(edit: impl FnOnce(&mut Cell)) -> Report {
     at_an_open(false, |fleet, live, slots| {
         fleet.run_hosts(live, slots)?;
         edit(&mut fleet.cells[0]);
         Ok(())
     })
+}
+
+fn laid(edit: impl FnOnce(&mut Cell)) -> Result<u32, Verdict> {
+    word(&changed_by_hand(edit))
 }
 
 fn ungrounded() -> Result<u32, Verdict> {
@@ -9981,8 +9998,8 @@ fn stands_as_object_1(cell: &mut Cell, of: u8) {
 
 #[test]
 fn a_checkpoint_that_lacks_one_entry_by_its_page_and_one_by_its_removal_record_passes() {
-    let judged = at_an_open(true, |fleet, live, slots| fleet.run_hosts(live, slots));
-    assert_eq!(judged, Ok(2));
+    let report = at_an_open(true, |fleet, live, slots| fleet.run_hosts(live, slots));
+    assert_eq!(word(&report), Ok(2));
 }
 
 /// The new checkpoint lacks object 2 as well, and one row tells of a removal. Both are laid by hand: this host loss
@@ -10019,10 +10036,17 @@ fn a_removal_excuses_the_entry_of_its_own_label_and_no_later_one() {
 /// Rows changed by hand. In the first history the numbers fit: object 1 stands in the new checkpoint and object 3 is
 /// lost. The page that holds object 1 at version 0 excuses no later version of it and no entry that no row publishes.
 /// The boot tenure's fill of object 9, which the new checkpoint lacks, is the old one's from the row that joins it on.
+/// The last rows each add one row to a checkpoint, like the one it holds of object 3, or take out the load's.
 #[test]
 fn a_checkpoint_at_an_open_is_judged_by_its_entries_and_not_by_their_number() {
     use super::super::{CUT, Event};
     let edited = |edit: fn(&mut Event)| laid(|cell| cell.world.events.iter_mut().for_each(edit));
+    let lost = laid(|cell| {
+        let lost =
+            |event: &Event| matches!(event, Event::Captured { n: 3, cut, .. } if *cut != CUT);
+        cell.world.events.retain(|event| !lost(event));
+    });
+    assert_eq!(lost, ungrounded());
     let stands_for_a_lost_one = laid(|cell| stands_as_object_1(cell, 3));
     assert_eq!(stands_for_a_lost_one, ungrounded());
     let later = edited(|event| {
@@ -10048,40 +10072,118 @@ fn a_checkpoint_at_an_open_is_judged_by_its_entries_and_not_by_their_number() {
     };
     assert_eq!(joined(true), ungrounded(), "a lost fill");
     assert_eq!(joined(false), Ok(1), "joined behind the activation");
+    let added = |old: bool, as_entry: (u8, crate::oracle::Label)| {
+        laid(|cell| {
+            let events = &mut cell.world.events;
+            let like = |event: &Event| matches!(event, Event::Captured { n: 3, cut, .. } if (*cut == CUT) == old);
+            let at = events.iter().position(like).expect("its row of object 3");
+            let Event::Captured {
+                units,
+                cut,
+                version,
+                ..
+            } = events[at]
+            else {
+                unreachable!("a capture's row")
+            };
+            let (n, label) = as_entry;
+            let row = Event::Captured {
+                n,
+                label,
+                units,
+                cut,
+                version,
+            };
+            events.insert(at, row);
+        })
+    };
+    let own = (3, first(3));
+    assert_eq!(added(false, own), ungrounded(), "twice in the new one");
+    assert_eq!(added(true, own), ungrounded(), "twice in the old one");
+    let revived = added(false, (1, first(1)));
+    assert_eq!(revived, ungrounded(), "object 1 beside the seven");
+    let unloaded = added(false, (3, first(2)));
+    assert_eq!(unloaded, ungrounded(), "an entry no load restored");
+    let left_out = laid(|cell| {
+        let restored = |event: &Event| matches!(event, Event::Restore { n: 3, .. });
+        let events = &mut cell.world.events;
+        let at = events.iter().rposition(restored).expect("the takeover's");
+        events.remove(at);
+    });
+    assert_eq!(left_out, ungrounded(), "an old entry its load left out");
 }
 
-/// The boot tenure's fill of object 9 is durable ahead of the loss, and the crash joins it to no checkpoint. The load
-/// brings it back. Object 4's removal is on its page alone, so the load leaves the object out and owes a checkpoint.
+/// [`at_an_open`] with a fill in the lost journal, and shard 1's history changed by `edit` behind the run. The boot
+/// tenure's fill of object 9 is durable ahead of the loss, and the crash joins it to no checkpoint. The load brings it
+/// back. Object 4's removal is on its page alone, so the load leaves the object out and owes a checkpoint.
+fn lost_fill(edit: impl FnOnce(&mut Cell)) -> Report {
+    at_an_open(false, |fleet, live, slots| {
+        for _ in 0..2 {
+            let now = fleet.round * ROUND_US * 1_000;
+            let boot = live[0].as_ref().expect("the boot tenure");
+            crate::storage::owner_fixture::set_clock(boot.storage, &[Some(now)]);
+            fleet.turn(live);
+        }
+        fleet.also_invalidated = vec![4];
+        fleet.invalidate_each(live, 0);
+        fleet.run_hosts(live, slots)?;
+        let cell = &mut fleet.cells[0];
+        assert_eq!(cell.captures()[1].1, 7, "premise: the fill beside six");
+        edit(cell);
+        Ok(())
+    })
+}
+
 /// With the fill's row changed by hand, the new checkpoint holds object 1 in its place, which the load had to leave out.
 #[test]
 fn a_checkpoint_at_an_open_that_holds_a_fill_of_the_lost_journal_passes() {
-    let judged = |revived: bool| {
-        at_an_open(false, |fleet, live, slots| {
-            for _ in 0..2 {
-                let now = fleet.round * ROUND_US * 1_000;
-                let boot = live[0].as_ref().expect("the boot tenure");
-                crate::storage::owner_fixture::set_clock(boot.storage, &[Some(now)]);
-                fleet.turn(live);
-            }
-            fleet.also_invalidated = vec![4];
-            fleet.invalidate_each(live, 0);
-            fleet.run_hosts(live, slots)?;
-            let cell = &mut fleet.cells[0];
-            assert_eq!(cell.captures()[1].1, 7, "premise: the fill beside six");
-            if revived {
-                stands_as_object_1(cell, 9);
-            }
-            Ok(())
-        })
-    };
-    assert_eq!(judged(false), Ok(2));
-    assert_eq!(judged(true), ungrounded());
+    assert_eq!(word(&lost_fill(|_| ())), Ok(2));
+    let revived = lost_fill(|cell| stands_as_object_1(cell, 9));
+    assert_eq!(word(&revived), ungrounded());
+}
+
+/// What the checkpoint rule leaves to the history oracle, laid by hand in the rows of a run. The new checkpoint holds an
+/// entry that the load restored and nothing publishes: without its Publish, the lost journal's fill. With that row the
+/// oracle fails the run too, by other words, since the crash joins the fill to no checkpoint. The new checkpoint lacks an
+/// entry that its page leaves out and nothing invalidates. And it holds one that an INVALIDATE ended and no page holds.
+#[test]
+fn what_the_rule_at_an_open_lets_by_fails_the_run_by_the_history_oracle() {
+    use super::super::Event;
+    let fails = |words| Verdict::Fail(words, "shard 1".to_owned());
+    let unjoined = lost_fill(|_| ());
+    let words = "a recovery restored an entry its cut never captured";
+    assert_eq!(unjoined.credit(), fails(words));
+    let unpublished = lost_fill(|cell| {
+        let published = |event: &Event| matches!(event, Event::Publish { n: 9, .. });
+        cell.world.events.retain(|event| !published(event));
+    });
+    assert_eq!(word(&unpublished), Ok(2));
+    let words = "a recorded restore of a version never published";
+    assert_eq!(unpublished.credit(), fails(words));
+
+    assert_eq!(changed_by_hand(|_| ()).credit(), Verdict::Pass);
+    let uninvalidated = changed_by_hand(|cell| {
+        let invalidated = |event: &Event| matches!(event, Event::Invalidate { n: 1, .. });
+        cell.world.events.retain(|event| !invalidated(event));
+    });
+    assert_eq!(word(&uninvalidated), Ok(1));
+    let words = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(uninvalidated.credit(), fails(words));
+    let revived = changed_by_hand(|cell| {
+        let events = &mut cell.world.events;
+        let activation = |event: &Event| matches!(event, Event::Activate { .. });
+        let at = events.iter().rposition(activation).expect("the takeover");
+        events.insert(at, Event::Invalidate { n: 3, tenure: None });
+    });
+    assert_eq!(word(&revived), Ok(1));
+    let words = "a recorded restore of a covered version";
+    assert_eq!(revived.credit(), fails(words));
 }
 
 /// The new tenure fills object 10 behind its checkpoint, and its teardown joins the fill to that checkpoint.
 #[test]
 fn a_fill_joined_to_the_new_checkpoint_behind_its_publication_is_no_entry_of_it() {
-    let judged = at_an_open(false, |fleet, live, slots| {
+    let report = at_an_open(false, |fleet, live, slots| {
         fleet.run_hosts(live, slots)?;
         let mut serving = live[0].take().expect("the takeover's tenure");
         assert!(serving.fill(&mut fleet.cells[0].world, 10));
@@ -10090,7 +10192,7 @@ fn a_fill_joined_to_the_new_checkpoint_behind_its_publication_is_no_entry_of_it(
         assert_eq!(held, 8, "premise: the fill beside seven of the eight");
         Ok(())
     });
-    assert_eq!(judged, Ok(1));
+    assert_eq!(word(&report), Ok(1));
 }
 
 /// The limiter's control: under plant `IgnoredShare` (code 95) storage's limiter admits every charge, so H3's
