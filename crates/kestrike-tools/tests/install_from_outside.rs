@@ -22,16 +22,39 @@
 //! written through the tests' `stand_in`, since a file the test process wrote can be busy at its
 //! start; that writer starts `/bin/sh` itself and waits for it under a limit of its own.
 //!
-//! The cases start every other program, `bash`, `cp`, `cc`, `ar`, `uname` and `timeout`, through
-//! the tests' shared runner, `restart::bounded`, which ends a program's process group at
-//! `rust_lane::LIMIT` and bounds the bytes it keeps of the two streams. Each starts with `TMPDIR` on
-//! a directory of the case that only its owner can use, and with the Bash controls of the caller's
-//! environment taken out. `install.sh` runs under `timeout`, `setsid` and `setpriv`: its shell has
-//! a session of its own and gets `SIGTERM` ahead of the runner's limit, where the runner stops
-//! `timeout` and where the test process goes, so that the script's own trap ends its job. A case
-//! lays each file under a held parent and reads what a script may have written by the bounded
-//! reader, so a link or a FIFO that a script left fails the case and is neither followed nor
-//! opened. The digest script takes a `cc` that is GCC.
+//! The two scripts start as commands of a lane of the native lane's tests, `rust_lane::Lane`, one
+//! lane for each start. The lane gives the command the environment of that lane's cases: the test
+//! process's own, with the Bash controls and the caller's exported functions taken out and the
+//! lane's names set, its marker among them. Of those names a case sets two anew for both scripts:
+//! `TMPDIR`, and `PATH`, which is the test process's own, led for `install.sh` by the directory of
+//! the stand-in `pkg-config`. Where the lane drops, at the start's end, it ends each process that
+//! still carries the marker; a process that was started with an emptied environment carries none.
+//! Every start, the scripts' and those of `cp`, `cc`, `ar` and `uname`, runs by the tests' shared
+//! runner, `restart::bounded`, which ends a program's process group at `rust_lane::LIMIT` and
+//! bounds the bytes it keeps of the two streams, and has `TMPDIR` on a directory of the case that
+//! only its owner can use. A lane's command goes out by that runner and not by `Lane::run`, which
+//! panics on a stream that is no UTF-8 and names no script there: here such a start fails by a
+//! hold of its case, which names the call. `install.sh` runs under `timeout`, `setsid` and
+//! `setpriv`: its shell has a session of its own and gets `SIGTERM` ahead of the runner's limit,
+//! where the runner stops `timeout` and where the test process goes, so that the script's own
+//! trap ends its job. No case holds a start to leaving no process: a script that answers rightly
+//! and leaves one passes, and the lane ends the process where it carries the marker.
+//!
+//! Each case of `record` plays what an operator does, in directories the case makes fresh, and
+//! holds the script's words, its status and the whole record by their bytes: of an install that
+//! is taken the status and the record, of one that is turned down the status, the last line and
+//! the record. A case lays each file it writes under a held parent, the two stand-in programs
+//! apart. It reads a file that a script may have written by the tests' bounded reader, which
+//! takes a regular file and follows no link at the last name of the directory it holds and none
+//! on the path beneath it; of the names above that directory the reader holds nothing.
+//!
+//! The five cases of the digest script change these bytes of an install's headers, and the digest
+//! is held to move with each: the install's prefix on its line of `rte_build_config.h` and in the
+//! quoted leads a case writes into that header and into `rte_eal.h`, the define `RTE_MAX_LCORE`,
+//! one byte of `rte_eal.h` that belongs to no prefix, and one byte of a comment's line in
+//! `rte_build_config.h`. No case reads the digest's set of headers by another road: a header that
+//! the script leaves out of its digest in the call with `--prefixes` and in the call without is
+//! found by none. The digest script takes a `cc` that is GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
