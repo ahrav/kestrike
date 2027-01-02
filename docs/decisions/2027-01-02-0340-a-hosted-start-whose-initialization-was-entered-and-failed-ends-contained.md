@@ -61,10 +61,17 @@ that a start replays the captured log only where it returns the
 environment stage's number. That is not kept for this return, and a notice
 stands beside both places.
 
-From the return of the arena's release to the park, the linked start and
-the C start ask the host for no memory in a way that can end the process:
-the release's list of stages takes its room ahead of the stages, and the
-native log's queue refuses and counts a line whose copy gets no memory.
+From the return of the failed initialization's call to the hold, the
+polling thread's park or, for the client program, the arming of the hold
+that its starter pays, the start asks the host for no memory in a way that
+can end the process, and the client program's polling thread asks for none
+behind that arming either, where it tells its refusal: the release's list
+of stages takes its room ahead of the stages, and the native log's queue
+refuses and counts a line whose copy gets no memory. Two things are outside
+it and stay open below: the memory
+that the environment's stage takes behind its failed call, for its
+captured log and the reading of it, and the record that the client
+program's starter builds behind its armed half.
 
 The invariant: no memory that a device can still write is given back.
 
@@ -148,7 +155,12 @@ writing the owner's memory after its bus-master clear read back, until its
 own reset. No device run recorded by this project shows those writes at a
 hosted client's failed environment stage with no environment returned;
 that history rests on the code and a scripted card. No start was run on a
-device for this decision.
+device for this decision. The case that refuses every allocation from the
+failed initialization's return to the hold scripts no stage that fails
+behind an initialization that returned 0, by its timers or by a wrong
+core, so what the native libraries' finalizers ask of the host at those
+two ends, the lines they may log through the shim among it, is not shown,
+and nobody has read it.
 
 What stays open:
 
@@ -178,6 +190,15 @@ What stays open:
   there ends the process.
 - A live environment whose pages were refused and whose reset is not
   shown parks with no attempt at the echo of its kept log.
+- Five waits between the failed initialization's return and the hold have
+  no bound of this decision, each as it stood: the lock of the native
+  log's stream where the wait for its queue offers a count, that kind of
+  lock where the environment's stage flushes its capture, a read of the
+  function's configuration space that the kernel holds, the client
+  program's join of the helper of its log where its supervisor drops, and
+  the park's own write of its notice; while one stands the process keeps
+  its memory and gives nothing back, the notice may not be out, and the
+  terminal's three signals may not be ignored yet.
 
 Rejected:
 
