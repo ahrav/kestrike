@@ -170,14 +170,15 @@
 //!   What the kept record does not reach: a start of another host, which reads the replaced record as its first
 //!   and completes over it; a build that does not read the turn-down file; a file that was removed beside a log
 //!   that stands; and a keep that no try made durable or that its process did not live to make. Each of these
-//!   starts judges the record by its own first read and by no kept record. The store client under that read
-//!   holds the record's checkpoint to the marks its own log kept, the checkpoint it adopted and the presence it
+//!   starts judges the record by its own first read and by no kept record. That first read holds no earlier
+//!   record: the sequence compares no suffix, no cut and no page cap with one, and the client's read under it
+//!   holds the checkpoint to the mark that its host's log kept, the checkpoint it adopted and the presence it
 //!   last observed (`Watermark::check_checkpoint` and `Watermark::check_presence` in
 //!   `storage::store::watermark`), and withdraws on a regression. Step 1 refuses a suffix beside no checkpoint
 //!   ([`Check::SuffixOnly`]). A page count below a page that holds an acknowledged invalidation is refused where
 //!   the tenure sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind the bump and the self
 //!   preempt, and a count above the shard's pages where the fence reads a page that the store holds no record
-//!   of. Such a start compares no suffix of a named checkpoint and no page cap with an earlier record.
+//!   of.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

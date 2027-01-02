@@ -176,7 +176,11 @@
 //!   `StoreError::Successor` with no recovery tenure, so [`Takeover::next`] names [`Next::Stop`] and the wait
 //!   goes on. What the kept record does not reach: a start of
 //!   another host, a build that does not read the turn-down file, a file that was removed beside a log that
-//!   stands, and a keep that no try made durable or that its process did not live to make.
+//!   stands, and a keep that no try made durable or that its process did not live to make. Such a start meets
+//!   no kept record, and its first read is judged alone: no first read of it compares a suffix, a cut, a page
+//!   count or a page cap with an earlier record; the client's read under it holds a checkpoint to the mark that
+//!   its host's log kept, as for the takeover's own last read, and the fence behind the restart's bump refuses a
+//!   lowered count at the key one past it and a raised one only where a key below it holds no page.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
