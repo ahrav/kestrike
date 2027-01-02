@@ -149,8 +149,8 @@ pub struct LinkPlan {
 /// library outside the scope, an archive of the plan that is not a file
 /// in `libdir`, and a library that the final system libraries name beside an
 /// archive of the plan, whole or bundled: the archive links from the build
-/// script's checked copy, and the system library would link it again, from
-/// the install.
+/// script's checked copy, and the bare name requests the library a second
+/// time, from wherever the link's search finds it.
 pub fn link_plan(
     spdk: &[String],
     dpdk: &[String],
@@ -218,7 +218,7 @@ pub fn link_plan(
     let planned = |lib: &&String| archives.contains(lib) || bundled.contains(lib);
     if let Some(lib) = system.iter().find(planned) {
         return Err(std::format!(
-            "{lib} is an archive of the link plan and a system library, which would link it again from the install"
+            "{lib} is an archive of the link plan, and the metadata also requests it by its bare name"
         ));
     }
     Ok(LinkPlan {
