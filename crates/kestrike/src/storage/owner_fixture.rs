@@ -26,8 +26,6 @@ use crate::index::{Bucket, Identity};
 pub(crate) use super::device::sim::{Fault, QuiesceMode, SimControl, SimDisk, Unwind};
 pub(crate) use super::evict::Commit;
 pub(crate) use super::extent::work_bound;
-pub(crate) use super::recovery::delta::Block as SuffixBlock;
-pub(crate) use super::recovery::delta_tests::packed_as;
 pub(crate) use super::sequence_read_tests::{LAST as SEQUENCE_LAST, Plant};
 pub(crate) use super::test_platform::TestPlatform;
 pub(crate) use super::volume_fixture::{
@@ -812,15 +810,18 @@ pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
 /// suffix, and whether the block ends at a record's end. `None` when the bytes do not decode as that block. A part of a
 /// record whose rest lies in another block gives no record and hides none beside it.
 ///
-/// A case that says that a record stands in no block of the media asks this read:
+/// It takes a block written under [`BlockWrite::Atomic`](super::device::BlockWrite::Atomic) alone. A valid block written
+/// under `Sealed` gives `None`, whatever records it holds, so over a device of that form this read shows no absence.
+///
+/// Over `Atomic` blocks, a case that says that a record stands in no block of the media asks this read of each block:
 /// [`whole_block_records`](super::warm_sim::whole_block_records) gives nothing for a block that opens or ends inside a
 /// record, whatever complete records the block holds.
 pub(crate) fn complete_block_records(
     (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
     block: &[u8],
 ) -> Option<(Vec<super::warm_sim::SuffixRecord>, bool)> {
-    use super::recovery::delta::{Assembler, decode};
-    let expected = SuffixBlock {
+    use super::recovery::delta::{Assembler, Block, decode};
+    let expected = Block {
         shard,
         session,
         lsn,

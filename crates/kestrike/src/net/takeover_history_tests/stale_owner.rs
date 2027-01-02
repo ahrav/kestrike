@@ -98,9 +98,7 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
-use crate::storage::owner_fixture::{
-    SuffixBlock, complete_block_records, packed_as, whole_suffix_records,
-};
+use crate::storage::owner_fixture::{complete_block_records, suffix_blocks, whole_suffix_records};
 use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
@@ -432,9 +430,10 @@ fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
 
 /// Whether an independently decodable block of `lost`'s suffix on the media holds the whole record of the removal of
 /// A's captured entry of object `n`, also a block that opens or ends inside another record
-/// ([`complete_block_records`]). Where [`removal`] ends at the first block that does not read whole, this reads
-/// every block that the shard record names for the suffix, each by itself, and classifies no hole. So a case that takes
-/// a `None` of [`removal`] for a media without the record asks this as well, behind [`reads_suffix`].
+/// ([`complete_block_records`]). Where [`removal`] ends at the first block that does not read whole, this searches the
+/// blocks that the shard record names for the suffix, its last one, each by itself up to the first that holds the
+/// record, and classifies no hole. So a case that takes a `None` of [`removal`] for a media without the record asks
+/// this as well, behind [`reads_suffix`].
 fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
     assert!(reads_suffix(world, lost, n), "{lost:?}'s own suffix, last");
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
@@ -449,7 +448,8 @@ fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
 }
 
 /// A block that holds the removal whole shows it, also where the block ends inside a later record or opens inside an
-/// earlier one. A read that gives nothing for such a block would say that the removal never reached the media.
+/// earlier one. A read that gives nothing for such a block would say that the removal never reached the media. The case
+/// lands a block of each kind at one place of the suffix in turn, and never the two together.
 #[test]
 fn a_removal_whole_beside_a_part_of_another_record_is_read_on_the_media() {
     let (world, _) = super::suffixed(1, super::Suffix::Unwritten, super::Chain::Short);
@@ -470,12 +470,7 @@ fn a_removal_whole_beside_a_part_of_another_record_is_read_on_the_media() {
     records[0] = invalidation_of(captured(4));
     records[99] = invalidation_of(captured(4));
     for (at, closes) in [(0, false), (1, true)] {
-        let first = SuffixBlock {
-            shard: world.shard,
-            session,
-            lsn: lsn - at,
-        };
-        let blocks = packed_as(first, &records);
+        let blocks = suffix_blocks((world.shard, session, lsn - at), 0, &records);
         let block = &blocks[at as usize][..];
         assert_eq!(
             (blocks.len(), whole_block_records(block, session, lsn)),
@@ -1292,6 +1287,26 @@ fn lost_beside(
         assert!(
             reads_suffix(world, c.tenure, n),
             "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
+        );
+        // `removal_anywhere` takes a removal beside a part of another record too. The block that lands here reads whole
+        // and holds the one removal alone.
+        let landed_of = written.then_some(if landed { n } else { other });
+        let expected = landed_of.map(|n| {
+            let captured = (world.a.entries.iter()).filter(|entry| entry.key == object_key(n));
+            captured.map(invalidation_of).collect::<Vec<_>>()
+        });
+        let record = restart_tests::shard_now(&world.records);
+        let suffix = *(record.ancestry.as_slice().last()).expect("as `reads_suffix` found");
+        let first = world.unit(block_unit(suffix.start));
+        assert_eq!(
+            whole_block_records(&first, suffix.session, suffix.start),
+            expected,
+            "{name}: the first block of C's suffix reads whole and holds the landed removal alone, or never landed"
+        );
+        assert_eq!(
+            removal_anywhere(world, c.tenure, other),
+            landed_of == Some(other),
+            "{name}: some block of C's suffix holds the record of object {other}'s removal or none does"
         );
         assert_eq!(
             removal(world, c.tenure, n).is_some(),
