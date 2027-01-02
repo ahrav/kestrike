@@ -866,9 +866,11 @@ fn every_stored_hold_parks_at_the_count_and_none_one_attempt_under_it() {
 /// open that zeroed a unit, a hold at a later
 /// tenure, a deposed end, a request to retire, a refused device and a fault each stand as they were returned. A hold at the tenure
 /// and an unwound turn stand as well over a stored read of the same checkpoint and figure that names another
-/// tenure or another active volume than the owner's. A decision that
-/// read the record alone would give the request to retire the warm load's park, which publishes no request, and
-/// one that took the count of any stored read would park a start on another tenure's record.
+/// tenure or another active volume than the owner's, and a hold at the tenure stands over a record that names
+/// no checkpoint, whose figure counts from the generation's start. A decision that
+/// read the record alone would give the request to retire the warm load's park, which publishes no request,
+/// one that took the count of any stored read would park a start on another tenure's record, and one that
+/// judged the figure alone would park a cold start.
 #[test]
 fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
     use crate::failover::records::VolumeId;
@@ -963,5 +965,29 @@ fn at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks() {
                 assert_eq!(unbrought.exit, exit, "over {record:?}");
             }
         }
+        // The owner's own tenure over a record that names no checkpoint, as a cold start reads it: the figure
+        // counts from the generation's start and stands past the bound, and the hold is not judged.
+        let cold = elsewhere(|record| ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..record
+        });
+        assert!(cold.value().attempts_past_manifest() >= HELD_WARM_ENDS);
+        let held = Exit::Held { recovery: target };
+        unbrought.exit = held.clone();
+        unbrought.name(cold);
+        unbrought.decide(decided.clone());
+        let _ = fall_back(
+            &gate,
+            unbrought,
+            &mut client(&store),
+            given,
+            &mut no_attempt(),
+        );
+        assert_eq!(
+            unbrought.exit, held,
+            "over a record that names no checkpoint"
+        );
     });
 }

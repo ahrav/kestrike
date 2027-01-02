@@ -6038,6 +6038,7 @@
             "host::incarnation::tests::held_warm::control_a_fallback_that_judges_no_count_ends_the_process_of_the_start_at_the_count",
             "host::incarnation::tests::held_warm::control_a_fallback_that_parks_one_attempt_early_parks_a_start_under_the_count",
             "host::incarnation::tests::held_warm::a_stop_request_inside_a_warm_bring_up_at_the_count_ends_stopped_through_a_park_of_no_role_read",
+            "host::incarnation::tests::held_warm::a_stop_that_is_not_proven_at_the_count_runs_no_park_and_says_no_line",
             "host::fallback::handover_tests::at_the_count_no_exit_but_a_hold_at_the_tenure_and_an_unwound_turn_parks",
             "failover::records::tests::each_bump_takeover_and_transfer_write_adds_one_attempt_past_the_manifest",
             "host::agent::tests::an_armed_agent_mutant_fires_only_on_a_decision_it_changes",

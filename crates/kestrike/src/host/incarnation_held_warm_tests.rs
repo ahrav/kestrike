@@ -232,6 +232,19 @@ fn park_requests(ends: Ends) -> Vec<Request> {
     }
 }
 
+/// The line a park at the bound says on the sink of `ran`'s incarnation, written by hand from the shard, the
+/// volume and the run the case composed it with; `unproven` for the park behind a turn that unwound.
+fn park_line(ran: &Ran, unproven: bool) -> String {
+    let cycle = if unproven { " cycle=unproven" } else { "" };
+    format!(
+        "line=held-warm-park shard={} volume={} pid={} incarnation={}{cycle}\n",
+        shard().get(),
+        ran.volume.as_str(),
+        run(2).0,
+        ran.numbered.get()
+    )
+}
+
 /// The keys a start writes ahead of its caller's stop where its fallback asks for no drop: the shard record, once
 /// for the bump, and every coverage page, once for its fence.
 fn own_writes(record: &ShardRecord) -> Vec<Key> {
@@ -319,17 +332,7 @@ fn try_parked_start(
     );
     assert_eq!(ran.custody, Some(Handed::Driver), "{ends:?}: no device");
     assert_unwinding_kept(ends, &ending.open);
-    let cycle = match ends {
-        Ends::Unwinds => " cycle=unproven",
-        _ => "",
-    };
-    let line = format!(
-        "line=held-warm-park shard={} volume={} pid={} incarnation={}{cycle}\n",
-        shard().get(),
-        ran.volume.as_str(),
-        run(2).0,
-        ran.numbered.get()
-    );
+    let line = park_line(&ran, ends == Ends::Unwinds);
     assert_eq!(park_lines(&ran.lines.1), [&line[..]], "{ends:?}");
     let place = |name: &str| ran.order.iter().position(|entry| *entry == name);
     let said = ran.order.iter().rposition(|entry| *entry == "sink");
@@ -535,6 +538,7 @@ fn the_park_behind_a_turn_that_unwound_reads_no_role_and_ends_at_the_stop_reques
     };
     let (drive, _plant) = drive_of(&world, Ends::Unwinds, drive);
     let ran = incarnation(&world, &link, drive);
+    let line = park_line(&ran, true);
     let record = shard_now(&world.store);
     assert_eq!(record.owner, c_host(), "the takeover's write stands");
     let own = Target {
@@ -555,13 +559,6 @@ fn the_park_behind_a_turn_that_unwound_reads_no_role_and_ends_at_the_stop_reques
     assert_eq!(ran.recorder.take(), Vec::new(), "behind the stop");
     let periods = ran.events.iter().filter(|event| **event == "park");
     assert_eq!(periods.count(), PERIODS as usize, "{:?}", ran.events);
-    let line = format!(
-        "line=held-warm-park shard={} volume={} pid={} incarnation={} cycle=unproven\n",
-        shard().get(),
-        ran.volume.as_str(),
-        run(2).0,
-        ran.numbered.get()
-    );
     assert_eq!(park_lines(&ran.lines.1), [&line[..]]);
 }
 
@@ -775,10 +772,36 @@ fn a_stop_request_inside_a_warm_bring_up_at_the_count_ends_stopped_through_a_par
         ..Drive::plain()
     };
     let ran = incarnation(&world, &link, drive);
+    let line = park_line(&ran, false);
+    assert_eq!(park_lines(&ran.lines.1), [&line[..]], "the park began");
     let ending = ran.ending.expect("a restart role runs its sequence");
     let parked = Exit::Refused(Refusal::WarmLoad(Target::of(&shard_now(&world.store))));
     assert_eq!((ending.exit, ending.left), (parked, Some(Exit::Stopped)));
     assert_eq!(ran.recorder.take(), [], "the park issues no role read");
+    assert_eq!(spent(&world), one_more(&before));
+}
+
+/// A stop of the start's custody that is not proven runs no park at the count. The exit is the park's, since the
+/// fallback decides it ahead of the stop, and nothing follows it: no park, no role read, and no line on the sink,
+/// which would show a park behind a stop that nobody proved. A line written ahead of the stop's answer, or a
+/// park that began behind a refused stop, fails here.
+#[test]
+fn a_stop_that_is_not_proven_at_the_count_runs_no_park_and_says_no_line() {
+    let (world, link) = (captured(false), Link::default());
+    held_starts(&world, &link, Ends::SlotJob, COUNT - 1);
+    let before = spent(&world);
+    let drive = Drive {
+        unproven: true,
+        ..Drive::plain()
+    };
+    let (drive, _plant) = drive_of(&world, Ends::SlotJob, drive);
+    let ran = incarnation(&world, &link, drive);
+    assert_eq!(park_lines(&ran.lines.1), [""; 0]);
+    assert!(!ran.events.contains(&"park"), "{:?}", ran.events);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let parked = Exit::Refused(Refusal::WarmLoad(Target::of(&shard_now(&world.store))));
+    assert_eq!((ending.exit, ending.left), (parked, None));
+    assert_eq!(ran.recorder.take(), [], "no request behind the stop");
     assert_eq!(spent(&world), one_more(&before));
 }
 
@@ -808,6 +831,12 @@ fn a_successor_that_takes_the_shard_over_and_holds_on_the_same_checkpoint_parks_
     let before = spent(&successor);
     let (drive, _plant) = drive_of(&successor, Ends::SlotJob, nominated(&mut deliver));
     let ran = incarnation(&successor, &link, drive);
+    let line = park_line(&ran, false);
+    assert_eq!(
+        park_lines(&ran.lines.1),
+        [&line[..]],
+        "the successor's park says its own line"
+    );
     let ending = ran.ending.expect("a takeover's tenure ends");
     let record = shard_now(&successor.store);
     let taken = ShardRecord {
