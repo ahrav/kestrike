@@ -1125,7 +1125,7 @@ where
         (false, Some(function)) => hold(function),
         (true, None) => hold(HELD_UNSTOPPED),
         // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own.
-        (true, Some(function)) => hold(&format!("{HELD_UNSTOPPED}\nkestrike: {function}")),
+        (true, Some(function)) => hold(&format_args!("{HELD_UNSTOPPED}\nkestrike: {function}")),
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));

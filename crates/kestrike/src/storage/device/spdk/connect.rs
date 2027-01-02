@@ -12,6 +12,7 @@
 //! watchdog and detaches. A stop that stays unproven parks the thread with the controller attached and the arena
 //! registered (`hold`), since a command the controller still owns may write its buffer.
 
+use std::fmt::Display;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -443,14 +444,17 @@ pub fn connect_fresh<'l, N: Native>(
 /// controller as it stands, and no register read of this process shows that controller disabled behind it. An
 /// unwind that went on would end the process, which gives its pages back while the controller may still write
 /// them. So [`hold`] parks the thread, with the panic payload still in scope, behind a notice that gives the
-/// panic's text and says that the `name` unwound.
+/// panic's text and says that the `name` unwound. The notice reaches the park as its parts, the name and the
+/// panic's text as they stand, so the notice and its park ask the allocator for nothing, where a refused
+/// allocation would end the process as the unwind would. The unwind itself is not held to that: it made its
+/// payload ahead of the catch.
 pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(calls));
     ran.unwrap_or_else(|panic| {
         let cause = (panic.downcast_ref::<String>().map(String::as_str))
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or("a panic that carries no text");
-        hold(&format!(
+        hold(&format_args!(
             "{name}: {cause}\nkestrike: the {name} unwound with its controller's stop unproven"
         ))
     })
@@ -459,7 +463,9 @@ pub(crate) fn or_hold<T>(name: &str, calls: impl FnOnce() -> T) -> T {
 /// If `attach` fails with the device count of `registration` above its value before the call, [`hold`] parks the
 /// thread and keeps `registration` alive for the attached controller. `attach` leases its device before it
 /// configures the controller, and a failure must leave that lease counted only for a controller it left attached.
-/// If `attach` unwinds, [`or_hold`] parks the thread.
+/// If `attach` unwinds, [`or_hold`] parks the thread. The notice of a kept controller reaches the park as its
+/// parts, the refusal among them, so neither this function nor the park builds a text of it. The refusal writes
+/// itself at each attempt, and what its `Display` asks for there is the refusal's own.
 pub(crate) fn attach_or_hold<D>(
     registration: &mut ArenaRegistration<'_>,
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<D, SpdkAttachError>,
@@ -473,7 +479,7 @@ pub(crate) fn attach_or_hold<D>(
                 Some(Kept::Undetached) => " behind a refused detach",
                 None => "",
             };
-            hold(&format!(
+            hold(&format_args!(
                 "attach: {error}\nkestrike: the refused attach kept the controller attached{kept}"
             ));
         }
@@ -805,6 +811,8 @@ pub(crate) fn file_size_signal_blocked() -> bool {
     unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signal, std::ptr::null_mut()) == 0 }
 }
 
+/// A case's hook at its thread's park, which takes the notice's text. The text of a notice of parts is built for
+/// it ([`told`]), so a case that refuses memory up to its park and parks on a notice of parts sets no hook.
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
@@ -853,7 +861,7 @@ const NOTICE_PERIOD: Duration = Duration::from_secs(60);
 /// refuses the thread's timed wait, the thread keeps its custody and makes no later attempt until its park
 /// returns. [`parked`]
 /// states what every park does.
-pub(crate) fn hold(why: &str) -> ! {
+pub(crate) fn hold(why: &(impl Display + ?Sized)) -> ! {
     parked(why, Some(NOTICE_PERIOD))
 }
 
@@ -862,7 +870,7 @@ pub(crate) fn hold(why: &str) -> ! {
 /// it parks the calling thread for good behind one attempt at its notice and makes none later, and its every
 /// wait is [`waited`], which asks for no thread handle. [`parked`] states
 /// what every park does.
-pub(crate) fn hold_once(why: &str) -> ! {
+pub(crate) fn hold_once(why: &(impl Display + ?Sized)) -> ! {
     parked(why, None)
 }
 
@@ -888,7 +896,11 @@ fn waited() {
 ///
 /// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
 /// behind each wait of that period; with no period it makes that one attempt alone. A notice is two lines, the
-/// line of `why` and [`ENDS`]. The thread first
+/// line of `why` and [`ENDS`]. `why` is a text, or the parts of one as `format_args!` makes them: each attempt
+/// writes it into the stream part by part and the park builds no text of it, so the park asks the allocator for
+/// nothing, and a notice for what the `Display` of its parts asks for. Standard error holds no buffer, so the
+/// notice of a text reaches it in five parts as well, under the stream's one lock: a process that is killed
+/// between two parts leaves a cut line, and a notice of parts has more places for that cut. The thread first
 /// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
 /// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
 /// would end the process and the custody with it, and a notice written from a background group to a terminal
@@ -913,7 +925,7 @@ fn waited() {
 /// handle and allocates nothing, whichever runtime started the thread. It does not unwind either: a poisoned
 /// lock is taken as it stands, at the lock and behind each wait, and the library's wait states a panic only for
 /// a condition waited on under more than one lock, which this one never is.
-fn parked(why: &str, period: Option<Duration>) -> ! {
+fn parked(why: &(impl Display + ?Sized), period: Option<Duration>) -> ! {
     #[cfg(test)]
     if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
         noticed(why, period, ahead, open, wait)
@@ -933,13 +945,48 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
         |period| {
             #[cfg(test)]
             if let Some(held) = HELD.take() {
-                held(why);
+                told(held, &why);
             }
             if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
                 waited();
             }
         },
     )
+}
+
+/// Hands a case's hook the text of the notice `why`. A notice that its `Display` writes as one part is a text
+/// already and reaches the hook as it stands: a case that refuses memory up to its park lifts the refusal
+/// inside its hook, so no text is built ahead of the hook for it. The text of a notice of several parts is built
+/// here, in a test build alone and for a case that set the hook.
+#[cfg(test)]
+fn told(held: Held, why: &dyn Display) {
+    struct Parts(usize);
+
+    impl std::fmt::Write for Parts {
+        fn write_str(&mut self, _: &str) -> std::fmt::Result {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    struct Whole(Option<Held>);
+
+    impl std::fmt::Write for Whole {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            if let Some(held) = self.0.take() {
+                held(text);
+            }
+            Ok(())
+        }
+    }
+
+    let mut parts = Parts(0);
+    let _ = std::fmt::write(&mut parts, format_args!("{why}"));
+    if parts.0 == 1 {
+        let _ = std::fmt::write(&mut Whole(Some(held)), format_args!("{why}"));
+    } else {
+        held(&why.to_string());
+    }
 }
 
 /// The park's loop over its stream and its wait: an attempt at the notice of `why` at once and, under a `period`,
@@ -951,7 +998,7 @@ fn parked(why: &str, period: Option<Duration>) -> ! {
 /// holds the thread otherwise and neither unwinds nor returns at once: an unwind would end the park, and a
 /// return at once would write notices with no wait between them.
 fn noticed<W: Write>(
-    why: &str,
+    why: &(impl Display + ?Sized),
     period: Option<Duration>,
     mut ahead: Option<String>,
     mut open: impl FnMut() -> Option<W>,

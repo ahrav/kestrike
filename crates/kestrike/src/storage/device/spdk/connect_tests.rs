@@ -6,7 +6,7 @@ use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{
     ConnectError, HELD, SCRIPTED_PARK, Unready, WAIT, connect_fresh, connect_restart, hold,
-    hold_once, stop, stop_table,
+    hold_once, or_hold, stop, stop_table,
 };
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
@@ -1370,6 +1370,150 @@ fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_
     assert_eq!(kept, NOTICE.repeat(3));
     let kept_at: Vec<usize> = waits.iter().map(|wait| wait.1).collect();
     assert_eq!(kept_at, [1, 2, 3].map(|notices| notices * NOTICE.len()));
+}
+
+/// The notice of an attach that unwound, as each attempt of its park writes it.
+const UNWOUND_NOTICE: &str = "kestrike: attach: planted in the attach\nkestrike: the attach unwound with its controller's stop unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+
+/// A park behind an unwind writes the same words at each attempt. The notice of such a park reaches it as parts,
+/// the name, the panic's text and two sentences, and each attempt writes them anew: over a stream that keeps
+/// every write, the park of an attach that unwound holds its notice three times, once at the park and once behind
+/// each of two periods. A park that spends its parts at the first attempt holds other words behind a period.
+#[test]
+fn a_park_behind_an_unwind_writes_the_same_words_at_each_attempt() {
+    let (kept, _) = scripted_park(false, None, || {
+        or_hold("attach", || panic!("planted in the attach"))
+    });
+    assert_eq!(kept, UNWOUND_NOTICE.repeat(3));
+}
+
+/// Runs `attach` under [`attach_or_hold`](super::connect::attach_or_hold) in a process that gives its threads no memory, and holds the park behind
+/// it to `notice`. `attach` sets the refusal of every allocation of every thread as its last act, and the case
+/// lifts it once standard error, led into a pipe, holds as many bytes as `notice` has, or once the attaching
+/// thread has ended. The thread then stands in its park, and the pipe holds `notice` and no byte more.
+///
+/// The case's own thread allocates nothing under the refusal: it reads the pipe into an array. The harness's own
+/// thread allocates where it begins its wait for the case and not behind it, so the case begins once that
+/// thread's state reads `S`. The panic hook is silent across the attach, so an attach that unwinds writes no line
+/// of the hook's into the pipe.
+#[cfg(debug_assertions)]
+fn parks_where_no_memory_is_given(
+    attach: fn(&mut ArenaRegistration<'_>) -> Result<(), SpdkAttachError>,
+    notice: &str,
+) {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileExt;
+
+    let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
+    let waits = || {
+        let mut text = [0_u8; 512];
+        let read = harness.read_at(&mut text, 0).expect("the stat reads");
+        let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
+        name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
+    };
+    while !waits() {
+        std::thread::yield_now();
+    }
+    let mut written = [0_u8; 1024];
+    assert!(notice.len() < written.len(), "the array holds the notice");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe for standard error");
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let read = exact_child::on_standard_error(writer.as_fd(), || {
+        let attaching = std::thread::spawn(move || {
+            let (env, arena) = (
+                Environment::detached(),
+                crate::storage::gate_fixture::arena(),
+            );
+            let mut registration = registration_tests::registered(&env, &arena);
+            let _ = super::connect::attach_or_hold(&mut registration, attach);
+        });
+        let mut kept = 0;
+        while kept < notice.len() && !attaching.is_finished() {
+            match reader.read(&mut written[kept..]) {
+                Ok(read) if read > 0 => kept += read,
+                _ => break,
+            }
+        }
+        let parked = !attaching.is_finished();
+        crate::instrument::refuse_every(false);
+        // The attaching thread is parked for the life of this process.
+        std::mem::forget(attaching);
+        (kept, parked)
+    });
+    std::panic::set_hook(hook);
+    let (kept, parked) = read.expect("the read of the pipe");
+    assert!(parked, "the attaching thread stands in its park");
+    let written = std::str::from_utf8(&written[..kept]);
+    assert_eq!(written, Ok(notice), "the notice, under the refusal");
+}
+
+/// An attach that unwinds with its controller leased parks behind its whole notice where the host gives the
+/// process no memory. In a child process of the case's own, the attach leases its device and panics, and the
+/// test allocator refuses every allocation of every thread from the unwind's first drop on, which stands behind
+/// the panic's payload and ahead of the catch. The thread reaches its park alive, and standard error holds the
+/// notice with the panic's text, whole. A refused allocation ends a Rust process, and here it would end a process
+/// whose controller may still write its memory.
+///
+/// The case rejects an `or_hold` that builds its notice as a text, and a park that builds one from the parts it
+/// is handed: each meets the refusal, which aborts the child.
+#[cfg(debug_assertions)]
+#[test]
+fn an_attach_that_unwinds_with_its_controller_leased_parks_behind_its_whole_notice_with_no_memory_given()
+ {
+    /// Sets the refusal where the unwind drops it.
+    struct Unwinding;
+
+    impl Drop for Unwinding {
+        fn drop(&mut self) {
+            crate::instrument::refuse_every(true);
+        }
+    }
+
+    exact_child::run(
+        "storage::device::spdk::connect_tests::an_attach_that_unwinds_with_its_controller_leased_parks_behind_its_whole_notice_with_no_memory_given",
+        DEADLINE,
+        || {
+            parks_where_no_memory_is_given(
+                |registration| {
+                    let _lease = registration.device_attached();
+                    let _unwinding = Unwinding;
+                    panic!("planted in the attach")
+                },
+                UNWOUND_NOTICE,
+            );
+        },
+    );
+}
+
+/// A refused attach that kept its controller parks behind its whole notice where the host gives the process no
+/// memory. In a child process of the case's own, the attach leases its device, keeps it with its stop unproven
+/// and refuses, and the test allocator refuses every allocation of every thread from that refusal on. The thread
+/// reaches its park alive, and standard error holds the notice with the refusal's code and the kept controller's
+/// sentence, whole.
+///
+/// The case rejects an `attach_or_hold` that builds its notice as a text, and one that builds the refusal's code
+/// ahead of the park: each meets the refusal, which aborts the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_attach_that_kept_its_controller_parks_behind_its_whole_notice_with_no_memory_given() {
+    const NOTICE: &str = "kestrike: attach: SpdkAttachError::Capture\nkestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_refused_attach_that_kept_its_controller_parks_behind_its_whole_notice_with_no_memory_given",
+        DEADLINE,
+        || {
+            parks_where_no_memory_is_given(
+                |registration| {
+                    let lease = registration.device_attached();
+                    registration.device_kept(lease, crate::native::Kept::Unproven);
+                    crate::instrument::refuse_every(true);
+                    Err(SpdkAttachError::Capture)
+                },
+                NOTICE,
+            );
+        },
+    );
 }
 
 /// A park of the storage side whose timed wait the host refuses does not unwind: its loop reaches its next
