@@ -40,6 +40,7 @@ use crate::storage::{
     PoolSpec,
 };
 
+mod mappings_refusal;
 mod slot_of_two;
 
 /// The runtime's principal in every case.
