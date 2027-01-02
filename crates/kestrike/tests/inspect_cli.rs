@@ -3581,7 +3581,8 @@ mod plan_word {
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
-        // The start's allowance counts the routing block of a checkpoint's warm load, which holds a key hasher.
+        // The start's allowance counts `Context` of `storage/recovery/checkpoint.rs`, the block that the jobs of a
+        // checkpoint's slot decode share in a warm load, which holds a key hasher.
         // On x86-64 that hasher records which of its two mechanisms it runs, in a byte that its alignment
         // rounds to one word; on aarch64 it has one mechanism and no such byte.
         let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
