@@ -6974,7 +6974,7 @@ fn a_start_with_no_iommu_tells_an_entry_under_its_held_directory_from_an_absent_
 const FRAMES_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
 const FRAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A start under the no-IOMMU allowance waits on no FIFO at a file of its roads, in both forms of the binding file. Each row puts a FIFO with no writer at one file's name and starts on a thread of its own. The refusal arrives inside the bound, with no call of the environment's start, and names the road of that file. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open and then lets that reader end; the open answers that no reader waits. A form that opens the name for reading and asks its type behind that open waits there. The row of a FIFO at the switch stands with no entry of the handling of memory failures, so a form that takes the switch's failed read for an absent switch reads the road closed there and starts. The row of VFIO's parameter runs in the start form alone, which reads no parameter of VFIO's and names both open roads with the FIFO unopened; the head form reads that parameter through the crate's standing reader, outside the cell. The case runs alone in a child.
+/// A start under the no-IOMMU allowance waits on no FIFO at a file of its roads, in both forms of the binding file. Each row puts a FIFO with no writer at one file's name and starts on a thread of its own. The refusal arrives inside the bound, with no call of the environment's start, and names the road of that file. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open and then lets that reader end; the open answers that no reader waits. A form that opens the name for reading and asks its type behind that open waits there. The FIFO stands at the switch in two rows, once where the file of the handling of memory failures holds 1 and once with no entry of that file, where a form that takes the switch's failed read for an absent switch reads the road closed and starts. The row of VFIO's parameter runs in the start form alone, which reads no parameter of VFIO's and names both open roads with the FIFO unopened; the head form reads that parameter through the crate's standing reader, outside the cell. The case runs alone in a child.
 #[test]
 fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
     let id = concat!(
@@ -7013,12 +7013,19 @@ fn a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads() {
         let files = [&meminfo, &switch, &recovery, &mode];
         // The file a FIFO stands at, the texts of the four files in the order of `files` with none at the FIFO's, the roads the refusal names, and whether the head form runs the row.
         type Row<'r> = (&'r str, &'r Path, [Option<&'r str>; 4], &'r [&'r str], bool);
-        let rows: [Row<'_>; 4] = [
+        let rows: [Row<'_>; 5] = [
             (
                 "a FIFO at meminfo",
                 &meminfo,
                 [None, Some("0\n"), Some("1\n"), Some("Y\n")],
                 &[AREA],
+                true,
+            ),
+            (
+                "a FIFO at the switch",
+                &switch,
+                [Some(none), None, Some("1\n"), Some("Y\n")],
+                &[SWITCH],
                 true,
             ),
             (
