@@ -437,8 +437,9 @@ impl Declared {
     }
 
     /// The count of the declarations of `name` in `body`, a scope text of the file at `file`,
-    /// that the reader of a line's start takes, those that a walk does not follow among
-    /// them. A header that it does not take ([`Declaration::Unseen`]) is not counted.
+    /// that the reader of a line's start takes, those that a walk does not follow for their
+    /// path among them. A header that gives the walk no scope ([`Declaration::Unseen`]) is
+    /// not counted.
     ///
     /// # Errors
     ///
@@ -562,8 +563,8 @@ struct Twins {
 
 /// A declaration that the gate passed and whose file is absent.
 const FILELESS: &str = "with no file";
-/// A declaration by a header that the reader of a line's start does not take.
-const UNSEEN: &str = "by a header that opens no line or whose `mod` a mark parts from its name";
+/// A declaration by a header that the walk counts and reads no scope from.
+const UNSEEN: &str = "by a header that the reader counts and does not read";
 
 /// Counts one more declaration of the module `named`, by its name and the file that holds
 /// its declarations, among the `twins` that a walk's build holds: a declaration the walk

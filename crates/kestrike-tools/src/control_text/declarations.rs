@@ -12,7 +12,7 @@ use crate::{rust_text, text};
 
 use super::expected::outer_attributes;
 use super::generated::starts_item;
-use super::items::{identifier, lists};
+use super::items::{identifier, listing};
 
 /// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
 /// which the Rust lexer reads as white space and [`SPACE`] does not hold, as [`blanks`] has
@@ -99,11 +99,14 @@ pub(super) enum Declaration<'a> {
     /// The header starts where no item may: an attribute stands ahead of it, outside the
     /// run of attributes the header owns, or a qualifier that the header's item starts at.
     Unowned,
-    /// A header that the reader of a line's start does not take: one that opens no line,
-    /// as behind another item or behind a closing brace, and one whose `mod` a character
-    /// outside [`SPACE`] parts from its name, U+200E or U+200F, which the lexer reads as
-    /// white space. The build holds the declaration where it compiles the outer attributes
-    /// ahead of the header, and a walk reads no scope from it: it counts among the
+    /// A header that the build can hold as a declaration of its module and from which a
+    /// walk reads no scope. One that the reader of a line's start does not take: it opens
+    /// no line, as behind another item or behind a closing brace, or a character outside
+    /// [`SPACE`] parts its `mod` from its name or its name from its delimiter, U+200E or
+    /// U+200F, which the lexer reads as white space. An inline header whose brace never
+    /// closes. And a header whose name is the module's word in a spelling that no listing
+    /// certifies ([`listing`]), as `mod r#gen` for `gen`. The build holds the declaration
+    /// where it compiles the outer attributes ahead of the header: it counts among the
     /// declarations of its module and answers for none.
     Unseen,
     File(Option<&'a str>),
@@ -238,15 +241,6 @@ fn inner_attributes(code: &str) -> Range<usize> {
         rest = &inner[close + 1..];
     }
     0..code.len() - rest.len()
-}
-
-/// The code behind the module name at the head of `tail`, the masked code behind a header's
-/// `mod`, where libtest lists that name as `name` and a `;` or a `{` follows it.
-fn after_listed<'a>(tail: &'a str, name: &str) -> Option<&'a str> {
-    let written = tail.trim_start_matches(spaces);
-    let (raw, word) = identifier(written)?;
-    let rest = written[2 * usize::from(raw) + word.len()..].trim_start_matches(spaces);
-    (lists(raw, word, name) && rest.starts_with([';', '{'])).then_some(rest)
 }
 
 pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
@@ -536,18 +530,22 @@ fn unseen_run<'a>(source: &'a str, code: &str, keyword: usize) -> &'a str {
     &source[first..item]
 }
 
-/// Whether the `mod` at `keyword` of `code`, the masked code of `source`, heads a header of
-/// the module that libtest lists as `name`, read by its tokens: the keyword is a word of its
-/// own and no raw identifier, the lexer's blanks part it from its name, and the name is the
-/// identifier there.
-fn heads(source: &str, code: &str, keyword: usize, name: &str) -> bool {
+/// The name behind the `mod` at `keyword` of `code`, the masked code of `source`, where the
+/// keyword heads a header of the module that libtest lists as `name`, read by its tokens:
+/// the keyword is a word of its own and no raw identifier, the lexer's blanks part it from
+/// its name, and the name is the identifier there. The answer is the name's span and
+/// whether its spelling is certified as that listing ([`listing`]), by the one comparison
+/// of the header's name: a header of the module's word in another spelling is one that the
+/// build can hold as the module's.
+fn heads(source: &str, code: &str, keyword: usize, name: &str) -> Option<(Range<usize>, bool)> {
     let end = keyword + "mod".len();
     let named = code.len() - code[end..].trim_start_matches(blanks).len();
-    let listed = |(raw, word)| lists(raw, word, name);
-    word_edges(code, keyword, end)
-        && !code[..keyword].ends_with("r#")
-        && named > end
-        && identifier(&source[named..]).is_some_and(listed)
+    if !word_edges(code, keyword, end) || code[..keyword].ends_with("r#") || named == end {
+        return None;
+    }
+    let (raw, word) = identifier(&source[named..])?;
+    let certified = listing(raw, word, name)?;
+    Some((named..named + 2 * usize::from(raw) + word.len(), certified))
 }
 
 /// `scan` is the [`Scan`] of `source`. The walk follows the declaration whose name libtest
@@ -560,11 +558,14 @@ fn heads(source: &str, code: &str, keyword: usize, name: &str) -> bool {
 /// names `path` in a form that function does not read is [`Declaration::Unknown`], never another
 /// attribute's argument and never the default file.
 ///
-/// The headers that are read so open their line, with a character of [`SPACE`] behind `mod`.
+/// The headers that are read so open their line, with a character of [`SPACE`] behind `mod`,
+/// and spell the name as the listing certifies it.
 /// The compiler reads a header wherever an item may start and across any white space of its
-/// lexer, so every other header of the name at the text's outer depth, read by its tokens
-/// ([`heads`]), is a declaration too: [`Declaration::Unseen`], with the run of
-/// [`unseen_run`]. One pass of [`HEADER`] over the text finds both.
+/// lexer, so every other header of the name's word at the text's outer depth, read by its
+/// tokens ([`heads`]), is a declaration too: [`Declaration::Unseen`], with the run of
+/// [`unseen_run`]. So is a header that is read so and whose brace never closes. One pass of
+/// [`HEADER`] over the text finds them all, and each header's name is parsed and compared
+/// with `name` once.
 /// The answer is in source order, each declaration at the offset of its header's keyword.
 pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Gated<'a>> {
     let code = &scan.code;
@@ -575,20 +576,25 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
         at = header.end();
         let space = c.get(2).map_or(0, |space| space.len());
         let keyword = header.end() - space - "mod".len();
-        if !heads(source, code, keyword, name) {
+        let Some((named, certified)) = heads(source, code, keyword, name) else {
             continue;
-        }
+        };
         // The reader of a line's start takes a header that opens its line, with a space
-        // behind its keyword and its name and its delimiter behind spaces alone.
-        let lined = c.get(1).filter(|_| space > 0);
+        // behind its keyword and its name and its delimiter behind spaces alone, under a
+        // spelling of the name that the listing certifies.
+        let lined = c.get(1).filter(|_| space > 0 && certified);
         let taken = lined.and_then(|attrs| {
-            let rest = after_listed(&code[header.end()..], name)?;
-            Some((attrs, rest))
+            let rest = code[named.end..].trim_start_matches(spaces);
+            let spaced = code[header.end()..named.start].chars().all(spaces);
+            (spaced && rest.starts_with([';', '{'])).then_some((attrs, rest))
         });
+        let unseen = |result: &mut Vec<Gated<'a>>| {
+            let run = unseen_run(source, code, keyword);
+            result.push((run, keyword, Declaration::Unseen));
+        };
         let Some((attrs, rest)) = taken else {
             if outermost(scan.groups(), keyword) {
-                let run = unseen_run(source, code, keyword);
-                result.push((run, keyword, Declaration::Unseen));
+                unseen(&mut result);
             }
             continue;
         };
@@ -624,6 +630,9 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
             // The pattern of an inline module's span takes no decomposed name, so the module's
             // text is the group its brace opens.
             result.push((run, keyword, Declaration::Inline(&source[body], path)));
+        } else {
+            // A brace that never closes: the build holds the header, and no scope is read.
+            unseen(&mut result);
         }
     }
     result

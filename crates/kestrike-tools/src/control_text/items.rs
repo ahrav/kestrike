@@ -124,32 +124,39 @@ const EDITION_WORDS: &[&str] = &["async", "await", "dyn", "gen", "try"];
 
 #[cfg(test)]
 thread_local! {
-    /// How often [`lists`] has compared a written name with a listed one on this thread.
+    /// How often [`listing`] has compared a written name with a listed one on this thread.
     pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `lists` compares `name` with libtest's spelling of `word`: its NFC form, with `r#` kept
-/// where `raw` is set and the word is one of [`KEYWORDS`]. A raw identifier of one of
-/// [`EDITION_WORDS`] lists as no name: its spelling depends on the crate's edition, which the
-/// reader does not hold, so neither spelling is certified. [`listed_name`] gives the spelling
-/// itself by the same rule.
-pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
+/// `listing` holds the identifier `word`, raw where `raw` is set, against `name`, a name as
+/// libtest lists it, by one comparison of normal forms. `None` where the word is another
+/// name's. `Some(true)` where libtest lists the identifier as `name`: its NFC form, with
+/// `r#` kept where `raw` is set and the word is one of [`KEYWORDS`]. `Some(false)` where
+/// the word is the name's and that spelling is not certified for the identifier: a raw
+/// identifier of one of [`EDITION_WORDS`], whose listing depends on the crate's edition,
+/// which the reader does not hold, and an identifier whose `r#` libtest keeps or drops
+/// otherwise than `name` does. A build can hold such an identifier as the item of the
+/// name, as `mod r#gen` is the module `gen` where the edition does not reserve the word,
+/// so it counts where the declarations of one name are counted and answers for none.
+/// [`listed_name`] gives the spelling itself by the same rule.
+pub(super) fn listing(raw: bool, word: &str, name: &str) -> Option<bool> {
     #[cfg(test)]
     COMPARED.with(|compared| compared.set(compared.get() + 1));
-    if raw && EDITION_WORDS.contains(&word) {
-        return false;
-    }
     let (kept, bare) = match name.strip_prefix("r#") {
         Some(bare) => (true, bare),
         None => (false, name),
     };
-    kept == (raw && KEYWORDS.contains(&bare)) && word.nfc().eq(bare.chars())
+    if !word.nfc().eq(bare.chars()) {
+        return None;
+    }
+    let unsettled = raw && EDITION_WORDS.contains(&word);
+    Some(!unsettled && kept == (raw && KEYWORDS.contains(&bare)))
 }
 
 /// libtest's spelling of the name that the source token `written` holds, with its `r#` where
 /// it is raw: the identifier's NFC form, with `r#` kept ahead of a word of [`KEYWORDS`] alone,
 /// so `r#probe` lists as `probe` and `r#type` as `r#type`. `None` where `written` is no one
-/// identifier, and for a raw identifier of one of [`EDITION_WORDS`], which [`lists`] certifies
+/// identifier, and for a raw identifier of one of [`EDITION_WORDS`], which [`listing`] certifies
 /// under no spelling.
 pub(crate) fn listed_name(written: &str) -> Option<String> {
     let (raw, word) = identifier(written)?;
@@ -277,8 +284,8 @@ fn placed_run(code: &str, mut at: usize) -> Run {
 
 /// `placed_header` matches a function header at offset `at` of masked `code`, behind spaces
 /// and tabs, and returns the end of its name and the spelling [`listed_name`] gives the
-/// name's token in `source`: the one name [`lists`] accepts that token for, or `None` for a
-/// token it accepts under no name.
+/// name's token in `source`: the one name [`listing`] certifies that token for, or `None` for a
+/// token it certifies under no name.
 pub(super) fn placed_header(
     source: &str,
     code: &str,
