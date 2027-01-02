@@ -94,7 +94,13 @@ directory is walked, judged and held against the kernel's pin, and a
 walk that fails there returns its own refusal, with the error of a step
 that failed. Where the kernel resolves the spelling to no directory, as
 for an entry of another kind, a link with no target and a link that the
-kernel follows for nobody, the creation's error stands.
+kernel follows for nobody, the creation's error stands. A level that
+stands is synced into the held directory above it as a made level is,
+one sync a call, since a call that made it can have ended ahead of its
+sync and the caller writes its first record in the level it is given.
+Where that sync fails the call ends as it does behind a creation, with
+the creation's fault and the sync's error, and removes nothing, since
+it made nothing.
 
 The invariant: no other user can give a name on the way to the state
 directory, or the name of a file the loaders read in it, to another

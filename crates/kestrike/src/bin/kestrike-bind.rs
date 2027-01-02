@@ -9831,6 +9831,46 @@ mod tests {
         }
     }
 
+    /// A bind of `<dir>/new/.` where `<dir>` holds no `new` prints the error of the creation alone, as the
+    /// kernel's own `mkdir` of that spelling answers it, with no cause and no remedy, and makes nothing. A
+    /// program whose call told the walk's failed lookup there would print the cause of a directory that could
+    /// not be read, and the remedy to name no other directory, for a name that nothing stands under. A release
+    /// of the same spelling says that the directory does not stand.
+    #[test]
+    fn a_bind_of_a_missing_name_with_a_dot_behind_it_prints_the_creation_s_error_alone() {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let dir = state_scratch("dotted");
+        let dotted = dir.join("new").join(".");
+        let bound = state_dir_ready(&asked_at(&dotted, false), owner);
+        let released = state_dir_ready(&asked_at(&dotted, true), owner);
+        let made = entries(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (line, slip) = bound.expect_err("a bind of `new/.` over a missing `new`");
+        assert_eq!(
+            printed(format!("kestrike-bind: {line}"), slip),
+            ["kestrike-bind: No such file or directory (os error 2)"],
+            "the lines of the bind"
+        );
+        let (line, slip) = released.expect_err("a release of `new/.` over a missing `new`");
+        let named = format!("\"{}/new/.\"", dir.display());
+        assert_eq!(
+            printed(format!("kestrike-bind: {line}"), slip),
+            [
+                format!(
+                    "kestrike-bind: the state directory {named} does not stand, and a release makes none"
+                ),
+                format!(
+                    "kestrike-bind: cause: no entry stands at {named}, or the entry there is a link \
+                     that leads to none"
+                ),
+                format!("kestrike-bind: remedy: {HELD}"),
+            ],
+            "the lines of the release"
+        );
+        assert_eq!(made, Vec::<String>::new(), "the entries the two calls left");
+    }
+
     #[test]
     fn a_release_of_a_state_directory_that_does_not_stand_is_refused_by_name_and_makes_nothing() {
         // SAFETY: `geteuid` has no caller-side safety preconditions.

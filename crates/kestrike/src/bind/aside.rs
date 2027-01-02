@@ -38,7 +38,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::binder::{BindError, StateDirFault, StateDirRefusal, Trusted, escaped_path};
 use super::canonical_number;
-use super::held_directory::{HeldDirectory, Misplaced, reopened};
+use super::held_directory::{Alias, HeldDirectory, Misplaced, reopened};
 use super::lock::{OwnerLock, owner_record};
 use super::mappings::{Mappings, staged_record, staging_name, staging_names};
 use super::record_step::{RecordStep, step};
@@ -327,17 +327,21 @@ fn unlocked(state_dir: &Path, error: io::Error) -> Vec<String> {
     vec![code, act]
 }
 
+/// Holds the directory of `lock` to the rule under the lock: the rule's walk judges `state_dir` again, and
+/// the directory the lock holds is the one that walk opened and ended at, by device, inode and mount. The
+/// run renames in the lock's directory alone, so a name that leads elsewhere behind this walk changes
+/// nothing of what the run acts in.
 fn held_admitted(state_dir: &Path, lock: &OwnerLock) -> Result<(), String> {
     let unread = |error: io::Error| format!("the state directory {}: {error}", quoted(state_dir));
     let held = lock.directory();
     let trusted = Trusted::read(held.metadata().map_err(unread)?.uid()).map_err(unread)?;
-    let canonical = trusted.canonical(state_dir).map_err(|refused| {
+    let (_, judged) = trusted.judged(state_dir).map_err(|refused| {
         let fault = StateDirFault::Untrusted(refused.fault);
         StateDirRefusal::new(refused.path, fault).to_string()
     })?;
-    match std::fs::metadata(&canonical).and_then(|named| held.is(&named)) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(format!(
+    match held.alias(&judged) {
+        Ok(Alias::Same) => Ok(()),
+        Ok(_) => Err(format!(
             "the state directory {} names another directory than the one its lock holds; {ESCALATE}",
             quoted(state_dir)
         )),

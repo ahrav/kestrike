@@ -658,6 +658,93 @@ fn a_path_the_kernel_declines_to_follow_keeps_each_step_s_refusal() {
     assert_eq!(UNFOLLOWED.take(), None, "each step made its lookup");
 }
 
+/// Each step holds the directory its walk ended at against the directory the kernel resolves the path to.
+/// The act runs at the end of each walk of the step, ahead of the kernel's lookup of the walked path: it
+/// moves the directory at the step's path aside and puts a private directory under its name, so the walk
+/// of that path ended at one directory and the kernel resolves the path to another. A step that asked the
+/// kernel of the path and compared nothing would go on with a directory that the path does not name by
+/// then. Each step is refused with `ESTALE`, takes no lock at the path, and leaves the records of the
+/// directory that stood there as they were.
+#[test]
+fn a_path_the_kernel_resolves_elsewhere_than_the_walk_ended_keeps_each_step_s_refusal() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let stale = "Stale file handle (os error 116)";
+    let config = client.start.hosted(&credential());
+    let (state, bound) = (client.state.clone(), client.bound.clone());
+    let status = ["status", "--state", state.to_str().unwrap()].map(OsString::from);
+    type Step<'a> = Box<dyn FnOnce() -> Vec<String> + 'a>;
+    let steps: [(&Path, Step<'_>, String); 4] = [
+        (
+            &state,
+            Box::new(|| client.admit(DEADLINE).1),
+            format!("the state directory: {stale}"),
+        ),
+        (
+            &state,
+            Box::new(|| check_of(&state).1),
+            format!(
+                "check:state: --state: taking the lock `bind.lock`: {stale}; no record was read"
+            ),
+        ),
+        (
+            &state,
+            Box::new(|| heard_by(|| run_client(status, None)).1),
+            format!("{state:?}: {stale}"),
+        ),
+        (
+            &bound,
+            Box::new(|| {
+                let refused = linked_start(&config).map(drop);
+                vec![refused.expect_err("a start over a path that leads elsewhere")]
+            }),
+            format!("the lock of {bound:?}: {stale}"),
+        ),
+    ];
+    for (path, step, line) in steps {
+        let stood = kept_files(path);
+        let (asides, armed) = (Asides::default(), Armed::default());
+        replaced_at_each_walk_s_end(path.to_owned(), Rc::clone(&asides), Rc::clone(&armed));
+        let heard = step();
+        drop(armed.borrow_mut().take());
+        WALKED.set(None);
+        let asides = asides.borrow().clone();
+        let walked = asides.first().expect("the step walked a path");
+        assert_eq!(heard, std::slice::from_ref(&line), "the step's lines");
+        assert_eq!(
+            (names(path), kept_files(walked)),
+            (Vec::<String>::new(), stood),
+            "{line}: (the entries of the directory the path names, the records of the directory that \
+             stood there)"
+        );
+        std::fs::remove_dir(path).unwrap();
+        for emptied in &asides[1..] {
+            std::fs::remove_dir(emptied).unwrap();
+        }
+        std::fs::rename(walked, path).unwrap();
+    }
+}
+
+type Asides = Rc<RefCell<Vec<PathBuf>>>;
+type Armed = Rc<RefCell<Option<Box<dyn std::any::Any>>>>;
+
+/// Registers an act for the end of each walk of the rule on this thread, until `armed` is emptied. The act
+/// moves the directory at `path` aside and puts a private directory under its name. A step walks other
+/// paths as well, such as a key file's directory, and whichever of its walks is the one of `path`, that
+/// walk ended at a directory that lost the name ahead of the kernel's lookup. `asides` lists the
+/// directories moved aside, the first of them the one that stood at the start.
+fn replaced_at_each_walk_s_end(path: PathBuf, asides: Asides, armed: Armed) {
+    let (noted, again) = (Rc::clone(&asides), Rc::clone(&armed));
+    let act = crate::bind::ahead_of("walkEnd", move || {
+        let aside = path.with_extension(format!("aside-{}", noted.borrow().len()));
+        std::fs::rename(&path, &aside).unwrap();
+        private_dir(&path);
+        noted.borrow_mut().push(aside);
+        replaced_at_each_walk_s_end(path, noted, again);
+    });
+    *armed.borrow_mut() = Some(Box::new(act));
+}
+
 struct Unasked;
 
 impl Supervisor for Unasked {

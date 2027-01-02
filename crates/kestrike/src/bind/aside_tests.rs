@@ -970,6 +970,64 @@ fn a_path_that_names_another_directory_behind_its_admission_is_refused_under_the
     assert_eq!(after, (stood.clone(), stood));
 }
 
+/// The run acts in the directory that its walk under the lock judged. The directory's owner moves the name
+/// three times. The admitted directory holds it at the run's first walk. A directory that fails the rule
+/// takes it ahead of the lock's open and keeps it until the lock has looked at the path. The admitted
+/// directory is back for the walk under the lock, and the other directory takes the name again at that
+/// walk's end. The lock then holds a directory that no walk judged, and the path names that directory once
+/// more. A run that looked the path up again behind its walk, and held the lock's directory against that
+/// lookup, would rename the entries of the directory that fails the rule.
+#[test]
+fn a_name_that_is_moved_behind_the_walk_under_the_lock_is_refused_and_nothing_is_renamed() {
+    use super::replay_control::ahead_of;
+    let root = root("moved-behind");
+    let state = state_in(&root);
+    file(&state.join("mappings.tmp"), b"abc");
+    let shared = root.join("shared");
+    directory(&shared);
+    file(&shared.join(LOCK_NAME), b"");
+    file(&shared.join("mappings.tmp"), b"abc");
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o770)).unwrap();
+    let aside = root.join("aside");
+    // Each move parks the directory that holds the name at `to` and gives the name to the one at `from`.
+    let moves = |from: &Path, to: &Path| {
+        let (state, from, to) = (state.clone(), from.to_owned(), to.to_owned());
+        move || {
+            fs::rename(&state, &to).expect("premise: the directory leaves the name");
+            fs::rename(&from, &state).expect("premise: the other directory takes the name");
+        }
+    };
+    let (taken, given_back, taken_again) = (
+        moves(&shared, &aside),
+        moves(&aside, &shared),
+        moves(&shared, &aside),
+    );
+    let swapped = ahead_of("ownerLockOpen", move || {
+        taken();
+        std::mem::forget(ahead_of("ownerLockLook", move || {
+            given_back();
+            std::mem::forget(ahead_of("walkEnd", taken_again));
+        }));
+    });
+    let (ended, lines) = run(&state);
+    drop(swapped);
+    let after = (names(&aside), names(&state), shared.exists());
+    let unjudged = fs::metadata(&state).unwrap().mode() & 0o777;
+    fs::remove_dir_all(&root).unwrap();
+    let other = format!(
+        "the state directory \"{}\" names another directory than the one its lock holds; {ESCALATE}",
+        state.display()
+    );
+    assert_eq!(
+        (ended, lines, unjudged),
+        (Err(Unmoved::Refused(vec![other])), Vec::new(), 0o770),
+        "(the run, its lines, the mode of the directory the path names at the end): a run that holds its \
+         lock's directory against a second lookup of the path renames entries in a directory no walk judged"
+    );
+    let stood = [LOCK_NAME, "mappings.tmp"].map(OsString::from).to_vec();
+    assert_eq!(after, (stood.clone(), stood, false));
+}
+
 #[test]
 fn an_entry_whose_mount_is_unread_is_refused_ahead_of_its_read_and_nothing_is_renamed() {
     let root = root("unplaced");

@@ -4505,11 +4505,16 @@ fn a_preparation_over_a_spelling_the_kernel_declines_is_refused_and_makes_nothin
 
 /// A level is made where the kernel would make it, and fails as the kernel's creation does elsewhere. The
 /// kernel makes no directory under a spelling that ends in `.` behind a missing name, and none over a
-/// dangling link: each expected value is the answer of the kernel's own `mkdir` over the same spelling. A
+/// dangling link: each expected errno is the answer of the kernel's own `mkdir` over the same spelling. A
 /// maker that took the spelling's last name and made it below the held directory would make `new` for
 /// `new/.` and succeed, and one that walked a standing entry ahead of its kind would answer the walk's
 /// missing target for the link. The act plants the link at the end of the walk of the nearest existing
 /// ancestor, behind the lookup that found the level missing.
+///
+/// For `new/.` each call names the spelling it was given and tells the kernel's errno. A making tells it as
+/// the creation's failure, which the bind command prints as the error alone: a making that told the walk's
+/// failed lookup there would have the command print the cause and the remedy of a directory that could not
+/// be read. A preparation tells it as the lookup its walk of the level failed at.
 #[test]
 fn a_level_the_kernel_would_not_make_fails_as_its_creation_does() {
     use std::os::unix::fs::DirBuilderExt;
@@ -4519,12 +4524,18 @@ fn a_level_the_kernel_would_not_make_fails_as_its_creation_does() {
     let kind = |made: io::Result<()>| made.map_err(|error| error.kind());
 
     let dotted = base.join("new").join(".");
-    let by_the_kernel = kind(fs::create_dir(&dotted));
-    let prepared = kind(prepare_state_dir(&dotted, euid()));
-    let made = kind(super::binder::make_state_dir(&dotted, euid()));
+    let by_the_kernel =
+        fs::create_dir(&dotted).expect_err("the kernel makes nothing under `new/.`");
+    let errno = by_the_kernel.raw_os_error();
+    let prepared = prepare_state_dir(&dotted, euid()).map_err(|error| told(&error));
+    let made = super::binder::make_state_dir(&dotted, euid()).map_err(|error| told(&error));
     assert_eq!(
         (prepared, made, base.join("new").exists()),
-        (by_the_kernel, Err(io::ErrorKind::NotFound), false),
+        (
+            Err((dotted.clone(), "unexamined", errno)),
+            Err((dotted.clone(), "create", errno)),
+            false
+        ),
         "(a preparation of `new/.`, a making of it, `new` stands afterwards)"
     );
 
@@ -4740,7 +4751,8 @@ fn a_relative_level_is_made_in_no_other_directory_than_the_kernel_s() {
 /// A level that stands where a creation is asked is taken as the kernel's own creation by the path takes it,
 /// whatever the creation answers, and keeps the error of its inspection. The lookups find `kept` missing
 /// behind the missing `new`, and the creation of `kept` finds the directory standing. Each call of a
-/// preparation is failed in turn: a run whose failed call belongs to the walk of the standing `kept` is
+/// preparation is failed in turn: a run whose failed call is the read of the kind of the kernel's pin of
+/// `kept`, or belongs to the walk of the standing `kept`, is
 /// refused with that call's error, and a maker that answered the creation's `EEXIST` there would say that
 /// `kept` is no directory. The stand-in then answers the creation of `kept` with `EPERM`, as a file system
 /// may where a directory stands: the level is taken. Where no entry stands, the creation's error is the
@@ -4846,6 +4858,50 @@ fn a_standing_level_whose_spelling_the_kernel_declines_gets_nothing_made_below_i
         (0, Err((level, "create", Some(libc::EEXIST)))),
         "(the entries of the standing level, the preparation)"
     );
+}
+
+/// A lookup of a standing level that fails is no answer on what stands there. `kept` is a private directory
+/// that stands, and the stand-in fails the kernel's resolution of its spelling alone: with `EIO`, as a read
+/// that failed answers, and with `EMFILE`, as a process with no free descriptor is answered. A maker that
+/// took a failed lookup for an entry that is no directory would answer the creation's `EEXIST`, and the bind
+/// command would then send the operator to another directory than the one that holds the record.
+#[test]
+fn a_standing_level_whose_lookup_fails_is_a_directory_unread_and_no_failed_creation() {
+    use super::binder::{DECLINED, make_state_dir};
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("unread-level");
+    let base = scratch.path().join("base");
+    let kept = base.join("kept");
+    for directory in [&base, &kept] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let level = base.join("new").join("..").join("kept");
+    type Call = fn(&Path, u32) -> io::Result<()>;
+    let rows: [(&Path, std::path::PathBuf, Call, &str); 2] = [
+        (&kept, kept.clone(), make_state_dir, "a making"),
+        (
+            &level,
+            level.join("made"),
+            prepare_state_dir,
+            "a preparation through a detour",
+        ),
+    ];
+    for errno in [libc::EIO, libc::EMFILE] {
+        for (standing, path, call, row) in &rows {
+            let _ = fs::remove_dir(base.join("new"));
+            DECLINED.set(vec![(standing.to_path_buf(), errno)]);
+            let refused = call(path, euid());
+            DECLINED.take();
+            assert_eq!(
+                (
+                    refused.map_err(|error| told(&error)),
+                    fs::read_dir(&kept).unwrap().count()
+                ),
+                (Err((standing.to_path_buf(), "unexamined", Some(errno))), 0),
+                "{row}, errno {errno}: (the call, the entries of the standing level)"
+            );
+        }
+    }
 }
 
 #[test]
@@ -10129,9 +10185,15 @@ fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_th
 }
 
 /// Rejects a maker of the state directory that asks no sync of the directory's parent: a power cut behind the
-/// first bind can then take the directory with every record in it.
+/// first bind can then take the directory with every record in it. A directory that stands is synced into
+/// its parent as well: a call that made it can have ended ahead of its sync, and a maker that asked no sync
+/// there would let the next bind write its record in a directory whose name no sync carried. Each call asks
+/// exactly one open and one sync of the parent, over a directory it makes and over one that stands: the
+/// steps are compared whole, so a maker that asked a second sync is rejected as well. Where the sync over a
+/// standing directory fails the call is refused with the sync's error, as behind a creation, and the
+/// directory stays.
 #[test]
-fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_stands_asks_no_sync()
+fn a_state_directory_is_synced_into_its_parent_once_where_a_call_makes_it_and_once_where_it_stands()
 {
     use super::record_step::{Reached, Scripted, scripted_run};
     let scratch = private_scratch("state-dir-sync");
@@ -10145,9 +10207,23 @@ fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_st
     let (first, reached) = scripted_run(&[], |_| {}, make);
     assert_eq!((first, steps(reached)), (Ok(()), synced.to_vec()));
     let (again, reached) = scripted_run(&[], |_| {}, make);
-    assert_eq!((again, steps(reached)), (Ok(()), Vec::new()));
+    assert_eq!(
+        (again, steps(reached)),
+        (Ok(()), synced.to_vec()),
+        "(a making over the directory that stands, its steps)"
+    );
 
     let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, _) = scripted_run(
+        &fails,
+        |_| {},
+        || super::binder::make_state_dir(&made, owner),
+    );
+    assert_eq!(
+        (refused.map_err(|error| told(&error)), made.is_dir()),
+        (Err((made.clone(), "create", Some(libc::EIO))), true),
+        "(a making over the directory that stands whose sync fails, the directory stands afterwards)"
+    );
     let unsynced = root.join("unsynced");
     let (refused, _) = scripted_run(
         &fails,

@@ -839,7 +839,7 @@ impl Trusted {
     /// the caller holds, and syncs `above`, so that a power cut keeps the name ahead of the first record in
     /// the directory. Where the sync fails, `made` asks for the removal of the empty directory and returns
     /// the sync's error. A directory whose removal fails as well stands with no sync of its name, and the
-    /// next call takes it as standing and syncs nothing.
+    /// next call takes it as standing and syncs `above` again.
     ///
     /// `made` returns the entry, opened below `above` with no link followed, once the rule admits it on
     /// that descriptor. `level` is the path a refusal names the entry by.
@@ -851,7 +851,14 @@ impl Trusted {
     /// the directory that walk ended at, which the kernel's pin holds to be the same place ([`met`]). A walk
     /// that fails there returns its own refusal, with the error of a step that failed. Where the kernel
     /// reaches no directory, the creation's error stands: for an entry of another kind, for a link with no
-    /// target, and for a link that the kernel follows for nobody, whose target the walk would reach.
+    /// target, and for a link that the kernel follows for nobody, whose target the walk would reach. A
+    /// lookup that fails otherwise ([`reaches_nothing`]), and a failed read of the pin's kind, say nothing of
+    /// what stands there, and `made` returns that error as a read that failed.
+    ///
+    /// `made` syncs `above` for a level that stands as well: a call that made the level can have ended
+    /// ahead of its sync, and the caller writes its first record in the level it is given. Nothing is
+    /// removed where that sync fails, since the call made nothing, and the sync's error returns as the
+    /// creation's, as for a level the call made.
     fn made(self, above: &File, name: &OsStr, level: &Path) -> io::Result<File> {
         let unmade = |error| {
             let fault = StateDirFault::Create(error);
@@ -862,13 +869,19 @@ impl Trusted {
         if let Err(error) = parent.make_directory(name, 0o700) {
             // The walk below holds its own descriptors beside the kernel's pin.
             drop(parent);
-            let standing = followed(level, Last::Followed).ok();
-            let directory = |pin: &File| pin.metadata().is_ok_and(|entry| entry.is_dir());
-            let Some(pin) = standing.filter(directory) else {
-                return Err(unmade(error));
+            let pin = match followed(level, Last::Followed) {
+                Ok(pin) => pin,
+                Err(lookup) if reaches_nothing(&lookup) => return Err(unmade(error)),
+                Err(lookup) => return Err(unread(lookup)),
             };
+            if !examined(pin.metadata()).map_err(unread)?.is_dir() {
+                return Err(unmade(error));
+            }
             let (_, stands) = self.judged(level).map_err(level_refused)?;
             met(&pin, &stands).map_err(unread)?;
+            drop(pin);
+            let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unmade)?;
+            Mappings::sync_in(&parent).map_err(unmade)?;
             return Ok(stands);
         }
         Mappings::sync_in(&parent).map_err(|error| {
@@ -919,6 +932,17 @@ fn made_name(level: &Path) -> Option<&OsStr> {
     let spelled = level.as_os_str().as_bytes();
     let end = spelled.iter().rposition(|byte| *byte != b'/')?;
     spelled[..=end].ends_with(name.as_bytes()).then_some(name)
+}
+
+/// Whether `lookup`, the error of the kernel's resolution of a spelling, answers that the kernel reaches no
+/// entry by that spelling: a name is missing, an entry on the way is no directory or may not be searched, a
+/// link is followed for nobody, or the spelling is longer than the kernel takes. Any other error, as `EIO`
+/// or a lack of descriptors, is a lookup that failed and tells nothing of what stands there.
+fn reaches_nothing(lookup: &io::Error) -> bool {
+    matches!(
+        lookup.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EACCES | libc::ENAMETOOLONG)
+    )
 }
 
 impl Trusted {
@@ -1655,7 +1679,10 @@ pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 /// ([`Trusted::taken`]), and the call makes the component as an entry of that directory, which it holds
 /// ([`Trusted::made`]), whatever the parent's path names by then. A relative `state_dir` is therefore made
 /// below the kernel's working directory or refused. The call closes as [`prepare_state_dir`] does, at the
-/// level it made or took ([`stands`]).
+/// level it made or took ([`stands`]). Where the component stands, the call syncs the held parent as it
+/// does behind a creation. A spelling that names no entry to make, as one that ends in `.`, fails as the
+/// kernel's creation by the path does where its lookup finds nothing: with the creation's fault and the
+/// lookup's error.
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     let trusted = Trusted::read(owner)?;
     let above = match state_dir.parent() {
@@ -1664,18 +1691,25 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         None => state_dir,
     };
     let above = trusted.taken(above)?;
-    if let Err(error) = examined(fs::symlink_metadata(state_dir))
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        return Err(level_refused(Untrusted::unexamined(
-            state_dir,
-            PathFault::Unread,
-            error,
-        )));
-    }
-    let level = match made_name(state_dir) {
-        Some(name) => Some(trusted.made(&above, name, state_dir)?),
-        None => None,
+    let absent = match examined(fs::symlink_metadata(state_dir)) {
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(error),
+        Err(error) => {
+            return Err(level_refused(Untrusted::unexamined(
+                state_dir,
+                PathFault::Unread,
+                error,
+            )));
+        }
+    };
+    let level = match (made_name(state_dir), absent) {
+        (Some(name), _) => Some(trusted.made(&above, name, state_dir)?),
+        // The kernel makes nothing under such a spelling: its creation fails as the lookup did.
+        (None, Some(absent)) => {
+            let fault = StateDirFault::Create(absent);
+            return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
+        }
+        (None, None) => None,
     };
     match stands(trusted, state_dir, level.as_ref())? {
         true => Ok(()),
