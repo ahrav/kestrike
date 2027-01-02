@@ -34,7 +34,9 @@ together to the act's tightest limit. `judged` owns the verdict:
   limit;
 - an act that ran out of its time beside a twin that ran out of it as
   well gives no verdict: the case writes `not run: ` with its name and
-  both spans, and fails where `KESTRIKE_REQUIRE_BODY` is set.
+  both spans to the process's own standard error, which the test harness
+  does not keep, so the line stands in the output of a run whose case
+  passed. The case fails where `KESTRIKE_REQUIRE_BODY` is set.
 
 Reason: a limit of ten minutes passes a runner that loses a quarter of a
 minute by a fault, and the tighter limit in the library's process fails a

@@ -10,12 +10,14 @@
 //! [`judged`] owns the verdict. An act that passes holds whatever its twin did. An act that fails
 //! by anything other than a line of [`in_time`] is a failure whatever its twin did. An act that
 //! ran out of its time is a failure beside a twin that kept the limit, and gives no verdict
-//! beside a twin that ran out of it as well: then the host took the time from both.
+//! beside a twin that ran out of it as well: then the host took the time from both, and the case
+//! writes one line to the process's own standard error, which the test harness does not keep.
 
+use std::io::Write as _;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{Start, case_id, decoded, reported, reran, started_alone};
+use super::{Start, case_id, decoded, reported, reran, rerun_failed, started_alone};
 
 /// The words that open the line of a span at or past its limit, ahead of the span.
 const LATE: &str = "ran out of its time: took ";
@@ -90,14 +92,17 @@ fn judged(test: &str, act: Result<(), &str>, twin: Result<(), &str>) -> Verdict 
 /// time the act waits by its design, and the tightest limit the act reports a span against. A
 /// process that claims neither starts the case `name` of `module` once under each variable at
 /// one moment and reads both runs through [`judged`]. Where the host took the time from both, it
-/// writes `not run: ` and the verdict's line to standard error.
+/// writes `not run: ` and the verdict's line to the process's own standard error. The test
+/// harness keeps what a passing case prints and does not keep that stream, so the line stands in
+/// the output of a run whose case passed with no verdict.
 ///
 /// # Panics
 ///
 /// `alone_beside_a_twin` panics as [`started_alone`] does for a role whose arguments are not the
 /// words of one exact case on one thread. The starting process panics with the verdict's
 /// sentence and the report of both runs for [`Verdict::Failed`], and for [`Verdict::Host`] where
-/// `KESTRIKE_REQUIRE_BODY` is set, under which a case that does not run its body fails.
+/// `KESTRIKE_REQUIRE_BODY` is set, under which a case that does not run its body fails, or where
+/// standard error refuses the line.
 pub(crate) fn alone_beside_a_twin(
     module: &str,
     name: &str,
@@ -132,7 +137,11 @@ pub(crate) fn alone_beside_a_twin(
                 "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {line}\n{}",
                 report()
             );
-            eprintln!("not run: {line}");
+            let written = writeln!(std::io::stderr().lock(), "not run: {line}");
+            assert!(
+                written.is_ok(),
+                "standard error refused the line of no verdict: {line}: {written:?}"
+            );
         }
         Verdict::Failed(sentence) => panic!("{sentence}\n{}", report()),
     }
@@ -218,4 +227,60 @@ fn a_span_at_its_limit_fails_with_the_line_that_names_the_span_and_the_limit() {
     let line = at.expect_err("a span at its limit fails");
     let line = line.downcast_ref::<String>().expect("a message");
     assert_eq!(line, "ran out of its time: took 10s of 10s");
+}
+
+/// The pair of this case runs under a limit of nought, so its act and its twin both run out of
+/// their time on every host. The process that starts the pair runs under the harness's capture,
+/// passes its one case and writes the line of no verdict, with the case's name and both spans,
+/// to its standard error: a line that went through the harness would stand in neither stream of
+/// a run that passed. Under `KESTRIKE_REQUIRE_BODY` the same process fails with the line.
+#[test]
+fn a_pair_out_of_its_time_writes_its_line_past_the_harness_and_fails_where_a_body_is_required() {
+    const NAME: &str = "a_pair_out_of_its_time_writes_its_line_past_the_harness_and_fails_where_a_body_is_required";
+    const PAIR: &str = "KESTRIKE_RESTART_TWIN_PAIR";
+    const REQUIRED: &str = "KESTRIKE_REQUIRE_BODY";
+    let roles = ["KESTRIKE_RESTART_TWIN_ACT", "KESTRIKE_RESTART_TWIN_IDLE"];
+    let test = case_id(module_path!(), NAME);
+    if std::env::var_os(PAIR).is_some() {
+        // The pair's process claims the start. Its act and its twin inherit the variable and
+        // find the token gone.
+        let _claimed_by_the_pair_s_process_alone = started_alone(PAIR, &test);
+        if alone_beside_a_twin(module_path!(), NAME, roles, Duration::ZERO, Duration::ZERO) {
+            in_time(Duration::ZERO, Duration::ZERO);
+        }
+        return;
+    }
+    let own = || Command::new(std::env::current_exe().expect("the test executable"));
+    let mut plain = own();
+    plain.env_remove(REQUIRED);
+    let (_, output, start) = reran(plain, module_path!(), NAME, PAIR);
+    let (stdout, stderr) = (decoded(&output.stdout), decoded(&output.stderr));
+    let report = reported(&test, &stdout, &stderr);
+    assert!(output.status.success(), "the pair's case passes:\n{report}");
+    assert!(
+        stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        "the pair's process ran its one case:\n{report}"
+    );
+    assert!(start.taken(), "the pair's process claimed its start");
+    let line = format!("{test}: the host: the act took 0ns of 0ns, and its twin of no work took ");
+    let unrun: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("not run: "))
+        .collect();
+    assert!(
+        matches!(unrun[..], [unrun] if unrun.starts_with(&line) && unrun.ends_with(" of 0ns")),
+        "standard error holds the one line of no verdict:\n{report}"
+    );
+    assert!(
+        !stdout.contains("not run: "),
+        "the line stands on standard error alone:\n{report}"
+    );
+    let mut required = own();
+    required.env(REQUIRED, "1");
+    let (stdout, _, report) = rerun_failed(required, module_path!(), NAME, PAIR);
+    let refusal = format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {line}");
+    assert!(
+        stdout.contains(&refusal),
+        "the pair's case fails with the line:\n{report}"
+    );
 }
