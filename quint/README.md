@@ -6984,8 +6984,9 @@ that its copy admitted, an append of a turning tenure past its first region
 (`witnessSecondLap`), a reservation of a slot that the tenure wrote before
 (`witnessReservedAgain`), and a bad end beside a suffix step whose copy names
 a slot in its second use (`witnessStrayBesideStep`).
-Each mutant replaces model text and must break its part's invariant, or the one
-clause that its row names, one step after a start state of the inductive case.
+Each mutant replaces model text. Each row of `MUTANTS` must violate its part's inductive invariant in one
+step after a start state of the inductive case. The four `CLAUSES` searches are additional controls, not
+substitutes for that evidence: each must violate the one clause that its row names.
 
 | Mutant | Breaks |
 |---|---|
@@ -7160,7 +7161,12 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps every source model's `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of another family's mutant. Two cases of the family's test file hold
+mutation list of another family's mutant. Inside the join three pairs each share one list, and the two cases
+of a pair ask two properties: `pass-published-at-completion` breaks `CutIsCapture` and
+`pass-published-at-completion-loses-a-saved-entry` breaks `CheckpointRecovered`, `floor-at-capture`
+breaks `ReachableHistoryIntact` and `floor-at-capture-passes-a-reachable-cut` breaks
+`FloorBelowReachable`, and `refused-write-acknowledged` breaks `NoCoveredBytes` and
+`refused-write-observed` breaks `ObservedIsAdopted`. Two cases of the family's test file hold
 the texts: `no_join_mutant_repeats_a_mutant_of_another_family` compares the mutation
 lists, and `the_floor_rule_is_the_prefix_models_shrink_condition` holds the
 prefix-saturation floor rule to the prefix model's text. Both compare text
@@ -7451,7 +7457,9 @@ workers on a shared development workstation, one case at a time, before the
 fallback's two cases and the mutants `acknowledged-entry-stays-live`,
 `recover-reads-acks-alone` and `cover-at-submission`. The fourteen cases that
 coverage-replacement had ahead of `invalidate-keeps-the-entry` ran one at a time in
-the run that its bounds row names. These are not lane measurements.
+the run that its bounds row names, and
+[the lane's entry in the CI guide](../docs/agents/ci.md#scheduled-and-manual-tier) holds their time.
+These are not lane measurements.
 
 The mutant `generation-write-clears-the-pages` breaks by this history: tenure
 1 writes page 0 for its INVALIDATE of key 0, the write commits, tenure 1
@@ -12432,12 +12440,13 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The module's 56 cases ahead of `fence-adopts-no-entry` ran once, one at a time at eight
-workers, on a 32-vCPU Graviton4
+The 56 cases took 740 case-seconds, the sum of the cases' own times, in
+one run at eight workers, one case at a time, on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing beside it,
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1; `loss-unfenced-safety-replaced`
-took 74 seconds there. The whole loss family, 267 cases, ran once ahead
+took 74 seconds of them. These times are for the 56 cases before `fence-adopts-no-entry`, not the
+current 57. The whole loss family, 267 cases, ran once ahead
 of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
 the cases of its other two modules read no text of this one. The string
 Quint hands Apalache holds 19.9 million characters for the largest case,
