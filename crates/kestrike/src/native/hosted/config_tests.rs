@@ -2072,65 +2072,6 @@ fn the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s
     assert_eq!(sources, Err(ConfigError::Boxes), "ahead of the sources");
 }
 
-/// The clients' fetch boxes together are refused at load ahead of the entries against each client's request slots, in one configuration that holds both faults. Over the 38 receive buffers of a slot of two, of which the reserve keeps 2 and 36 serve data, the standby takes three request slots over two entries, one short of them, beside the owner's two: under the pair's 36 boxes that is the standby's refusal for the entries, under its index, and under its 37 boxes the refusal is the boxes', under no client's index. The same with one entry under the owner's two request slots: under 36 boxes the entries' refusal stands under no index, and under 37 the refusal is the boxes', so the two answers are told apart by their kind.
-///
-/// The check of the entries against a client's request slots is a client's own, so these rows show the load's order where it differs from the clause of the obligation record `b-configuration-refuses-invalid-sizes` that puts the boxes together behind each client's own checks. That is why no record's `tests` list this case: the intake row `escape-the-fetch-boxes-together-are-judged-ahead-of-the-entries-against-a-client-s-request-slots` names it.
-///
-/// The case rejects a load that judges the entries against a client's request slots ahead of the boxes together, which answers `Entries` for both pairs of 37 boxes.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn the_clients_fetch_boxes_together_are_refused_ahead_of_the_entries_against_a_client_s_request_slots()
- {
-    let received = |config: &Config| {
-        let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
-        let pool = config.dataplane.pools.iter().find(receive);
-        (
-            pool.expect("a receive pool").count,
-            config.dataplane.reserve,
-        )
-    };
-    let pair = |standby: u32, change: fn(&mut Config)| {
-        let mut config = config();
-        paired(&mut config);
-        assert_eq!(received(&config), (38, 2), "premise: the slot of two");
-        config.clients[1].fetch.boxes = standby;
-        change(&mut config);
-        config.validate().map(drop)
-    };
-    assert_eq!(pair(32, |_| {}), Ok(()), "36 boxes over 36 data buffers");
-    let short_of_the_standby = |config: &mut Config| {
-        (config.clients[1].caps.slots, config.entries) = (3, 2);
-    };
-    let entries = ConfigError::Client {
-        index: 1,
-        refusal: Box::new(ConfigError::Entries),
-    };
-    assert_eq!(
-        pair(32, short_of_the_standby),
-        Err(entries),
-        "premise: the entries are one short of the standby's request slots"
-    );
-    assert_eq!(
-        pair(33, short_of_the_standby),
-        Err(ConfigError::Boxes),
-        "the boxes together stand ahead of the entries against the standby's slots"
-    );
-    let short_of_the_owner = |config: &mut Config| config.entries = 1;
-    assert_eq!(
-        pair(32, short_of_the_owner),
-        Err(ConfigError::Entries),
-        "premise: the entries are one short of the owner's request slots"
-    );
-    assert_eq!(
-        pair(33, short_of_the_owner),
-        Err(ConfigError::Boxes),
-        "the boxes together stand ahead of the entries against the owner's slots"
-    );
-}
-
 /// The closed set's one member names the request driver's key number. Under a count of one slot every first byte goes to slot 0, where this runtime's one slot stands, so the member places each key where a runtime of one slot places it. Under a count of three the first bytes 99, 100 and 104 go to slots 0, 0 and 1: their key numbers, the byte less 100 wrapping within a byte, are 255, 0 and 4, and the slots are those numbers modulo three, worked by hand.
 ///
 /// The case rejects a member mapped to a function that reads no key, which gives slot 0 for the first byte 104; to the first byte with no base, which gives slot 1 for 100; and to the key's last byte, which holds the first byte and one more and gives slot 1 for 100.

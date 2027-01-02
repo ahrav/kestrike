@@ -243,11 +243,15 @@ int main(void)
 	 * time, its 4 bootstrap resends and one more, each 2000000 microseconds
 	 * apart, and a floor of its retry interval. Its client's boxes are one
 	 * more than the receive buffers the reserve leaves, so the start is
-	 * refused at load with the boxes' number, ahead of the checks behind
-	 * it. One of those is a client's own and would refuse this record:
-	 * its `entries` of zero are fewer than the client's two request
-	 * slots. The boxes' number is the answer all the same, since the load
-	 * holds the entries to a client's slots behind the boxes together.
+	 * refused at load today with the boxes' number, ahead of the checks
+	 * behind it. One of those is a client's own and would refuse this
+	 * record: its `entries` of zero are fewer than the client's two request
+	 * slots. Today the load answers the boxes' number all the same, since
+	 * it holds the entries to a client's slots behind the boxes together.
+	 * The record `b-configuration-refuses-invalid-sizes` puts the boxes
+	 * behind each client's own checks, and the intake row
+	 * `escape-the-fetch-boxes-together-are-judged-ahead-of-the-entries-against-a-client-s-request-slots`
+	 * holds that difference open.
 	 */
 	config.clients = crowded;
 	config.backoff_ceiling_us = 10000000;

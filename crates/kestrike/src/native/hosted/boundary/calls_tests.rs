@@ -1649,11 +1649,56 @@ fn the_boundary_s_counters_call_writes_its_record_and_leaves_no_note_and_the_han
     assert_eq!(stop(result.runtime, &mut report), OK);
 }
 
-/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts and with no rows' call made ahead of the counted one, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port. A call for the count alone, with no room and a null array, then reads the one row and leaves no note either, and a second call with room, behind that count, allocates nothing and leaves no note: the order in which a C caller sizes its array and then fills it.
+/// The rows' call allocates nothing and leaves no note. Over a shell the case made, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port.
 ///
-/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note. It rejects a call that allocates where it is first made and never again, which a count taken behind an earlier rows' call would not see. It rejects a call that reads the handle's counters, and so leaves its note, where it is asked for the count alone, and one that allocates only in a call with room that follows a count.
+/// The case rejects a call that collects the rows' records into a vector ahead of its write, and one that reads the handle's counters through the call that leaves its note.
 #[test]
 fn the_rows_call_allocates_nothing_and_leaves_no_note() {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let row = held(5, true);
+    let start = |config: Config| {
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
+        made = Some(Arc::clone(&shell));
+        polled(shell, proven(), reporting(vec![row]), || {})
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    let shell = made.expect("the start made the shell");
+    let token = handle_of(result.runtime);
+    assert_eq!(reported(token), 1);
+
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 2];
+    let mut count = u32::MAX;
+    let counted = crate::instrument::allocations();
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(1)));
+    assert_eq!(
+        crate::instrument::allocations(),
+        counted + 1,
+        "the counter counts this thread's allocations"
+    );
+    let before = crate::instrument::allocations();
+    let code = peers(token, ROW, rows.as_mut_ptr(), 2, &mut count);
+    assert_eq!(
+        crate::instrument::allocations(),
+        before,
+        "the rows' call allocated"
+    );
+    assert_eq!((code, count, rows), (OK, 1, [calls::row(&row), stood]));
+    assert!(!shell.take_note(), "the rows' call left no note");
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
+/// The rows' call allocates nothing and leaves no note where the first rows' call a caller makes is one with room, the order the case above does not play. Over a shell the case made, with a runtime and a handle of its own, whose polling side reports one row in its first turn and takes no note: a call with room for the row returns `OK` and writes it, this thread's count of allocations stands where it stood ahead of the call, behind one allocation of the case's own that shows the counter counts and with no rows' call made ahead of the counted one, and no note stands behind the call, so a C caller's read of the rows asks the polling thread no read of the port. A call for the count alone, with no room and a null array, then reads the one row, allocates nothing by the same count and leaves no note either, and a second call with room, behind that count, allocates nothing and leaves no note.
+///
+/// The case rejects a call that allocates where it is first made and never again, which a count taken behind an earlier rows' call would not see. It rejects a call that allocates where it is asked for the count alone. It rejects a call that reads the handle's counters, and so leaves its note, where it is asked for the count alone behind a call with room, and one that allocates in a call with room that follows such a count.
+#[test]
+fn the_first_rows_call_with_room_and_the_count_alone_behind_it_allocate_nothing_and_leave_no_note()
+{
     let mut made = None;
     let stated = stated(&config());
     let mut result = sentinel::<StartResult>();
@@ -1696,8 +1741,14 @@ fn the_rows_call_allocates_nothing_and_leaves_no_note() {
     );
     assert_eq!((code, count, rows), (OK, 1, [calls::row(&row), stood]));
     assert!(!shell.take_note(), "the rows' call left no note");
-    // The older order of the same two calls: the count alone first, then a counted call with room behind it.
+    // The count alone behind the first call with room, its allocations counted as the fill's are, and then a counted call with room behind that count.
+    let before = crate::instrument::allocations();
     assert_eq!(reported(token), 1, "the count alone");
+    assert_eq!(
+        crate::instrument::allocations(),
+        before,
+        "the count alone allocated"
+    );
     assert!(!shell.take_note(), "the count alone left no note");
     let mut rows = [stood; 2];
     let mut count = u32::MAX;
