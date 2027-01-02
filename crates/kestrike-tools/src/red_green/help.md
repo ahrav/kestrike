@@ -276,7 +276,10 @@ The invoking checkout keeps its index and working tree. The legs run in
 worktrees of two commits: where `git status --porcelain --untracked-files=no`
 succeeds there and prints anything, the command says once on stderr that
 tracked changes of this checkout are not copied into the two worktrees that
-the legs run in, and goes on. An open change can still reach a leg by another
+the legs run in, and goes on. Where stderr does not take that line whole, the
+command exits 1 there with `red-green: standard error: ERROR` and runs no leg,
+so no part of the line stands ahead of the line `receipt: PATH`. An open
+change can still reach a leg by another
 way: through a wrapper of the checkout that `--cargo` names, or through the
 command itself, which the launcher builds from the checkout. The look comes
 behind the checks on the input, so a run that those reject says nothing of it,

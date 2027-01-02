@@ -47,23 +47,40 @@ const NAMED: [&str; 10] = [
     "KESTRIKE_A_TOKEN",
 ];
 
+/// The run is proven under the fixture's own environment, which holds no setting of a caller's, and the
+/// receipt binds both legs as it does under the environment that holds every name the runner records.
+#[test]
+fn a_red_base_and_a_green_head_are_proven_under_the_fixture_s_own_environment() {
+    proven_and_bound(false);
+}
+
 #[test]
 fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
+    proven_and_bound(true);
+}
+
+/// The proven run of the fixture and what its receipt binds. Where `populated` holds, the run's
+/// environment holds each name of [`QUOTED`] and of [`NAMED`], and the receipt's names are held to the two
+/// tables.
+fn proven_and_bound(populated: bool) {
     let fx = Fixture::new();
     let done = fx.run(|call| {
         call.cargo = Some(String::new());
         let mut env = fx.path_env(&fx.state);
-        env.extend(QUOTED.map(|(name, value)| (name.into(), value.into())));
-        env.extend(NAMED.map(|name| {
-            // The runtime of the address sanitizer reads its own variable, so that one holds an option it knows.
-            let value = if name == "ASAN_OPTIONS" {
-                "verbosity=0"
-            } else {
-                "harmless-mark"
-            };
-            (name.into(), value.into())
-        }));
-        env.push(("RUSTFLAGS_OTHER".into(), "harmless-mark".into()));
+        if populated {
+            env.extend(QUOTED.map(|(name, value)| (name.into(), value.into())));
+            env.extend(NAMED.map(|name| {
+                // The runtime of the address sanitizer reads its own variable, so that one holds an option it
+                // knows.
+                let value = if name == "ASAN_OPTIONS" {
+                    "verbosity=0"
+                } else {
+                    "harmless-mark"
+                };
+                (name.into(), value.into())
+            }));
+            env.push(("RUSTFLAGS_OTHER".into(), "harmless-mark".into()));
+        }
         call.env = Some(env);
         call.input = b"the command's standard input\n".to_vec();
     });
@@ -166,34 +183,37 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         // prints a value that the case inherited.
         let (environment, recorded) = (at(entry, "environment"), at(&record, "environment"));
         assert_eq!(keys(environment), keys(recorded));
-        assert_eq!(text(at(environment, "RUSTFLAGS")), "--cfg loom");
-        assert_eq!(
-            text(at(environment, "RUSTUP_TOOLCHAIN")),
-            "a-named-toolchain"
-        );
-        assert_eq!(json_of(at(environment, "KESTRIKE_A_TOKEN")), "null");
-        assert!(read(&artifact).contains("harmless-mark"));
-        assert!(
-            *at(recorded, "KESTRIKE_A_TOKEN") == Value::String(Text::from("harmless-mark")),
-            "the runner's record does not hold KESTRIKE_A_TOKEN as the fixture sets it"
-        );
-        for name in QUOTED
-            .map(|(name, _)| name)
-            .iter()
-            .chain(&NAMED)
-            .chain(&["RUSTC"])
-        {
-            assert!(has(environment, name), "the receipt does not name {name}");
-        }
-        // A name that only begins as a setting does is none of the runner's.
-        assert!(!has(environment, "RUSTFLAGS_OTHER"));
-        for name in keys(environment) {
-            let quoted = QUOTED.iter().find(|(quoted, _)| *quoted == name);
-            let shown = quoted.map_or(Value::Null, |(_, value)| Value::String(Text::from(*value)));
-            assert!(
-                *at(environment, &name) == shown,
-                "the receipt shows {name} otherwise than the table has it"
+        if populated {
+            assert_eq!(text(at(environment, "RUSTFLAGS")), "--cfg loom");
+            assert_eq!(
+                text(at(environment, "RUSTUP_TOOLCHAIN")),
+                "a-named-toolchain"
             );
+            assert_eq!(json_of(at(environment, "KESTRIKE_A_TOKEN")), "null");
+            assert!(read(&artifact).contains("harmless-mark"));
+            assert!(
+                *at(recorded, "KESTRIKE_A_TOKEN") == Value::String(Text::from("harmless-mark")),
+                "the runner's record does not hold KESTRIKE_A_TOKEN as the fixture sets it"
+            );
+            for name in QUOTED
+                .map(|(name, _)| name)
+                .iter()
+                .chain(&NAMED)
+                .chain(&["RUSTC"])
+            {
+                assert!(has(environment, name), "the receipt does not name {name}");
+            }
+            // A name that only begins as a setting does is none of the runner's.
+            assert!(!has(environment, "RUSTFLAGS_OTHER"));
+            for name in keys(environment) {
+                let quoted = QUOTED.iter().find(|(quoted, _)| *quoted == name);
+                let shown =
+                    quoted.map_or(Value::Null, |(_, value)| Value::String(Text::from(*value)));
+                assert!(
+                    *at(environment, &name) == shown,
+                    "the receipt shows {name} otherwise than the table has it"
+                );
+            }
         }
         let fields: Vec<String> = [
             "revision",
@@ -390,6 +410,26 @@ fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
         assert_eq!(done.stderr, lines, "{name}");
         fx.assert_checkout_unchanged();
     }
+}
+
+/// A line on the checkout's open changes that standard error does not take ends the run there. The
+/// checkout holds a changed tracked file, and `/dev/full` takes no byte of the line: the command exits 1,
+/// builds no leg and writes no receipt, so nothing of that line can stand ahead of a `receipt: PATH` line.
+/// A command that drops the failed write builds both legs and writes the receipt before it exits 1 at the
+/// receipt's own line.
+#[test]
+fn a_line_on_open_changes_that_standard_error_refuses_ends_the_run_ahead_of_its_legs() {
+    let mut fx = Fixture::new();
+    write(&fx.repo.join("table.rs"), "a later fix\n");
+    fx.status = fx.git(&["status", "--porcelain"]);
+    let done = fx
+        .spawn_tool_after(&Call::default(), "exec 2>/dev/full")
+        .finish();
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "", "{}", done.shown());
+    assert_eq!(fx.build_legs(), Vec::<String>::new(), "a leg was built");
+    assert_eq!(fx.receipts(), Vec::<PathBuf>::new(), "a receipt stands");
+    fx.assert_checkout_unchanged();
 }
 
 /// A named head, package, integration target, release profile and build directory reach both legs: the

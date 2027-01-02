@@ -9458,7 +9458,9 @@ pull request that cites a mutation report, follow
   stood at the wait; and one pass of the same case at the head under the same
   settings and the same `--watchdog`. Drive the same history at the head and
   show that the operation ends there. Without both it is a time-out and no
-  repair.
+  repair. Run the hanging case at the pull request's own base, a strict
+  ancestor of its head, with only the regression test laid in. Name both full
+  commit IDs and tie the refusal and the trace to that base.
   A unit test of a binary has no receipt, since `--target` names the library
   or an integration test alone. In its place the pull request gives two runs of
   one test body, by `reproduce-test --bin` where that serves: at the base with
@@ -9467,7 +9469,10 @@ pull request that cites a mutation report, follow
   commits, the package, the binary's name, the exact ID and the settings, with
   the intended failure at the base and one named pass at the head, and shows
   that the run at the head reached the assertion that failed at the base, under
-  the same settings.
+  the same settings. Drive both runs with the same defect-triggering input and
+  initial state, including fixture bytes, seed and event history where
+  applicable. Identify that input in the evidence and show that the head
+  reached the assertion on it.
   The line of an absent test says that the base built the named target and that
   the target lists no such case. It says nothing of the bug or of the head, so
   cite it under one of these exceptions alone: show first that the head lists

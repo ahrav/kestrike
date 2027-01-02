@@ -670,14 +670,15 @@ impl Checks<'_> {
     }
 
     /// `name_uncommitted` says on standard error that the checkout holds changes of tracked files which no
-    /// commit holds, since the legs run in worktrees of two commits. It is a hint and stops nothing: a Git
-    /// that does not start or exits above 0 adds no line, and a line that standard error refuses is lost.
+    /// commit holds, since the legs run in worktrees of two commits. The look is a hint and stops nothing:
+    /// a Git that does not start or exits above 0 adds no line.
     /// Git writes no refreshed index here. A filter that the repository configures still runs.
     ///
     /// # Errors
     ///
-    /// A recorded signal alone.
-    fn name_uncommitted(&self) -> Result<(), Interrupted> {
+    /// A recorded signal, and a line that standard error does not take whole: the run ends there, ahead
+    /// of its legs, so a part of the line that the stream took stands ahead of no `receipt: PATH` line.
+    fn name_uncommitted(&self) -> Result<(), Halt> {
         let status = [
             "--no-optional-locks",
             "status",
@@ -688,7 +689,8 @@ impl Checks<'_> {
         if done.is_ok_and(|done| done.code == 0 && !done.stdout.is_empty()) {
             let line = ": tracked changes of this checkout are not copied into the two worktrees that \
                         the legs run in";
-            let _ = warn(&text!(TOOL, line));
+            warn(&text!(TOOL, line))
+                .map_err(|error| Halt::Failed(text!("standard error: ", error.to_string())))?;
         }
         Ok(())
     }
