@@ -1037,10 +1037,12 @@ pub(super) fn empty() -> Value {
 }
 
 /// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
-/// comment.
+/// comment. A `step` with a condition and another action ahead of its nine choices, in the model and in the pin
+/// alike, gives the replay no names to compare.
 #[test]
 fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+    replay_trace::refuses_a_choice_ahead(MODEL, STEP);
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step

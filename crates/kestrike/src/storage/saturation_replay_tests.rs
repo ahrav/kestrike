@@ -796,13 +796,8 @@ fn committed_saturation_traces_replay() {
     let ends = [21, 25, 29].map(|at| states[1].1[at][EV].as_str().unwrap());
     assert_eq!(ends, ["stepRefused", "stepUnknown", "stepAcknowledged"]);
     assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
-    let choices = STEP.lines().filter(|line| line.ends_with(','));
-    let alternatives = choices.map(|line| {
-        let call = line.rsplit_once(".oneOf() ").map_or(line, |(_, call)| call);
-        call.trim_start().split(['(', ',']).next().unwrap()
-    });
-    let alternatives: Vec<&str> = alternatives.collect();
-    assert_eq!(alternatives, TAKEN.map(|(action, _)| action));
+    let taken = TAKEN.map(|(action, _)| action).to_vec();
+    assert_eq!(replay_trace::alternatives(STEP), Ok(taken));
     let steps: Vec<&str> = RECIPES
         .iter()
         .flat_map(|recipe| recipe.split(' '))
@@ -818,6 +813,19 @@ fn committed_saturation_traces_replay() {
     );
     let count: usize = states.iter().map(|(_, states)| states.len()).sum();
     assert_eq!((steps.len(), count), (104, 108), "steps and states");
+}
+
+/// The alternatives of the model's `step` are the items of its choice, so a `STEP` with no comma behind its last one
+/// names the same eighteen.
+#[test]
+fn the_alternatives_of_the_saturation_step_are_read_whole() {
+    let bare = STEP.replacen("takeover,", "takeover", 1);
+    assert_ne!(
+        bare, STEP,
+        "premise: a comma stands behind the last alternative"
+    );
+    let taken = TAKEN.map(|(action, _)| action).to_vec();
+    assert_eq!(replay_trace::alternatives(&bare), Ok(taken));
 }
 
 /// A driver that leaves one call out and each defect planted in the log, the set or the checkpoint module fail at the
