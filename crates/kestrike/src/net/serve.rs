@@ -22,6 +22,7 @@
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
 
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::ops::Range;
 
@@ -356,6 +357,22 @@ struct Ask {
     request: u64,
     fingerprint: Fingerprint,
     deadline_us: u64,
+}
+
+/// The count of [`PressureRefusals`] that a GET refused `RequestPressure` moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    Busy,
+    Peer,
+    Table,
+    Reads,
+}
+
+/// A GET that waits for a place, and the cause that its refusal would have had when it came.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    ask: Ask,
+    cause: Cause,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -748,7 +765,7 @@ pub struct ServeReport {
     /// ERROR frames the send call reported consumed, including ones it dropped after a failed send, indexed by
     /// status code minus one. Both an admitted request's ERROR and a reply-ring `Terminal::Error` count.
     pub errors_by_status: [u64; STATUSES],
-    /// GET refusals at [`ServeCore::get`] by status; `refused_by_status` uses the status code minus one as its index.
+    /// GET refusals at [`ServeCore::get`] by status; `refused_by_status` uses the status code minus one as its index. The `RequestPressure` entry also counts each GET whose wait for a place ended by its client's deadline.
     pub refused_by_status: [u64; STATUSES],
     /// `refused_pressure` splits the `RequestPressure` entry of `refused_by_status` by cause.
     pub refused_pressure: PressureRefusals,
@@ -761,7 +778,7 @@ pub struct ServeReport {
     pub refused_deadline: u64,
 }
 
-/// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records and every common place is in use.
+/// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records and every common place is in use. A GET whose wait for a place ended by its client's deadline counts once, under the cause that its refusal would have had when it came.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PressureRefusals {
     pub busy: u64,
@@ -770,10 +787,27 @@ pub struct PressureRefusals {
     pub reads: u64,
 }
 
+impl PressureRefusals {
+    fn count(&mut self, cause: Cause) {
+        *match cause {
+            Cause::Busy => &mut self.busy,
+            Cause::Peer => &mut self.peer,
+            Cause::Table => &mut self.table,
+            Cause::Reads => &mut self.reads,
+        } += 1;
+    }
+}
+
 /// An ERROR frame carries a status code from 1 through [`Status::Covered`].
 pub const STATUSES: usize = Status::Covered as usize;
 
 impl ServeReport {
+    /// Counts a GET whose wait ended by its client's deadline where its refusal for `cause` would have counted.
+    fn count_timed_out(&mut self, cause: Cause) {
+        self.refused_pressure.count(cause);
+        self.refused_by_status[Status::RequestPressure as usize - 1] += 1;
+    }
+
     /// ERROR frames of `status` the send call reported consumed.
     pub fn errors_of(&self, status: Status) -> u64 {
         self.errors_by_status[status as usize - 1]
@@ -858,6 +892,8 @@ pub struct ServeCore {
     open_burst: Option<(u32, u8)>,
     /// At most every unended request's due time, so a tick before it returns at once.
     tick_due_us: u64,
+    /// The time of the last tick.
+    ticked_us: u64,
     /// One bit per table slot, set for every request that may have a frame to send; a data round visits only set slots and clears a bit whose request has none.
     ready: Box<[u64]>,
     /// Set bits in `ready`.
@@ -892,7 +928,7 @@ pub struct ServeCore {
     /// `common_held` is the sum over the peers of the live GET records each holds past `get_places`; it is at most `common_gets`.
     common_held: u32,
     /// Each wire slot has one cell for a fresh GET waiting for a place. Peer `p`'s cells start at `p * config.slots`.
-    waiting: Box<[Option<Ask>]>,
+    waiting: Box<[Option<Waiting>]>,
     waits: Lists,
     /// The occupied cells of `waiting`.
     waiters: u32,
@@ -960,7 +996,7 @@ impl ServeCore {
             .checked_add(
                 (config.slots as usize)
                     .checked_mul(usize::from(peers))?
-                    .checked_mul(size_of::<Option<Ask>>())?,
+                    .checked_mul(size_of::<Option<Waiting>>())?,
             )?
             .checked_add(Lists::charge(
                 config.slots as usize * usize::from(peers),
@@ -1068,6 +1104,7 @@ impl ServeCore {
             cursor: 0,
             open_burst: None,
             tick_due_us: u64::MAX,
+            ticked_us: 0,
             ready: vec![0; words].into_boxed_slice(),
             ready_count: 0,
             deferred: vec![0; words].into_boxed_slice(),
@@ -1109,12 +1146,23 @@ impl ServeCore {
         })
     }
 
+    /// The counters of the core's life. A GET that holds its waiting cell behind its client's deadline, as the last [`tick`](Self::tick) read the time, counts as one whose wait that deadline ended; it keeps the cell until a later GET or a release reaches it.
     pub fn report(&self) -> ServeReport {
-        ServeReport {
+        let mut report = ServeReport {
             shaped_bytes_per_s: self.shaper.rate(),
             reply_capacity: self.config.replies,
             ..self.report
+        };
+        if self.waiters != 0 {
+            let peers = (0..self.peer_gets.len() as u16).map(PeerId);
+            let waits = peers.flat_map(|peer| {
+                (self.waits.forward(self.waits_end(peer)))
+                    .filter_map(|at| self.waiting[at as usize])
+                    .take_while(|kept| kept.ask.deadline_us <= self.ticked_us)
+            });
+            waits.for_each(|kept| report.count_timed_out(kept.cause));
         }
+        report
     }
 
     /// The live GET records as the core counts them, which a test holds to the table's own.
@@ -1407,25 +1455,23 @@ impl ServeCore {
         };
         let table = match admitted {
             Ok(Some(table)) => {
-                self.leave(session.peer, id, true);
+                self.leave(session.peer, id, Some(false), now_us);
                 table
             }
             Err(Refusal::Outside) => return self.refuse(&ask, Status::InvalidRequest),
             Err(Refusal::Stale) => return GetOutcome::Dropped,
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
-                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask, now_us) {
+                let cause = match refused {
+                    Ok(_) if places => Cause::Reads,
+                    Ok(_) | Err(Refusal::Pressure(RequestPressure::Peer)) => Cause::Peer,
+                    Err(Refusal::Busy) => Cause::Busy,
+                    Err(_) => Cause::Table,
+                };
+                if cause != Cause::Busy && self.wait(requests, &ask, cause, now_us) {
                     return GetOutcome::Waiting;
                 }
-                match refused {
-                    Ok(_) if places => self.report.refused_pressure.reads += 1,
-                    Ok(_) => self.report.refused_pressure.peer += 1,
-                    Err(Refusal::Busy) => self.report.refused_pressure.busy += 1,
-                    Err(Refusal::Pressure(RequestPressure::Peer)) => {
-                        self.report.refused_pressure.peer += 1;
-                    }
-                    Err(_) => self.report.refused_pressure.table += 1,
-                }
+                self.report.refused_pressure.count(cause);
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
                 // retransmission replays the refusal. On a slot a request
@@ -1532,24 +1578,34 @@ impl ServeCore {
         (usize::from(slot) < width && at < self.waiting.len()).then_some(at)
     }
 
-    fn leave(&mut self, peer: PeerId, wire: RequestId, own: bool) {
+    /// Ends the wait of the GET on the wire slot of `wire` where that GET is older than `wire`. `own` is `None` where a wait of `wire` itself stays, and else says whether its client's deadline ended it.
+    fn leave(&mut self, peer: PeerId, wire: RequestId, own: Option<bool>, now_us: u64) {
         if self.waiters == 0 {
             return;
         }
         let Some(at) = self.cell(peer, wire.slot()) else {
             return;
         };
-        let left = self.waiting[at].is_some_and(|kept| {
-            let kept = RequestId::from_wire(kept.request).generation();
-            kept < wire.generation() || (own && kept == wire.generation())
-        });
-        if left {
-            self.take_waiting(at);
+        let Some(Waiting { ask, .. }) = self.waiting[at] else {
+            return;
+        };
+        let kept = RequestId::from_wire(ask.request).generation();
+        let left = match kept.cmp(&wire.generation()) {
+            Ordering::Less => Some(ask.deadline_us <= now_us),
+            Ordering::Equal => own,
+            Ordering::Greater => None,
+        };
+        if let Some(timed_out) = left {
+            self.take_waiting(at, timed_out);
         }
     }
 
-    fn take_waiting(&mut self, at: usize) {
-        self.waiting[at] = None;
+    /// Ends the wait of cell `at`'s GET. One that `timed_out` counts where its refusal would have counted.
+    fn take_waiting(&mut self, at: usize, timed_out: bool) {
+        let kept = self.waiting[at].take();
+        if let Some(Waiting { cause, .. }) = kept.filter(|_| timed_out) {
+            self.report.count_timed_out(cause);
+        }
         self.waits.unlink(at as u32);
         self.waiters -= 1;
         self.peer_gets[at / self.config.slots as usize].waiting -= 1;
@@ -1563,7 +1619,7 @@ impl ServeCore {
         let end = self.waits_end(ask.session.peer);
         let behind = |kept: &u32| {
             let kept_at = *kept as usize;
-            let due = self.waiting[kept_at].map(|kept| kept.deadline_us);
+            let due = self.waiting[kept_at].map(|kept| kept.ask.deadline_us);
             (due, kept_at) > (Some(ask.deadline_us), at)
         };
         let next = self.waits.backward(end).take_while(behind).last();
@@ -1579,23 +1635,29 @@ impl ServeCore {
                 gets.ending += u32::from(serve.ending);
             }
         }
-        let asks = self.waiting.iter().flatten();
-        gets.waiting = asks.filter(|ask| ask.session.peer == peer).count() as u32;
+        let waits = self.waiting.iter().flatten();
+        gets.waiting = waits.filter(|kept| kept.ask.session.peer == peer).count() as u32;
         gets
     }
 
-    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool {
+    fn wait<C: Chunk, F>(
+        &mut self,
+        requests: &Requests<C, F>,
+        ask: &Ask,
+        cause: Cause,
+        now_us: u64,
+    ) -> bool {
         let peer = ask.session.peer;
         let wire = RequestId::from_wire(ask.request);
         let Some(at) = self.cell(peer, wire.slot()) else {
             return false;
         };
-        if let Some(kept) = self.waiting[at] {
-            let kept = RequestId::from_wire(kept.request).generation();
+        if let Some(Waiting { ask, .. }) = self.waiting[at] {
+            let kept = RequestId::from_wire(ask.request).generation();
             if kept > wire.generation() {
                 return false;
             }
-            self.take_waiting(at);
+            self.take_waiting(at, kept < wire.generation() && ask.deadline_us <= now_us);
             if kept == wire.generation() {
                 return false;
             }
@@ -1603,7 +1665,7 @@ impl ServeCore {
         while let Some((kept, _)) =
             (self.first_waiting(peer)).filter(|(_, ask)| ask.deadline_us <= now_us)
         {
-            self.take_waiting(kept);
+            self.take_waiting(kept, true);
         }
         debug_assert_eq!(
             self.peer_gets[usize::from(peer.0)],
@@ -1617,7 +1679,7 @@ impl ServeCore {
         }
         gets.waiting += 1;
         self.enlist(at, ask);
-        self.waiting[at] = Some(*ask);
+        self.waiting[at] = Some(Waiting { ask: *ask, cause });
         self.waiters += 1;
         self.offered = true;
         self.report.waited += 1;
@@ -1626,7 +1688,7 @@ impl ServeCore {
 
     fn first_waiting(&self, peer: PeerId) -> Option<(usize, &Ask)> {
         let at = self.waits.forward(self.waits_end(peer)).next()? as usize;
-        Some((at, self.waiting[at].as_ref()?))
+        Some((at, &self.waiting[at].as_ref()?.ask))
     }
 
     /// Among eligible GETs, `next_waiting` prefers `peer`'s GETs, then the earliest deadline, then the lowest cell index.
@@ -1661,7 +1723,7 @@ impl ServeCore {
             if matches!(admitted, Err(Refusal::Pressure(_))) {
                 return;
             }
-            self.take_waiting(at);
+            self.take_waiting(at, ask.deadline_us <= now_us);
             if let Ok(table) = admitted {
                 self.report.woken += 1;
                 self.count_admitted(table, &ask, now_us);
@@ -2431,7 +2493,7 @@ impl ServeCore {
     /// A CANCEL with a matching key ends the session's live request, caches the CANCEL's status, and drops the request's pending ERROR.
     /// A matching CANCEL frees the wire slot for another GET while the cancelled request's record drains.
     /// The CANCEL also clears the queued replies of its session on the peer's ring for its wire ID and key. A CANCEL with a different key leaves the live request running.
-    /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped.
+    /// A CANCEL on a fresh identity settles the identity, so a later GET for it is dropped, and ends the wait of a GET that waits for a place under it; with the status `TimedOut` that GET counts in [`PressureRefusals`].
     pub fn cancel<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
@@ -2444,7 +2506,8 @@ impl ServeCore {
             Route::Same { active, .. } => active,
             Route::Fresh => {
                 requests.settle(session.peer, id, None);
-                self.leave(session.peer, id, true);
+                let timed_out = header.status == Status::TimedOut as u16;
+                self.leave(session.peer, id, Some(timed_out), now_us);
                 return;
             }
             Route::Outside | Route::Older | Route::WrongOperation => return,
@@ -2469,7 +2532,7 @@ impl ServeCore {
         wire: RequestId,
         now_us: u64,
     ) -> bool {
-        self.leave(peer, wire, false);
+        self.leave(peer, wire, None, now_us);
         let Some(id) = requests.supersede(peer, wire) else {
             return false;
         };
@@ -2626,6 +2689,7 @@ impl ServeCore {
     pub fn tick<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, now_us: u64) {
         debug_assert_eq!(requests.table().slots() as usize, self.due.len());
         self.release_due = true;
+        self.ticked_us = now_us;
         if now_us >= self.tick_due_us {
             self.expire(requests, now_us);
         }
@@ -2795,8 +2859,8 @@ impl ServeCore {
         }
         if let Some(row) = self.cell(peer, 0) {
             for at in row..row + self.config.slots as usize {
-                if self.waiting[at].is_some() {
-                    self.take_waiting(at);
+                if let Some(kept) = self.waiting[at] {
+                    self.take_waiting(at, kept.ask.deadline_us <= now_us);
                 }
             }
         }
@@ -3667,6 +3731,7 @@ impl Clone for ServeCore {
             cursor,
             open_burst,
             tick_due_us,
+            ticked_us,
             ready,
             ready_count,
             deferred,
@@ -3724,6 +3789,7 @@ impl Clone for ServeCore {
             cursor: *cursor,
             open_burst: *open_burst,
             tick_due_us: *tick_due_us,
+            ticked_us: *ticked_us,
             ready: ready.clone(),
             ready_count: *ready_count,
             deferred: deferred.clone(),
@@ -3785,6 +3851,7 @@ impl std::fmt::Debug for ServeCore {
             cursor,
             open_burst,
             tick_due_us,
+            ticked_us,
             ready,
             ready_count,
             deferred,
@@ -3839,6 +3906,7 @@ impl std::fmt::Debug for ServeCore {
             .field("cursor", cursor)
             .field("open_burst", open_burst)
             .field("tick_due_us", tick_due_us)
+            .field("ticked_us", ticked_us)
             .field("ready", ready)
             .field("ready_count", ready_count)
             .field("deferred", deferred)
@@ -4090,7 +4158,7 @@ impl ServeCore {
             (0..self.peer_gets.len() as u16).map(PeerId).all(|peer| {
                 let cells = self.waiting.iter().enumerate();
                 let of_peer = cells.filter_map(|(at, cell)| {
-                    let ask = cell.filter(|ask| ask.session.peer == peer)?;
+                    let ask = cell.filter(|kept| kept.ask.session.peer == peer)?.ask;
                     Some((ask.deadline_us, at as u32))
                 });
                 let mut asks: Vec<_> = of_peer.collect();
