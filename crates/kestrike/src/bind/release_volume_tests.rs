@@ -3,7 +3,8 @@
 //! [`Binder::release_expecting`] is a release whose caller names a volume.
 //! It reads its record under the owner lock and checks the record's instance
 //! and boot as every release does, then compares the named volume, in its
-//! `vol-` form, with the volume the record names. Where the two are one, it
+//! `vol-` form, with the volume the record names, ahead of the check of the
+//! record's manifest. Where the two are one, it
 //! ends as a release that names no volume: it restores a record of the
 //! running boot and clears a record of an earlier boot. Where the record
 //! names another volume, or none, as the record of an ENI alone does, it
@@ -26,6 +27,7 @@ use super::fixture::{
 };
 use super::identity::ControllerIdentity;
 use super::mappings::MappingsError;
+use super::replay_control::ahead_of;
 
 /// A volume ID of the tool's grammar that no record of these cases names,
 /// in its `vol-` form and in its `vol` form.
@@ -354,6 +356,68 @@ fn the_named_volume_is_compared_behind_the_checks_of_the_record_s_instance_and_b
             left(&fixture, &binder, &record, BDF),
             before,
             "{name}: the record's entry, time and bytes, the kernel's logs and the controller"
+        );
+    }
+}
+
+/// The volume is compared with the record that the release read under the owner lock, ahead of the
+/// write-combining check. A record of [`VOLUME`] stands when each call starts, and ahead of the locked
+/// read a record of [`OTHER`] whose manifest names another kernel takes its name. Naming [`VOLUME`]
+/// refuses as `OtherVolume` with the volume of the record that took the name; naming [`OTHER`] passes
+/// the comparison and refuses for the manifest, which shows that the record's manifest fails its check.
+/// Both leave that record's entry, time and bytes, the kernel's logs and the controller as they stood.
+/// A release that compared a read of the record's path made ahead of the lock would pass [`VOLUME`]
+/// to the manifest's check, and one that compared behind that check would answer for the manifest
+/// under either name.
+#[test]
+fn the_named_volume_is_compared_with_the_locked_record_ahead_of_the_write_combining_check() {
+    let rows = [
+        (
+            VOLUME,
+            Ended::OtherVolume {
+                expected: VOLUME.to_owned(),
+                recorded: Some(OTHER.to_owned()),
+            },
+        ),
+        (OTHER, Ended::Refused("Wc(Kernel)".to_owned())),
+    ];
+    for (named, expected) in rows {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, Boot::Running);
+        let binder = new_binder(&fixture);
+        let own = fs::read(&record).unwrap();
+        rewritten(&binder, |other| {
+            let controller = other.nvme.as_mut().expect("premise: a controller's record");
+            controller.volume = OTHER.to_owned();
+            other.wc.kernel = "6.1.0-another".into();
+        });
+        let beside = fixture.root.join("beside");
+        fs::rename(&record, &beside).expect("premise: the other record, beside the directory");
+        aged(&beside);
+        record_at(&record, &own).expect("premise: the record of the volume, back under its name");
+        let laid = standing(&beside);
+        let before = (kernel_logs(&binder), observed(&fixture, BDF));
+        let (at, from) = (record.clone(), beside.clone());
+        let lay = ahead_of("readRecord", move || fs::rename(&from, &at).unwrap());
+        let refused = ended(binder.release_expecting(&[], named, false).0);
+        drop(lay);
+        assert!(
+            !beside.exists(),
+            "{named}: premise: the other record took the name ahead of the locked read"
+        );
+        assert_eq!(
+            refused, expected,
+            "{named}: a release that names a volume, over a record of another volume whose manifest \
+             fails, laid ahead of the locked read"
+        );
+        assert_eq!(
+            (
+                standing(&record),
+                kernel_logs(&binder),
+                observed(&fixture, BDF)
+            ),
+            (laid, before.0, before.1),
+            "{named}: the laid record's entry, time and bytes, the kernel's logs and the controller"
         );
     }
 }
