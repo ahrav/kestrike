@@ -623,3 +623,33 @@ fn a_function_read_names_a_volume_the_record_holds_and_leaves_its_controller_unr
         "record: names no ENI: no read of a device"
     );
 }
+
+/// A refusal of trust names the entry whose bytes were judged. A record that its group can write stands at the
+/// record's name in the first read, and at the removal's own name alone in the second, where a removal that
+/// ended between its move and its unlink leaves a record. Each read is one line that names the entry that held
+/// the record.
+///
+/// A word that names `mappings` whatever was pinned sends its reader to a name that links nothing.
+#[test]
+fn a_record_refused_at_the_removal_s_name_is_named_by_that_name() {
+    let fixture = planted(&sample(None));
+    let whole = asked(&fixture, VOLUME, BDF, None);
+    let record = fixture.state_dir().join("mappings");
+    let aside = fixture.state_dir().join("mappings.removing");
+    fs::set_permissions(&record, Permissions::from_mode(0o664)).expect("the mode is widened");
+    let refused = |entry: &Path| {
+        format!(
+            "record: unread: Io(Custom {{ kind: InvalidData, error: Unruled {{ path: \"{}\", owner: {}, mode: 0664 }} }})",
+            entry.display(),
+            super::fixture::euid()
+        )
+    };
+    let at_name = lines(&fixture, &whole, unread);
+    fs::rename(&record, &aside).expect("the record is set aside");
+    let set_aside = lines(&fixture, &whole, unread);
+    assert_eq!(
+        [at_name, set_aside],
+        [vec![refused(&record)], vec![refused(&aside)]],
+        "the read of a record at its name, and of one at the removal's name"
+    );
+}

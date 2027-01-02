@@ -179,10 +179,16 @@ pub fn record_reads(
             return said(out, &format!("record: unread: opening {dir:?}: {error}"));
         }
     };
-    let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
-        Mappings::read_in_where(&held, MAPPINGS_NAME.as_ref(), rule)
-    };
-    let record = match owners.ruled(&dir.join(MAPPINGS_NAME), read) {
+    // A refusal of trust names the entry that was pinned: the record's name, or the removal's own name where an
+    // ended removal left the record there.
+    let pinned =
+        Mappings::pinned_or_set_aside(&held, MAPPINGS_NAME.as_ref(), HeldDirectory::pinned);
+    let read = pinned.map_err(MappingsError::Io).and_then(|(name, pin)| {
+        owners.ruled(&dir.join(&name), |rule| {
+            Mappings::read_pinned(&name, &pin, rule)
+        })
+    });
+    let record = match read {
         Ok(record) => record,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return said(
