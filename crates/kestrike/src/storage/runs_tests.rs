@@ -1,5 +1,5 @@
 use super::recovery::LSN_SHIFT;
-use super::runs::{Ahead, BLOCKS, Flying, Reading};
+use super::runs::{Ahead, BLOCKS, Flying, Reading, needed};
 
 const ROUND_US: u64 = 40_000;
 
@@ -47,6 +47,43 @@ impl Rounds {
         self.at.now_us += ROUND_US;
         self.at.under = self.block + 1;
         self.ahead.read(&self.at).1
+    }
+}
+
+#[test]
+fn waiting_bodies_of_one_length_need_their_count_over_the_places_of_a_run_and_none_where_one_run_holds_them()
+ {
+    for kept in 1..=63 {
+        for units in (1..=63).filter(|units| *units <= kept / 2 && kept / units <= 16) {
+            for bodies in 0..=70_u64 {
+                let runs = bodies.div_ceil(kept / units);
+                assert_eq!(
+                    needed(kept, std::iter::repeat_n(units, bodies as usize)),
+                    if runs > 1 { runs } else { 0 },
+                    "{bodies} bodies of {units} units in runs of {kept}"
+                );
+            }
+        }
+    }
+    let whole = [32, 63, 64].map(|units| needed(63, std::iter::repeat_n(units, 5)));
+    assert_eq!(whole, [5; 3], "a run of 63 units holds one such body");
+    assert_eq!(needed(0, [31; 6].into_iter()), 0, "the volume keeps no run");
+}
+
+#[test]
+fn a_waiting_body_whose_place_does_not_fit_beside_the_others_needs_the_next_run() {
+    // Runs of 63 units, `|` between two of them. A body of 31 units takes one of two places, one of 21 of three, one
+    // of 15 of four. The last row leaves 12 units of its first run and 11 of its second, and 15 fit in neither.
+    let rows: [(&[u64], u64); 6] = [
+        (&[31, 21], 0),                 // 31+21, in the run that stands with no upload waiting
+        (&[40, 31], 2),                 // 40 | 31
+        (&[40, 31, 31], 2),             // 40 | 31+31
+        (&[40, 31, 40, 31, 31], 4),     // 40 | 40 | 31+31 | 31
+        (&[31, 31, 21], 2),             // 31+31 | 21
+        (&[15, 15, 21, 31, 21, 15], 3), // 15+15+21 | 31+21 | 15
+    ];
+    for (waiting, runs) in rows {
+        assert_eq!(needed(63, waiting.iter().copied()), runs, "{waiting:?}");
     }
 }
 

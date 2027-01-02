@@ -18114,12 +18114,12 @@ fn holes_of_twenty(
 }
 
 #[test]
-fn a_body_under_half_of_the_kept_run_that_waits_for_units_is_no_upload_waiting_for_a_run() {
+fn a_body_under_half_of_the_kept_run_needs_a_run_beside_a_body_that_fills_one_and_none_alone() {
     run_wait_scene(fragmentable_storage(), capped(2), |mut scene| {
         let held = holes_of_twenty(scene.storage);
         let large = request(1, 1);
-        let serial = scene.begin(1, large, 10);
-        let header = scene.frame(1, Kind::PutPrepare, large, 10, one_extent(serial, 50));
+        let of_large = scene.begin(1, large, 10);
+        let header = scene.frame(1, Kind::PutPrepare, large, 10, one_extent(of_large, 50));
         scene.inject(1, &header);
         scene.polls(2);
         assert_eq!(
@@ -18147,8 +18147,15 @@ fn a_body_under_half_of_the_kept_run_that_waits_for_units_is_no_upload_waiting_f
         );
         assert_eq!(
             scene.owner.waits_for_runs(),
-            1,
-            "a kept run of 50 units holds two bodies of 24, so the second waiter waits for units"
+            2,
+            "the body of 50 units fills a run of 50, and the body of 24 takes one of the two places of a second"
+        );
+        let header = scene.frame(1, Kind::PutCancel, large, 10, cancel(of_large));
+        assert_eq!(error(&scene.one(1, &header)), Some(Status::Cancelled));
+        assert_eq!(
+            (run_waiters(&scene), scene.owner.waits_for_runs()),
+            (1, 0),
+            "the body of 24 units waits alone, and the run that the volume keeps with no upload waiting holds it"
         );
         drop(held);
     });

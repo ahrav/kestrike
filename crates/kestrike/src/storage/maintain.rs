@@ -150,7 +150,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::{Reading, RunWords, takes};
+use super::runs::{RUN, Reading, RunWords, needed, share, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -308,9 +308,13 @@ impl MaintainCursor {
         self.seen.under.store(frontier, Ordering::Relaxed);
     }
 
+    /// Counts what `extents` bodies of `units` units took of the runs, each by its [`share`]. A short body counts only
+    /// while the owner's last count of needed runs is above none, so short bodies that find room with no upload
+    /// waiting hold up no wanted run.
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
-        if takes(kept, units) {
-            self.runs.taken.fetch_add(extents, Ordering::Relaxed);
+        if takes(kept, units) || self.runs.waiters.load(Ordering::Relaxed) != 0 {
+            let parts = extents * share(kept, units);
+            self.runs.taken.fetch_add(parts, Ordering::Relaxed);
         }
     }
 
@@ -1053,6 +1057,7 @@ impl<P: Platform> Storage<P> {
         (self.maintain.runs.slots_most).store(most as u64, Ordering::Relaxed);
     }
 
+    /// `waiting` counts the runs that the waiting uploads need, as [`runs_for`](Self::runs_for) does.
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
             .runs
@@ -1065,17 +1070,18 @@ impl<P: Platform> Storage<P> {
         self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
     }
 
-    /// A waiter waits for a run when the kept run has at least one unit and the body needs more than half its
-    /// units; otherwise the waiter waits for units.
-    pub fn takes_run(&self, units: u64) -> bool {
-        takes(self.pool.telemetry().kept_run(), units)
+    /// The runs that uploads waiting with bodies of these units need: one for each body of more than half the kept run,
+    /// and one for as many shorter bodies as share it. Short bodies alone that share one run need none beside the
+    /// kept run, and neither does any body while the volume keeps no run.
+    pub fn runs_for(&self, waiters: impl Iterator<Item = u64>) -> u32 {
+        needed(self.pool.telemetry().kept_run(), waiters) as u32
     }
 
     pub(crate) fn names_runs(&self, names: bool) {
         self.maintain.window().names_runs(names);
     }
 
-    /// Asks the suffix log to seal early the block of the run that the last of `waiting` uploads waits for
+    /// Asks the suffix log to seal early the block of the last of the `waiting` runs that the uploads need
     /// ([`Ahead::awaited`](super::runs::Ahead::awaited)), once for each block. A call that finds the capture mutex held
     /// asks nothing, and the next call asks again.
     pub(crate) fn hasten_returns(&self, waiting: u32) {
@@ -1898,7 +1904,7 @@ impl<P: Platform> Storage<P> {
                 .chain(self.returns.held_from())
                 .fold(certified, u64::min),
             kept: kept_run,
-            taken: self.maintain.runs.taken.load(Ordering::Relaxed),
+            taken: (self.maintain.runs.taken.load(Ordering::Relaxed)).div_ceil(RUN),
             free,
             loose: tables.free_units().saturating_sub(placeable_units),
             waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),

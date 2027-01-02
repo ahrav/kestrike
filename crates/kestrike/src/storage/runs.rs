@@ -18,6 +18,7 @@ pub(super) struct RunWords {
     pub(super) awaited_us: AtomicU64,
     pub(super) refused_run: AtomicU64,
     pub(super) pressed: AtomicBool,
+    /// In parts of [`RUN`].
     pub(super) taken: AtomicU64,
     pub(super) large_places: AtomicU32,
     /// The cap of [`Ahead::slots`].
@@ -41,6 +42,41 @@ impl RunWords {
 /// A nonempty kept run counts as taken when it cannot fit two bodies of `units` units each.
 pub(super) fn takes(kept: u64, units: u64) -> bool {
     kept != 0 && 2 * units > kept
+}
+
+/// The parts that a run counts in. Each count of places up to 16 divides it, so the shares of a run's places add up
+/// to the run.
+pub(super) const RUN: u64 = 720_720;
+
+/// The parts of a run that a body of `units` units takes: the whole run where it [`takes`] one, else one of the
+/// `kept / units` places that a run has for bodies of its length.
+pub(super) fn share(kept: u64, units: u64) -> u64 {
+    match takes(kept, units) {
+        true => RUN,
+        false if kept == 0 => 0,
+        false => RUN.div_ceil(kept / units),
+    }
+}
+
+/// The runs that waiting bodies of these units need. Short bodies share runs in their order, and one whose place does
+/// not fit beside the places before it opens the next run, so the counted runs always hold them. Short bodies alone
+/// that share one run count none: the volume keeps one run with no upload waiting.
+pub(super) fn needed(kept: u64, waiters: impl Iterator<Item = u64>) -> u64 {
+    let (mut whole, mut parts) = (0, 0);
+    for share in waiters.map(|units| share(kept, units)) {
+        if share == RUN {
+            whole += 1;
+            continue;
+        }
+        if parts % RUN + share > RUN {
+            parts = parts.next_multiple_of(RUN);
+        }
+        parts += share;
+    }
+    match (whole, parts.div_ceil(RUN)) {
+        (0, 1) => 0,
+        (whole, shared) => whole + shared,
+    }
 }
 
 #[derive(Debug)]
@@ -289,9 +325,9 @@ impl Ahead {
         self.made = tail;
     }
 
-    /// The block that holds the last removal record of the run that the last of `waiting` uploads waits for, where the
+    /// The block that holds the last removal record of the last of the `waiting` runs that the uploads need, where the
     /// log was not asked for that block yet. The uploads take the free runs first, then the named runs in the order
-    /// of their removals; the run of an upload past those is the one that the last eviction made room for.
+    /// of their removals; a run past those is the one that the last eviction made room for.
     pub(super) fn awaited(&self, waiting: u64) -> Option<u64> {
         let short = waiting.saturating_sub(self.free);
         let made = (self.made.checked_sub(1)).filter(|_| short > 0);

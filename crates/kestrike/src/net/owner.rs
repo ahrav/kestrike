@@ -2411,8 +2411,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[inline(never)]
     fn run_waiters(&mut self) -> u32 {
         let storage = self.volume.storage();
-        self.put
-            .waits_for_runs(&mut self.requests, |units| storage.takes_run(units))
+        storage.runs_for(self.put.waited_units(&mut self.requests))
     }
 
     pub fn put_report(&self) -> super::put::PutReport {

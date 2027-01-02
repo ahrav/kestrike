@@ -1323,21 +1323,19 @@ impl<'m> PutCore<'m> {
         std::mem::take(&mut self.refused_run)
     }
 
-    /// Marked PUTs can also be waiting for units; `takes` distinguishes sizes that require a free run.
-    pub(super) fn waits_for_runs<C, P: Platform>(
+    /// The units that each marked PUT waits for.
+    pub(super) fn waited_units<C, P: Platform>(
         &self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        takes: impl Fn(u64) -> bool,
-    ) -> u32 {
-        let (mut from, mut waiting) = (0, 0);
-        while let Some(marked) = next_set(&self.marked_waiters, from) {
+    ) -> impl Iterator<Item = u64> {
+        let mut from = 0;
+        let waits = std::iter::from_fn(move || {
+            let marked = next_set(&self.marked_waiters, from)?;
             from = marked + 1;
-            let units = requests
-                .live_put(marked)
-                .and_then(|(_, put)| put.stage.as_ref().and_then(Stage::run_wait));
-            waiting += u32::from(units.is_some_and(&takes));
-        }
-        waiting
+            let put = requests.live_put(marked);
+            Some(put.and_then(|(_, put)| put.stage.as_ref().and_then(Stage::run_wait)))
+        });
+        waits.flatten()
     }
 
     pub(super) fn report(&self) -> PutReport {
