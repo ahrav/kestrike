@@ -117,12 +117,18 @@ fn log_of(session: u64, first: u64, run: usize) -> SuffixLog {
 }
 
 fn sent(log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
+    sent_into(RUN, log, changes)
+}
+
+/// The blocks of `changes`, one a change, as `log` hands them out into a buffer of `room` blocks, each with its command's
+/// start.
+fn sent_into(room: usize, log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
     for change in changes {
         log.append(1, change).expect("the log takes the change");
         log.seal();
     }
     let mut blocks = Vec::new();
-    while let Some((start, units)) = take_run(log, RUN) {
+    while let Some((start, units)) = take_run(log, room) {
         log.written(start);
         blocks.extend(units.into_iter().map(|unit| (start, unit)));
     }
@@ -306,12 +312,17 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
 }
 
 /// The sets of `sets` that a fold of the command's blocks, cut in two windows at `edge`, reads otherwise than the rule's
-/// words give. Each stands with whether its entries, its tails or its damage differ: where none does, the fold is wrong in
-/// whether the load is installable alone.
+/// words give. The flag beside each tells a mismatch of the damage or of a tail, or of the entries where the rule gives a
+/// tail. Where it is false, the fold is wrong in whether the load is installable alone.
 fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<(u32, bool)> {
     let base = base();
     let changes = changes(&base, RUN + 1);
     let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let starts: Vec<u64> = own.iter().map(|(start, _)| start - REGION).collect();
+    assert_eq!(starts, [vec![0; RUN], vec![16]].concat(), "premise");
+    // A buffer of one block more than a command may hold: the log's own limit ends the command there.
+    let roomy = sent_into(RUN + 1, &mut log_of(SESSION, REGION, RUN), &changes);
+    assert!(roomy == own, "premise: the same commands into more room");
     let misreads = |landed: &u32| {
         let followed = landed.count_ones().is_multiple_of(3);
         let whole = |n: usize| {
