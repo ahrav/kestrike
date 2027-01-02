@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
@@ -10,8 +11,9 @@ use super::binder::{
 };
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
-    untouched,
+    stale_gateway, untouched,
 };
+use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
     record_at,
@@ -21,6 +23,7 @@ use super::kind::{DeviceKind, DeviceRequest};
 use super::kind_tests::admitted;
 use super::lock::DeviceLock;
 use super::mappings::{Mappings, MappingsError};
+use super::metadata::Metadata;
 use super::record_step::{RecordStep, SCRIPT, Scripted, scripted_run};
 use super::replay_control;
 use super::unused_again_tests::{second_readings, under};
@@ -778,7 +781,7 @@ fn device_events_in_every_try_keep_the_earlier_record_and_the_next_call_binds() 
     let manifest = Fixture::manifest_of(&binder.host);
     let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
     let (steps, _) = second_readings(&fixture, u32::MAX);
-    let (refused, _, _, asked) = under(steps, || binder.bind_earlier(&request));
+    let (refused, _, _, asked, _) = under(steps, || binder.bind_earlier(&request));
     assert!(
         matches!(
             refused,
@@ -1107,4 +1110,89 @@ fn a_record_of_another_instance_a_boot_id_of_another_form_and_an_unread_host_bin
             "{case}: the record, the kernel's logs and the drivers"
         );
     }
+}
+
+fn toward<'r>(
+    volume: bool,
+    peers: &'r [Ipv4Addr],
+    metadata: &'r dyn Metadata,
+    wc: &'r WcManifest,
+) -> BindRequest<'r> {
+    BindRequest {
+        device: volume.then_some(DeviceRequest::ebs(VOLUME)),
+        eni: Some(EniRequest {
+            id: super::fixture::ENI,
+            peers,
+            metadata,
+        }),
+        posture: ALLOWLISTED,
+        wc,
+        others: &[],
+    }
+}
+
+fn bound_drivers(volume: bool) -> [Option<String>; 2] {
+    let nvme = if volume { VFIO } else { "nvme" };
+    [nvme, VFIO].map(|driver| Some(driver.to_owned()))
+}
+
+#[test]
+fn a_command_that_leaves_a_recorded_peer_out_binds_and_records_its_own_peers_alone() {
+    for volume in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (volume, true));
+        let peers = || {
+            let read = Mappings::read(&mappings_path(&binder.state_dir)).unwrap();
+            let hops = read.eni.unwrap().next_hops;
+            hops.into_iter().map(|(peer, _)| peer).collect::<Vec<_>>()
+        };
+        assert_eq!(peers(), PEERS, "premise: the earlier record names both");
+        let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+        let request = toward(volume, &PEERS[..1], &metadata, &manifest);
+        earlier(&binder, &request).expect("the bind toward one of the two");
+        assert_eq!(
+            (peers(), drivers(&fixture)),
+            (PEERS[..1].to_vec(), bound_drivers(volume)),
+            "volume: {volume}"
+        );
+    }
+}
+
+#[test]
+fn a_run_names_each_recorded_peer_that_its_command_leaves_out_whatever_it_answers() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    rebooted(&fixture, &binder, (false, true));
+    changed(&binder, |record| {
+        let hops = &mut record.eni.as_mut().unwrap().next_hops;
+        hops.push(hops[0]);
+    });
+    stale_gateway(&fixture);
+    let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+    let ran = |peers: &[Ipv4Addr]| {
+        let (bound, .., left_out) =
+            binder.bind_earlier(&toward(false, peers, &metadata, &manifest));
+        (
+            bound.map(drop).map_err(|refusal| refusal.to_string()),
+            left_out,
+        )
+    };
+    let silent = || Err("Eni(NextHop(10.0.1.1))".to_owned());
+    let added = Ipv4Addr::new(10, 0, 2, 8);
+    assert_eq!(
+        ran(&[PEERS[1], added, PEERS[0]]),
+        (silent(), vec![]),
+        "a peer that the command adds is none that it leaves out"
+    );
+    assert_eq!(
+        ran(&PEERS[1..]),
+        (silent(), vec![PEERS[0]]),
+        "a refused run, over a record that names the peer twice"
+    );
+    assert_eq!(
+        ran(&PEERS[..1]),
+        (Ok(()), vec![PEERS[1]]),
+        "a run that binds"
+    );
 }

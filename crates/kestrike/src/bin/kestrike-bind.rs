@@ -2333,13 +2333,30 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     )
 }
 
+/// The lines of a bind that stand ahead of its refusal or beside its verdict: one that names every peer of
+/// `left_out`, however many, since the bind's own record replaces the one that held them, and one for each check
+/// of `asked`.
+fn notes(left_out: &[Ipv4Addr], asked: &[&str]) -> Vec<String> {
+    let peers: Vec<String> = left_out.iter().map(Ipv4Addr::to_string).collect();
+    let left_out = (!peers.is_empty()).then(|| {
+        format!(
+            "eni: the record of the earlier boot names peers that this command leaves out: {}",
+            peers.join(", ")
+        )
+    });
+    let asked = (1..)
+        .zip(asked)
+        .map(|(count, cause)| format!("identity: asked again what={cause} count={count}"));
+    left_out.into_iter().chain(asked).collect()
+}
+
 /// After the bind or the release returns, `ended` ignores `SIGXFSZ`, so a write past the file size limit returns
 /// an error and the process keeps the operation's exit status. If setting the `SIGXFSZ` disposition fails, `ended`
 /// returns the operation's status before writing output.
 fn ended(
     result: Result<String, impl std::fmt::Display>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    asked: impl IntoIterator<Item = impl std::fmt::Display>,
+    notes: impl IntoIterator<Item = impl std::fmt::Display>,
     shared: impl FnOnce() -> bool + Send + 'static,
 ) -> u8 {
     let status = match result {
@@ -2356,10 +2373,8 @@ fn ended(
         .into_iter()
         .map(|kept| format!("kestrike-bind: owner lock: {kept}\n"))
         .collect();
-    for (count, cause) in (1..).zip(asked) {
-        lines.push_str(&format!(
-            "kestrike-bind: identity: asked again what={cause} count={count}\n"
-        ));
+    for note in notes {
+        lines.push_str(&format!("kestrike-bind: {note}\n"));
     }
     if let Err(error) = &result {
         lines.push_str(&format!("kestrike-bind: {error}\n"));
@@ -2919,7 +2934,7 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let mut approved = None;
     let mut classes = EniClasses::default();
-    let mut asked = Vec::new();
+    let mut noted = Vec::new();
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
@@ -2972,14 +2987,14 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
             };
             outlast_signals();
             if arguments.earlier_boot {
-                let (bound, kept, read, again) = binder.bind_earlier(&request);
+                let (bound, kept, read, again, left_out) = binder.bind_earlier(&request);
                 classes = read;
-                asked = again;
+                noted = notes(&left_out, &again);
                 (bound.map(rebound), kept)
             } else {
                 let (bound, kept, read, again) = binder.bind_listed(&request);
                 classes = read;
-                asked = again;
+                noted = notes(&[], &again);
                 (bound.map(|mappings| format!("bound {mappings:?}")), kept)
             }
         }
@@ -2987,7 +3002,7 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     let report = located(&kept, &arguments.state_dir);
     let approved = approved.as_ref();
     ExitCode::from(reported(
-        result, report, asked, &arguments, approved, &classes,
+        result, report, noted, &arguments, approved, &classes,
     ))
 }
 
@@ -3074,7 +3089,7 @@ fn session<S>(eni: Option<&str>, open: impl FnOnce() -> io::Result<S>) -> io::Re
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    asked: Vec<&'static str>,
+    notes: Vec<String>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
     classes: &EniClasses,
@@ -3087,7 +3102,7 @@ fn reported(
             slip: bind_slip(error, arguments, approved, classes),
         }),
     };
-    ended(outcome, kept, asked, one_pipe);
+    ended(outcome, kept, notes, one_pipe);
     status
 }
 
@@ -8343,7 +8358,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 38] = [
+    const OWN: [(&str, &str); 39] = [
         (
             "`owners: <refusal>`",
             "eprintln!(\"kestrike-bind: owners: {}\", printable(&refused));",
@@ -8445,7 +8460,11 @@ mod tests {
         ),
         (
             "`identity: asked again what=<cause> count=<n>`",
-            "\"kestrike-bind: identity: asked again what={cause} count={count}\\n\"",
+            "\"identity: asked again what={cause} count={count}\"",
+        ),
+        (
+            "`eni: the record of the earlier boot names peers that this command leaves out: <addresses>`",
+            "\"eni: the record of the earlier boot names peers that this command leaves out: {}\"",
         ),
         ("`kestrike-bind: cause:`", "\"kestrike-bind: cause: {}\""),
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
@@ -8689,6 +8708,11 @@ mod tests {
             "asked again and failed" => &["loops", "rings-listing", "processes-listing"],
             _ => &[],
         };
+        let left_out: Vec<Ipv4Addr> = match scenario.as_str() {
+            "peers left out" => (1..=9).map(|host| Ipv4Addr::new(10, 0, 1, host)).collect(),
+            "asked again and failed" => vec![Ipv4Addr::new(10, 0, 2, 7)],
+            _ => Vec::new(),
+        };
         let kept: &[&str] = match scenario.as_str() {
             "bare" => &[],
             _ => &KEPT,
@@ -8719,7 +8743,7 @@ mod tests {
         let stalls = usize::from(reader.is_some() || holds || scenario == "stalled");
         a_panic_ends_the_child();
         let began = Instant::now();
-        let status = ended(result, kept, asked, probe);
+        let status = ended(result, kept, notes(&left_out, asked), probe);
         let waited = began.elapsed();
         if PROBED.load(Ordering::SeqCst) != usize::from(both) {
             std::process::exit(6)
@@ -8765,6 +8789,7 @@ mod tests {
             "failed",
             "asked again",
             "asked again and failed",
+            "peers left out",
         ] {
             let path = dir.join(scenario);
             let sink = std::fs::OpenOptions::new()
@@ -8781,6 +8806,12 @@ mod tests {
         let asked = |cause: &str, count: u32| {
             format!("kestrike-bind: identity: asked again what={cause} count={count}\n")
         };
+        let left_out = |peers: &str| {
+            format!(
+                "kestrike-bind: eni: the record of the earlier boot names peers that this command \
+                 leaves out: {peers}\n"
+            )
+        };
         assert_eq!(
             seen,
             [
@@ -8795,10 +8826,22 @@ mod tests {
                     Some(1),
                     false,
                     format!(
-                        "{kept}{}{}{}kestrike-bind: the release refused\n",
+                        "{kept}{}{}{}{}kestrike-bind: the release refused\n",
+                        left_out("10.0.2.7"),
                         asked("loops", 1),
                         asked("rings-listing", 2),
                         asked("processes-listing", 3)
+                    )
+                ),
+                (
+                    Some(0),
+                    true,
+                    format!(
+                        "{kept}{}",
+                        left_out(
+                            "10.0.1.1, 10.0.1.2, 10.0.1.3, 10.0.1.4, 10.0.1.5, 10.0.1.6, \
+                             10.0.1.7, 10.0.1.8, 10.0.1.9"
+                        )
                     )
                 ),
             ],

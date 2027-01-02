@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 191 |
+| Revision | 192 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -3936,6 +3936,17 @@ exited 0: it reads `inactive` or `failed`, a run of it refuses the record of thi
 keeps running; a restart stops it, and its start then fails on `Requisite=`. The two ways out are a planned
 reboot, behind which the unit binds over the record, and the removal below, which takes the lines out.
 
+When a client is added to the owner's configuration, add it to `KESTRIKE_BIND_ENI` of `/etc/kestrike/bind.env` in
+the same act as the bind by hand that takes it as a `--peer`. The unit binds with the list of its file alone,
+whatever the record names. With a list that lacks the client, the run of the next boot binds, puts a record of the
+file's list in the record's place and exits 0, so the unit reads `active`, and the owner's start then fails, since
+the record names no next hop for that client. The run prints one line,
+`kestrike-bind: eni: the record of the earlier boot names peers that this command leaves out: <addresses>`, and
+refuses nothing for it. Read every run of the boot for that line, also behind an `active` unit: a run that refuses
+behind its own record leaves a record of the file's list to the next one. Hold each address of the line against the
+owner's configuration. Where the configuration names one, add it to the file ahead of the next reboot, and escalate
+to `{escalation_owner}` with the line: the corrected file changes nothing of the bind that stands in this boot.
+
 When another owner's state directory on `{bind_host}` is added, moved or taken away, change
 `KESTRIKE_BIND_OPTIONS` of `/etc/kestrike/bind.env`, and each `RequiresMountsFor=` of the drop-in that names it,
 in the same act, once the new directory stands and ahead
@@ -4143,13 +4154,16 @@ is stopped stays down.
    `kestrike-inspect bind-record --state-dir <its KESTRIKE_BIND_STATE_DIR> --volume <its KESTRIKE_BIND_VOLUME> --address <address>`,
    with the controller's address from the bind's `bound` line and with `--eni <id>` where `KESTRIKE_BIND_ENI`
    holds one, prints the lines of step 3's Expected invariant. As root,
-   `grep -e '^nvme.kind=' -e '^nvme.serial=' -e '^eni.id=' <its KESTRIKE_BIND_STATE_DIR>/mappings` prints the
-   record's kind, serial and ENI: the kind is the file's `KESTRIKE_BIND_KIND`; the serial is the file's
+   `grep -e '^nvme.kind=' -e '^nvme.serial=' -e '^eni.id=' -e '^eni.next_hops=' <its KESTRIKE_BIND_STATE_DIR>/mappings`
+   prints the record's kind, serial, ENI and peers: the kind is the file's `KESTRIKE_BIND_KIND`; the serial is the file's
    `--serial`, or, where `KESTRIKE_BIND_SERIAL` is empty, the volume ID without its hyphen; and the ENI is the
-   file's `--eni`, with no `eni.id=` line where `KESTRIKE_BIND_ENI` is empty. `KESTRIKE_BIND_WC_MANIFEST` and
+   file's `--eni`, with no `eni.id=` line where `KESTRIKE_BIND_ENI` is empty. The `eni.next_hops=` line names each
+   peer of the record ahead of an `@`, and those are the file's `--peer` addresses, no more and no fewer.
+   `KESTRIKE_BIND_WC_MANIFEST` and
    `KESTRIKE_BIND_OPTIONS` hold the manifest of that bind's command and its `--allow-no-iommu`, and
    `--other-state-dir` for each other owner's state directory that the operator file names now. Where a value differs,
-   correct the file ahead of item 5: a slip shows at the next boot alone, as a refusal or as exit 2.
+   correct the file ahead of item 5: a slip shows at the next boot alone, as a refusal, as exit 2 or as the line of a
+   peer left out.
 3. The unit starts behind the mounts of `/var/lib/kestrike` and `/etc/kestrike` (`RequiresMountsFor=`), behind
    `systemd-modules-load.service` and behind `network-online.target`. Where `{bind_state_dir}`, `{wc_manifest}`,
    an approved module file or a directory that `KESTRIKE_BIND_OPTIONS` names as `--other-state-dir` stands
@@ -4224,7 +4238,8 @@ address and with `--eni <id>` where the file holds one, prints the lines of step
 boot and the driver at that address, and the device's identity rests on the bind's check.
 
 **What each end means.** Read every run of this boot in the journal, behind an `active` unit as well, and take
-each run's refusal line, which stands behind that run's `owner lock:` and `identity: asked again` lines. Three
+each run's refusal line, which stands behind that run's `owner lock:` lines, its line of the peers that its
+command leaves out and its `identity: asked again` lines. Three
 kinds of run rule over every later run of the boot, whatever that one printed. A run that was killed or that
 ended with no line of the tool, and a run whose refusal reads `Unrestored` or holds `; device now`, a
 `mappings failed` line apart, which its items below route: start the

@@ -48,6 +48,7 @@
 //! locks after a successful sync of that directory, or when the thread ends.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
@@ -342,6 +343,11 @@ enum Consult {
 /// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
 /// operation.
 pub type Rebound = (String, Mappings);
+
+/// The peers of the earlier boot's record that the request of a [`Binder::bind_earlier`] leaves out, each once, in
+/// the record's order, whatever that bind answers. The list is empty where no such record licenses the bind. The
+/// bind's own record replaces that record, so behind the bind no file names these peers.
+pub type LeftOut = Vec<Ipv4Addr>;
 
 /// [`Binder::bind_earlier`] returns `EarlierRecord` when the record holds the running boot's ID or its
 /// devices differ from `request`, and preserves the record byte for byte.
@@ -1964,21 +1970,26 @@ impl<K: Kernel> Binder<K> {
         Vec<super::KeptStaging>,
         EniClasses,
         Vec<&'static str>,
+        LeftOut,
     ) {
         let (read, asked) = (Cell::default(), RefCell::default());
+        let mut left_out = LeftOut::new();
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
                 let unmarked = self.unmarked(&lock);
-                let bound = unmarked.and_then(|()| self.bound_over(request, &lock, &read, &asked));
+                let bound = unmarked
+                    .and_then(|()| self.bound_over(request, &lock, &read, &asked, &mut left_out));
                 drop(lock);
-                (bound, kept, read.take().classes(), asked.take())
+                let classes = read.take().classes();
+                (bound, kept, classes, asked.take(), left_out)
             }
             Err(error) => (
                 Err(BindError::Lock(error)),
                 Vec::new(),
                 EniClasses::default(),
                 Vec::new(),
+                left_out,
             ),
         }
     }
@@ -1989,8 +2000,10 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
+        left_out: &mut LeftOut,
     ) -> Result<Rebound, BindError> {
         let earlier = self.earlier_record(request, lock)?;
+        *left_out = peers_left_out(&earlier, request);
         let mappings = self.bound(request, lock, Some(&earlier), read, asked)?;
         Ok((earlier.boot, mappings))
     }
@@ -3825,6 +3838,15 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
         processes.push(current);
     }
     processes.into_iter().map(batch).collect()
+}
+
+fn peers_left_out(record: &Mappings, request: &BindRequest<'_>) -> LeftOut {
+    let named = request.eni.iter().flat_map(|eni| eni.peers);
+    let mut seen: BTreeSet<Ipv4Addr> = named.copied().collect();
+    let recorded = record.eni.iter().flat_map(|eni| &eni.next_hops);
+    (recorded.map(|&(peer, _)| peer))
+        .filter(|&peer| seen.insert(peer))
+        .collect()
 }
 
 fn names(record: &Mappings, request: &BindRequest<'_>, rows: &[IdentityRow]) -> bool {

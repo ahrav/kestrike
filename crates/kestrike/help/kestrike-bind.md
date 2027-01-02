@@ -2462,6 +2462,12 @@ XFS and on ext4 with its journal and its write barriers, where a rename
 replaces an entry whole; on another file system the tool states nothing
 for a power cut. The cases behind these sentences end a run by an unwind
 in the test's process on a running host, and no run cut a host's power.
+A bind with the option takes its peers from the command alone. Where the
+record names a peer that the command leaves out, the run prints
+`eni: the record of the earlier boot names peers that this command leaves out: <addresses>`
+on standard error, behind its `owner lock:` lines, with each such address
+once. It refuses nothing for them, and the record that the bind writes
+names the command's peers alone.
 A bind that completes prints
 `cleared the record of the earlier boot <boot>` and then its `bound`
 line on standard output. A command line whose first word is
