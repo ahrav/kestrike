@@ -8108,8 +8108,8 @@ fn a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_fo
         let keys: Vec<u8> = (1..=48).collect();
         let mut gets = GetRun::new(&keys);
         let (opened, got, ended) = (Cell::new(false), Cell::new(false), Cell::new(false));
-        let (mut held, mut taken) = (None, None);
-        let (served, _) = stage.serve_until(
+        let (mut held, mut taken, mut line) = (None, None, None);
+        let (served, record) = stage.serve_until(
             |rounds, _, stop| {
                 if ended.get() {
                     stop.store(true, Ordering::Release);
@@ -8136,6 +8136,8 @@ fn a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_fo
                 }
                 if held.is_some() && published(&duties) >= 1 && taken.is_none() {
                     taken = Some((fill(60).map(drop).err(), owner.fills_held()));
+                    let (g, a) = owner.authority_report().tenure;
+                    line = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
                     ended.set(true);
                 }
                 exit
@@ -8171,6 +8173,12 @@ fn a_start_behind_a_failed_unit_serves_its_restored_hits_while_its_fills_wait_fo
             taken,
             Some((None, None)),
             "behind the tenure's first Publish the FILL reserves and the volume holds nothing"
+        );
+        let open = record.lines().filter(|line| line.starts_with("fills-open"));
+        assert_eq!(
+            open.collect::<Vec<_>>(),
+            [line.expect("a FILL taken")],
+            "the one line names the turn of the first Publish, which ends this hold"
         );
     });
 }

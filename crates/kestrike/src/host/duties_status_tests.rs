@@ -14,7 +14,8 @@ use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
 use crate::host::link::{Inbound, Link, Message, Request, Run, Status, decode, encode_status};
 use crate::host::serve::loop_tests::{
-    ROUND_US, Rounds, Stage, read_held, refusing_two_gets, staged, staged_over,
+    ROUND_US, Rounds, Stage, TestOwner, read_held, refusing_two_gets, staged, staged_over,
+    staged_reading_on,
 };
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
@@ -2763,6 +2764,97 @@ fn a_hold_on_the_fills_ends_in_one_line_at_its_turn_ahead_of_a_get_behind_it_and
 
     let (lines, opened) = lines_of(Sent::PutAlone);
     assert_eq!(lines, [opened]);
+}
+
+/// The load of a start leaves every object out as expired, so their units stay held until the tenure's first Publish.
+/// The line names the turn of the log's open, in which an upload is taken, and the recovery line behind it still
+/// reads the left-out units. The first Publish frees them and writes no line.
+#[test]
+fn a_start_that_left_objects_out_writes_the_end_of_its_hold_at_the_logs_open_and_none_at_the_first_publish()
+ {
+    use super::step_tests::{Churn, NEVER, step_duties};
+    use crate::host::recover_tests::own_holds;
+    use crate::storage::HeldCause;
+    use crate::storage::portable::scripted::TEST_EARLIEST;
+    use crate::storage::portable::{Reading, Trust};
+    // A hundred days behind the reading that every pair on the volume came from, and no pair's lifetime reaches fifty.
+    let earliest = TEST_EARLIEST + 100 * 86_400 * 1_000_000_000;
+    let late = Reading {
+        earliest,
+        latest: earliest + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    let serve = |stage: Result<Stage<'_>, (Exit, _)>| {
+        let mut stage = stage.unwrap_or_else(|short| panic!("a start short of Live: {short:?}"));
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
+        let storage = stage.storage;
+        let open = || storage.with_suffix(|log| log.is_open()) == Ok(true);
+        let taken = |n| {
+            let (key, version) = (object_key(n), CacheVersion(0));
+            crate::storage::owner_fixture::reserve_at(storage, &key, version, 4, 40).is_ok()
+        };
+        let held = |owner: &TestOwner<'_>| owner.fills_held().map(|held| held.cause);
+        let (answered, mut churn) = (Cell::new(false), Churn::new());
+        let (mut put, mut prepared, mut get) = (None, false, None);
+        let (mut refused, mut opened, mut behind) = (false, None, 0);
+        let (served, record) = stage.serve_until(
+            |rounds, turn, _| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                let Some(id) = put else {
+                    let now = turn * ROUND_US;
+                    put = (client.put(object_key(200), CacheVersion(0), now, 30_000_000)).ok();
+                    return;
+                };
+                prepared = prepared || client.prepare(id, 0, 0, 60_000).is_ok();
+                if get.is_none() && client.put_outcome(id) == Some(UploadOutcome::Published) {
+                    drop(client);
+                    get = Some(rounds.get(200));
+                }
+                let recovery = |line: &String| !line.starts_with("fills-open");
+                answered.set(rounds.lines().iter().any(recovery));
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if !refused && !open() {
+                    refused = !taken(61);
+                }
+                if opened.is_none() && open() {
+                    assert!(refused, "an upload ahead of the log's open is refused");
+                    assert!(taken(62), "an upload in the turn of the log's open");
+                    assert_eq!(held(owner), Some(HeldCause::LeftOut));
+                    let (g, a) = owner.authority_report().tenure;
+                    opened = Some(format!("fills-open g {} a {} at {now}", g.get(), a.get()));
+                }
+                let capture = duties.capture.as_ref().expect("a capture policy");
+                behind += u32::from(capture.published > 0);
+                if behind == 8 {
+                    assert_eq!(held(owner), None, "the first Publish frees the units");
+                    return Some(Exit::Stopped);
+                }
+                if answered.get() && duties.open() == Open::Opened {
+                    churn.step(owner, storage, now);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let lines: Vec<String> = record.lines().map(str::to_owned).collect();
+        (lines, opened.expect("the log opened"))
+    };
+    let (lines, opened) = crate::host::serve::tests::inline(|| {
+        staged_reading_on(warm_volume_certified(1), own_holds(), late, serve)
+    });
+    let [open, recovery] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(*open, opened);
+    assert!(
+        recovery.contains(" until-first-publish-left-out "),
+        "{recovery}"
+    );
 }
 
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the

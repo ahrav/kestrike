@@ -27,9 +27,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.storage.readiness.holds_past_open()
     }
 
+    /// Whether the hold on uploads stands. The units that a load left out come free later, with the tenure's first
+    /// Publish, and hold no upload back, so they leave this reading false.
     pub(crate) fn holds_fills(&self) -> bool {
-        let readiness = &self.storage.readiness;
-        readiness.fill_hold().is_some() || readiness.awaits_publish()
+        self.storage.readiness.fill_hold().is_some()
     }
 
     pub fn fills_held(&self) -> Option<FillHold> {
