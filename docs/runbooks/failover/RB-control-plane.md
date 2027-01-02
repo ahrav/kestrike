@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1241,8 +1241,10 @@
       an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
       keeps a copy of each build's file. A way back that was under way when the unit stopped is held apart,
       and the deployment's record shows it, by the entry that the guide's order writes ahead of its second
-      block: one that was cut behind its rename leaves the former build's
-      file under the new executable, beside the copy of the new build's file that its first block kept. Where
+      block: one that was cut behind its rename can leave the former build's
+      file under the new executable, beside the copy of the new build's file that its first block kept, and
+      that entry names the return alone: a read of the digest at the unit's path, under the unit's lock and
+      ahead of any install, says which build stands there. Where
       the line reads `format 1, expected 2` and a kept copy of format 2 is at hand, take a way back as under
       way unless the record shows that none was. It
       is finished by the guide's order, from the install of the kept executable, which this step does not
