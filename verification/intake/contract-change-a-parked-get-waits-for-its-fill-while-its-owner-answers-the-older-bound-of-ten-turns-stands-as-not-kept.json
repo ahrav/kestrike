@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-parked-get-waits-for-its-fill-while-its-owner-answers-the-older-bound-of-ten-turns-stands-as-not-kept",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of a-parked-get-waits-for-its-fill-while-its-owner-answers gets its older words back, and no behavior changes. The words that came back, as the record held them before the refusal's bound was widened: so a peer whose parked GETs and draining requests fill its share has its next GET refused RequestPressure by the owner within ten turns, inside its deadline and counted at the peer's share, while the parked GETs wait on, and behind the end and the drain of one of them the peer's next GET is admitted, while the other stays parked and reads the upload's object once it publishes. The words that went stood in that sentence's place: decided no later than one retry interval and ten turns behind the GET, which made the bound larger and so the promise smaller. Set beside the older words: NOT KEPT, the words within ten turns, with what happens, the GET waits once behind a draining record and the refusal comes at its first repeat, one retry interval and ten turns behind the GET at the latest, and the case that shows it. What the record stated as fact stays once behind the mark: one wait and one refusal counted at the peer's share, the fixture's two draining records, that no record of the share is released ahead of the GET's first repeat, and what the case reads. The text as changed allows no state that the text ahead of it forbade: the older bound is the tighter one, and the mark states the same later bound that the text ahead of it held, with the same counts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-parked-get-waits-for-its-fill-while-its-owner-answers",
+    "reason": "The record's invariant holds the older bound again and says beside it that the owner does not keep it. The case net::parked_tests::answers::a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline, which the record lists, asserts one wait, one refusal and a decision no later than one retry interval and ten turns behind the GET: it shows the state the mark names and stays green as it stands, since no line of code changes."
+  }
+}
