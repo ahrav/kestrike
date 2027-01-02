@@ -84,7 +84,9 @@ use crate::failover::records::{
     VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
-use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
+use crate::failover::restart::{
+    Failed, Local, bump_target, enrolled, exhausted, parse, turned_down,
+};
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
@@ -461,6 +463,12 @@ impl Fresh {
         device: &mut impl Device,
     ) -> Result<Activated, Refused> {
         let (shard, volume) = self.records(client, plane)?;
+        // TURN-DOWN-KEPT: the record this host keeps for the shard judges the first read ahead of the host-local
+        // write, the enrollment and the bump (`restart::turned_down`).
+        turned_down(client, shard.value()).map_err(|rule| Refused {
+            check: Check::Records(StoreError::Successor(rule)),
+            flip: None,
+        })?;
         let read = Target::of(shard.value());
         let held = volume.value();
         let host = self.holder.host;

@@ -2254,6 +2254,9 @@ fn coverage(refused: &FenceRefused) -> Coverage {
 /// - a failed record read, a step-1 record of the fresh path and an unreadable host-local record rerun as
 ///   `Rerun(Records)`: the sequence issued no device command after any of them, and it reads the host-local record
 ///   at step 2, before its first device command and its bump;
+/// - a step-1 record that is no successor of the record kept for its tenure (`restart::turned_down`) follows the
+///   sequence's own split, which holds it: it ends `Held` at the tenure the restart read, with no device command
+///   and no bump, and the next incarnation judges the record against the kept one again;
 /// - `Unheld` and the coverage refusals that recur on every rerun park as `Refused`, overriding the sequence's hold;
 /// - every other refusal follows the sequence's own split: a flip request parks as `Retire`, a hold ends `Held` at
 ///   its recovery target, and a refusal with neither parks as `Refused`.
@@ -2261,6 +2264,7 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
     match &refused.check {
         Check::Deposed => Exit::Deposed,
+        Check::Records(StoreError::Successor(_)) => split(refused),
         Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }

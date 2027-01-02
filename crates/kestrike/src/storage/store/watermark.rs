@@ -44,6 +44,25 @@
 //! no mark and refuses no file the other format's limit admits: both formats hold at most `MAX_SLOTS` slots. This
 //! build writes no byte of format 2: a build that reads both formats and writes format 2 records a format 3 file
 //! in that format at its open and drops each presence it held.
+//!
+//! TURN-DOWN-KEPT: beside its marks the watermark holds, by shard, the record that a takeover's or a lineage
+//! restart's own write committed where that sequence turned its last shard read down against it (LAST-READ-JUDGED
+//! in `failover::takeover` and `failover::restart`). A log keeps what the watermark holds, so the client that
+//! opens next over the log holds the kept record ahead of its first request. [`FileLog`] keeps the records in a
+//! second file, the log's name with the suffix [`TURNED_SUFFIX`], and writes that file at a turn-down and at no
+//! other time: the magic `WTRN` and the file's format version, then each kept record in shard order as its
+//! length, a big-endian `u16`, its bytes in the stored form of a shard record, and the SHA-256 of those bytes.
+//! The watermark's own file and its format stand as they are.
+//! A whole record writes the turn-down file ahead of the marks where the watermark holds a record the file does
+//! not, and each write of the log removes the file once the watermark holds none, so a crash inside either leaves
+//! a turn-down that stood. A load reads the file behind the marks: an absent file holds no turn-down, and a file
+//! that is not the log's user's alone with mode 0600, that is longer than [`TURNED_LIMIT`] or whose bytes are no
+//! such sequence, a failed seal and a format version this build does not know among them, refuses the load
+//! `InvalidData` as a log that does not decode does. No
+//! family of the deploy gate's format table names the file, where `Family::Watermark` names the log and its
+//! staged file: a build that reads the file refuses one of a version it does not know at its open, its records
+//! decode by the shard record's family, and a build from before the file loads the marks without it, which
+//! the gate does not refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -58,8 +77,8 @@ use crate::bind::Mappings;
 use crate::bind::record_step::{RecordStep, step};
 use crate::failover::flip::cleared;
 use crate::failover::records::{
-    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, VolumeId, head,
-    put_checkpoint, put_named,
+    ATTEMPTS_MAX, CHECKPOINT, CodecError, NamedCheckpoint, Reader, Record, SINGLE_REACH_LEN,
+    ShardRecord, VolumeId, head, put_checkpoint, put_named,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -205,12 +224,16 @@ impl Mark {
 }
 
 /// The highest store values one host observed or adopted, with the checkpoint presence it last observed for each
-/// shard record. Two watermarks are equal where their marks and those presences are.
+/// shard record, and the records it keeps behind a turned-down last read (TURN-DOWN-KEPT). Two watermarks are
+/// equal where their marks, those presences and the kept records are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
     /// The highest version of each volume record the client has read or committed since opening.
     volumes: Volumes,
+    /// By shard, the record a sequence's own write committed where the sequence turned its last shard read down
+    /// against it.
+    turned: BTreeMap<Shard, ShardRecord>,
 }
 
 /// The volume marks of one open client, keyed by volume.
@@ -369,6 +392,22 @@ impl Watermark {
             volumes: Volumes::default(),
             ..self
         }
+    }
+
+    /// Keeps `committed`, the record a sequence's own write committed, for its shard, in the place of any record
+    /// kept for that shard (TURN-DOWN-KEPT). The watermark holds it until [`Watermark::release`].
+    pub(super) fn turn_down(&mut self, committed: ShardRecord) {
+        self.turned.insert(committed.shard, committed);
+    }
+
+    /// The record kept for `shard`, if the watermark keeps one.
+    pub(super) fn turned_down(&self, shard: Shard) -> Option<&ShardRecord> {
+        self.turned.get(&shard)
+    }
+
+    /// Drops the record kept for `shard`. The log drops it at its next write.
+    pub(super) fn release(&mut self, shard: Shard) {
+        self.turned.remove(&shard);
     }
 
     pub(super) fn reuses(&self, key: &Key, version: Version) -> bool {
@@ -834,6 +873,64 @@ impl Watermark {
 /// of that table holds 64 MiB, room in either format for every mark of hundreds of thousands of records.
 pub(crate) const LOAD_LIMIT: u64 = (WIDE * (1 + MAX_SLOTS)) as u64;
 
+/// The suffix a [`FileLog`] gives its name for the turn-down file (TURN-DOWN-KEPT).
+pub(crate) const TURNED_SUFFIX: &str = ".turned";
+/// The format version of the turn-down file this build writes, and the one version it reads.
+pub(crate) const TURNED_FORMAT: u16 = 1;
+/// The bytes of the turn-down file's head: the magic `WTRN` and the format version.
+const TURNED_HEAD: usize = 6;
+/// The bytes of one kept record in the turn-down file: its length, the longest stored form of a shard record and
+/// the seal.
+const TURNED_RECORD: usize = 2 + SINGLE_REACH_LEN + 32;
+/// The longest turn-down file a [`FileLog`] loads: the head and a kept record for each of 4,096 shards.
+pub(crate) const TURNED_LIMIT: u64 = (TURNED_HEAD + TURNED_RECORD * 4096) as u64;
+
+/// The bytes of the turn-down file that holds `turned`: the magic `WTRN` and the format version `u16`, then each
+/// record in shard order as its length, a big-endian `u16`, its bytes in the stored form of a shard record, and
+/// the SHA-256 of those bytes.
+fn kept_bytes(turned: &BTreeMap<Shard, ShardRecord>) -> Vec<u8> {
+    let mut out = head(
+        b"WTRN",
+        TURNED_FORMAT,
+        TURNED_HEAD + TURNED_RECORD * turned.len(),
+    );
+    for record in turned.values() {
+        let bytes = record.encode();
+        out.extend((bytes.len() as u16).to_be_bytes());
+        out.extend_from_slice(&bytes);
+        out.extend(Sha256::digest(&bytes));
+    }
+    out
+}
+
+/// The records the bytes of a turn-down file hold, as [`kept_bytes`] lays them out, or `None` for bytes that are no
+/// such file: another magic, a format version other than [`TURNED_FORMAT`], no record, a length that runs past
+/// the bytes, a seal that does not match its record's bytes, bytes that are not the stored form of the shard
+/// record they decode to, and shards out of their order. A version this build does not know refuses the whole
+/// file, so a later version that gives a kept record one member more is read by no build that would drop it.
+fn kept_records(bytes: &[u8]) -> Option<BTreeMap<Shard, ShardRecord>> {
+    let (stated, mut bytes) = bytes.split_first_chunk::<TURNED_HEAD>()?;
+    if stated[..] != head(b"WTRN", TURNED_FORMAT, TURNED_HEAD)[..] {
+        return None;
+    }
+    let mut turned = BTreeMap::new();
+    let mut last = None;
+    while !bytes.is_empty() {
+        let (length, rest) = bytes.split_first_chunk::<2>()?;
+        let (stored, rest) = rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))?;
+        let (seal, rest) = rest.split_first_chunk::<32>()?;
+        let record = ShardRecord::decode(stored).ok()?;
+        let whole = Sha256::digest(stored).as_slice() == seal && record.encode() == stored;
+        if !whole || last >= Some(record.shard) {
+            return None;
+        }
+        last = Some(record.shard);
+        turned.insert(record.shard, record);
+        bytes = rest;
+    }
+    (!turned.is_empty()).then_some(turned)
+}
+
 /// The slot holding `entry`'s `mark` at `index`: the entry, then the presence the mark holds, as [`observed`]
 /// lays it out.
 fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; WRITTEN_SLOT] {
@@ -1016,6 +1113,9 @@ pub struct FileLog {
     dir: crate::bind::HeldDirectory,
     name: std::ffi::OsString,
     table: Option<Table>,
+    /// The kept records of the turn-down file as this log last read or wrote it (TURN-DOWN-KEPT), and `None`
+    /// ahead of its first reload and behind a write of the file that failed.
+    kept: Option<BTreeMap<Shard, ShardRecord>>,
 }
 
 /// The file a [`FileLog`] last recorded or reloaded, open for writing, and the slot of each mark it holds. The file
@@ -1144,7 +1244,76 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::KeptStaging::parted(crate::bind::sweep_at(directory, &[family]))
+        // A staged turn-down file is one whose write did not return, so the record it holds was not kept: the
+        // sweep removes it whole, and the next write of the file finds its staging name vacant.
+        let turned = self.turned_name();
+        let names_turned = |stem: &[u8]| stem == turned.as_bytes();
+        let whole_turned = |_: &[u8], _: &File| Ok(true);
+        let turned = crate::bind::Family {
+            names: &names_turned,
+            bound: TURNED_LIMIT,
+            whole: &whole_turned,
+        };
+        crate::bind::KeptStaging::parted(crate::bind::sweep_at(directory, &[family, turned]))
+    }
+
+    /// The name of the turn-down file: the log's name with [`TURNED_SUFFIX`].
+    fn turned_name(&self) -> std::ffi::OsString {
+        let mut name = self.name.clone();
+        name.push(TURNED_SUFFIX);
+        name
+    }
+
+    /// The records the turn-down file beside the log holds, and none where no entry stands at its name
+    /// (TURN-DOWN-KEPT).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` for an entry that is no regular file of `owner` with mode 0600, for a file longer than
+    /// [`TURNED_LIMIT`] and, carrying [`Unloaded::Decode`], for bytes that [`kept_records`] refuses, a failed seal
+    /// among them; the open's and the read's errors otherwise.
+    fn turned(&self, owner: u32) -> io::Result<BTreeMap<Shard, ShardRecord>> {
+        let accept = |meta: &std::fs::Metadata| private(meta, owner);
+        match Mappings::read_bytes_in(&self.dir, &self.turned_name(), TURNED_LIMIT, accept) {
+            Ok(bytes) => kept_records(&bytes).ok_or_else(|| Unloaded::Decode.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes the turn-down file whole, through the crate's atomic writer, where `mark` keeps a record and its
+    /// kept records are not the ones this log last read from the file or wrote to it. The write is durable when
+    /// this returns.
+    ///
+    /// # Errors
+    ///
+    /// The writer's error, behind which the log holds the file as not read.
+    fn keep(&mut self, mark: &Watermark) -> io::Result<()> {
+        if mark.turned.is_empty() || self.kept.as_ref() == Some(&mark.turned) {
+            return Ok(());
+        }
+        self.kept = None;
+        let bytes = kept_bytes(&mark.turned);
+        Mappings::write_private_in(&self.dir, &self.turned_name(), &bytes)?;
+        self.kept = Some(mark.turned.clone());
+        Ok(())
+    }
+
+    /// Removes the turn-down file, durably, where `mark` keeps no record and this log last read or wrote a
+    /// file that holds one.
+    ///
+    /// # Errors
+    ///
+    /// The removal's error, behind which the log holds the file as not read.
+    fn released(&mut self, mark: &Watermark) -> io::Result<()> {
+        let stands = self.kept.as_ref().is_some_and(|kept| !kept.is_empty());
+        if !mark.turned.is_empty() || !stands {
+            return Ok(());
+        }
+        self.kept = None;
+        Mappings::remove_in(&self.dir, &self.turned_name())?;
+        self.kept = Some(BTreeMap::new());
+        Ok(())
     }
 
     /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
@@ -1301,6 +1470,7 @@ impl FileLog {
             dir,
             name: name.to_owned(),
             table: None,
+            kept: None,
         })
     }
 
@@ -1312,6 +1482,7 @@ impl FileLog {
             dir: crate::bind::HeldDirectory::duplicate(directory)?,
             name: name.to_owned(),
             table: None,
+            kept: None,
         })
     }
 
@@ -1346,9 +1517,10 @@ impl FileLog {
         let file = crate::bind::reopened_regular(&self.name, pinned, false)
             .map_err(|error| Unloaded::read(error, false))?;
         let bytes = own_bytes(&file, owner, sized)?;
-        let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
+        let (mut mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         let read = crate::bind::past_pin("metadata read of the opened log");
         let links = file.metadata().map_err(read)?.nlink();
+        mark.turned = self.turned(owner)?;
         Ok((mark, links))
     }
 
@@ -1448,33 +1620,43 @@ impl WatermarkLog for FileLog {
     /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
     /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
     /// replacement (`written`), and behind each the log holds no open file.
+    ///
+    /// TURN-DOWN-KEPT: where `mark` keeps a record that the turn-down file does not hold, the record writes
+    /// that file, durably, ahead of the marks, and where `mark` keeps none it removes a file that holds one
+    /// behind them. A failed write or removal of that file returns its error as a failed record does.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
-        self.table = Some(written(
+        self.keep(mark)?;
+        let table = written(
             &self.dir,
             &self.name,
             mark,
             mark.doubled(),
             Published::Replace,
             owner,
-        )?);
+        )?;
+        self.released(mark)?;
+        self.table = Some(table);
         Ok(())
     }
 
+    /// TURN-DOWN-KEPT: behind the marks it wrote in place, a raise brings the turn-down file to the records
+    /// `mark` keeps, as a record does, so a record the client released leaves the file at the log's next write.
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
         let entries: BTreeSet<Entry> = keys.iter().copied().filter_map(Entry::of).collect();
         if entries.is_empty() {
             return Ok(());
         }
-        match self.write_slots(mark, &entries) {
-            Ok(true) => Ok(()),
-            Ok(false) => self.record(mark),
-            Err(error) => {
-                self.table = None;
-                Err(error)
-            }
+        let raised = match self.write_slots(mark, &entries) {
+            Ok(true) => self.keep(mark).and_then(|()| self.released(mark)),
+            Ok(false) => return self.record(mark),
+            Err(error) => Err(error),
+        };
+        if raised.is_err() {
+            self.table = None;
         }
+        raised
     }
 
     /// Returns `InvalidData` for a file it opens for reading and writing that [`load`](Self::load) refuses on its
@@ -1530,13 +1712,14 @@ impl FileLog {
             .map_err(|error| Unloaded::read(error, false))?;
         // The read is the load's, made on the descriptor the reload writes through.
         let bytes = own_bytes(&file, owner, sized)?;
-        let (mark, slots, capacity, version) =
+        let (mut mark, slots, capacity, version) =
             Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
         #[cfg(test)]
         if let Some(change) = DECODED.take() {
             change();
         }
         unshared(&self.dir, &self.name, &file)?;
+        mark.turned = self.turned(owner)?;
         Ok(Admitted {
             file,
             bytes,
@@ -1608,6 +1791,7 @@ impl FileLog {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.table = Some(table);
+        self.kept = Some(mark.turned.clone());
         Ok(mark)
     }
 }

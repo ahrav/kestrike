@@ -130,11 +130,12 @@ fn a_stale_takeover_stops() {
 
 /// A replay and a refusal naming a recovery tenure read `Restart`, as `Takeover::next` returns the restart for them,
 /// and a refusal before the compare-and-swap reads `Stop`. A refusal of the last read's record over a successor
-/// rule reads by the rule, with the store class `successor`: `Hold` at the own tenure, as `Takeover::next` returns
-/// it, for each rule that no first read of a restart judges, the ancestry's, the checkpoint's, the page count's
-/// and the page cap's, and `Restart` for the two that the client's read refuses for every reader.
+/// rule reads `Hold` at the own tenure, as `Takeover::next` returns it, with the store class `successor`, for
+/// every rule: the sequence kept the record its own write committed, and the host's next start is held by it.
 ///
-/// A mapping that reads every refusal with a recovery tenure as `Restart` fails the four rows of the hold.
+/// A mapping that reads every refusal with a recovery tenure as `Restart` fails each row of the hold. One that
+/// holds only over the rules that no first read of a restart judges fails the tenure's, the namespace's and the
+/// identity's rows.
 #[test]
 fn takeover_next_steps_follow_the_restart_rule() {
     use crate::failover::records::SuccessorRule as Rule;
@@ -145,8 +146,9 @@ fn takeover_next_steps_follow_the_restart_rule() {
         (Rule::Checkpoint, RecoveryNext::Hold),
         (Rule::Pages, RecoveryNext::Hold),
         (Rule::PageCap, RecoveryNext::Hold),
-        (Rule::Namespace, RecoveryNext::Restart),
-        (Rule::Identity, RecoveryNext::Restart),
+        (Rule::Tenure, RecoveryNext::Hold),
+        (Rule::Namespace, RecoveryNext::Hold),
+        (Rule::Identity, RecoveryNext::Hold),
     ];
     for (rule, expected) in judged {
         let refused = takeover::Refused {

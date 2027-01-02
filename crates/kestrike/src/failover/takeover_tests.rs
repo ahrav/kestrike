@@ -564,7 +564,7 @@ pub(crate) struct Card {
     /// Runs at Report #1 before its bytes are taken.
     before_report: Option<Box<dyn FnOnce()>>,
     on_report: Option<Box<dyn FnOnce()>>,
-    on_second: Option<Box<dyn FnOnce()>>,
+    pub(crate) on_second: Option<Box<dyn FnOnce()>>,
     before_preempt: Option<Box<dyn FnOnce()>>,
     on_register: Option<Box<dyn FnOnce()>>,
     /// CAS-BEFORE-DEVICE: the store and host whose committed takeover the first device call must observe.
@@ -5071,13 +5071,16 @@ fn the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence(
 
 /// The takeover's last tenure read judges the record's reach by the successor rule. A record put in place at
 /// Report #2, at the takeover's own tenure, in single-reach form, with every member the form admits as the
-/// compare-and-swap wrote it, refuses `Superseded` with the own tenure as the recovery hint, behind Report #2
-/// with no further command and no page fenced.
+/// compare-and-swap wrote it, breaks the tenure's rule at an unchanged tenure: the takeover refuses `Records` of
+/// `Successor(Tenure)`, as it refuses every break, with the own tenure as the recovery hint, behind Report #2
+/// with no further command and no page fenced, and it holds there with no restart named.
 ///
 /// A last read that compares the page count alone completes on the single-reach record and fails the
-/// `expect_err`.
+/// `expect_err`. A mapping that reads the break as another tenure, `Superseded`, fails the check's assertion,
+/// and one that names the same-host restart as the next step fails the assertion of the hold.
 #[test]
 fn a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_swap() {
+    use crate::failover::records::SuccessorRule;
     let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
     let path = takeover(Target::of(&shard_record()), c_host());
     let (result, card, store) = taken_over_with(Some(restart_tests::of_single_reach));
@@ -5085,11 +5088,14 @@ fn a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_s
         result.expect_err("the last read's record is of another reach than the committed one");
     assert_eq!(
         (refused.check.clone(), refused.recovery),
-        (Check::Superseded, Some(own_target()))
+        (
+            Check::Records(StoreError::Successor(SuccessorRule::Tenure)),
+            Some(own_target())
+        )
     );
     assert!(
-        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
-        "the next step is C's same-host restart"
+        matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
+        "the turn-down holds at C's own tenure and names no restart"
     );
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(

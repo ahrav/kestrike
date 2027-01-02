@@ -1397,6 +1397,62 @@ fn reaches_the_boundary_then_activates_in_order() {
     );
 }
 
+/// TURN-DOWN-KEPT reaches the fresh first acquisition. The host's store client keeps a record of this shard at
+/// `E = 2`, as a sequence's turn-down leaves it, and the store holds the record at `E = 0` of the same generation,
+/// which a flip writes once and no writer of the product puts back: the tenure lies below the kept one. The
+/// acquisition refuses `Records` of the successor rule of the tenure with no flip, ahead of its host-local
+/// write, its enrollment and its bump, and issues no device command.
+///
+/// An acquisition that judges its first read by itself alone completes over the record, as
+/// [`reaches_the_boundary_then_activates_in_order`] shows for a host that kept nothing.
+#[test]
+fn a_fresh_acquisition_over_a_record_below_a_kept_tenure_refuses_before_any_write() {
+    use crate::failover::records::SuccessorRule;
+    let store = store(shard_record(0), unactivated_record());
+    let seeded = restart::tests::writes(&store);
+    let log = Log::default();
+    let (mut local, mut card) = (records(&log), Card::new(&log));
+    let mut client = fresh_client(&store, &mut local);
+    (client.turn_down(&shard_record(2), restart::FENCE_ROUNDS)).expect("the log records the keep");
+    let mut monitor = Refusals::default();
+    let refused = fresh()
+        .run(
+            &mut client,
+            &mut plane(),
+            &mut local,
+            &mut card,
+            &mut monitor,
+        )
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip),
+        (
+            Check::Records(StoreError::Successor(SuccessorRule::Tenure)),
+            None
+        )
+    );
+    assert!(
+        log.borrow().is_empty(),
+        "no local record, no bump and no device command: {:?}",
+        log.borrow()
+    );
+    assert_eq!(
+        restart::tests::writes(&store),
+        seeded,
+        "no enrollment, no bump and no page write"
+    );
+    assert_eq!(
+        shard_now(&store),
+        shard_record(0),
+        "the record is unchanged"
+    );
+    assert_eq!(
+        client.turned_down(shard()).copied(),
+        Some(shard_record(2)),
+        "the kept record stands"
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flip {
     None,

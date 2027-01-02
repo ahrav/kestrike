@@ -802,19 +802,24 @@ fn the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_refuses_at_its_f
 
 /// The arm's last shard read judges the record's reach by the successor rule. A record put in place at the
 /// bumped tenure once the lineage preempt completes, in single-reach form, with every member the form admits as
-/// the bump wrote it, refuses `Lineage::Superseded` and holds with no flip and the bumped tenure as the recovery
+/// the bump wrote it, breaks the tenure's rule at an unchanged tenure: the arm refuses `Lineage::Reread` of
+/// `Successor(Tenure)`, as it refuses every break, and holds with no flip and the bumped tenure as the recovery
 /// hint, behind Report #2 with no further command and no page fenced.
 ///
 /// A last read that compares the page count alone, and a comparison that stands in the takeover and not in the
-/// arm, complete on the single-reach record and fail the `expect_err`.
+/// arm, complete on the single-reach record and fail the `expect_err`. A mapping that reads the break as
+/// another tenure, `Superseded`, fails the check's assertion.
 #[test]
 fn a_lineage_restart_refuses_a_record_of_single_reach_form_put_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
     let unfenced = fences(&seeded(named(), handed()));
     let (result, card, store) = restarted_with(Some(of_single_reach));
     let refused =
         result.expect_err("the last read's record is of another reach than the committed one");
     let held = Refused {
-        check: Check::Lineage(Lineage::Superseded),
+        check: Check::Lineage(Lineage::Reread(StoreError::Successor(
+            SuccessorRule::Tenure,
+        ))),
         flip: None,
         recovery: Some(Target::of(&shard_record(6))),
     };
@@ -859,13 +864,15 @@ fn the_rerun_behind_a_lineage_restart_over_a_record_of_single_reach_form_refuses
 /// standby, and a writer outside the product replaces it once the lineage preempt completes, at the bumped
 /// tenure, with one that names none and keeps every other member. The reconciler's designation names a standby
 /// and never clears one (`flip::designated`), so the read is judged with its own standby: it breaks the tenure
-/// rule, and the arm refuses `Lineage` of `Superseded` with no flip and the bumped tenure as the recovery hint,
-/// follows Report #2 with no further command and fences no page.
+/// rule at an unchanged tenure, and the arm refuses `Lineage` of `Reread(Successor(Tenure))` with no flip and the
+/// bumped tenure as the recovery hint, follows Report #2 with no further command and fences no page.
 ///
 /// A comparison that sets the standby aside whatever the read names completes the arm on the record and fails
-/// the `expect_err`.
+/// the `expect_err`. A mapping that reads the break as another tenure, `Superseded`, fails the check's
+/// assertion.
 #[test]
 fn a_lineage_restart_refuses_a_record_whose_standby_was_cleared_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
     let baseline = ShardRecord {
         standby: Some(standby_host()),
         ..named()
@@ -891,7 +898,9 @@ fn a_lineage_restart_refuses_a_record_whose_standby_was_cleared_behind_its_bump(
         .run(&mut client(&store), &sample(), &mut card)
         .expect_err("the last read's record names no standby where the bump's record names one");
     let held = Refused {
-        check: Check::Lineage(Lineage::Superseded),
+        check: Check::Lineage(Lineage::Reread(StoreError::Successor(
+            SuccessorRule::Tenure,
+        ))),
         flip: None,
         recovery: Some(Target::of(&shard_record(6))),
     };
@@ -1821,4 +1830,80 @@ fn registered_into_a_full_table() -> (Shared, Card) {
     let mut card = Card::new();
     card.entries = entries;
     (store, card)
+}
+
+/// The hold of the arm's turn-down reaches the next start of its host. The handoff target's restart is turned
+/// down at its last read over a record that a writer outside the product lowered from two pages to one at the
+/// bumped tenure, as in the cases above. The next start runs over the same store, through a new client over the
+/// same watermark log, with the own pair holding. It holds at the bumped tenure: no flip, no bump, no write, no
+/// device command and both pages at the bytes they held, and it reads `records` of the store class `successor`
+/// with the next step `hold`.
+///
+/// A start that judges the record by itself alone bumps, preempts itself and is refused only where its fence
+/// reads the key one past the count, one `E` on: it fails the assertion of the tenure it holds at.
+#[test]
+fn the_start_behind_a_lineage_restart_turned_down_over_a_lowered_page_count_holds_with_no_bump() {
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryRefusal, RecoveryStatus, StoreClass,
+    };
+    use crate::storage::store_tests::page;
+    let store = seeded(named(), handed());
+    invalidated_on_the_last_page(&store, session_at_attempt(&named(), 4));
+    let log = MemLog::default();
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_lineage = Some(Box::new(move |_| rewrite(&stored, a_page_fewer)));
+    let mut arm = Client::open(store.clone(), log.clone()).unwrap();
+    let refused = restart()
+        .run(&mut arm, &sample(), &mut card)
+        .expect_err("the last read's record counts a page fewer than the bump committed");
+    let turned = Check::Lineage(Lineage::Reread(StoreError::Successor(SuccessorRule::Pages)));
+    assert_eq!(refused.check, turned);
+    let stood = shard_now(&store);
+    assert_eq!(Target::of(&stood), Target::of(&shard_record(6)));
+    let left = [page(&store, 0), page(&store, 1)];
+
+    let recorder = Recorder::new(&store);
+    let mut next = Client::open(recorder.clone(), log.clone()).unwrap();
+    let mut again = Card::new();
+    again.entries = card.entries.clone();
+    let result = restart().run(&mut next, &sample(), &mut again);
+    assert!(
+        result.is_err(),
+        "the next start completed over the record the arm turned down, and the record now holds E = {}",
+        shard_now(&store).attempts
+    );
+    let held = result.unwrap_err();
+    assert_eq!(
+        (held.flip, held.recovery),
+        (None, Some(Target::of(&stood))),
+        "the start holds at the turned-down tenure: {:?}",
+        held.check
+    );
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    status.start(RecoveryKind::Restart, 0);
+    status.refuse(RecoveryRefusal::from(&held));
+    let part = status.recovery(0);
+    assert_eq!(
+        (part.check, part.next, part.store),
+        (
+            Some(RecoveryCheck::Records),
+            Some(RecoveryNext::Hold),
+            Some(StoreClass::Successor)
+        )
+    );
+    assert_eq!(shard_now(&store), stood, "no bump");
+    let sent = recorder.take();
+    assert!(
+        sent.iter()
+            .all(|request| matches!(request, Request::Read(_))),
+        "the start sent the store no write: {sent:?}"
+    );
+    assert!(again.log.is_empty(), "no device command: {:?}", again.log);
+    assert_eq!(
+        [page(&store, 0), page(&store, 1)],
+        left,
+        "no coverage page is fenced"
+    );
 }
