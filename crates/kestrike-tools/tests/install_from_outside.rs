@@ -16,14 +16,14 @@
 //! `record` writes the install record it selects. The cases that start it therefore run a copy of
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
 //! copy's launcher starts the tools binary that Cargo built for this test, and a stand-in
-//! `pkg-config` answers `record`'s queries from files of the install it is asked about. The cases
-//! start `bash`, `cp`, `cc` and `ar` through the tests' shared runner, `restart::bounded`, which ends
-//! a program's process group at `rust_lane::LIMIT` and bounds the bytes it keeps of the two streams.
-//! The digest script takes a `cc` that is GCC.
+//! `pkg-config` answers `record`'s queries from files of the install it is asked about. Both are
+//! written through the tests' `stand_in`, since a file the test process wrote can be busy at its
+//! start. The cases start `bash`, `cp`, `cc` and `ar` through the tests' shared runner,
+//! `restart::bounded`, which ends a program's process group at `rust_lane::LIMIT` and bounds the
+//! bytes it keeps of the two streams. The digest script takes a `cc` that is GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -31,6 +31,7 @@ use crate::paths::tests::Scratch;
 use crate::restart::bounded;
 use crate::rust_lane::LIMIT;
 use crate::scratch_support::scratch_root;
+use crate::stand_in::executable;
 
 /// The install headers that `native/bindings.h` names. On a host whose own include path holds no
 /// install, the digest script's compiler reports each one that a stand-in install lacks.
@@ -440,16 +441,18 @@ impl<'a> Tree<'a> {
             env!("CARGO_BIN_EXE_kestrike-tools"),
             shown(&top)
         );
-        for (path, text) in [
-            (top.join("scripts/tool.sh"), launcher.as_str()),
-            (scratch.0.join("bin/pkg-config"), PKG_CONFIG),
+        for (directory, name, text) in [
+            (top.join("scripts"), "tool.sh", launcher.as_str()),
+            (scratch.0.join("bin"), "pkg-config", PKG_CONFIG),
         ] {
-            write(&path, text);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                .expect("the stand-in takes its mode");
+            fs::create_dir_all(&directory).expect("the directory of the stand-in is made");
+            executable(&directory.join(name), text);
         }
         write(&scratch.0.join("stand_in.c"), "int stand_in;\n");
         let native = self::spdk_sys().join("native");
+        // `cp` writes the copy's scripts, which the cases start, and they go through no `stand_in`:
+        // `cp` starts no child and has ended where the runner returns, so no process holds one of
+        // them open for writing at its start.
         for words in [
             &["cp", "-R", shown(&native), shown(&spdk_sys)][..],
             &["cc", "-c", "stand_in.c"][..],
