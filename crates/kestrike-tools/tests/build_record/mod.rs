@@ -773,6 +773,27 @@ fn a_checkout_that_changes_at_the_configuration_read_is_refused_ahead_of_the_bui
     }
 }
 
+/// The pin is the one of the blob that the commit names, also where a replacement ref names
+/// another blob with another pin in its place. A writer that let Git follow such a ref would
+/// build with a toolchain that no commit pins.
+#[test]
+fn the_pin_is_the_commit_s_own_where_a_replacement_ref_names_another_blob() {
+    let case = Case::new("replaced");
+    case.write("other", &WORKFLOW.replace("1.99.0", "1.97.2"));
+    let blob = |words: &[&str]| case.git(words).trim_end().to_owned();
+    let other = blob(&["hash-object", "-w", &case.text("other")]);
+    let own = blob(&["rev-parse", "--verify", &format!("HEAD:{WORKFLOW_PATH}")]);
+    case.git(&["replace", &own, &other]);
+    let read = case.git(&["cat-file", "blob", &own]);
+    assert!(
+        read.contains("1.97.2"),
+        "premise: Git follows the ref: {read}"
+    );
+    let (status, _, err) = case.written();
+    assert_eq!((status, err.as_str()), (Some(0), ""));
+    assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
+}
+
 /// A checkout that differs from its commit in two tracked files is refused with the path of the
 /// first and the count of the others. The first is an install record of the native layer, to
 /// which the install's own last step adds two lines: a line that named no file would leave the

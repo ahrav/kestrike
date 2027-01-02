@@ -1,0 +1,40 @@
+# 2027-01-02. The build record's writer takes its compiler from the recorded commit
+
+`build-record write` gives each start of Cargo the toolchain that `STABLE`
+of `.github/workflows/agent-checks.yml` pins in the commit that the record
+will name. This amends the entry of 2026-12-30 under "Failover rollout" in
+[Decisions](../DECISIONS.md) that opens "The tool `build-record write` makes
+one release build of the seven programs a release ships" (BUILD-RECORD).
+Four choices, each with its reason:
+
+1. **The pin is the commit's and not the disk's.** The tool reads the file at
+   the root of the commit's tree, with replacement refs off and with no
+   filter, and gives the pin to Cargo's configuration read and to each build
+   as `RUSTUP_TOOLCHAIN`. It refuses a commit that holds no such file, or a
+   link or a directory there, and a file that pins no single toolchain.
+   Reason: with no variable set, rustup took an override or its default, so a
+   release could come from a compiler under which no lane ran. The record
+   names the commit as the source, and the file on the disk can hold another
+   pin while Git's status reads clean.
+2. **Another `RUSTUP_TOOLCHAIN` of the caller is refused and not overridden.**
+   The run ends at status 2 ahead of any start of Cargo by the tool. Reason: a
+   caller who names a toolchain wants that one, and a release built with
+   another in silence would be a surprise whichever of the two the tool took.
+3. **What Cargo said of a build that it ended with an error is kept** in
+   `cargo-PACKAGE.txt` of the run's directory, a new file of mode 0600 at
+   most, and the line names the file. Reason: the run dropped both of Cargo's
+   streams, and a second build in another directory, which the line advised,
+   passes where the run's own directory was the cause. The output goes into a
+   file and into no line, since a build script can print what a line should
+   not carry.
+4. **The checkout is read a third time,** behind Cargo's configuration read and
+   ahead of the directory's making. Reason: that read starts a program in the
+   checkout, and a tracked file that changed there and was put back by a build
+   passed the reads at the start and at the end.
+
+Choice (3) of the amended entry says that the two reads of the revision are
+made "ahead of the builds and again behind them". They are made ahead of
+Cargo's configuration read, again behind it, and again behind the builds.
+Every other word of that entry stands. Of its limits, the record still names
+no toolchain: it names the commit whose pin the tool gave to rustup, and a
+`cargo` that is not rustup's need not honor the variable.

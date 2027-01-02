@@ -6955,6 +6955,9 @@ statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-3
 rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons, and
 `docs/decisions/2026-12-31-1058-build-record-syncs.md` amends its choices (5) and (6), on the two syncs
 of the record's write and on a last line that no line feed ends.
+`docs/decisions/2027-01-02-0606-build-record-takes-its-compiler-from-the-commit.md` amends its choice (3)
+and says why the pin is the commit's, why another `RUSTUP_TOOLCHAIN` is refused and why the output of a
+failed build is kept.
 
 `DIRECTORY` is an absolute UTF-8 path at which nothing stands, with no `.`, no `..` and no brace. The run
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
