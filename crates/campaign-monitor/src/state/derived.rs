@@ -25,10 +25,14 @@ pub(crate) const RUNS_WIDTH: usize = 16;
 #[derive(Debug)]
 pub(crate) struct GroupSummary {
     /// The index in `findings` of the first unresolved finding, or of the
-    /// first finding when all are resolved.
+    /// first finding when all are resolved. Of two findings whose ids read alike
+    /// the first row decides for both, and a copy refuses such a one.
     pub(crate) target: Option<usize>,
     pub(crate) runs: String,
     pub(crate) profiles: String,
+    /// The row in `snapshot.findings` of each finding of the group by its id as
+    /// fetched, `None` for one without a row.
+    pub(crate) rows: Vec<Option<usize>>,
 }
 
 /// `outcomes` and `flags` are index-aligned with
@@ -42,8 +46,9 @@ pub(crate) struct GroupSummary {
 /// finished-attempt count of each history sample up to this snapshot's own
 /// time, oldest first, after this snapshot's sample was recorded.
 ///
-/// Every string in `snapshot` and `signals` is display text: it passed
-/// [`crate::tui::text::sanitize`], so it holds no control character.
+/// Every string in `snapshot` and `signals` is display text, but for a signal's
+/// `group`, which no view shows: it passed [`crate::tui::text::sanitize`], so it
+/// holds no control character.
 /// `altered` names the operands of a copy or a command that sanitizing
 /// changed, so a view can tell that such a one is not the value a command needs.
 pub struct Derived {
@@ -63,7 +68,6 @@ pub struct Derived {
     pub(crate) labels: Vec<(String, u64)>,
     pub(crate) worst: BTreeMap<&'static str, Severity>,
     pub(crate) named: Vec<Vec<usize>>,
-    pub(crate) finding_rows: BTreeMap<String, usize>,
     pub(crate) ids: IdIndex,
     pub(crate) populations: Populations,
     pub(crate) order: Vec<u32>,
@@ -107,7 +111,7 @@ impl Derived {
             (signals, history_error, from_jobs.finish(), unclean.finish())
         });
         let attempts = history
-            .samples()
+            .samples_at(snapshot.observed_ms)
             .iter()
             .filter(|sample| sample.observed_ms <= snapshot.observed_ms)
             .map(|sample| sample.attempts)
@@ -117,6 +121,7 @@ impl Derived {
             .iter()
             .map(FailureGroup::key)
             .collect();
+        let member_rows = member_rows(&snapshot);
         let altered = sanitize(&mut snapshot, &mut signals, &unclean);
         let from_jobs = if unclean.is_empty() {
             from_jobs
@@ -128,6 +133,7 @@ impl Derived {
             signals,
             from_jobs,
             group_keys,
+            member_rows,
             attempts,
             history_error,
         );
@@ -139,12 +145,15 @@ impl Derived {
     /// [`FromJobs`] values of its job rows: the jobs each signal names, the
     /// job flags and display order, and the per-row facts of each tab.
     /// `group_keys` holds each failure group's key as fetched, so two
-    /// groups that sanitizing makes read alike keep their own keys.
+    /// groups that sanitizing makes read alike keep their own keys, and
+    /// `member_rows` the [`member_rows`] of the snapshot as fetched, so two
+    /// findings keep their own rows.
     fn build(
         snapshot: Snapshot,
         signals: Vec<Signal>,
         from_jobs: FromJobs,
         group_keys: Vec<String>,
+        member_rows: Vec<Vec<Option<usize>>>,
         attempts: Vec<u64>,
         history_error: Option<String>,
     ) -> Self {
@@ -172,10 +181,6 @@ impl Derived {
             }
         }
         let order = display_order(&ranked, &flags);
-        let mut finding_rows = BTreeMap::new();
-        for (index, row) in snapshot.findings.iter().enumerate() {
-            finding_rows.entry(row.id.clone()).or_insert(index);
-        }
         let count = |severity| {
             signals
                 .iter()
@@ -186,19 +191,16 @@ impl Derived {
         let group_summaries = snapshot
             .failure_groups
             .iter()
-            .map(|group| GroupSummary {
-                target: group
-                    .findings
+            .zip(member_rows)
+            .zip(self::member_rows(&snapshot))
+            .map(|((group, rows), shown)| GroupSummary {
+                target: shown
                     .iter()
-                    .position(|id| {
-                        finding_rows
-                            .get(id)
-                            .and_then(|&index| snapshot.findings.get(index))
-                            .is_some_and(|row| !row.resolved)
-                    })
+                    .position(|row| row.is_some_and(|index| !snapshot.findings[index].resolved))
                     .or_else(|| (!group.findings.is_empty()).then_some(0)),
                 runs: runs_summary(&group.runs, RUNS_WIDTH),
                 profiles: group.profiles.join(","),
+                rows,
             })
             .collect();
         let mut keys: [Vec<String>; Tab::ALL.len()] = Default::default();
@@ -274,7 +276,6 @@ impl Derived {
             labels,
             worst,
             named,
-            finding_rows,
             ids,
             populations,
             order,
@@ -316,19 +317,6 @@ impl Derived {
         mask
     }
 
-    /// The key of the failure group that `signal` reports, which stays the same
-    /// when its findings change; `None` for a signal of another detector.
-    pub(crate) fn group_key(&self, signal: &Signal) -> Option<&String> {
-        if signal.detector != "failure-group" {
-            return None;
-        }
-        let groups = &self.snapshot.failure_groups;
-        let row = groups
-            .iter()
-            .position(|group| group.findings == signal.subjects)?;
-        self.keys[Tab::Findings.index()].get(row)
-    }
-
     /// The row that takes the place of a signal whose key is gone: a key
     /// changes with the subjects of its signal. The signal of a failure group is
     /// found by the key of its `group` first. Else it is the first row of the
@@ -343,13 +331,9 @@ impl Derived {
         subjects: &[String],
         jobs: impl IntoIterator<Item = &'a String>,
     ) -> Option<usize> {
-        let own = group.and_then(|key| {
-            let keys = &self.keys[Tab::Findings.index()];
-            let row = keys.iter().position(|held| held == key)?;
-            let findings = &self.snapshot.failure_groups[row].findings;
-            self.signals
-                .iter()
-                .position(|signal| signal.detector == detector && signal.subjects == *findings)
+        let own = group.and_then(|_| {
+            let mut groups = self.signals.iter().map(|signal| signal.group.as_ref());
+            groups.position(|held| held == group)
         });
         if own.is_some() {
             return own;
@@ -378,6 +362,19 @@ impl Derived {
             .map(str::to_owned)
             .collect()
     }
+}
+
+/// The index in `snapshot.findings` of the row of each finding of each failure
+/// group, the first one with its id.
+fn member_rows(snapshot: &Snapshot) -> Vec<Vec<Option<usize>>> {
+    let mut rows: BTreeMap<&String, usize> = BTreeMap::new();
+    for (index, row) in snapshot.findings.iter().enumerate() {
+        rows.entry(&row.id).or_insert(index);
+    }
+    let groups = snapshot.failure_groups.iter();
+    groups
+        .map(|group| (group.findings.iter().map(|id| rows.get(id).copied())).collect())
+        .collect()
 }
 
 /// Every job index in display order: flagged jobs first, the worst flag

@@ -907,7 +907,11 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
 fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
     let shown = screen(&app, 120, 40);
-    assert!(shown.contains("fewer than two samples"), "{shown}");
+    assert!(
+        shown.contains("1 of 2 samples at or before this observation"),
+        "{shown}"
+    );
+    assert!(!shown.contains("fewer than two samples"), "{shown}");
     assert!(!shown.contains("adds one"), "{shown}");
     let next = parsed(json!({
         "format": 1, "observed_ms": 5_060_000, "state": "/state",
@@ -917,6 +921,7 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     let shown = screen(&app, 120, 40);
     assert!(!shown.contains("fewer than two samples"), "{shown}");
     assert!(!shown.contains("collecting samples"), "{shown}");
+    assert!(!shown.contains("of 2 samples"), "{shown}");
     assert!(
         shown.contains("last 2 samples · finished attempts 1-2"),
         "{shown}"
@@ -1565,6 +1570,47 @@ fn two_members_that_read_alike_each_have_their_line() {
             assert_eq!(shown.matches(&member).count(), 1, "{marker:?}: {shown}");
         }
         assert!(!shown.contains("more findings"), "{shown}");
+    }
+}
+
+/// The same two ids, and the two findings differ in their build and in the
+/// result of their replay. Rejects a line that takes the build and the result of
+/// the finding that it reads like, and a command or a copy for either, whose id
+/// another one reads like.
+#[test]
+fn two_members_that_read_alike_each_show_their_own_build_and_result() {
+    let clean = "a       b";
+    let builds = ["0123456789abcdef".repeat(4), "fedcba9876543210".repeat(4)];
+    for ids in [["a\tb", clean], [clean, "a\tb"]] {
+        let row = |id: &str, build: &String, status: &str| {
+            json!({"id": id,
+                   "triage": {"latest": {"state": "complete", "status": status},
+                              "stalled": false, "limit_hit": null},
+                   "verified": {"kind": "violation", "admission": {"job": {"experiment": {
+                       "profile": "get", "run": 3, "pins": {"build": build}}}}}})
+        };
+        let rows = [
+            row(ids[0], &builds[0], "reproduced"),
+            row(ids[1], &builds[1], "unreproduced"),
+        ];
+        let group = json!({"kind": "violation", "identity": "02aa", "findings": ids,
+                           "profiles": ["get"], "runs": [3], "unresolved": 2});
+        let mut app = app(
+            Vec::new(),
+            json!({"findings": rows, "failure_groups": [group]}),
+        );
+        app.tab = Tab::Findings;
+        let shown = screen(&app, 120, 40);
+        for member in [
+            format!("│▸ {clean} · get run 3 · build 0123456789ab · triage reproduced"),
+            format!("│  {clean} · get run 3 · build fedcba987654 · triage unreproduced"),
+        ] {
+            assert_eq!(shown.matches(&member).count(), 1, "{member}: {shown}");
+        }
+        assert!(shown.contains("two ids read alike"), "{shown}");
+        assert!(!shown.contains("campaign triage --state"), "{shown}");
+        let effect = key(&mut app, KeyCode::Char('y').into());
+        assert_eq!(effect, crate::state::Effect::None);
     }
 }
 
@@ -2359,6 +2405,7 @@ fn ascii_replay_text_names_the_same_state_as_the_copy_key() {
         "trial runs-west",
         "trial runs·west",
         "trial runs·\u{fe0e}west",
+        "trial runs·\u{e01ef}west",
         "trial runs☎\u{fe0e}west",
     ] {
         let mut extra = findings();
@@ -2401,25 +2448,52 @@ fn ascii_replay_text_names_the_same_state_as_the_copy_key() {
 /// A state directory's name holds a middle dot with a variation selector behind
 /// it, and nothing marks the path as literal: in the title of the pane on a
 /// small screen, and in the line that names the source. Rejects `--ascii` that
-/// takes the selector off, which names another directory, and one that no longer
-/// redraws the separators beside the path.
+/// takes the selector off, which names another directory, for the selector that
+/// is in use and for the last one, and one that no longer redraws the separators
+/// beside the path.
 #[test]
 fn ascii_keeps_a_dot_with_its_selector_in_a_compact_path() {
-    let state = "/runs·\u{fe0e}west";
+    for state in ["/runs·\u{fe0e}west", "/runs·\u{e01ef}west"] {
+        let mut extra = findings();
+        extra["state"] = json!(state);
+        let mut app = app(vec![job(0, "get", "violation")], extra);
+        app.source = format!("campaign status --state {state}");
+        app.tab = Tab::Findings;
+        let theme = Theme::resolve(ColorDepth::Ansi16, Glyphs::Ascii);
+        let terminal = styled(&app, 60, 16, &theme);
+        let cells = terminal.backend().buffer().content.iter();
+        let shown: String = cells.map(|cell| cell.symbol()).collect();
+        for line in [
+            format!(" group - paths under {state} "),
+            format!(" - campaign status --state {state} "),
+        ] {
+            assert!(shown.contains(&line), "lacks {line:?}: {shown}");
+        }
+    }
+}
+
+/// `--ascii` with a finding whose id is longer than the small screen, and a
+/// source whose path holds a tab. Rejects a cut that is left as `…` since it
+/// stands beside literal text, a mark of literal text that reaches the terminal,
+/// and a source that is drawn without its tab, as if its name had none.
+#[test]
+fn ascii_draws_the_cut_of_an_id_and_the_source_as_display_text() {
+    let id = format!("{:064x}-0001", 7);
     let mut extra = findings();
-    extra["state"] = json!(state);
+    extra["failure_groups"][0]["findings"] = json!([id]);
     let mut app = app(vec![job(0, "get", "violation")], extra);
-    app.source = format!("campaign status --state {state}");
+    app.source = "/runs\twest.json".into();
     app.tab = Tab::Findings;
     let theme = Theme::resolve(ColorDepth::Ansi16, Glyphs::Ascii);
     let terminal = styled(&app, 60, 16, &theme);
     let cells = terminal.backend().buffer().content.iter();
-    let shown: String = cells.map(|cell| cell.symbol()).collect();
-    for line in [
-        format!(" group - paths under {state} "),
-        format!(" - campaign status --state {state} "),
-    ] {
-        assert!(shown.contains(&line), "lacks {line:?}: {shown}");
+    let shown: String = cells.clone().map(|cell| cell.symbol()).collect();
+    let cut = format!("> <id> = {}.", &id[..48]);
+    assert!(shown.contains(&cut), "{shown}");
+    assert!(shown.contains("/runs   west.json"), "{shown}");
+    for cell in cells {
+        let known = ratatui::style::Modifier::all();
+        assert!(known.contains(cell.modifier), "{:?}", cell.symbol());
     }
 }
 

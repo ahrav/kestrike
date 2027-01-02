@@ -21,10 +21,11 @@ fn monitor(name: &str, env: &[(&str, &str)]) -> (Harness, std::path::PathBuf) {
 
 /// The saved snapshot was observed 10,000 s into 1 January 1970, so its age
 /// is today's date in days and hours, and it is overdue, at the first frame
-/// that shows it. The clock can be stepped back while the monitor starts, so the
-/// hours between its two reads count in either order. Rejects an age that counts
-/// from the read of the file, one that no clock gives, and a header that calls
-/// the file current.
+/// that shows it. The clock can be stepped while the monitor starts, so the
+/// hours between its two reads count in either order; a clock that steps and
+/// comes back between the two can give an hour outside them. Rejects an age that
+/// counts from the read of the file, one that no clock gives, and a header that
+/// calls the file current.
 #[test]
 fn startup_then_2_shows_signals_and_q_exits_cleanly() {
     let hours = || {

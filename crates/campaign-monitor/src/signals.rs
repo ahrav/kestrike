@@ -39,7 +39,11 @@ impl Severity {
 /// ids for `undersized-counts` and `outcome`; attempt ids, or the job id of
 /// an unnamed attempt, for `stuck-attempt`; none for `idle-queue`, `space`,
 /// `throttling` and `probes`. Title, detail and subjects carry snapshot
-/// text unfiltered, so a renderer filters control characters.
+/// text unfiltered, so a renderer filters control characters. `group` is the
+/// [key](crate::snapshot::FailureGroup::key) of the group that a
+/// `failure-group` signal reports, as fetched and never shown: it stays the same
+/// when the group's findings change, and tells two groups apart whose findings
+/// read alike. Another signal has none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signal {
     pub severity: Severity,
@@ -48,6 +52,7 @@ pub struct Signal {
     pub title: String,
     pub detail: String,
     pub subjects: Vec<String>,
+    pub group: Option<String>,
 }
 
 impl Signal {
@@ -216,6 +221,7 @@ fn signal(
         title,
         detail,
         subjects,
+        group: None,
     }
 }
 
@@ -259,10 +265,43 @@ fn kind_domain(kind: &str) -> Option<Domain> {
 }
 
 /// The finding kinds of [`kind_domain`] whose findings and groups are also
-/// held against each other: an open finding has to stand in an open group, and
-/// a group's member has to have a row. The held-record detector names one that
-/// does not. One of another kind raises nothing for it.
+/// held against each other, by [`unpaired`]. One of another kind raises nothing
+/// for it.
 const PAIRED: [&str; 4] = ["engine", "unsuccessful", "inconclusive", "incomplete"];
+
+/// The findings of the kinds in [`PAIRED`] on which the finding rows and the
+/// failure groups disagree, in id order. They agree where each verified row
+/// stands in exactly one group of its kind, each finding of a group has a row of
+/// that kind, and the group's `unresolved` counts those of its findings that are
+/// not resolved, as the supervisor writes the two. A group with another count is
+/// in doubt whole.
+fn unpaired(snapshot: &Snapshot) -> BTreeSet<&str> {
+    let mut rows: BTreeMap<(&str, &str), bool> = BTreeMap::new();
+    for row in &snapshot.findings {
+        if let Some(kind) = row.kind().filter(|kind| PAIRED.contains(kind)) {
+            *rows.entry((kind, &row.id)).or_default() |= !row.resolved;
+        }
+    }
+    let mut placed: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    let mut apart = BTreeSet::new();
+    for group in &snapshot.failure_groups {
+        let kind = group.kind.as_str();
+        if !PAIRED.contains(&kind) {
+            continue;
+        }
+        let open = |id: &&String| rows.get(&(kind, id.as_str())) == Some(&true);
+        let counted = group.findings.iter().filter(open).count() as u64 == group.unresolved;
+        for id in &group.findings {
+            *placed.entry((kind, id)).or_default() += 1;
+            if !counted || !rows.contains_key(&(kind, id.as_str())) {
+                apart.insert(id.as_str());
+            }
+        }
+    }
+    let astray = rows.keys().filter(|row| placed.get(row) != Some(&1));
+    apart.extend(astray.map(|(_, id)| *id));
+    apart
+}
 
 /// `failure_groups` emits one critical signal per unresolved failure group
 /// with a recognized kind. A group is NEW when one of the samples that
@@ -305,7 +344,7 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                 .map(|us| format!(" at virtual_us {us}"))
                 .unwrap_or_default();
             let runs: BTreeSet<u64> = group.runs.iter().copied().collect();
-            Some(signal(
+            let mut found = signal(
                 Severity::Critical,
                 domain,
                 "failure-group",
@@ -326,7 +365,9 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                     list(&runs),
                 ),
                 group.findings.clone(),
-            ))
+            );
+            found.group = Some(key);
+            Some(found)
         })
         .collect()
 }
@@ -367,47 +408,31 @@ fn held_records(context: &Context) -> Vec<Signal> {
         }
     }
     let mut described = subjects.clone();
-    let open: BTreeSet<&String> = (snapshot.failure_groups.iter())
-        .filter(|group| group.unresolved > 0)
-        .flat_map(|group| &group.findings)
-        .collect();
     for finding in &snapshot.findings {
-        let kind = finding.kind().unwrap_or_default();
         let reason = match (&finding.held, &finding.verified) {
             (Some(reason), _) => reason.as_str(),
             (None, None) => "neither verified nor held",
             (None, Some(_)) if finding.profile().is_none() => "verified record lacks its profile",
-            (None, Some(_)) if kind_domain(kind).is_none() => {
+            (None, Some(_)) if finding.kind().and_then(kind_domain).is_none() => {
                 "verified record lacks a known finding kind"
-            }
-            (None, Some(_))
-                if PAIRED.contains(&kind) && !finding.resolved && !open.contains(&finding.id) =>
-            {
-                "open, and no open failure group holds it"
             }
             (None, Some(_)) => continue,
         };
         subjects.push(finding.id.clone());
         described.push(format!("{} ({reason})", finding.id));
     }
-    let rows: BTreeSet<&String> = snapshot.findings.iter().map(|row| &row.id).collect();
+    let unknown = (snapshot.failure_groups.iter())
+        .filter(|group| kind_domain(&group.kind).is_none())
+        .flat_map(|group| &group.findings)
+        .map(|id| (id.as_str(), "failure group lacks a known kind"));
+    let apart =
+        (unpaired(snapshot).into_iter()).map(|id| (id, "failure groups and finding rows disagree"));
     let mut listed: BTreeSet<&str> = subjects.iter().map(String::as_str).collect();
     let mut members = Vec::new();
-    for group in &snapshot.failure_groups {
-        let known = kind_domain(&group.kind).is_some();
-        if known && !PAIRED.contains(&group.kind.as_str()) {
-            continue;
-        }
-        let reason = if known {
-            "failure group names it, and no finding row does"
-        } else {
-            "failure group lacks a known kind"
-        };
-        for member in &group.findings {
-            if !(known && rows.contains(member)) && listed.insert(member) {
-                members.push(member.clone());
-                described.push(format!("{member} ({reason})"));
-            }
+    for (id, reason) in unknown.chain(apart) {
+        if listed.insert(id) {
+            members.push(id.to_owned());
+            described.push(format!("{id} ({reason})"));
         }
     }
     subjects.extend(members);
@@ -509,16 +534,24 @@ fn settled<'a>(context: &'a Context) -> impl Iterator<Item = &'a (&'a Job, Outco
 /// verdict of that calibration judges. The supervisor keeps the campaign
 /// `calibration` for them and admits the class `control` in no other, so a row
 /// of that class in another campaign contradicts itself and is no control here.
-/// Nor is one whose `purpose` is another one, or whose settled result has
-/// another class than the attempt that it names finished with.
+/// Nor is one whose `purpose` is another one, or whose settled result is not
+/// borne out by the finish of the attempt that it names: that finish has to stand,
+/// with the class of the result, and with its exit and its signal where both
+/// records hold them.
 fn is_control(job: &Job) -> bool {
     let purpose = job.purpose.as_ref();
-    let settled = job.result.as_ref().map(|result| result.class.as_deref());
     let finished = job.outcome_attempt().and_then(|row| row.finished.as_ref());
+    let same = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a == b);
     job.class.as_deref() == Some("control")
         && job.campaign == "calibration"
         && purpose.is_none_or(|purpose| purpose == "calibration")
-        && (settled.zip(finished)).is_none_or(|(class, finish)| class == Some(&finish.class))
+        && job.result.as_ref().is_none_or(|result| {
+            finished.is_some_and(|finish| {
+                result.class.as_ref() == Some(&finish.class)
+                    && same(result.exit, finish.exit)
+                    && same(result.signal, finish.signal)
+            })
+        })
 }
 
 /// Whether `job` is a control that ended `unsuccessful` as it has to. No

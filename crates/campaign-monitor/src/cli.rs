@@ -21,9 +21,10 @@ SOURCE, one of:
         read one saved `campaign status` snapshot
 
 OPTIONS:
-  --interval SECONDS       watch: least seconds between snapshots, slept
-                           ones included (default 15); behind a fetch
-                           that ran T seconds awake, at least 4T awake
+  --interval SECONDS       watch: the normal pause of the automatic reads,
+                           sleep counted (default 15); `r` shortens it, and
+                           never below 4T awake behind a read that took T
+                           seconds awake, which is the time shown as `fetch`
   --timeout SECONDS        --state: kill the local snapshot command, or
                            the ssh client for --ssh, after this long
                            (default 300)

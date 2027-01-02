@@ -36,7 +36,8 @@ impl App {
     /// replaces the shown error, and an older held one is returned. A held
     /// snapshot whose observation comes again, with no other one between,
     /// keeps its fetch time too, so the age that a resume shows starts at the
-    /// first read of that run.
+    /// first read of that run; where the resume shows the observation that was
+    /// shown before, that one's fetch time stays.
     pub fn apply(&mut self, mut fetch: Fetch) -> Option<Arc<Derived>> {
         self.fetch_ms = Some(millis(fetch.awake));
         self.latest_failed = fetch.result.is_err();
@@ -164,9 +165,16 @@ pub(super) fn same_observation(a: &Derived, b: &Derived) -> bool {
 
 /// Whether `a` and `b` are one observation that says the same throughout: the
 /// signals, and each fact that a person can act on, as a job, a target, a
-/// decision, the state's path, or whether an operand can be copied.
+/// decision, the state's path, or whether an operand can be copied; the trend,
+/// which a sample of another reader of the history changes; and the failure
+/// groups as they were fetched, since two can read alike.
 fn alike(a: &Derived, b: &Derived) -> bool {
-    a.snapshot == b.snapshot && a.signals == b.signals && a.altered == b.altered
+    let groups = Tab::Findings.index();
+    a.snapshot == b.snapshot
+        && a.signals == b.signals
+        && a.altered == b.altered
+        && a.attempts == b.attempts
+        && a.keys[groups] == b.keys[groups]
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {

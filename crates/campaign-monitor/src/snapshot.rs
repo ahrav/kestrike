@@ -457,6 +457,14 @@ const STATUSES: [&str; 6] = [
     "insufficient-evidence",
 ];
 
+/// Why the supervisor lets a finding wait with no step: it kept no bundle of the
+/// failure to replay.
+const NO_BUNDLE: [&str; 2] = ["no retained child bundle", "no retained bundle"];
+
+/// Why it lets one wait behind a step: the finding lacks a fact that its replay
+/// is compared with.
+const NO_FACTS: &str = "stored replay digest or terminal is absent";
+
 impl FindingRow {
     pub fn profile(&self) -> Option<&str> {
         self.verified.as_ref()?["admission"]["job"]["experiment"]["profile"].as_str()
@@ -494,10 +502,11 @@ impl FindingRow {
     /// string for a `complete` state, null for an `interrupted` state and one of
     /// the two for any other state, and a record without a boolean `stalled` or
     /// a string or null `limit_hit`. The supervisor writes those two to no wait,
-    /// so a wait stands without both of them where it has no latest step or an
-    /// `interrupted` one or a `complete` one with a recognized status. A saved
-    /// wait that holds either one is read as the record that they belong to,
-    /// which needs both of them and a latest step.
+    /// so a wait stands without both of them in the shapes that it writes: for
+    /// one of the reasons of `NO_BUNDLE` with no latest step, or for `NO_FACTS`
+    /// with one of this finding that is `interrupted`, or `complete` with a
+    /// recognized status. A saved wait that holds either one is read as the
+    /// record that they belong to, which needs both of them and a latest step.
     pub fn triage_state(&self) -> &str {
         let Some(triage) = &self.triage else {
             return if self.verified.is_some() {
@@ -516,14 +525,19 @@ impl FindingRow {
             return "pending";
         }
         if triage["state"] == "waiting" {
-            if !triage["reason"].is_string() {
+            let Some(reason) = triage["reason"].as_str() else {
                 return "held";
-            }
+            };
             if triage.get("stalled").is_none() && triage.get("limit_hit").is_none() {
-                return match triage.get("latest").map(latest_state) {
-                    Some("held" | "unknown") => "held",
-                    _ => "waiting",
+                let sound = match triage.get("latest") {
+                    None => NO_BUNDLE.contains(&reason),
+                    Some(latest) => {
+                        reason == NO_FACTS
+                            && latest["finding"] == self.id.as_str()
+                            && !matches!(latest_state(latest), "held" | "unknown")
+                    }
                 };
+                return if sound { "waiting" } else { "held" };
             }
         }
         step_state(triage)

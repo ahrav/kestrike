@@ -227,35 +227,40 @@ impl Screen for Scripted {
 
 /// `r` asks for a refresh, its fetch returns, and a second `r` stands behind it
 /// in the same batch: that one is still owed a fetch, and the next one that
-/// returns answers it. Rejects a frame that takes the end of the fetch behind
-/// the second `r`, whose answer it then is, a request that no fetch ends, and a
-/// second request that stays on screen and never reaches the poller.
+/// returns answers it. So it is where the second `r` comes while the returned
+/// fetch is not yet handed over, since its snapshot is still derived. Rejects a
+/// frame that takes the end of the fetch behind the second `r`, whose answer it
+/// then is, a request that no fetch ends, a second request that stays on screen
+/// and never reaches the poller, and a mark that counts from the first of the
+/// two, which goes out while the second is owed.
 #[test]
 fn a_refresh_asked_behind_a_returned_fetch_waits_for_the_next_one() {
-    let press = |c: char| Msg::Input(Event::Key(KeyEvent::from(KeyCode::Char(c))));
-    let mut app = Monitor::new();
-    let row = json!({"id": "q", "profile": "get", "campaign": "c", "run": 0, "variant": "v",
-                     "state": "queued", "attempts_allowed": 1});
-    let jobs = |observed_ms: u64| parsed(json!({"observed_ms": observed_ms, "jobs": [row]}));
-    app.feed(jobs(10_000_000), Duration::ZERO);
-    for c in ['4', 'f', 'f'] {
-        let key = KeyEvent::from(KeyCode::Char(c));
-        super::press(&mut app, &Keymap::default_map(), key);
+    for handed_over in [true, false] {
+        let press = |c: char| Msg::Input(Event::Key(KeyEvent::from(KeyCode::Char(c))));
+        let mut app = Monitor::new();
+        let row = json!({"id": "q", "profile": "get", "campaign": "c", "run": 0, "variant": "v",
+                         "state": "queued", "attempts_allowed": 1});
+        let jobs = |observed_ms: u64| parsed(json!({"observed_ms": observed_ms, "jobs": [row]}));
+        app.feed(jobs(10_000_000), Duration::ZERO);
+        for c in ['4', 'f', 'f'] {
+            let key = KeyEvent::from(KeyCode::Char(c));
+            super::press(&mut app, &Keymap::default_map(), key);
+        }
+        let mut fetched = |observed_ms| {
+            Msg::Fetched(Fetch::now(
+                Ok(app.derive(jobs(observed_ms))),
+                Duration::ZERO,
+            ))
+        };
+        let mut between = vec![fetched(10_015_000), press('r')];
+        if !handed_over {
+            between.reverse();
+        }
+        let script = vec![vec![press('r')], between, vec![fetched(10_030_000)]];
+        let played = play(&mut app, script);
+        assert_eq!(played.pending, [false, true, true, false], "{handed_over}");
+        assert_eq!(played.taken, [true, true], "{handed_over}");
     }
-    let mut fetched = |observed_ms| {
-        Msg::Fetched(Fetch::now(
-            Ok(app.derive(jobs(observed_ms))),
-            Duration::ZERO,
-        ))
-    };
-    let script = vec![
-        vec![press('r')],
-        vec![fetched(10_015_000), press('r')],
-        vec![fetched(10_030_000)],
-    ];
-    let played = play(&mut app, script);
-    assert_eq!(played.pending, [false, true, true, false]);
-    assert_eq!(played.taken, [true, true]);
 }
 
 /// `settling` is the one job that is not settled, so Jobs lists it alone under

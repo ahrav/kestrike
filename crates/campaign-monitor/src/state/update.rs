@@ -120,7 +120,7 @@ impl App {
         match action {
             Action::Quit => return Effect::Quit,
             Action::Refresh => {
-                self.refresh_asked.get_or_insert_with(Instant::now);
+                self.refresh_asked = Some(Instant::now());
                 return Effect::Refresh;
             }
             Action::Help => {

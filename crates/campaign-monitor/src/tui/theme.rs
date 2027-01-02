@@ -5,7 +5,6 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::outcome::{Domain, Outcome};
 use crate::signals::Severity;
@@ -57,8 +56,8 @@ impl ColorDepth {
 /// The symbols the views draw. Views draw Unicode; [`Glyphs::Ascii`] maps
 /// every non-ASCII symbol they use to an ASCII one after the frame is
 /// drawn, so a console without those glyphs shows the same layout. Box
-/// borders stay as drawn, and so does the text that [`Glyphs::literal`]
-/// marked.
+/// borders stay as drawn, and so does the text in a style of
+/// [`Glyphs::literal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyphs {
     Unicode,
@@ -92,29 +91,22 @@ const ASCII: [(&str, &str); 21] = [
 ];
 
 impl Glyphs {
-    /// The zero-width character that marks a drawn symbol as literal text until
-    /// [`Glyphs::apply`] takes it off: the last of the variation selectors, which
-    /// no symbol of `ASCII` has a form for. A path can hold one that is in use,
-    /// as U+FE0E, behind a middle dot, and such a pair is drawn as it is.
-    const LITERAL: char = '\u{e01ef}';
+    /// The mark of a drawn cell as literal text, until [`Glyphs::apply`] takes
+    /// it off: a bit of its style that names no modifier. ratatui-core 0.1.2
+    /// names the bits 0, `BOLD`, to 8, `CROSSED_OUT`, and keeps another one as it
+    /// merges styles. The mark stands beside the text, so no text can hold it, and
+    /// nothing of a text is ever taken for it. A control character cannot be the
+    /// mark, since ratatui draws none.
+    const LITERAL: Modifier = Modifier::from_bits_retain(1 << 15);
 
-    /// `text` marked so that [`Glyphs::apply`] leaves it as written. A
-    /// command needs it: with a stand-in in its state path it would name
-    /// another directory.
-    pub fn literal(self, text: &str) -> String {
-        let mut marked = String::with_capacity(text.len());
-        for symbol in text.graphemes(true) {
-            marked.push_str(symbol);
-            if self == Self::Ascii && Self::redrawn(symbol) {
-                marked.push(Self::LITERAL);
-            }
+    /// `style` for text that [`Glyphs::apply`] leaves as written. A command
+    /// needs it: with a stand-in in its state path it would name another
+    /// directory.
+    pub fn literal(self, style: Style) -> Style {
+        match self {
+            Self::Unicode => style,
+            Self::Ascii => style.add_modifier(Self::LITERAL),
         }
-        marked
-    }
-
-    /// Whether `symbol`, less its marks, has a stand-in.
-    fn redrawn(symbol: &str) -> bool {
-        Self::ascii(symbol.trim_end_matches(Self::LITERAL)).is_some()
     }
 
     /// The ASCII stand-in for `symbol`, or `None` for a symbol drawn as is.
@@ -131,13 +123,10 @@ impl Glyphs {
             return;
         }
         for cell in &mut buffer.content {
-            if let Some(ascii) = Self::ascii(cell.symbol()) {
+            if cell.modifier.contains(Self::LITERAL) {
+                cell.modifier.remove(Self::LITERAL);
+            } else if let Some(ascii) = Self::ascii(cell.symbol()) {
                 cell.set_symbol(ascii);
-            } else if let Some(text) = cell.symbol().strip_suffix(Self::LITERAL)
-                && Self::redrawn(text)
-            {
-                let text = text.to_owned();
-                cell.set_symbol(&text);
             }
         }
     }
@@ -289,6 +278,10 @@ pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::layout::Rect;
+    use ratatui::text::{Line, Span};
+    use ratatui::widgets::Widget;
+
     use super::*;
 
     #[test]
@@ -353,5 +346,32 @@ mod tests {
             assert!(ascii.is_ascii() && ascii.len() == 1, "{unicode} -> {ascii}");
         }
         assert_eq!(Glyphs::ascii("x"), None);
+    }
+
+    /// Three middle dots stand side by side on a drawn line, and the one between
+    /// the two others is literal text. Rejects a stand-in for that one or none for
+    /// its neighbors, as from a mark that is read off the cell beside, a mark that
+    /// stays in a cell and reaches the terminal, and a library that names the bit
+    /// of the mark as a modifier of its own.
+    #[test]
+    fn a_literal_cell_keeps_its_symbol_and_no_cell_keeps_the_mark() {
+        assert!(!Modifier::all().intersects(Glyphs::LITERAL));
+        for (glyphs, drawn) in [(Glyphs::Unicode, "···"), (Glyphs::Ascii, "-·-")] {
+            let bold = Style::new().add_modifier(Modifier::BOLD);
+            let line = Line::from(vec![
+                Span::raw("·"),
+                Span::styled("·", glyphs.literal(bold)),
+                Span::raw("·"),
+            ]);
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+            line.render(buffer.area, &mut buffer);
+            glyphs.apply(&mut buffer);
+            let cells = buffer.content.iter();
+            let shown: String = cells.clone().map(|cell| cell.symbol()).collect();
+            assert_eq!(shown, drawn, "{glyphs:?}");
+            let modifiers: Vec<_> = cells.map(|cell| cell.modifier).collect();
+            let none = Modifier::empty();
+            assert_eq!(modifiers, [none, Modifier::BOLD, none], "{glyphs:?}");
+        }
     }
 }
