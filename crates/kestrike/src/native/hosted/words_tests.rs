@@ -17,6 +17,7 @@ use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 use crate::native::hosted_tests::reaches;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 #[path = "words_tests/at_once.rs"]
 mod at_once;
@@ -400,6 +401,89 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
         check(Some(&whole), SEED, CYCLE, (2, 100), Arm::Control),
         Some("check:concurrent")
     );
+}
+
+/// An owner that no start can state is not read. A start states the endpoint whose reply decided a put, which is an index among a driver's clients and so 65,534 at the most, and it states a session only of an endpoint it read: of that endpoint's active session, the tenure that the session's READY named and the owner boot nonce of its CHALLENGE. That is a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292, and a nonce that is not zero, since a HELLO alone bears an owner nonce of zero. The owner `0:a0..a0:1.2` reads whole. Each other text is that owner with one value that no start states, which is an odd epoch, the first value beyond an end of a range, a generation of 2^32, the first that its type does not hold, or the largest number its place takes; or endpoint 65,535 or 65,536 with no session; or, last, that owner's session with no endpoint.
+///
+/// The case rejects a reader that takes the tenure as two numbers, the nonce as any 32 digits and the endpoint as any number, and that reads the endpoint and the session apart: under it a later tenure of `1.3` stands above `1.2`, and an event arm of the check passes a status that no run wrote.
+#[test]
+fn an_owner_that_no_start_can_state_is_not_read() {
+    let nonce = "a0".repeat(16);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0, (1, 2))),
+    };
+    assert_eq!(Publisher::read(&format!("0:{nonce}:1.2")), Some(whole));
+    let unstated = [
+        // An odd epoch is a candidate's, and 4,294,967,294 is even and above the largest.
+        format!("0:{nonce}:1.1"),
+        format!("0:{nonce}:1.3"),
+        format!("0:{nonce}:1.4294967293"),
+        format!("0:{nonce}:1.4294967294"),
+        format!("0:{nonce}:1.4294967295"),
+        // A generation of zero, of 4,294,967,295, at which no session is activated, of 2^32, and of the largest number its place takes.
+        format!("0:{nonce}:0.2"),
+        format!("0:{nonce}:4294967295.2"),
+        format!("0:{nonce}:4294967296.2"),
+        format!("0:{nonce}:18446744073709551615.2"),
+        // An owner boot nonce of zero.
+        format!("0:{}:1.2", "0".repeat(32)),
+        // An epoch of zero names a tenure whose attempt has not activated, and no READY names one.
+        format!("0:{nonce}:1.0"),
+        // The first index that no driver holds, with a session and with none, the first that sixteen bits do not hold, and the largest number its place takes.
+        format!("65535:{nonce}:1.2"),
+        "65535:-:-".to_owned(),
+        "65536:-:-".to_owned(),
+        format!("4294967295:{nonce}:1.2"),
+        // A session of no endpoint.
+        format!("-:{nonce}:1.2"),
+    ];
+    let read: Vec<&String> = (unstated.iter())
+        .filter(|text| Publisher::read(text).is_some())
+        .collect();
+    assert!(read.is_empty(), "read as an owner: {read:#?}");
+}
+
+/// The reader takes each form at the ends of its bounds: each text here reads back as the owner written beside it. The bounds are of the form, and no owner here was made by [`Publisher::of`]: an endpoint of 0 to 65,534, the last index among the most clients a driver takes, or none; and beside an endpoint a session or none, which is an owner boot nonce of 1 to the largest, a [`ShardGeneration`] of 1 to 4,294,967,294, the last at which a session is activated, and an [`ActivatedEpoch`] that an attempt activated, of 2 to 4,294,967,292. The owners here stand at both ends of each of those ranges and in each form of absence: neither an endpoint nor a session, and an endpoint with no session. Each text is written out beside its owner, so the case holds the writer to that text as well.
+///
+/// The case rejects a reader that is narrower than those bounds: one that takes the generation or the epoch into a shorter number, or holds the endpoint to the two of the program's own words, refuses a text here.
+#[test]
+fn each_owner_a_start_can_state_reads_back_from_its_text() {
+    // Each tenure is one its types admit: a generation, and an epoch that an attempt activated.
+    let tenure = |generation: u64, epoch: u32| {
+        let generation = ShardGeneration::new(generation).expect("premise: a generation");
+        let epoch = ActivatedEpoch::new(epoch).expect("premise: an epoch");
+        assert!(epoch.is_activated(), "premise: an activated epoch");
+        (generation.get(), epoch.get())
+    };
+    let stated = |endpoint, session| Publisher { endpoint, session };
+    let (low, high) = (tenure(1, 2), tenure(4_294_967_294, 4_294_967_292));
+    let (narrow, wide) = (tenure(4_294_967_294, 2), tenure(1, 4_294_967_292));
+    let owners = [
+        ("-:-:-", stated(None, None)),
+        ("0:-:-", stated(Some(0), None)),
+        ("65534:-:-", stated(Some(65_534), None)),
+        (
+            "0:00000000000000000000000000000001:1.2",
+            stated(Some(0), Some((1, low))),
+        ),
+        (
+            "1:ffffffffffffffffffffffffffffffff:4294967294.4294967292",
+            stated(Some(1), Some((u128::MAX, high))),
+        ),
+        (
+            "65534:00000000000000000000000000000001:4294967294.2",
+            stated(Some(65_534), Some((1, narrow))),
+        ),
+        (
+            "65534:ffffffffffffffffffffffffffffffff:1.4294967292",
+            stated(Some(65_534), Some((u128::MAX, wide))),
+        ),
+    ];
+    for (text, owner) in owners {
+        assert_eq!(owner.text(), text);
+        assert_eq!(Publisher::read(text), Some(owner), "{text}");
+    }
 }
 
 /// A runtime over the simulated link whose session serves, with a table and an owner's store that hold the fill set's largest object.

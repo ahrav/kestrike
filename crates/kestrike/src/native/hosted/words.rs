@@ -64,8 +64,8 @@ const PUT_FIRST: u8 = 100;
 const PUT_LAST: u8 = ABSENT - 1;
 /// The number of the object no step puts.
 const ABSENT: u8 = 255;
-/// The time to live every put asks, in milliseconds, and its cache version: a cycle begins on a wiped store.
-const TTL_MS: u32 = 3_600_000;
+/// The time to live every put asks, in milliseconds, and its cache version: a cycle begins on a wiped store. The life is six hours because an exercise with a change of owner in its middle has to end inside an object's life: a get behind that life misses, and the miss does not say whether the change of owner or the clock took the object.
+const TTL_MS: u32 = 21_600_000;
 const VERSION: u64 = 1;
 /// How long a step waits ahead of a request it submits again.
 const AGAIN: Duration = Duration::from_millis(1);
@@ -751,8 +751,11 @@ impl Publisher {
         }
     }
 
-    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text.
+    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the endpoint that decided a put, an index that a driver can hold, and a session of such an endpoint alone, from its row: a session that a READY activated, whose owner boot nonce is not zero, which a HELLO's alone is, and whose tenure is that of a session an owner activates ([`Session::is_activated`](crate::storage::Session::is_activated)): a shard generation below 2^32 - 1, which [`Session::activate`](crate::storage::Session::activate) refuses, and an epoch that an attempt activated.
     fn read(text: &str) -> Option<Self> {
+        use crate::net::MAX_PEERS;
+        use crate::net::ownership::{ActivatedEpoch, ShardGeneration, session_of};
+        use crate::storage::Session;
         let mut values = text.split(':');
         let (endpoint, nonce, tenure) = (values.next()?, values.next()?, values.next()?);
         if values.next().is_some() {
@@ -760,7 +763,10 @@ impl Publisher {
         }
         let endpoint = match endpoint {
             "-" => None,
-            endpoint => Some(number(endpoint)?),
+            endpoint => {
+                let held = |endpoint: &u32| (*endpoint as usize) < MAX_PEERS;
+                Some(number(endpoint).filter(held)?)
+            }
         };
         let session = match (nonce, tenure) {
             ("-", "-") => None,
@@ -769,7 +775,13 @@ impl Publisher {
                 let digits = nonce.len() == 32 && nonce.bytes().all(digit);
                 let nonce = digits.then(|| u128::from_str_radix(nonce, 16).ok())??;
                 let (generation, epoch) = tenure.split_once('.')?;
-                Some((nonce, (number(generation)?, number(epoch)?)))
+                let generation = ShardGeneration::new(number(generation)?)?;
+                let epoch = ActivatedEpoch::new(number(epoch)?)?;
+                let session = session_of(generation.get() as u32, epoch.get());
+                if endpoint.is_none() || !Session::is_activated(session) || nonce == 0 {
+                    return None;
+                }
+                Some((nonce, (generation.get(), epoch.get())))
             }
         };
         Some(Self { endpoint, session })
