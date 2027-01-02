@@ -25,6 +25,20 @@ name one as the kernel crate can. A planted reader in a sibling crate's
 `src` fails the case, also at the path that a listed reader has under the
 kernel crate's `src`.
 
+One function judges the tree and each planted reader: it reads the
+sources of the `src` trees and, behind them, the files that a binary takes
+from outside those trees. A reader planted among the kernel crate's
+sources, one among a sibling crate's and one among the files outside are
+each found through it, so a check that dropped either read fails the case.
+A source is a test source by its path below its crate's directory, as it
+was while the case read one crate: the workspace admits a crate of any
+name, and a crate whose name ends in `_tests` holds sources that are no
+tests. The case writes a workspace of one such crate, and its scan finds
+the reader in that crate's `src` and passes the test sources beside it.
+The guard over the status's readers, in the same file, asks the
+convention the same way in both of its checks and takes each planted
+reader through the scan that judges the tree.
+
 The record's reference no longer says that no production caller accepts a
 report. It names the word as the one that does, and states as before that
 no production caller seals or builds one: the host agent that seals a

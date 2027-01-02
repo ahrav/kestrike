@@ -3695,23 +3695,34 @@ fn names_report(text: &str) -> bool {
 
 /// The non-test sources of `sources`, given by their path from the workspace's root, outside [`READERS`] whose
 /// tokens include `HostReport` or `VolumeEntry`.
-fn unlisted_readers(sources: &[(String, String)]) -> Vec<String> {
+fn unlisted_readers<'a>(sources: impl IntoIterator<Item = &'a (String, String)>) -> Vec<String> {
     sources
-        .iter()
+        .into_iter()
         .filter(|(path, text)| {
-            !test_source(path) && !READERS.contains(&path.as_str()) && names_report(text)
+            !test_source(in_crate(path)) && !READERS.contains(&path.as_str()) && names_report(text)
         })
         .map(|(path, _)| path.clone())
         .collect()
+}
+
+/// The readers of a report type that stand in no list: the unlisted readers ([`unlisted_readers`]) among
+/// `workspace`, the sources of the workspace's `src` trees, and behind them those among `outside`, the files that
+/// a binary takes from outside those trees. The guard judges the tree through this function and each of its
+/// controls plants its reader through it, in one arm or the other.
+fn unlisted<'a>(
+    workspace: impl IntoIterator<Item = &'a (String, String)>,
+    outside: &[(String, String)],
+) -> Vec<String> {
+    [unlisted_readers(workspace), unlisted_readers(outside)].concat()
 }
 
 /// The paths of [`READERS`] that `sources` lacks, holds as a test source or holds with no `HostReport` or
 /// `VolumeEntry` token.
 fn stale_readers(sources: &[(String, String)]) -> Vec<&'static str> {
     let reads = |listed: &str| {
-        sources
-            .iter()
-            .any(|(path, text)| path == listed && !test_source(path) && names_report(text))
+        sources.iter().any(|(path, text)| {
+            path == listed && !test_source(in_crate(path)) && names_report(text)
+        })
     };
     READERS
         .into_iter()
@@ -3727,6 +3738,18 @@ fn test_source(path: &str) -> bool {
     name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
 }
 
+/// The part of `path`, a source's path from the workspace's root, below its crate's directory `crates/<member>`:
+/// for a source of a `src` tree, `src` and the path below it. The convention on test paths ([`test_source`]) is
+/// asked of this part, so the name of a crate, which the workspace admits with any ending, makes none of its
+/// sources a test source. A path that names no file below a crate's directory is returned whole.
+fn in_crate(path: &str) -> &str {
+    let mut parts = path.splitn(3, '/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some("crates"), Some(_), Some(below)) => below,
+        _ => path,
+    }
+}
+
 /// REPORTS-CONFER-NO-AUTHORITY at the readers: among the workspace's `src` trees no non-test source outside the
 /// allowlist names `HostReport` or `VolumeEntry` as a token, so a new source that names a report type joins the
 /// list in review, and every listed source names one, so the list holds exactly the sources that do. The scan
@@ -3735,9 +3758,13 @@ fn test_source(path: &str) -> bool {
 /// kernel crate's `src` alone passes. A comment and a longer identifier name no type, a planted source that names
 /// `VolumeEntry` outside the list fails the check, and a listed source that is absent or names a type only in a
 /// comment reads as stale. A file that a binary takes from outside the `src` trees by a followed `path` attribute
-/// (`clients_closed_tests::reached`) is read as a source outside the list. The check reads type names, so a
-/// source that holds an accepted report through an inferred type passes it, as the source of the reconciler's
-/// word `report` does.
+/// (`clients_closed_tests::reached`) is read as a source outside the list. The tree and each planted reader are
+/// judged by one function ([`unlisted`]): a reader planted among the kernel crate's sources, one among a sibling
+/// crate's and one among the files outside the `src` trees are each found by it, so a check that dropped either
+/// arm fails. A source is a test source by its path below its crate's directory: the scan of a workspace that the
+/// case writes finds the reader in the `src` of a crate named `example_tests` and passes the test sources beside
+/// it. The check reads type names, so a source that holds an accepted report through an inferred type passes it,
+/// as the source of the reconciler's word `report` does.
 #[test]
 fn report_types_appear_only_in_the_allowed_readers() {
     let _memory = crate::host::plan::tests::holding_mib(350);
@@ -3756,16 +3783,10 @@ fn report_types_appear_only_in_the_allowed_readers() {
             "the scan reads {read}, which names a report type"
         );
     }
-    // The unlisted readers among the workspace's sources and `outside`, the files that a binary takes from outside
-    // the `src` trees.
-    let unlisted = |outside: &[(String, String)]| {
-        [unlisted_readers(sources), unlisted_readers(outside)].concat()
-    };
-    assert_eq!(unlisted(reached()), Vec::<String>::new());
+    let reader = "fn plan(entry: &VolumeEntry) {}";
+    assert_eq!(unlisted(sources, reached()), Vec::<String>::new());
     assert_eq!(
-        unlisted(&reached_outside(&reaching(
-            "fn plan(entry: &VolumeEntry) {}"
-        ))),
+        unlisted(sources, &reached_outside(&reaching(reader))),
         [REACHED],
         "control: a reader that a binary takes from outside `src`, which a check of the `src` trees alone passes"
     );
@@ -3777,7 +3798,7 @@ fn report_types_appear_only_in_the_allowed_readers() {
         "fn count(entries: VolumeEntryCount) {}",
     ] {
         assert_eq!(
-            unlisted_readers(&plant(planted, named)),
+            unlisted(sources.iter().chain(&plant(planted, named)), reached()),
             Vec::<String>::new(),
             "{named}"
         );
@@ -3796,10 +3817,9 @@ fn report_types_appear_only_in_the_allowed_readers() {
         [standbys, owner],
         "control: a listed source that names no report type, and one that is absent"
     );
-    let reader = "fn plan(entry: &VolumeEntry) {}";
     let child = "crates/kestrike/src/failover/report/publish.rs";
     assert_eq!(
-        unlisted_readers(&plant(child, reader)),
+        unlisted(sources.iter().chain(&plant(child, reader)), reached()),
         [child],
         "control: a production child of the report module is outside the allowlist"
     );
@@ -3808,15 +3828,43 @@ fn report_types_appear_only_in_the_allowed_readers() {
         "crates/kestrike-reconciler/src/failover/report.rs",
     ] {
         assert_eq!(
-            unlisted_readers(&plant(sibling, reader)),
+            unlisted(sources.iter().chain(&plant(sibling, reader)), reached()),
             [sibling],
             "control: a reader in a sibling crate's `src`, which a check of the kernel crate's `src` alone passes"
         );
     }
     assert_eq!(
-        unlisted(&plant(planted, reader)),
+        unlisted(sources.iter().chain(&plant(planted, reader)), reached()),
         [planted],
         "control: a reader outside the allowlist"
+    );
+    // A workspace of one crate, whose name ends as a test directory's does. Below its `src` stand a reader and
+    // three test sources that name the type, and outside its `src` a reader and a test source of a binary.
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "report-readers", 0o700);
+    let member = "crates/example_tests";
+    let inner = "crates/example_tests/src/cases_tests";
+    std::fs::create_dir_all(root.join(inner)).unwrap();
+    std::fs::write(root.join(member).join("Cargo.toml"), "[package]").unwrap();
+    for source in ["src/lib.rs", "src/tests.rs", "src/plan_tests.rs"] {
+        std::fs::write(root.join(member).join(source), reader).unwrap();
+    }
+    std::fs::write(root.join(inner).join("plan.rs"), reader).unwrap();
+    let scanned = crate::oracle::guard_tests::workspace_within(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(scanned.len(), 4, "the scan reads each source of the crate");
+    let beside = [
+        plant("crates/example_tests/tests/support/plan.rs", reader),
+        plant("crates/example_tests/tests/support/plan_tests.rs", reader),
+    ]
+    .concat();
+    assert_eq!(
+        unlisted(&scanned, &beside),
+        [
+            "crates/example_tests/src/lib.rs",
+            "crates/example_tests/tests/support/plan.rs"
+        ],
+        "control: a reader in the `src` of a crate whose name ends in `_tests`, which the scan itself finds, and \
+         one that a binary of that crate takes from outside `src`, each beside the test sources of its arm"
     );
 }
 
@@ -3889,7 +3937,7 @@ fn the_count_of_frames_of_another_version_is_a_ticket_s_and_no_other_source_name
     );
 }
 
-fn status_readers(sources: &[(String, String)]) -> Vec<String> {
+fn status_readers<'a>(sources: impl IntoIterator<Item = &'a (String, String)>) -> Vec<String> {
     let names_status = |text: &str| {
         (text.contains("StatusReader") || text.contains("ReconcilerStatus"))
             && crate::oracle::guard_tests::tokens(text)
@@ -3897,9 +3945,9 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
                 .any(|token| matches!(token, "StatusReader" | "ReconcilerStatus"))
     };
     sources
-        .iter()
+        .into_iter()
         .filter(|(path, text)| {
-            !test_source(path)
+            !test_source(in_crate(path))
                 && !path.starts_with("crates/kestrike/src/failover/report/status/")
                 && names_status(text)
         })
@@ -3918,7 +3966,10 @@ fn status_readers(sources: &[(String, String)]) -> Vec<String> {
 /// either, the reconciler's status file, among the workspace's `src` trees and the files that a binary takes from
 /// outside them alike: a planted call of each in such a file is found, which a scan of the `src` trees alone
 /// passes. That file hands the part on under one name, `zone_part`, and one further source names it, the
-/// reconciler's `viewers.rs`, which holds the word `sealed`: a planted second caller is found.
+/// reconciler's `viewers.rs`, which holds the word `sealed`: a planted second caller is found. A planted reader
+/// among the workspace's sources goes through the scan that judges the tree, so a scan that dropped those
+/// sources fails. A source is a test source by its path below its crate's directory ([`in_crate`]): one in the
+/// `src` of a crate named `example_tests` that accepts a status and calls `zone_part` is found by each check.
 #[test]
 fn no_production_source_outside_the_status_module_reads_a_status() {
     let _memory = crate::host::plan::tests::holding_mib(350);
@@ -3946,7 +3997,7 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
                 let mut tokens = crate::oracle::guard_tests::tokens(text).into_iter();
                 tokens.any(|token| token == function)
             };
-            !test_source(path) && !module && text.contains(function) && named()
+            !test_source(in_crate(path)) && !module && text.contains(function) && named()
         };
         let mut found: Vec<String> = (sources.iter().chain(outside).filter(names))
             .map(|(path, _)| path.clone())
@@ -3991,6 +4042,16 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         [run, status, viewers],
         "control: a second caller of zone_part"
     );
+    // A source in the `src` of a crate whose name ends as a test directory's does: it accepts a status and calls
+    // `zone_part`.
+    let named_tests = "crates/example_tests/src/lib.rs";
+    let reads = "fn tick(reader: &mut StatusReader, state: &Path) { let _ = status::zone_part(state, writer, key, zone); }";
+    let in_tests_crate = [(named_tests.to_owned(), reads.to_owned())];
+    assert_eq!(
+        callers("zone_part", &in_tests_crate),
+        [named_tests, status, viewers],
+        "control: a caller of zone_part in the `src` of a crate whose name ends in `_tests`"
+    );
     // Each name stands once in each source that holds it: the status file calls each accessor at one place and
     // declares `zone_part` once, and the source of the word `sealed` calls `zone_part` at one place. A second
     // call inside either file, as a tick's or the word `report`'s would be, names the function a second time.
@@ -4008,18 +4069,20 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
     ] {
         assert_eq!(named(path, function), 1, "{function} in {path}");
     }
-    // The status readers among the workspace's sources and `outside`, the files that a binary takes from outside
-    // the `src` trees.
-    let scan =
-        |outside: &[(String, String)]| [status_readers(sources), status_readers(outside)].concat();
-    assert_eq!(scan(reached()), Vec::<String>::new());
+    // The status readers among the workspace's sources with `planted` among them, and behind them those among
+    // `outside`, the files that a binary takes from outside the `src` trees.
+    let scan = |planted: &[(String, String)], outside: &[(String, String)]| {
+        let workspace = sources.iter().chain(planted);
+        [status_readers(workspace), status_readers(outside)].concat()
+    };
+    assert_eq!(scan(&[], reached()), Vec::<String>::new());
     let plant = |text: &str| (run.to_owned(), text.to_owned());
     for named in [
         "// a StatusReader in prose",
         "fn count(readers: StatusReaderCount) {}",
     ] {
         assert_eq!(
-            status_readers(&[plant(named)]),
+            scan(&[plant(named)], reached()),
             Vec::<String>::new(),
             "{named}"
         );
@@ -4028,19 +4091,28 @@ fn no_production_source_outside_the_status_module_reads_a_status() {
         "fn zones(reader: &mut StatusReader, bytes: &[u8]) {}",
         "fn zones(status: &ReconcilerStatus) -> usize { status.zones.len() }",
     ] {
-        assert_eq!(status_readers(&[plant(reader)]), [run], "control: {reader}");
+        assert_eq!(
+            scan(&[plant(reader)], reached()),
+            [run],
+            "control: {reader}"
+        );
         let elsewhere = "crates/kestrike-aws/src/failover/report/status/codec.rs";
         assert_eq!(
-            status_readers(&[(elsewhere.to_owned(), reader.to_owned())]),
+            scan(&[(elsewhere.to_owned(), reader.to_owned())], reached()),
             [elsewhere],
             "control: {reader} under the status module's path in another crate"
         );
         assert_eq!(
-            scan(&reached_outside(&reaching(reader))),
+            scan(&[], &reached_outside(&reaching(reader))),
             [REACHED],
             "control: {reader} in a file that a binary takes from outside `src`, which a scan of the `src` trees alone passes"
         );
     }
+    assert_eq!(
+        scan(&in_tests_crate, reached()),
+        [named_tests],
+        "control: a reader in the `src` of a crate whose name ends in `_tests`"
+    );
 }
 
 /// The schema gate: the contract's sealed schema-2 report refuses with `Schema { found: 2 }` before the key lookup,

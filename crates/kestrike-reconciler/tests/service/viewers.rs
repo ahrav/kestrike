@@ -1,5 +1,8 @@
 //! The read-only words `sealed` and `report`, run as the built program over the sealed fixtures of the two
-//! operator contracts, `failover/report/status_contract.json` and `failover/report/contract.json` in `kestrike`.
+//! operator contracts, `failover/report/status_contract.json` and `failover/report/contract.json` in `kestrike`,
+//! and over one report that a case seals itself from the entries of two of the report contract's cases. A
+//! `status.json` that stands beside a seal is a document of format 13 or of the format above the build's, which
+//! the case writes out, or the document that the build's own writer gives; the word reads none of them.
 //!
 //! Every run goes through [`run_with`], which holds the scratch directory, the state directory below it
 //! included, to what it held ahead of the run: the same entries with their mode, their modification time and
@@ -9,6 +12,10 @@
 use std::ffi::OsStr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
+use kestrike::failover::report::status::HoldAlarm;
+use kestrike::failover::rollout::{GateReading, published};
+use kestrike::failover::zone_loop::observe::Completeness;
+use kestrike::failover::zone_loop::status::{Holds, ZoneStatus};
 use kestrike_reconciler::state::LockedState;
 use kestrike_reconciler::status;
 
@@ -471,23 +478,94 @@ mod sealed {
         write_with_mode(&path, document.to_string().as_bytes(), 0o600);
     }
 
-    /// A whole status document of the format this build writes, of the configured zone and directory file, with
-    /// `tick` as its tick and `part` as its part. Each member that the reader of a repair's base takes of a
-    /// document (`base::read`) stands in it as a tick that admitted the directory file writes it, so a word
-    /// that asked whether the document is current, by its format or through that reader, takes this one.
-    fn current(scratch: &Scratch, tick: u64, part: &Value) -> Value {
-        let directory = scratch.path().join("directory.json");
-        json!({
-            "format": status::FORMAT,
-            "zone": 1,
-            "tick": tick,
-            "observed_at_us": wall_us(),
-            "run": { "invocation": null, "directory": directory },
-            "directory_version": 1,
-            "directory_read": { "outcome": "admitted", "version": 1 },
-            "directory_held": { "version": 1, "sha256": sha256sum(&directory) },
-            "part": part,
-        })
+    /// A status document of `format` that holds its zone, `tick` as its tick and `part` as its part, and no
+    /// further member. The cases write one of format 13, a format below the one this build writes, and one of
+    /// the format above it.
+    fn bare(format: u32, tick: u64, part: &Value) -> Value {
+        const _: () = assert!(13 < status::FORMAT);
+        json!({ "format": format, "zone": 1, "tick": tick, "part": part })
+    }
+
+    /// The status document that this build's writer, `status::document`, gives for tick `tick` of a run under the
+    /// configuration at `config`, so it holds every member a published document holds. Its part is the part of
+    /// the contract's case `held-raised`, accepted from the case's sealed bytes, at `tick` and with a census that
+    /// the tick read: a gate that stands held on an authorization, where the seal of `one-zone` holds a halted
+    /// one, and a known census, where that seal's reads `null`. The tick's gate reading is that state and reason,
+    /// a pair that a gate publishes together (`published`), and the tick admitted the configured directory file,
+    /// so the reader of a repair's base (`base::read`) takes the document.
+    fn written(config: &Path, tick: u64) -> Value {
+        const CENSUS: (u8, u8) = (3, 8);
+        let contract = contract();
+        let case = &contract["cases"]["held-raised"];
+        let key: [u8; 32] = unhex(contract["key"].as_str().unwrap()).try_into().unwrap();
+        let writer = Host::new(case["view"]["writer"]["host"].as_u64().unwrap()).unwrap();
+        let accepted = StatusKey::derive(&key).sealed_part(writer, Zone(1), &sealed_bytes(case));
+        let mut part = accepted.unwrap().unwrap();
+        part.tick = tick;
+        part.census = Members::Known {
+            used: CENSUS.0.into(),
+            limit: CENSUS.1.into(),
+        };
+        let (state, reason) = (part.gate_state.unwrap(), part.gate_reason);
+        assert!(published(state, reason), "{state:?} {reason:?}");
+        let gate = GateReading {
+            state,
+            reason,
+            hold_alarm: part.gate_hold_alarm == HoldAlarm::Raised,
+            unreleased: 0,
+            transfers: 0,
+            moves: 0,
+            rebuilt: true,
+            halt: None,
+            abandoned: Vec::new(),
+            abandoned_omitted: 0,
+            abandoned_rows: 0,
+            release: None,
+        };
+        let zone_status = ZoneStatus {
+            shards: Vec::new(),
+            census: Some(CENSUS.0.into()),
+            cap: CENSUS.1.into(),
+            cap_below: None,
+            inflight: None,
+            holders: None,
+            holds: Holds::default(),
+            verdicts: None,
+            complete: Completeness::default(),
+            unnamed: None,
+            unjudged: 0,
+            gate: Some(gate),
+            owed: 0,
+            tick,
+            started_us: 0,
+        };
+        let service = config::load_unguarded(config).unwrap();
+        let zone = service.bounds().config();
+        let held = status::Held {
+            version: 1,
+            sha256: sha256sum(&zone.directory),
+        };
+        let context = status::Context {
+            zone: zone.zone.0,
+            alarm: part.store.alarm,
+            run: &status::Run::of(zone, None),
+            read: &status::DirectoryRead::Admitted(held.version),
+            read_sha256: Some(&held.sha256),
+            held: Some(&held),
+            now_us: 0,
+            ended_us: 0,
+            tick_us: zone.tick_us,
+            wall_us: wall_us(),
+            classes: &[],
+            unread: &BTreeMap::new(),
+            fault: None,
+        };
+        let written = status::document(&zone_status, &part, &context);
+        let mut view = case["view"]["zones"][0].clone();
+        view["tick"] = json!(tick);
+        view["census"] = json!({ "used": CENSUS.0, "limit": CENSUS.1 });
+        assert_eq!(written["part"], view);
+        written
     }
 
     /// Under a configuration of zone 2, over the contract's status of two zones, the word prints the part of
@@ -522,11 +600,17 @@ mod sealed {
         assert_eq!(ended(&output), (Some(0), "2\n".to_owned(), String::new()));
     }
 
-    /// Beside a `status.json` that disagrees with `status.sealed`, the word prints the seal's part. Each
-    /// document is a whole one of the format this build writes ([`current`]) and holds, as its `part` and at
-    /// its own top level, a tick and a gate state that the seal does not: tick 76, the tick before the seal's,
-    /// which a publish leaves beside the new seal between its two renames, and tick 78. A word that took the
-    /// part or a field from a current document where one stands prints that document's tick.
+    /// Beside a `status.json` that disagrees with `status.sealed`, the word prints the seal's part: whole, and by
+    /// each field at which the document reads otherwise. Nine documents stand there in turn, one of each of
+    /// three forms at each of three ticks: the tick before the seal's, which a publish leaves beside the new seal
+    /// between its two renames, the seal's own tick, which another run's document can carry since each run
+    /// counts its ticks from 1, and the tick behind it. Two forms are a document of format 13 and one of the
+    /// format above the build's ([`bare`]), as an earlier build and a later build leave one, whose
+    /// part is the seal's with that tick and a held gate. The third is the document this build's writer gives
+    /// ([`written`]), whose part holds another gate state, reason and hold alarm, and a known census where the
+    /// seal's reads `null`. A word that took the part or a field from a document where one stands prints the
+    /// document's in a row: so does one that took it from a document of one of the three formats alone, from
+    /// one of the seal's own tick, or for a field that the seal reads `null`.
     #[test]
     fn sealed_prints_the_seal_s_part_beside_a_status_json_that_disagrees_with_it() {
         let scratch = Scratch::new("sealed-beside-json");
@@ -539,29 +623,68 @@ mod sealed {
             (&part["tick"], &part["gate"]["state"]),
             (&json!(77), &json!("halted"))
         );
-        for tick in [76, 78] {
+        let names: Vec<&str> = (contract["fields"].as_array().unwrap().iter())
+            .map(|name| name.as_str().unwrap())
+            .filter(|name| name.starts_with("zones.") && !name.starts_with("zones.rows."))
+            .collect();
+        for tick in [76, 77, 78] {
             let mut other = part.clone();
             other["tick"] = json!(tick);
             other["gate"]["state"] = json!("held");
-            document(&scratch, &current(&scratch, tick, &other));
-            let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
-            assert_eq!((code, errors.as_str()), (Some(0), ""), "{tick}: {printed}");
-            let printed: Value = serde_json::from_str(&printed).unwrap();
-            assert_eq!(&printed, part, "{tick}");
-            let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
-            assert_eq!(
-                ended(&output),
-                (Some(0), "77\n".to_owned(), String::new()),
-                "{tick}"
-            );
+            let documents = [
+                (13, bare(13, tick, &other)),
+                (status::FORMAT, written(&config, tick)),
+                (status::FORMAT + 1, bare(status::FORMAT + 1, tick, &other)),
+            ];
+            for (format, beside) in documents {
+                let row = format!("format {format}, tick {tick}");
+                assert_eq!(
+                    (&beside["format"], &beside["tick"], &beside["part"]["tick"]),
+                    (&json!(format), &json!(tick), &json!(tick)),
+                    "{row}"
+                );
+                // The fields the contract names at which the document's part reads otherwise than the seal's.
+                let differing: Vec<&str> = (names.iter().copied())
+                    .filter(|name| member(&beside["part"], name) != member(part, name))
+                    .collect();
+                assert!(
+                    differing.contains(&"zones.gate.state"),
+                    "{row}: {differing:?}"
+                );
+                let null = differing.iter().any(|name| member(part, name).is_null());
+                assert_eq!(null, format == status::FORMAT, "{row}: {differing:?}");
+                document(&scratch, &beside);
+                let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
+                assert_eq!((code, errors.as_str()), (Some(0), ""), "{row}: {printed}");
+                let printed: Value = serde_json::from_str(&printed).unwrap();
+                assert_eq!(&printed, part, "{row}");
+                let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
+                assert_eq!(
+                    ended(&output),
+                    (Some(0), "77\n".to_owned(), String::new()),
+                    "{row}"
+                );
+                for name in differing {
+                    let output = sealed(&scratch, &config, &["--field", name]);
+                    let line = format!("{}\n", member(part, name));
+                    assert_eq!(
+                        ended(&output),
+                        (Some(0), line, String::new()),
+                        "{row}, {name}"
+                    );
+                }
+            }
         }
     }
 
-    /// A seal that the reader refuses prints no named field: with `--field zones.tick` the word ends 1 with
-    /// nothing on standard output and the reader's line, in a directory that holds no `status.json` and beside
-    /// a whole document of the format this build writes ([`current`]) whose `part` holds a tick. A directory
-    /// that holds that document and no seal ends 1 as one with no seal. A word that printed the field ahead of
-    /// the reader's verdict, or took it from a current document, prints a tick in one of the three.
+    /// A seal that gives the word no part prints no named field: with `--field zones.tick` the word ends 1 with
+    /// nothing on standard output and the line of that seal. A seal that the reader refuses ends so in a
+    /// directory that holds no `status.json` and beside each of three documents whose `part` holds a tick: one
+    /// of format 13 and one of the format above the build's ([`bare`]), and the one this build's writer gives
+    /// ([`written`]). Beside each of the three, a directory with no seal ends as one with no seal, a status that
+    /// holds no part of the zone ends on that line, and a seal that its group can read ends as a file that is
+    /// not private. A word that printed the field ahead of the reader's verdict, or took it from a document of
+    /// one of the three formats behind one of the four returns, prints a tick in one of the thirteen.
     #[test]
     fn a_refused_seal_prints_no_named_field_also_beside_a_status_json() {
         let scratch = Scratch::new("sealed-refused-field");
@@ -579,13 +702,38 @@ mod sealed {
         assert_eq!(ended(&output), ends(refused), "no document");
         let part = &case["view"]["zones"][0];
         assert_eq!(part["tick"], json!(77));
-        document(&scratch, &current(&scratch, 77, part));
-        let output = sealed(&scratch, &config, &field);
-        assert_eq!(ended(&output), ends(refused), "beside a document");
+        let documents = [
+            (13, bare(13, 77, part)),
+            (status::FORMAT, written(&config, 77)),
+            (status::FORMAT + 1, bare(status::FORMAT + 1, 77, part)),
+        ];
+        for (format, beside) in &documents {
+            assert_eq!(
+                (&beside["format"], &beside["part"]["tick"]),
+                (&json!(format), &json!(77))
+            );
+        }
+        // Over the seal that stands, the word's end beside each of the three documents.
+        let beside_each = |line: &str, seal: &str| {
+            for (format, beside) in &documents {
+                document(&scratch, beside);
+                let output = sealed(&scratch, &config, &field);
+                let row = format!("{seal}, beside a document of format {format}");
+                assert_eq!(ended(&output), ends(line), "{row}");
+            }
+        };
+        beside_each(refused, "a refused seal");
         fs::remove_file(scratch.path().join("state").join("status.sealed")).unwrap();
         let absent = "kestrike-reconciler: the state directory holds no status.sealed\n";
-        let output = sealed(&scratch, &config, &field);
-        assert_eq!(ended(&output), ends(absent), "a document and no seal");
+        beside_each(absent, "no seal");
+        publish(&scratch, &sealed_bytes(&contract["cases"]["empty"]), 0o600);
+        let no_part =
+            "kestrike-reconciler: the state directory's status.sealed holds no part of zone 1\n";
+        beside_each(no_part, "a status with no part of the zone");
+        publish(&scratch, &sealed_bytes(case), 0o640);
+        let shared = "kestrike-reconciler: the state directory's status.sealed could not be read (a key file \
+                      must belong to this process's user and grant no group or other permission)\n";
+        beside_each(shared, "a seal its group can read");
     }
 }
 

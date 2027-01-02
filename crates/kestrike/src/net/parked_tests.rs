@@ -753,6 +753,11 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
             // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
             assert!(scene.clients[1].retire(id), "a decided GET retires");
         }
+        assert_eq!(
+            scene.owner.report().parked.work_exhausted,
+            2,
+            "the two joins that ran out are counted, and no other call of the case is"
+        );
     });
 }
 
