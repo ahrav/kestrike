@@ -205,8 +205,11 @@ with the agent, which keeps it in memory.
   document of such a format that this step reads, whether or not an entry point, a report entry, a step or a
   guide named a shard. A `ReplacementHeld` row is not in that list: it keeps the pass it has where something
   named its shard, and ends no search for a blocked shard.
-  An empty list does not show that no owner is parked: a shipped build of the reconciler of this tree reads no host report
-  ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. A lab build's reconciler reads the hosts' report records of the zone's store ([the reports a tick reads](../../agents/reconciler.md#the-reports-a-tick-reads)), and under it an owner entry does. The shard
+  An empty list does not show that no owner is parked: the reconciler of this tree reads no host report
+  ([reading a host report](README.md#reading-a-host-report)), so no owner entry gives a row its class. A lab build's reconciler reads the hosts' report records of the zone's store ([the reports a tick reads](../../agents/reconciler.md#the-reports-a-tick-reads)), and its run says so in its first line.
+  In such a run an owner entry at the record's tenure gives a row its class on a tick that read the owner's
+  report fresh, and an empty list there still does not show that no owner is parked: it shows nothing of an
+  owner whose report that tick did not read fresh, nor of an entry that gives its shard no class. The shard
   of an owner that holds or parks then reads `Silent` where its state fixes no other class (`Fresh` where the loop reads the owner's host lost, as it reads a host the directory lists retired in the document's zone, or `Blocked` under the row of a lost owner that this step's Deviation names), and
   that owner's report entry is the read. A shard of the directory the loop last admitted that the tick could not
   read prints the state `Unobserved` and reads `Silent`, so the list does not hold it, whatever the shard read on
@@ -2763,8 +2766,10 @@ The code tells a volume of another format from a damaged one by the root pair:
   `load-refused` and `load-refused-clock` fire on no such entry, which holds no refusal and no cause. The status
   builder classes a held phase `Blocked` (`entry_class` in `failover/report/status/build.rs`), so under a source
   of host reports the shard's class reads `Blocked` where a hold that hands over no entry reads `Silent`; the
-  reconciler of this tree reads no host report in a shipped build, and step 1's
-  reading of the shard's row stands for that build. A debt of the volume counts the entry as its host's listing of the volume
+  reconciler of this tree reads no host report, and step 1's
+  reading of the shard's row stands. A lab build's reconciler reads the hosts' report records of the zone's
+  store, and its run says so in its first line: there the shard's class reads `Blocked` on a tick that read the
+  owner's report fresh, and step 1's reading of the shard's row stands on every other tick. A debt of the volume counts the entry as its host's listing of the volume
   (`Debt::counted` in `failover/zone_loop/plan.rs`). The deploy gate's inventory of the shards its view omits
   counts it as an entry that may hold a role, as it counts an unloadable hold's final entry (`omitted`). Every
   other reader reads the entry as it reads no entry of
