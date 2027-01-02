@@ -4058,10 +4058,18 @@ the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation. The client prints the line that
 opens `observe: hit-gate samples` once the measured open-loop phase of its
 drive has ended and the samples file is written and synced. Under an observer
-log the lane appends the line to the log and copies the appended event into
-the case's `observed` list of the lane receipt. That entry is the relay's
+log the lane does not append that line. Its relay cuts the opening `observe: `
+off, splits the rest at its first space and appends one event of kind
+`observed` to the log: `name` is `hit-gate`, `detail` is the rest of the line
+from `samples` on, `case` is the case's id, `after` is the last ordinal of each
+other role of the profile in the log, and `episode`, `ordinal`, `profile`,
+`role`, `kind`, `monotonic_ns`, `wall_diagnostic` and `host` stand as in every
+event of the log. The lane adds that event, member for member, to the case's
+`observed` list of the lane receipt. That entry is the relay's
 observation: its `monotonic_ns` and `wall_diagnostic` are the lane host's
-clocks, read as the lane appends the line, and they date that append. The
+clocks, read under the log's lock ahead of the event's write, and they date
+that append, which the relay makes at a later read of the case's output and so
+behind the client's print. The
 run's client windows come from the samples file, whose sample times are
 offsets on the client's run clock. The lane host's clocks and the client's run
 clock share no zero, so neither time is subtracted from the other. The entry
@@ -4852,13 +4860,25 @@ stands in DIR, which the judge names by its last component and opens following n
                              mark and a stopped report of that instance read inside the run window, where they stand,
                              and the SHA-256 of the
                              operator's record that GD-2's abort steps were done before the start: 64 hex digits when
-                             `abort.json` stands, null when it does not. `time` is the earliest time at which that
-                             instance may have run again. Where it lies at or after the run window's start and less
-                             than `clock_error_seconds` after that window's end, the drill's observation is cut at
-                             that time less `clock_error_seconds` (the rules' common part below); any other `time`
-                             cuts nothing. The controller's `restore` dates `time` from the instance's launch record;
-                             the time of the status read that found the instance running is no field; the witness rows
-                             of a staging run date when the client sent each GET, and this mark does not. Optional.
+                             `abort.json` stands, null when it does not. The controller's `restore` dates `time` as the
+                             later of two times: the instance's launch record's time less the clock difference that the
+                             controller admits, and the latest of the stop request, the stopped report and the abort
+                             mark. Where a stopped report stands, `restore` admits only a launch record dated no more
+                             than that difference ahead of the report; where none stands and the abort mark's detail
+                             opens otherwise than `no stop request was sent`, only one dated more than that difference
+                             behind the abort mark. In both cases `time` is the earliest time at which the instance
+                             may have run again, with one exception: under a stopped report `restore` does not hold the
+                             launch record against an abort mark, so a start ahead of a later abort mark is dated at
+                             that mark, behind the time at which the instance may have run again. Where no stopped
+                             report stands and the detail opens `no stop request was sent`, the run stopped no instance
+                             and `restore` asks no start of the launch record: `time` is then the abort mark's own
+                             time and dates no start, unless the launch record's time less that difference is later.
+                             Where `time` lies at or after the run window's start and less than
+                             `clock_error_seconds` after that window's end, the drill's observation is cut at that
+                             time less `clock_error_seconds` (the rules' common part below), whichever of the two it
+                             dates; any other `time` cuts nothing. The time of the status read that found the instance
+                             running is no field; the witness rows of a staging run date when the client sent each
+                             GET, and this mark does not. Optional.
   injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
                              behind
                              its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
@@ -4894,9 +4914,12 @@ stands in DIR, which the judge names by its last component and opens following n
                              (`hit` and `miss` are answers of the host, a `miss` one that holds no object, and a GET
                              that the host did not answer is an `error`), `sha256` the
                              SHA-256 of the bytes received, 64 hex for a hit and a digest or null otherwise.
-                             The simulated fleet's export stamps every row of a recovery's sweep with the round that
-                             opened the sweep's client session: the send round of its first GET and a lower bound for
-                             each later one, so the row of a later GET of a sweep gives no exact send time.
+                             The simulated fleet's export stamps every row of a recovery's sweep with one round, the
+                             round in which that recovery's client session became active. That round is a lower bound
+                             for the send round of each GET of the sweep, the first GET included: the fleet's host loop
+                             sends a sweep's first GET in that round or, where it was sweeping another recovery in that
+                             round, once that sweep has ended. A row of the export therefore states a lower bound for
+                             its GET's send round and not that round.
                              For a pin and a hit, both `sha256`s must cover exactly `metadata || body`, payload
                              `[0, M+B)` in offset order, `M` and `B` as specified by the reference outside the
                              cache or, when hashing the bytes received, by the GET's bound manifest; no headers
@@ -5084,9 +5107,11 @@ report's, the provider dates there the instance's last launch, and so no start l
 Without the mark, or with one whose reads end earlier, each of the eight rules that read the run window
 to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail (takeover's
 end state is then not read, as under an earlier end of observation); the other
-three are judged as stated. A restoration at or after the run window's end dates the earliest time at which the
-target may have run again. It shows the target neither running at that time nor stopped up to it, so it stands in for
-no read. Under an earlier end of observation the eight rules read
+three are judged as stated. A restoration at or after the run window's end is no read of the target. Its `time` is
+the bound that `restore` takes from the target's launch record and the run's marks, with the cases that the layout
+states for `injection/restoration.json`: behind a reported stop the earliest time at which the target may have run
+again, unless a later abort mark dates it. It shows the target neither running at that time nor stopped up to it,
+so it stands in for no read. Under an earlier end of observation the eight rules read
 unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
 one.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
@@ -5406,10 +5431,21 @@ of a second run over the earlier export and `run` leaves it unrefused.
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the
-target may have run again. Where it lies at or after the run window's start and
+target may have run again. Two cases lie outside that sentence. Where no
+stopped report stands and the abort mark's detail opens
+`no stop request was sent`, the run stopped nothing and `restore` asks no start
+of the launch record, so the mark's time is the abort mark's own and dates no
+start, unless the record's `LaunchTime` less `SKEW_SECONDS` is later.
+Where a stopped report stands and an abort mark is later than the record's
+`LaunchTime` less `SKEW_SECONDS`, `restore` does not hold the launch against
+the abort mark, so the mark's time is the abort mark's own and the target may
+have run again ahead of it, from the later of the stopped report and that
+`LaunchTime` less `SKEW_SECONDS` on.
+Where the mark's time lies at or after the run window's start and
 less than `clock_error_seconds` after that window's end, the judge cuts the
 drill's observation `clock_error_seconds` ahead of it, as the layout states for
-`injection/restoration.json`, and so no later than the start itself. A start
+`injection/restoration.json`, and so, wherever that time is the earliest at
+which the target may have run again, no later than the start itself. A start
 less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
