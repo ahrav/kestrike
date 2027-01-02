@@ -8684,11 +8684,12 @@ fn a_message_ahead_of_a_child_s_first_admitted_status_stays_owed_and_goes_out_in
 
 /// A nomination is judged by a reading of the boot clock that the shell takes behind its agent's seal and
 /// install, and is dropped where no reading comes. Over the outbox alone, an offer with no reading drops a
-/// nomination and writes the message behind it. By the two real programs, the turn that gives a nomination
-/// and a peer notice back is held, where its install would stand, until the boot clock has reached the
-/// nomination's `until_us`: the case holds that the nomination was valid at the turn's own reading, and the
-/// child, which reads its pipe up to the notice, reads the notice alone. A shell that judged the nomination
-/// by the reading its turn began with would write it behind its expiry.
+/// nomination and writes the message behind it. By the two real programs, the turn that takes the child's
+/// standby status mints a nomination from its own reading, as the agent does, and gives it back with a peer
+/// notice behind it; the shell is held, where that turn's install would stand, until the boot clock has
+/// reached the nomination's `until_us`. The nomination was valid at the reading its turn began with,
+/// whenever that turn came, and the child, which reads its pipe up to the notice, reads the notice alone.
+/// A shell that judged the nomination by the reading its turn began with would write it behind its expiry.
 #[test]
 fn a_nomination_is_judged_by_a_reading_taken_behind_the_install_and_dropped_where_none_comes() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -8711,17 +8712,11 @@ fn a_nomination_is_judged_by_a_reading_taken_behind_the_install_and_dropped_wher
 
         let stage = Stage::keyed("supervise-inbox-outlast");
         PLANT.set(Some(Plant::InstallOutlasts));
-        let ahead = |starts: usize| {
-            if starts == 0 {
-                let witness = nominated(boot_us() + 1_000_000);
-                plant(super::agent::Gives::AtStandby(vec![
-                    Inbound::Nominate(witness),
-                    LAST,
-                ]));
-            }
-        };
+        plant(super::agent::Gives::AtStandbyFrom(|now_us| {
+            vec![Inbound::Nominate(nominated(now_us + 300_000)), LAST]
+        }));
         let cell = StatusCell::default();
-        let staging = inbox_staging(&cell, &ahead, &exited, &|_| ());
+        let staging = inbox_staging(&cell, &|_| (), &exited, &|_| ());
         let (ended, said) = owned(&stage, ID, &["s17,p,i"], &staging, |stage| {
             stage.recorded(
                 "line ",
@@ -8734,7 +8729,7 @@ fn a_nomination_is_judged_by_a_reading_taken_behind_the_install_and_dropped_wher
         assert_eq!(
             OUTLASTED.load(SeqCst),
             1,
-            "premise: the nomination was valid at the reading its turn began with"
+            "the planted install outlasted the one nomination, which was valid at its turn's reading"
         );
         assert_eq!(read_none_ahead_of_the_last(&stage.printed()), Ok(()));
     });

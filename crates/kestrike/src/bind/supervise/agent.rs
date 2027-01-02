@@ -301,6 +301,10 @@ pub(super) enum Gives {
     /// The first turn that takes a status in phase `Standby`, for that status's volume: as an agent with a
     /// sync addresses a nomination to the process whose status shows it standing by.
     AtStandby(Vec<Inbound>),
+    /// As [`Gives::AtStandby`], with the messages made from the reading the turn was given, as the agent
+    /// mints a nomination's `until_us` from its turn's reading: a witness of this entry is valid at the
+    /// reading of the turn that gives it, whenever that turn comes.
+    AtStandbyFrom(fn(u64) -> Vec<Inbound>),
     /// The next turn, whatever it takes, for this volume: as an agent addresses a message by a row it still
     /// holds of a process.
     Next(VolumeId, Vec<Inbound>),
@@ -310,23 +314,25 @@ pub(super) enum Gives {
 #[cfg(test)]
 pub(super) static GIVEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// `turned` with what the cases planted for a turn that took `taken` ([`Gives`]): every entry for the next
-/// turn, and the first entry for a standby status where the turn took one.
+/// `turned` with what the cases planted for a turn at `now_us` that took `taken` ([`Gives`]): every entry
+/// for the next turn, and the first entry for a standby status where the turn took one.
 #[cfg(test)]
 fn planted(
     mut turned: crate::host::agent::Outputs,
     taken: &[Status],
+    now_us: u64,
 ) -> crate::host::agent::Outputs {
     let standing = (taken.iter()).find(|status| status.phase == Phase::Standby);
     let mut awaited = standing.map(|standing| standing.volume);
     GIVES.with_borrow_mut(|gives| {
         for entry in std::mem::take(gives) {
-            let (volume, messages) = match (entry, awaited) {
-                (Gives::Next(volume, messages), _) => (volume, messages),
-                (Gives::AtStandby(messages), Some(volume)) => {
-                    awaited = None;
+            let (volume, messages) = match (entry, awaited.take()) {
+                (Gives::Next(volume, messages), standing) => {
+                    awaited = standing;
                     (volume, messages)
                 }
+                (Gives::AtStandby(messages), Some(volume)) => (volume, messages),
+                (Gives::AtStandbyFrom(made), Some(volume)) => (volume, made(now_us)),
                 (kept, None) => {
                     gives.push(kept);
                     continue;
@@ -461,7 +467,7 @@ impl Sealer {
         };
         let turned = self.agent.turn(now_us, inputs);
         #[cfg(test)]
-        let turned = planted(turned, &taken);
+        let turned = planted(turned, &taken, now_us);
         self.due_us = turned.deadline;
         self.given.extend(turned.messages);
         let sealed = match (turned.seal_refused, turned.report) {
