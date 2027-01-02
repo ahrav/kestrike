@@ -4929,7 +4929,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              package says so. It holds the GETs of the recoveries' sweeps alone. And it stamps every row
                              of a recovery's sweep with one round, the round in which that recovery's client session
                              became active, which is a lower bound for the send round of each GET of the sweep. The
-                             package calls it the send round of the sweep's first GET; the fleet's host loop sends that
+                             package calls it a lower bound for the sweep's first GET too; the fleet's host loop sends that
                              GET in that round or, where it was sweeping another recovery in that round, once that sweep
                              has ended. That is a fault of the export and lowers no demand: the first sentence stands
                              whole for every package. Of a GET that the export lists, its stamp shows only that the GET

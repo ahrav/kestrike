@@ -10,8 +10,9 @@
 //! owner change, and each activation of a tenure that one of those versions names for its host. The export assigns
 //! the loss round to each version from the shard's first owner change onward and to every other activation. Every
 //! row of a successor's sweep stands at the loss round plus its recovery's `rounds`, the round the successor's
-//! client session opened. The report carries one round for each recovery: the sweep sends its first GET in that
-//! round and every later GET in that round or a later one, so the stamp is a lower bound of a row's send round.
+//! client session opened. The report carries one round for each recovery: the host loop sweeps one recovery at a time,
+//! so the sweep sends its first GET in that round or, where the loop swept another recovery then, once that sweep has
+//! ended, and every later GET in that round or a later one. The stamp is thus a lower bound of a row's send round.
 //! The run window ends one round after the latest of the loss and those stamps. The export seals its collected files,
 //! `coverage.json` and its marks `roles.json`, `stop.json` and `stopped.json` at that end in
 //! `injection/collected.json`, the SHA-256 of each file's bytes, as the stop controller's `seal` does.
@@ -320,10 +321,12 @@ fn export(report: &Report) -> Files {
         "revision": "0".repeat(40),
         "date": DATE,
         "clock": "host rounds of the simulated fleet, the boot at round -1, one round before the first; every witness \
-                  row of a sweep stands at the round its successor's client session opened, which is the send round \
-                  of the sweep's first GET and a lower bound of the send round of each later GET, since the report \
+                  row of a sweep stands at the round its successor's client session opened, which is a lower bound for \
+                  the send round of each GET of the sweep, its first among them, since the host loop sweeps one \
+                  recovery at a time, and a lower bound of the send round of each later GET, since the report \
                   carries one round for each recovery; the run window ends one round after the latest of those \
-                  stamps, so a later GET of a sweep may be sent at or after that end",
+                  stamps, so a later GET of a sweep may be sent at or after that end, as may the first GET of a \
+                  sweep that waited for another",
         "note": format!(
             "exported from the simulated fleet's host loss of root {}{plant}, and made by no staging run. A record \
              version or an activation stands at the boot or at the loss round, and the witness rows restate each \
@@ -987,6 +990,49 @@ fn the_package_states_the_limits_of_its_witness_stamps_and_rows() {
         "The rows hold the sweeps' GETs alone",
     ] {
         assert!(note.contains(stated), "the note states `{stated}`: {note}");
+    }
+}
+
+/// The host loop sweeps one recovery at a time, so behind a loss of several shards a later sweep sends its first GET
+/// once the sweep ahead of it has ended, behind the one round its rows carry.
+#[test]
+fn a_sweep_that_waits_for_another_starts_behind_its_rows_stamp_and_the_package_names_it_a_lower_bound()
+ {
+    let report = root_one();
+    let files = export(&report);
+    let rows = lines(&files, "witness.jsonl");
+    let stamp = |shard: u32| {
+        let own = format!("{}/", shard_name(shard));
+        let of_shard = |row: &&Value| row["key"].as_str().is_some_and(|key| key.starts_with(&own));
+        let stamps: BTreeSet<u64> = (rows.iter().filter(of_shard))
+            .map(|row| row["time"].as_u64().expect("a round"))
+            .collect();
+        assert_eq!(
+            stamps.len(),
+            1,
+            "s{shard}'s rows carry one round: {stamps:?}"
+        );
+        stamps.first().copied().expect("one round")
+    };
+    let [(one, first, _), (two, second, _), ..] = report.hosts.sweeps[..] else {
+        panic!("the loss leaves two sweeps: {:?}", report.hosts.sweeps)
+    };
+    assert_eq!(first, stamp(one), "the first sweep starts at its stamp");
+    assert!(
+        second > stamp(two),
+        "the second starts at {second}, behind its stamp {}",
+        stamp(two)
+    );
+    let package: Value = serde_json::from_slice(&files["package.json"]).expect("JSON");
+    let clock = package["clock"].as_str().expect("the package's clock");
+    for stated in [
+        "a lower bound for the send round of each GET of the sweep, its first among them",
+        "as may the first GET of a sweep that waited for another",
+    ] {
+        assert!(
+            clock.contains(stated),
+            "the clock states `{stated}`: {clock}"
+        );
     }
 }
 
