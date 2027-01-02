@@ -1958,6 +1958,7 @@ fn a_gone_mark_the_fence_waits_for_counts_no_listed_instance_by_a_row_that_a_fre
             &gate,
             &record,
             record.standby,
+            &[],
             &ended,
             &listings,
             SETTLE,
@@ -2070,10 +2071,14 @@ fn a_gone_mark_the_fence_waits_for_follows_a_newest_listing_that_shows_the_stand
             standby: surveyed,
             ..record
         };
+        // A caller that awaits no standby of a record that names one has read that host lost.
+        let unawaited = surveyed.standby.filter(|_| awaited.is_none());
+        let lost: Vec<Host> = unawaited.into_iter().collect();
         let released = steps.release_attach(
             &gate,
             &surveyed,
             awaited,
+            &lost,
             &ended,
             &listings,
             SETTLE,
@@ -3617,6 +3622,7 @@ fn a_last_write_reads_its_record_and_then_its_newest_listing_and_writes_behind_a
                     &gate,
                     &record,
                     record.standby,
+                    &[],
                     &witness,
                     &listings,
                     SETTLE,

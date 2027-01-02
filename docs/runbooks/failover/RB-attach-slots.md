@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -394,7 +394,16 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       host that reads `Alarm(RowMismatch)` is the takeover fence's as well: the fence waits for
       that host's end or mark, the listing omits the instance of the host's ended entry, and a
       report contradicts a row that alone accounts for a listed instance (`Zone::unwinds` in
-      `failover/zone_loop/plan.rs`); the reads and the escalation are the same. An `End` of the owner reads
+      `failover/zone_loop/plan.rs`); the reads and the escalation are the same. The owner in that test
+      is the one that the survey's read of the step's own shard record names. A `ReleaseAttach` over a
+      volume whose record names another shard reads `Alarm(RowMismatch)` under the same listing and
+      report whether or not a fence of the step's shard waits for the host: the step is the exit of
+      that shard's own candidate, and its gone mark can be the last write of the takeover fence of the
+      shard that the volume's record names. The plan asks the volume's record for that name and reads
+      no owner of the named shard; the owner whose fence that alarm guards stands in the named shard's
+      record
+      ([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)).
+      The reads and the escalation are the same, over that volume. An `End` of the owner reads
       `Alarm(RowMismatch)` as well where the standby's entry binds no instance and the standby's own
       report states another instance than its row: the row then proves no attachment of the standby
       (`standby_listed`), and the fence ends no owner until the listing shows the instance that the
@@ -525,8 +534,18 @@ too, since it needs the entry ended with no pair.
 
 The loop marks an entry gone only after two settled listings omit its instance. While EC2 keeps listing the
 instance attached, or the listings fail, or, behind an owner's ended attach, the listing omits the instance of the
-named standby's live entry and that standby's host does not read lost, the entry stays `Ended`, that host reads
+named standby's live entry, or of another host whose live entry holds its enrolled pair, and the omitted host does
+not read lost, or that host's live entry holds its enrolled pair and the volume's record names another shard
+whose takeover fence waits, the entry stays `Ended`, that host reads
 `OwnEntry` for a new attach, and the ended entries count toward `MAX_EVENTS` (16).
+
+Where the volume's record names another shard than the one whose release waits, and the named shard's takeover
+fence waits, no reading of a host as lost ends that wait: the listing has to show the instance of the named
+shard's standby and of each other host whose live entry holds its enrolled pair, whether that host reads lost or
+not. The named shard's own release of the same entry leaves out each host that reads lost and marks the entry gone
+where every awaited host whose instance the listing omits reads lost, so read the named shard's record and its row
+([RB-shard-unserved step 3](RB-shard-unserved.md#step-3-read-a-volume-record-that-names-another-shard)). A host
+that reads live and whose instance the listing keeps omitting holds both releases.
 
 ### Step E1: Read EC2's view of the detach
 

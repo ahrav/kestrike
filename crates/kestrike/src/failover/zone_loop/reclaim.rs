@@ -63,7 +63,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, reclaims, shows_marked, standby_awaited, unrecorded as foreign,
+    mark_successor, reclaims, shows_marked, standby_awaited, takers, unrecorded as foreign,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord,
@@ -1380,7 +1380,36 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .standby
             .filter(|&standby| fenced || !lost(tick.view, standby));
         let unlisted = |standby: Host| standby_awaited(held, standby, survey);
-        if (fenced || fence_waits(held, record.owner, host)) && sought.is_some_and(unlisted) {
+        // On a volume whose record names another shard that names it active, this gone mark can also be the last
+        // write of that shard's fence. While that fence waits, by that shard's owner, the row of its standby is
+        // awaited whatever that host reads, beside the wait of this shard's own fence, as
+        // `Reconciler::release_attach` decides on its own reads of the records.
+        let read = |named| super::actuate::records(tick.view, named);
+        let other = held.shard.filter(|&named| named != shard);
+        let named = other.and_then(read).map(|named| named.record);
+        let fence = named.filter(|named| named.active == volume);
+        let fence = fence.filter(|to| fence_waits(held, to.owner, host));
+        let waits = fence_waits(held, record.owner, host);
+        let own = sought.filter(|_| fenced || waits);
+        let theirs = fence.iter().filter_map(|to| to.standby);
+        // While a fence waits that the gone mark can complete, this shard's or the named shard's, the row of
+        // each host that a designation can name (`takers`) is awaited as well. A host that reads lost is left
+        // out while this shard's fence alone waits, and the call is told which hosts those are.
+        let absent: Vec<Host> = (takers(held, host))
+            .filter(|&taker| lost(tick.view, taker))
+            .collect();
+        let spared = |taker: &Host| fence.is_none() && absent.contains(taker);
+        let asked = fence.is_some() || (!fenced && waits);
+        let takers = takers(held, host).filter(|taker| asked && !spared(taker));
+        // The survey can lag behind the provider, and the waits of the two lines above hold no write that the
+        // tick's own listing lets end: where the newest point answer of this tick shows each row that they
+        // ask for, they pass, and `Reconciler::release_attach` asks its own last listing behind them. The
+        // test of this shard's awaited standby stays on the survey.
+        let added: Vec<Host> = theirs.chain(takers).collect();
+        let point = tick.fresh.get(&volume).and_then(|read| read.last());
+        let shown = |ids: &Vec<String>| !added.iter().any(|&each| standby_awaited(held, each, ids));
+        let lags = point.is_some_and(shown);
+        if own.is_some_and(unlisted) || (!lags && added.iter().copied().any(unlisted)) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {
@@ -1421,7 +1450,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut read = None;
         let newest = || (effects.attachments(&volume)).inspect(|ids| read = Some(ids.clone()));
         let released = (self.reconciler).release_attach(
-            gate, &record, sought, &witness, &listings, timing, &peers, &stated, newest,
+            gate, &record, sought, &absent, &witness, &listings, timing, &peers, &stated, newest,
         );
         if released == Err(ReconcileError::RowMismatch) {
             budget.return_write();

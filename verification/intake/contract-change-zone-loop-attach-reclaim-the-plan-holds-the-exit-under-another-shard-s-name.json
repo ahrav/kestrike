@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-attach-reclaim-the-plan-holds-the-exit-under-another-shard-s-name",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-attach-reclaim gains one clause behind the sentence of LAST-LISTING on a gone write over a volume whose record names another shard; that sentence stays whole. The clause states the plan's hold of that write. While the survey's listing counts an instance by a row that a fresh report contradicts, Zone::unwinds holds the ReleaseAttach of the asking shard's own candidate in Plan::mismatched, and the outcomes read Alarm(RowMismatch) on it, over every such volume. The plan asked that only where the asking shard's own fence waits for the host, so beside a live owner of the asking shard the release stayed among the plan's steps, while Reconciler::release_attach refuses RowMismatch over every such volume whoever owns either shard. The clause names the reads: the plan asks the survey's volume record whether it names another shard, takes the asking shard's owner from the survey's read of that shard's record, and reads no owner of the named shard. A volume whose record names the shard that asks, or none, is held as before. The runbook RB-attach-slots and the reconciler's guide state the same hold. The kind is ebs, a shared Multi-Attach volume. nvme and hdd take no change: the plan holds none of these steps for a shard record of Instance or Attached reach.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-attach-reclaim",
+    "reason": "The invariant states the hold in the clause of LAST-LISTING that holds the words \"over such a volume the plan holds the ReleaseAttach of the asking shard's own candidate in Plan::mismatched\". The second scene of failover::zone_loop::tests::survey::a_gone_mark_the_fence_waits_for_is_held_out_of_the_steps_under_a_contradicting_statement holds it: over a volume whose record names another shard, beside a live owner of the asking shard, the release stands in Plan::mismatched and reads Alarm(RowMismatch). With the plan's test asked of the asking shard's fence alone that scene fails, in one run on aarch64 with the repository's doubles."
+  }
+}

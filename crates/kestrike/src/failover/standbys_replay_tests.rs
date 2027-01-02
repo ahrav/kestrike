@@ -1544,6 +1544,7 @@ impl Replay<'_> {
                     &StandbyGate::qualified(),
                     &tenure,
                     tenure.standby,
+                    &[],
                     &witness,
                     &listings,
                     Settle {

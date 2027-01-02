@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-flip-takes-its-enrolled-hosts-from-the-shared-selector",
+  "kind": "contract-change",
+  "changed": "An item that a row of verification/models/links.json cites changed: Reconciler::flip_over of crates/kestrike/src/failover/reconcile.rs, an anchor of the action Flip of tla/LossFence.tla. The flip's mark keeps a live entry for the shard's standby and for each host other than the owner whose live attach holds its enrolled pair. flip_over chose those hosts by a filter written in its body, and attach_fits and the wait of the gone mark each held the same filter. The three now take them from one function, takers of the same file, under the owner's name. The hosts are the same for every volume record, so flip_over reads, writes and refuses as before. That row of links.json keeps its pairing and its note, and its digest is recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The action Flip stands for the flip's write of the spare and of the shard record, and the model holds no host set of the mark. The change moves a filter into a function and changes no host that it yields: takers(held, owner) yields each live host other than the owner whose live attach holds its enrolled pair, which is the filter that stood in flip_over word for word."
+  }
+}
