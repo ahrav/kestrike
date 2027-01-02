@@ -319,7 +319,11 @@ impl Sleeper {
                 (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
             match state {
                 Some('Z') => return true,
-                Some(_) if !late => std::thread::sleep(Duration::from_millis(10)),
+                // The time left caps the sleep, so none begins at or past `until`.
+                Some(_) if !late => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                }
                 _ => return false,
             }
         }

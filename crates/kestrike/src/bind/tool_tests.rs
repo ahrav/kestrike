@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::binder_tests::wait_until;
 use super::descriptor;
 use super::fixture::answered;
 use super::host::{Kernel, SysfsKernel};
@@ -372,22 +373,19 @@ fn room(child: &Child) -> usize {
 }
 
 /// A missing `/proc/{pid}` entry shows the kernel released the process.
-/// `await_release` panics on a lookup error, or where it finds the entry
-/// once [`RELEASE`] has passed.
+/// `await_release` panics on a lookup error, or where a lookup that began
+/// once [`RELEASE`] had passed finds the entry.
 pub(crate) fn await_release(pid: u32) {
     let entry = format!("/proc/{pid}");
-    let started = Instant::now();
-    loop {
+    let until = Instant::now() + RELEASE;
+    let pause = || thread::sleep(Duration::from_millis(5));
+    let released = wait_until(Instant::now, until, pause, || {
         match Path::new(&entry).try_exists() {
-            Ok(false) => return,
-            Ok(true) => assert!(
-                started.elapsed() < RELEASE,
-                "{entry} still stands after {RELEASE:?}"
-            ),
+            Ok(stands) => (!stands).then_some(()),
             Err(error) => panic!("read {entry}: {error}"),
         }
-        thread::sleep(Duration::from_millis(5));
-    }
+    });
+    assert!(released.is_some(), "{entry} still stands after {RELEASE:?}");
 }
 
 /// When `SIGCHLD` is ignored, the kernel releases the tool once it reads its
@@ -2748,17 +2746,16 @@ fn is_child(pid: u32) -> bool {
 
 fn await_state(pid: u32, name: Option<&str>, state: char) {
     let path = format!("/proc/{pid}/stat");
-    let started = Instant::now();
-    loop {
-        let stat = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let until = Instant::now() + RELEASE;
+    let pause = || thread::sleep(Duration::from_millis(5));
+    let mut stat = String::new();
+    let reached = wait_until(Instant::now, until, pause, || {
+        stat = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
         let (head, tail) = stat.rsplit_once(") ").expect("a stat line");
         let comm = head.split_once(" (").map(|(_, comm)| comm);
-        if tail.starts_with(state) && (name.is_none() || comm == name) {
-            return;
-        }
-        assert!(started.elapsed() < RELEASE, "{path}: {stat}");
-        thread::sleep(Duration::from_millis(5));
-    }
+        (tail.starts_with(state) && (name.is_none() || comm == name)).then_some(())
+    });
+    assert!(reached.is_some(), "{path}: {stat}");
 }
 
 fn spawn_traced(script: &str) -> Child {

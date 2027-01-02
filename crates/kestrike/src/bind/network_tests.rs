@@ -62,7 +62,7 @@ use serde_json::Value;
 
 use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{
-    ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
+    ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched, wait_until,
 };
 use super::eni::{Eni, EniError, NetState, without_proxy};
 use super::fake_links::{self, Address};
@@ -1387,13 +1387,14 @@ fn await_others(namespace: &Namespace) {
         fs::read_to_string(namespace.sys.join("class/net").join(name).join("operstate"))
             .is_ok_and(|state| state.trim() == "up")
     };
-    while !(up("v0") && up("v1")) {
-        assert!(
-            Instant::now() < until,
-            "the veths reach `up` within the deadline"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let pause = || thread::sleep(Duration::from_millis(10));
+    let settled = wait_until(Instant::now, until, pause, || {
+        (up("v0") && up("v1")).then_some(())
+    });
+    assert!(
+        settled.is_some(),
+        "the veths reach `up` within the deadline"
+    );
 }
 
 /// Recreates the ENI as a driver rebind does: the device `from` goes away

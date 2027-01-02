@@ -49,7 +49,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS};
+use super::binder_tests::{ALLOWLISTED, PEERS, wait_until};
 use super::cut_tests::handed;
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
@@ -407,20 +407,26 @@ impl Replay {
         )
         .map_err(io)?;
         let until = Instant::now() + DEADLINE;
-        let stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until =>
-                {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(error) => {
-                    let outcome = child.finish(Instant::now());
-                    return Err(format!(
-                        "binder {owner}'s child did not connect: {error}\n{outcome:?}"
-                    ));
-                }
+        let pause = || std::thread::sleep(Duration::from_millis(2));
+        // A look that accepts no connection keeps its error, and a wait that finds none ends on the last such error.
+        let mut refused = None;
+        let accepted = wait_until(Instant::now, until, pause, || match listener.accept() {
+            Ok((stream, _)) => Some(Ok(stream)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                refused = Some(error);
+                None
+            }
+            Err(error) => Some(Err(error)),
+        });
+        let accepted = accepted
+            .unwrap_or_else(|| Err(refused.expect("a wait that finds nothing made a look")));
+        let stream = match accepted {
+            Ok(stream) => stream,
+            Err(error) => {
+                let outcome = child.finish(Instant::now());
+                return Err(format!(
+                    "binder {owner}'s child did not connect: {error}\n{outcome:?}"
+                ));
             }
         };
         stream.set_nonblocking(false).map_err(io)?;

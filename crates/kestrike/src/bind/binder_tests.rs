@@ -5829,25 +5829,63 @@ const REAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// `Ok(None)` means a poll that began behind a clock reading at or past `until` reported `child` running. The
-/// reading precedes the poll, so a thread held between two steps of the loop still makes that last poll before the
-/// wait returns `Ok(None)`, and the wait returns any status its last poll reports, `until` reached or not.
-/// Where the reading behind a poll finds `until` reached, the wait polls again without sleeping.
-fn wait_until(
-    child: &mut std::process::Child,
-    poll: &mut impl FnMut(&mut std::process::Child) -> io::Result<Option<std::process::ExitStatus>>,
+/// `None` means a look that began behind a reading of `now` at or past `until` found nothing. The reading precedes
+/// the look, so a thread held between two steps of the loop still makes that last look before the wait returns
+/// `None`, and the wait returns what a look finds, `until` reached or not. `pause` runs between two looks only
+/// behind a reading short of `until`: where the reading behind a look finds `until` reached, the wait looks again
+/// without a pause.
+pub(super) fn wait_until<T>(
+    mut now: impl FnMut() -> std::time::Instant,
     until: std::time::Instant,
-) -> io::Result<Option<std::process::ExitStatus>> {
+    mut pause: impl FnMut(),
+    mut look: impl FnMut() -> Option<T>,
+) -> Option<T> {
     loop {
-        let spent = std::time::Instant::now() >= until;
-        let ended = poll(child)?;
-        if ended.is_some() || spent {
-            return Ok(ended);
+        let spent = now() >= until;
+        let found = look();
+        if found.is_some() || spent {
+            return found;
         }
-        if std::time::Instant::now() < until {
-            std::thread::sleep(WAIT_POLL);
+        if now() < until {
+            pause();
         }
     }
+}
+
+/// The script is the wait's clock, its pause and its look, so no timing of the host decides the case. The first look
+/// finds nothing, and the script moves the clock to `until` ahead of that look's return. [`wait_until`] then looks
+/// once more without a pause: it returns an event that came while the first look was held, and where none came
+/// it returns `None` from that second look.
+#[test]
+fn a_wait_whose_miss_returns_at_its_limit_looks_once_more_without_a_pause_and_then_gives_up() {
+    let start = std::time::Instant::now();
+    let until = start + std::time::Duration::from_secs(1);
+    let run = |comes: bool| {
+        let clock = std::cell::Cell::new(start);
+        let event = std::cell::Cell::new(false);
+        let (mut looks, mut pauses) = (0, 0);
+        let found = wait_until(
+            || clock.get(),
+            until,
+            || pauses += 1,
+            || {
+                looks += 1;
+                assert!(looks < 4, "the wait looked a fourth time");
+                let found = event.get().then_some(looks);
+                if looks == 1 {
+                    clock.set(until);
+                    event.set(comes);
+                }
+                found
+            },
+        );
+        (found, looks, pauses)
+    };
+    assert_eq!(
+        [run(true), run(false)],
+        [(Some(2), 2, 0), (None, 2, 0)],
+        "(the look that found the event, the looks, the pauses) where the event came while the first look was held to the limit, and where none came: a wait that reads its clock behind a look gives up at the first look, and one that gives up a turn late looks a third time"
+    );
 }
 
 /// Runs test `id` alone in a child of this executable, with `base` in [`RELEASE_BASE`] and the child's output in
@@ -5932,11 +5970,19 @@ fn start_one_test_polled(
     let spawned = command.spawn();
     drop(quiet);
     let mut child = spawned.map_err(|error| format!("spawn: {error}"))?;
-    let ended = match wait_until(&mut child, &mut poll, Instant::now() + deadline) {
+    // A poll's error ends the wait as a status does, and a child that a poll reports running is the wait's miss.
+    let mut waited = |child: &mut std::process::Child, bound: std::time::Duration| {
+        let pause = || std::thread::sleep(WAIT_POLL);
+        let looked = wait_until(Instant::now, Instant::now() + bound, pause, || {
+            poll(child).transpose()
+        });
+        looked.transpose()
+    };
+    let ended = match waited(&mut child, deadline) {
         Ok(Some(status)) => Ok(status),
         Ok(None) => {
             let killed = child.kill();
-            match wait_until(&mut child, &mut poll, Instant::now() + reap) {
+            match waited(&mut child, reap) {
                 Ok(Some(_)) => Err(format!(
                     "stalled: killed at its deadline of {deadline:?} and reaped"
                 )),
@@ -6438,7 +6484,9 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
     let mut status = 0;
     let mut poll = |until: std::time::Instant| loop {
         // The clock reading precedes the wait, so a child that ended ahead of `until` is reaped before a late
-        // reading can end the poll. `None` means a wait that began at or past `until` found the child running.
+        // reading can end the poll. `None` says that a wait begun at or past `until` found the child running, and
+        // no more: a child that ends behind that wait, ahead of the kill, is reaped by the next poll with the
+        // status it ended with.
         let late = std::time::Instant::now() >= until;
         // SAFETY: `status` is writable for one `int`.
         let found = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
@@ -6449,7 +6497,9 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
         if late {
             return None;
         }
-        std::thread::sleep(LEFT_CHILD_POLL);
+        // The time left caps the sleep, so none begins at or past `until`.
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(left.min(LEFT_CHILD_POLL));
     };
     if let Some(ended) = poll(std::time::Instant::now() + LEFT_CHILD_WAIT) {
         return ended;
@@ -6546,7 +6596,9 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
             if late || stdout.lines().any(|line| line.ends_with(&entry)) {
                 break stdout;
             }
-            std::thread::sleep(LEFT_CHILD_POLL);
+            // The time left caps the sleep, so none begins at or past `until`.
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(left.min(LEFT_CHILD_POLL));
         };
         let released = fs::File::create_new(base.join("released"));
         let status = reap_left(pid);

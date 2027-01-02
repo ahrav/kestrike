@@ -24,6 +24,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::binder_tests::wait_until;
 use super::fixture::{
     EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, data_opened, executable_beside,
     inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
@@ -117,7 +118,7 @@ fn one_case_child(case: &str) {
     );
 }
 
-/// `Err` returns `thread` unjoined when it still runs at `bound`.
+/// `Err` returns `thread` unjoined where a look that began at or past `bound` finds it running.
 fn joined_within<T>(
     case: &str,
     thread: thread::JoinHandle<T>,
@@ -125,13 +126,12 @@ fn joined_within<T>(
 ) -> Result<thread::Result<T>, thread::JoinHandle<T>> {
     one_case_child(case);
     let until = Instant::now() + bound;
-    while !thread.is_finished() {
-        if Instant::now() >= until {
-            return Err(thread);
-        }
-        thread::sleep(Duration::from_millis(10));
+    let pause = || thread::sleep(Duration::from_millis(10));
+    let finished = || thread.is_finished().then_some(());
+    match wait_until(Instant::now, until, pause, finished) {
+        Some(()) => Ok(thread.join()),
+        None => Err(thread),
     }
-    Ok(thread.join())
 }
 
 /// `spawn_ended` joins the spawning thread of a held child within `wait` and returns its spawn's result. If the
@@ -410,14 +410,15 @@ fn kill_unreaped_child_signals_a_running_child_and_no_ended_one() {
         let number = |child: &std::process::Child| libc::pid_t::try_from(child.id()).unwrap();
         let mut ended = start(&mut Command::new("true"));
         let until = Instant::now() + LET_IN;
-        while state_of(ended.id()) != Some('Z') {
-            assert!(
-                Instant::now() < until,
-                "child {} had not ended within {LET_IN:?}",
-                ended.id()
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        let pause = || thread::sleep(Duration::from_millis(10));
+        let unreaped = wait_until(Instant::now, until, pause, || {
+            (state_of(ended.id()) == Some('Z')).then_some(())
+        });
+        assert!(
+            unreaped.is_some(),
+            "child {} had not ended within {LET_IN:?}",
+            ended.id()
+        );
         let sent = kill_unreaped_child(id, number(&ended));
         let status = ended.wait().unwrap();
         assert!(!sent, "an ended, unreaped child was sent SIGKILL");

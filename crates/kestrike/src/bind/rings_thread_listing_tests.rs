@@ -41,6 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::Kernel;
+use crate::bind::binder_tests::wait_until;
 use crate::bind::fixture::{Fixture, TRACER};
 use crate::bind::identity::{IdentityError, ring_label};
 use crate::bind::reading_label_tests::printed;
@@ -205,13 +206,12 @@ fn end(threads: Vec<Staying>) {
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     for tid in tids {
-        while fs::symlink_metadata(format!("/proc/self/task/{tid}")).is_ok() {
-            assert!(
-                Instant::now() < deadline,
-                "premise: thread {tid} leaves the listing"
-            );
-            thread::yield_now();
-        }
+        let left = wait_until(Instant::now, deadline, thread::yield_now, || {
+            fs::symlink_metadata(format!("/proc/self/task/{tid}"))
+                .is_err()
+                .then_some(())
+        });
+        assert!(left.is_some(), "premise: thread {tid} leaves the listing");
     }
 }
 
