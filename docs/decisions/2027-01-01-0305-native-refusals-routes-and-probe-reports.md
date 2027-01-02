@@ -2,8 +2,11 @@
 
 Each refusal of `crates/spdk-sys/native/install.sh record` and of the
 build script of `spdk-sys` by an install record states what was read,
-the flags line or the record and the digests, and names each route on
-with the condition under which that route applies. It says nothing of
+the flags line or the record and a header digest, and names each route
+on with the condition under which that route applies. Where a header
+digest differs, `record` prints the record's digest and the install's,
+and the build script's text prints the install's digest and the
+record's path and no digest of the record. A refusal says nothing of
 how a build that it has not read would end, and the two texts name the
 same routes under the same conditions. The probes of the build host's
 lookups ahead of the clone, rows H1 to H3 of the install script's
@@ -63,8 +66,8 @@ Three forms were set aside. A check in fact of the last point, a
 comparison of the patch digest in the install's `build.txt` with the
 checkout's ahead of the line, adds a second holder of what `record`
 already refuses by a line of its own. A diagnosis of an unserved target
-ahead of the selection of a record belongs to the build script, a file
-this change does not touch; the text of the refusal reads the target
+ahead of the selection of a record belongs to the build script; the
+text of the refusal reads the target
 and the flags it is handed. A read of the install's header for the
 build script's text needs the include root from the build script as
 well; the text states the guard's condition in its place.
@@ -91,8 +94,9 @@ fails is printed with its program, its exit status and the first 512
 bytes of what the program wrote on standard error: a link that cannot
 write its output exits as a link that finds no library does, so the
 line of `build` speaks of failed probes, says that one is not yet a
-file the host lacks, says what the lookups decide, and names the
-development package for a probe that failed on an absent file alone.
+file the host lacks, says what the lookups decide, and says to install
+the package that holds the file for a probe that failed on an absent
+file alone.
 It says nothing of how far a build on the host would run.
 
 One form was set aside here. A control link ahead of each library's

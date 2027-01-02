@@ -11,9 +11,10 @@ use crate::refusal::{other_headers, unrecorded};
 /// selects a record, and the variable that selects the install.
 fn portable(option: &str) -> String {
     std::format!(
-        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{option} into a \
-         new, empty PREFIX builds the portable install, which selects a shipped record where \
-         its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
+        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{option}, where \
+         PREFIX is another absolute path, absent or an empty directory, builds the portable \
+         install, which selects a shipped record where its flags are that record's; set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
     )
 }
 
@@ -202,7 +203,8 @@ pub(crate) fn routes(record: &str, options: &str) -> String {
          rte_build_config.h: a library that a build host's discovery finds or misses changes a \
          line of that header. {opening}: build the install again on a host that holds \
          the development files of the record's host, with \
-         crates/spdk-sys/native/install.sh build PREFIX{options} into a new, empty PREFIX, \
+         crates/spdk-sys/native/install.sh build PREFIX{options}, where PREFIX is another \
+         absolute path, absent or an empty directory, \
          with each further option the install's own build took, and set SPDK_PKG_CONFIG_PATH \
          to PREFIX/lib/pkgconfig; or, {REGENERATION}; where that checkout holds the pins, the \
          patch set and the build inputs that this install's build recorded in \

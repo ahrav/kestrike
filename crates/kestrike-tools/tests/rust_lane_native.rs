@@ -5251,8 +5251,9 @@ fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on
     let portable = ". On x86-64 the headers of a -march=native install hold what its build host's \
                     compiler and DPDK's configuration gave, so such an install of another CPU or \
                     toolchain than the record's can digest otherwise as well: \
-                    crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into \
-                    a new, empty PREFIX builds the portable install, which selects a shipped \
+                    crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2, \
+                    where PREFIX is another absolute path, absent or an empty directory, builds \
+                    the portable install, which selects a shipped \
                     record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to \
                     PREFIX/lib/pkgconfig";
     // The machine the stand-in `uname` names, the install's directory, and the machine its
@@ -5290,8 +5291,10 @@ fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on
         let step = recorded(&lane, &pair.krate, &install, None);
         let routes = format!(
             "build again on a host that holds the development files of the record's host, \
-             into a new, empty prefix and with each option this install's own build took, \
-             --enable-asan and --target-arch among them; or, in a private checkout on a host \
+             into a PREFIX that is another absolute path, absent or an empty directory, and \
+             with each option this install's own build took, --enable-asan and --target-arch \
+             among them, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; or, in a private \
+             checkout on a host \
              that regenerate.sh serves, SPDK_PKG_CONFIG_PATH={prefix}/lib/pkgconfig \
              crates/spdk-sys/regenerate.sh writes this install's record (the script reads \
              /usr/local/lib/pkgconfig where that variable is unset); where that checkout holds \

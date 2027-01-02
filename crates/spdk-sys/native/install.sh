@@ -538,7 +538,7 @@ record() (
   # that option gives an install of no sanitizer.
   portable= native=
   if [[ $target == x86_64-* ]]; then
-    portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2${sanitizer:+ --enable-asan} into a new, empty PREFIX builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
+    portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2${sanitizer:+ --enable-asan}, where PREFIX is another absolute path, absent or an empty directory, builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig"
     [[ $core != native ]] \
       || native=". On x86-64 the headers of a -march=native install hold what its build host's compiler and DPDK's configuration gave, so such an install of another CPU or toolchain than the record's can digest otherwise as well: $portable"
     [[ $core != x86-64-v2 ]] || portable=
@@ -601,7 +601,7 @@ record() (
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
   # The two digests alone tell a builder nothing of what moved them, so the refusal names where to read it and
   # both routes on, under the CPU guard's condition for an AArch64 install.
-  routes="build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them; or, $regeneration; $lineage$native"
+  routes="build again on a host that holds the development files of the record's host, into a PREFIX that is another absolute path, absent or an empty directory, and with each option this install's own build took, --enable-asan and --target-arch among them, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; or, $regeneration; $lineage$native"
   if [ -n "$unguarded" ]; then
     routes=${unguarded^}
   elif [ -n "$guarded" ]; then

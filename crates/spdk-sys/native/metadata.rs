@@ -476,12 +476,14 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
 /// where `rebuilt` gives its path.
 pub const ANOTHER_INSTALL: &str = "build the install again from this checkout with \
                                    crates/spdk-sys/native/install.sh build PREFIX, where PREFIX is \
-                                   another absolute path, absent or an empty directory, since the \
-                                   script refuses the prefix of the refused install as occupied, \
-                                   and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; give that \
-                                   build each option the refused install's own build took, \
-                                   --enable-asan and --target-arch among them: a build without \
-                                   them gives an install of another kind";
+                                   another absolute path than the prefix of the refused install, \
+                                   absent or an empty directory, since the script overwrites no \
+                                   prefix that is not empty, and set SPDK_PKG_CONFIG_PATH to \
+                                   PREFIX/lib/pkgconfig; repeat each option of the refused \
+                                   install's own build that names no destination, --enable-asan \
+                                   and --target-arch where it took them, since a build without \
+                                   them gives an install of another kind; the destination goes \
+                                   as the positional PREFIX alone";
 
 /// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
 const DEBUG: &str = "debug";
@@ -489,7 +491,7 @@ const DEBUG: &str = "debug";
 /// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
 /// of [`DEBUG`] yields `Ok`. The line ends with `rebuilt`, the remedy of the checks of the
 /// patches `0004` to `0007` and `0012`: a build from this checkout into another prefix, with
-/// the options of the refused install's own build.
+/// the options of the refused install's own build that name no destination.
 pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
     if absent.is_empty() {
         return Ok(None);
@@ -619,20 +621,22 @@ fn shown(prefix: &[u8]) -> String {
 }
 
 /// The remedy that ends the refusal of an install under `prefix` that lacks a patch.
-/// `install.sh build` takes a prefix that is absent or empty and refuses every other as
-/// occupied, the one the refused install stands under among them, so the remedy names a build
-/// into another prefix and the variable through which the crate's build reads that one. The
-/// build named bare gives a native install of no sanitizer, and the check that refuses reads no
-/// option of the build that made the install, so the remedy asks for each of them in words and
-/// names the two that choose the install's record.
+/// `install.sh build` takes a prefix that is absent or empty and overwrites no other, and the
+/// check that refuses reads no entry of `prefix`, so the remedy names a build into another
+/// prefix, states that rule, and names the variable through which the crate's build reads the
+/// new one. The build named bare gives a native install of no sanitizer, and the check reads no
+/// option of the build that made the install, so the remedy asks in words for each option that
+/// names no destination and names the two that choose the install's record. `build` refuses a
+/// `--prefix` and a `--libdir` option, so the destination goes as PREFIX alone.
 fn rebuilt(prefix: &str) -> String {
     std::format!(
         "build the install again from this checkout with crates/spdk-sys/native/install.sh build \
-         PREFIX, where PREFIX is another absolute path, absent or an empty directory, since the \
-         script refuses {prefix} as occupied, and set SPDK_PKG_CONFIG_PATH to \
-         PREFIX/lib/pkgconfig; give that build each option the refused install's own build took, \
-         --enable-asan and --target-arch among them: a build without them gives an install of \
-         another kind"
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+         install's own build that names no destination, --enable-asan and --target-arch where \
+         it took them, since a build without them gives an install of another kind; the \
+         destination goes as the positional PREFIX alone"
     )
 }
 

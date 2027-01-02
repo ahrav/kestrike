@@ -99,9 +99,10 @@ fn sanitizer(line: &str) -> &'static str {
 /// does not say that it will.
 fn portable(line: &str) -> String {
     std::format!(
-        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{} into a new, \
-         empty PREFIX builds the portable install, which selects a shipped record where its \
-         flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig",
+        "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{}, where PREFIX \
+         is another absolute path, absent or an empty directory, builds the portable install, \
+         which selects a shipped record where its flags are that record's; set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig",
         sanitizer(line)
     )
 }
@@ -120,8 +121,9 @@ fn again(line: &str) -> String {
         ""
     };
     std::format!(
-        "crates/spdk-sys/native/install.sh build PREFIX{core}{} into a new, empty PREFIX, with \
-         each further option the install's own build took",
+        "crates/spdk-sys/native/install.sh build PREFIX{core}{}, where PREFIX is another \
+         absolute path, absent or an empty directory, with each further option the install's \
+         own build took",
         sanitizer(line)
     )
 }
