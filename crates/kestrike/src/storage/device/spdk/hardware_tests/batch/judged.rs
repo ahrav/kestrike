@@ -2,7 +2,7 @@
 //!
 //! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`), that count is no count of a batch the measure sends, from 1 to 16777216, the record's concurrency is none the measure admits, from 1 to 1024, or its `WORK` line holds no digest of eight lowercase hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
 //!
-//! For the record of a run with the word `each`, which holds the member `hit_keys` with that word, `RESULT` holds a seventh member, `hit_keys`, with the same word, and for every other record it holds the six alone. Such a record states its fills as its hits, whichever row it is: a run of row `hit` with the word sends one get of each filled key as its counted work, and a run of row `fill` sends them behind its counted fills, to read them back. So a record that names the word beside hits that are not its fills reads `judged:lines`, as one with no count of its row does. A record of row `fill` with the word is held to that reading too: it reads `judged:lines` where its member `read` holds no `READ` line of a digest, a count of bytes above 0 and two zeroes, and `judged:open` where its member `read_open` holds another word than warm. A record that holds another value than the word in that member is no readable record; a null in the member's place reads as no member. The checker holds the record's mode and its counts, and does not hold which keys the run read: the cases of the run hold that.
+//! For the record of a run with the word `each`, which holds the member `hit_keys` with that word, `RESULT` holds a seventh member, `hit_keys`, with the same word, and for every other record it holds the six alone. Such a record states its fills as its hits, whichever row it is: a run of row `hit` with the word sends one get of each filled key as its counted work, and a run of row `fill` sends them behind its counted fills, to read them back. So a record that names the word beside hits that are not its fills reads `judged:lines`, as one with no count of its row does. A record of row `fill` with the word is held to that reading too: it reads `judged:lines` where its member `blank` holds no `BLANK` line of a whole number above 0, or its member `read` no `READ` line of a digest, a count of bytes and two zeroes, where that count is whole units of 4096 bytes, one or more for each fill of the record, and `judged:open` where its member `read_open` holds another word than warm. The record holds the digest of the workload file and none of its classes, so the checker cannot sum the units that its keys take, as the run does. A record that holds another value than the word in that member is no readable record; a null in the member's place reads as no member. The checker holds the record's mode and its counts, and does not hold which keys the run read: the cases of the run hold that.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
@@ -24,6 +24,7 @@ use super::super::cell::tools::{Printed, limits_as_errors};
 use super::given::COUNT_MAX;
 use super::record::{self, Read};
 use super::requests::{Hits, Row};
+use crate::storage::IO_UNIT;
 
 pub(super) const USAGE: &str = "\
 batch judged: the result line of one run of the batch measure, from the run's record.
@@ -50,8 +51,9 @@ with KESTRIKE_CELL_HITS=each, which holds the member hit_keys with the word each
 member, hit_keys, with that word, and for every other record the six alone. Such a record states its fills as
 its hits. A record that
 names the word beside hits that are not its fills reads judged:lines. For row fill with the word the checker
-also holds what read the fills back: ok is false with judged:lines where the record's member read holds no line
-READ of a digest, a count of bytes above 0 and two zeroes, and with judged:open where its member read_open is
+also holds what read the fills back: ok is false with judged:lines where the record's member blank holds no line
+BLANK of a whole number above 0, or its member read no line READ of a digest, a count of bytes that is whole units
+of 4096 bytes, one or more for each fill, and two zeroes, and with judged:open where its member read_open is
 not warm; the members open, reason_code and format_version are those of the cold open ahead of the fills. The
 checker holds the record's mode and its counts, and not which keys the run read. Exit 1: no readable record
 cell-batch.<run>.<cycle> stands (judged:cut, with the kind of the read's error where the read failed), as where
@@ -97,17 +99,30 @@ fn work_of(line: &str) -> bool {
     line.strip_prefix("WORK ").is_some_and(digest_of)
 }
 
-/// Whether `line` is a `READ` line as `measure` prints one: the tag and, each behind one space, the digest of the gets, the bytes that the fills wrote into the payload, above 0 and in digits with no leading zero, and a 0 each for the bytes they wrote below it and for their reads.
-fn read_of(line: &str) -> bool {
+/// The number that `digits` states, as a run prints one: in digits with no sign and no leading zero.
+fn number_of(digits: &str) -> Option<u64> {
+    let number = digits.parse::<u64>().ok()?;
+    (number.to_string() == digits).then_some(number)
+}
+
+/// Whether `line` is a `BLANK` line as `measure` prints one: the tag, a space and a depth above 0.
+fn blank_of(line: &str) -> bool {
+    let depth = line.strip_prefix("BLANK ").and_then(number_of);
+    depth.is_some_and(|depth| depth > 0)
+}
+
+/// Whether `line` is a `READ` line as `measure` prints one for `fills` fills: the tag and, each behind one space, the digest of the gets, the bytes that the fills wrote into the payload, and a 0 each for the bytes they wrote below it and for their reads. The bytes are whole units, and each fill's record takes one or more.
+fn read_of(line: &str, fills: u64) -> bool {
     let fields: Vec<&str> = line.split(' ').collect();
     let ["READ", digest, payload, "0", "0"] = fields[..] else {
         return false;
     };
-    let bytes = payload.parse::<u64>();
-    digest_of(digest) && bytes.is_ok_and(|bytes| bytes > 0 && bytes.to_string() == payload)
+    let unit = IO_UNIT as u64;
+    let whole = |bytes: u64| bytes.is_multiple_of(unit) && bytes / unit >= fills;
+    digest_of(digest) && number_of(payload).is_some_and(whole)
 }
 
-/// The result object of `read`, with the members of the cell's `check` in the order it writes them, and for a record that names the word `each` the member [`record::HIT_KEYS`] with that word beside them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line. So does a record whose count of its own row is 0 or above [`COUNT_MAX`], the most requests a batch counts, and a record whose concurrency is 0 or above [`CONCURRENCY_MAX`], the most requests in flight the measure admits of a workload file: the measure sends no such batch, so no whole run left that record, also where its line states the same number. A record of row `fill` that names the word is held to its `READ` line and to the warm open ahead of it as well.
+/// The result object of `read`, with the members of the cell's `check` in the order it writes them, and for a record that names the word `each` the member [`record::HIT_KEYS`] with that word beside them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line. So does a record whose count of its own row is 0 or above [`COUNT_MAX`], the most requests a batch counts, and a record whose concurrency is 0 or above [`CONCURRENCY_MAX`], the most requests in flight the measure admits of a workload file: the measure sends no such batch, so no whole run left that record, also where its line states the same number. A record of row `fill` that names the word is held to its `BLANK` and its `READ` line and to the warm open ahead of its gets as well.
 pub(super) fn result(read: &Read) -> Value {
     let count = read.count.filter(|count| (1..=COUNT_MAX).contains(count));
     let admitted = 1..=u64::from(CONCURRENCY_MAX);
@@ -119,7 +134,9 @@ pub(super) fn result(read: &Read) -> Value {
     });
     // A run of row `fill` with the word read its fills back behind a warm open.
     let back = read.row == Row::Fill && read.each;
-    let whole = !back || read.read.as_deref().is_some_and(read_of);
+    let blanked = read.blank.as_deref().is_some_and(blank_of);
+    let read_whole = |line| count.is_some_and(|fills| read_of(line, fills));
+    let whole = !back || blanked && read.read.as_deref().is_some_and(read_whole);
     let reopened = !back || read.read_open.as_deref() == Some(Opened::Warm.word());
     let lines = batch && whole && read.work.as_deref().is_some_and(work_of);
     let opened = reopened && read.open == asked(read.row).word();

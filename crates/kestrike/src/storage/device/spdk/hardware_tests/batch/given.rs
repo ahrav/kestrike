@@ -42,16 +42,23 @@ byte other than zero cuts the run. It then prints and flushes
   BLANK <commands>
 the depth of both, the most commands that it has in flight at once, by the driver's queue, the slots that its
 reservation limits keep and the arena's free receive buffers. That driver has stopped by then. The fills and the two
-lines around them are those of a run with a count. Behind WORK the run stops cleanly, opens warm as row hit does and
+lines around them are those of a run with a count. Directly behind WORK, ahead of any turn of the volume, the run
+reads those places once through the fills' own driver and holds that they show the record of each key. It then
+stops cleanly, opens warm as row hit does and
 sends one get of each key, in key order from 0 up, and where each is a hit with its key's bytes it prints and flushes
   READ <eight hexadecimal digits> <bytes> <bytes> <reads>
 the digest that a row hit with the word prints for the same keys, and what the fills sent the device between BATCH
 and WORK: the bytes written into the payload, the bytes written below it, and the reads. The run is cut with no
-READ unless the first is the sum of the units that the keys' records take and the two others are 0, and where a
+READ unless the first is the sum of the units that the keys' records take and the two others are 0, where the places
+did not show each record whole directly behind WORK, and where a
 read behind the fills ends past the blanked places. A WORK with no READ is no result of such a run. READ shows, for
-the run's own tree and its own seed, that each write which the fills owed the device reached it. A tree whose fills
-send a byte twice, or any other command than payload writes, gets no verdict here, and the count leaves reservation
-commands out. The zeroing and the two opens each have a driver of their own: a tree that places one block
+the run's own tree and its own seed, that the record of each key stood on the device directly behind WORK, at places
+where the run had read zeroes ahead of its cold open. A tree
+whose fills send a byte twice, a read or a write below the payload gets no verdict here. The count takes the
+commands of the run's own thread through the harness's drivers, and no reservation command: a command that another
+thread or another driver sends among the fills is not counted, and the reading ends the run where it left wrong
+bytes at the places. The session and the allocation that a record's header names, and the rest of its last unit, are
+not held. The zeroing and the two opens each have a driver of their own: a tree that places one block
 differently from open to open, and that leaves a write out besides, is two faults and is not shown. A fill that the owner does
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
 The warm open gives its load the command's limit: each turn of the load's wait starts with a reading of the

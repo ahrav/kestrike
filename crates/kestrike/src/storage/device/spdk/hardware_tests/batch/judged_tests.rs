@@ -850,14 +850,23 @@ fn a_record_that_names_the_word_each_reads_with_the_member_hit_keys_in_its_resul
     }
 }
 
-/// A record of row `fill` with the word `each` is held to what read its fills back. It reads ok behind a cold open of its fills, a warm open of its gets and a `READ` line of a digest, a count of bytes above 0 and two zeroes. With no such line it reads `judged:lines`, as the record of a run whose `WORK` stood alone, and with another open at either place `judged:open`. The case above holds such a record with a null in the word's place, which reads as one of a run with a count, to neither member.
+/// A record of row `fill` with the word `each` is held to what read its fills back. It reads ok behind a cold open of its fills, a warm open of its gets, a `BLANK` line of a depth above 0 and a `READ` line of a digest, a count of bytes and two zeroes, where the count is whole units of 4096 bytes and one or more for each of the record's 24 fills. With no such line it reads `judged:lines`, as the record of a run whose `WORK` stood alone, and with another open at either place `judged:open`. A record that names one of the three members twice is no readable record. The case above holds such a record with a null in the word's place, which reads as one of a run with a count, to none of them.
 #[test]
 fn a_record_of_fills_with_the_word_each_is_held_to_its_warm_open_and_its_read_line() {
     let whole = written_each(Row::Fill, Opened::Cold);
     let (lines, open) = ("judged:lines", "judged:open");
     let reading = |line: &str| Value::from(format!("READ {line}"));
     for (member, value, reason) in [
-        ("read", reading("00000000 4096 0 0"), "Open"),
+        ("blank", "BLANK 1".into(), "Open"),
+        ("blank", Value::Null, lines),
+        ("blank", "BLANK 0".into(), lines),
+        ("blank", "BLANK +24".into(), lines),
+        ("blank", "BLANK".into(), lines),
+        ("read", reading("00000000 98304 0 0"), "Open"),
+        ("read", reading("00000000 94208 0 0"), lines),
+        ("read", reading("00000000 98305 0 0"), lines),
+        ("read", reading("00000000 4096 0 0"), lines),
+        ("read", reading("00000000 1 0 0"), lines),
         ("read", Value::Null, lines),
         ("read", "WORK 89abcdef 278528 0 0".into(), lines),
         ("read", reading("89abcdef"), lines),
@@ -875,6 +884,12 @@ fn a_record_of_fills_with_the_word_each_is_held_to_its_warm_open_and_its_read_li
         other[member] = value;
         let read = (0, Value::from(reason == "Open"), reason.into());
         assert_eq!(judged_of(&other), read, "{worded}");
+    }
+    for member in ["blank", "read", "read_open"] {
+        let again = format!("{{\"{member}\":{},", whole[member]);
+        let twice = whole.to_string().replacen('{', &again, 1);
+        let (_scratch, status, out) = judged(Some(&twice));
+        assert_eq!((status, out.as_str()), (1, ""), "{member} twice");
     }
 }
 

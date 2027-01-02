@@ -2091,12 +2091,13 @@ fn a_directory_that_takes_the_state_path_behind_the_draw_keeps_every_entry_and_t
     }
 }
 
-/// `attached_at` and `loading` share an index for each `try_attach` attempt, including refusals. `attached_at` records the clock-call count before the attempt; `loading` counts subsequent steps that begin with an initializing volume until the next attempt.
+/// `attached_at` and `loading` share an index for each `try_attach` attempt, including refusals. `attached_at` records the clock-call count before the attempt; `loading` counts subsequent steps that begin with an initializing volume until the next attempt. `turned` is called ahead of each step, which is a turn of the volume, with the count of the drivers that ended and the standing driver's control.
 struct Strained<'a, 'c, const POLLS: usize> {
     sim: Sim<'a>,
     calls: &'c Cell<u64>,
     attached_at: Vec<u64>,
     loading: Vec<usize>,
+    turned: Option<Turned<'c>>,
 }
 
 impl<'a, const POLLS: usize> Rig<'a> for Strained<'a, '_, POLLS> {
@@ -2113,6 +2114,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Strained<'a, '_, POLLS> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        if let (Some(turned), Some(control)) = (&mut self.turned, self.sim.control()) {
+            turned(self.sim.stops as usize, control);
+        }
         if volume.readiness().initializing()
             && let Some(polls) = self.loading.last_mut()
         {
@@ -2239,6 +2243,7 @@ fn paced<const POLLS: usize>(batch: &Batch, pace: Pace) -> Paced {
         calls: &calls,
         attached_at: Vec::new(),
         loading: Vec::new(),
+        turned: None,
     };
     bench.sim.stop_refused_at = pace.refused_stop;
     let clock = || {

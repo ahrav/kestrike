@@ -14,14 +14,22 @@ with no `READ` and no record, unless each of these holds:
   there reads back zero.
 - Its fills wrote as many bytes into the payload as those records take,
   none below it, and read nothing.
-- Behind `WORK`, a clean stop and a warm open, each key's get is a hit
+- Directly behind `WORK`, ahead of any turn of the owner's volume, the
+  run reads the blanked places once through the fills' own driver. Each
+  record of its keys stands there whole: a header that verifies for the
+  key, the key's bytes, and checksums in the header that are those
+  bytes' own. No two places show one record.
+- Behind a clean stop and a warm open, each key's get is a hit
   with that key's bytes, and no read ends behind the places that were
   blanked.
 
 A `WORK` with no `READ` is no result of such a run. The record names the
 word, both opens and the two further lines. The checker holds the warm
-open and the `READ` line. A run of row `fill` with a count, and every
-run of row `hit`, prints and records what it did.
+open, a depth above zero in the `BLANK` line, and in the `READ` line a
+count of bytes that is whole units, one or more for each fill. It cannot
+sum the units that the keys take, as the run does: the record holds the
+digest of the workload file and none of its classes. A run of row `fill`
+with a count, and every run of row `hit`, prints and records what it did.
 
 Reason: a fill that leaves a device command out is faster, and the timed
 run alone did not show it. A volume that earlier runs of one seed filled
@@ -29,6 +37,16 @@ holds the same bytes in the same places, so a read behind such a fill
 finds them right. The zeroes take those bytes away, and the count
 refuses what no read can show: a byte that was sent twice, whose second
 write may be left out.
+
+The count and the gets alone pass a timed part that was no fill: one that
+writes as many zeroes over the places, and whose records reach the device
+in the clean stop or in the warm open, at their places or below the
+payload. The reading behind `WORK` ends such a run. It takes the place of
+a second count of the payload's bytes at the gets: that count sees no
+record that lies below the payload, and it adds nothing where the volume
+gets no turn between `WORK` and the last byte of the reading.
+`READ` is withheld at its own place and not at the reading, so a get that
+misses a record still names its key.
 
 The blanking goes through the zeroing's driver, which such a run alone
 asks for a longer queue: 24 commands, or what the run's shape asks where
@@ -39,7 +57,10 @@ its last command and the first timed fill stand the stop of that driver,
 the removal of the soak store, the draw of the sessions, the start of the
 next driver and the cold open. No command of the blanking is open then,
 and the run takes no rest there: a volume that grants a short burst can
-have spent it on the blanking.
+have spent it on the blanking. The reading behind `WORK` goes through the
+fills' own command table, whose depth the run leaves as it is. So such a
+run reads its blanked bytes once more, outside the timed part, and that
+reading counts against the run's limit as the blanking does.
 
 A write whose every byte is zero could be left out unseen, since the
 blanked place reads right then. Ahead of any act, such a run therefore
@@ -51,9 +72,14 @@ whole words.
 What a run shows, it shows for its own tree and its own seed. These
 limits stand:
 
-- A tree whose fills send a byte twice, or any other command than
-  payload writes, gets no verdict here. The count leaves reservation
-  commands out.
+- A tree whose fills send a byte twice, a read, or a write below the
+  payload gets no verdict here.
+- The count takes the commands of the run's own thread through the
+  harness's capped drivers, and no reservation command. A command that
+  another thread or another driver sends among the fills is not counted.
+  Where it leaves wrong bytes at the places, the reading ends the run.
+- The session and the allocation that a record's header names, and the
+  rest of a record's last unit, are not held.
 - The zeroing and the two opens each have a driver of their own. A tree
   that places one block differently from open to open, and that leaves a
   write out besides, is two faults and is not shown.

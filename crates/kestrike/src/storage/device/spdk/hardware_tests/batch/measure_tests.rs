@@ -358,7 +358,7 @@ fn the_record_of_a_run_with_the_word_each_states_its_fills_as_its_hits_and_names
     }
 }
 
-/// The record of a whole run that read its fills back holds both opens and its four lines: it is the stored line [`EACH`] of row `fill` with the members `blank`, `read` and `read_open` in the places of their names, and no other change. A run with the word whose `READ` is unprinted has no record.
+/// The record of a whole run that read its fills back holds both opens and its four lines: it is the stored line [`EACH`] of row `fill` with the members `blank`, `read` and `read_open` in the places of their names, and no other change. A run with the word whose `READ` is unprinted has no record, and neither has a run with a count that printed the four lines.
 #[test]
 fn the_record_of_a_run_that_read_its_fills_back_names_both_opens_and_its_read_line() {
     let mut given = judged_tests::given(Row::Fill, Path::new("/var/lib/kestrike/batch"));
@@ -388,8 +388,10 @@ fn the_record_of_a_run_that_read_its_fills_back_names_both_opens_and_its_read_li
         lines: &lines[..3],
         ..whole
     };
-    let unprinted = "cut: a line is unprinted".to_owned();
-    assert_eq!(sealed(&given, &unread, false), Err(vec![unprinted]));
+    let unprinted = || Err(vec!["cut: a line is unprinted".to_owned()]);
+    assert_eq!(sealed(&given, &unread, false), unprinted());
+    given.batch.hits = Hits::Drawn(64);
+    assert_eq!(sealed(&given, &whole, false), unprinted(), "with a count");
 }
 
 /// A run that did not run whole has no record: a refusal ahead of the frame or a cut, an unprinted line, an open that gave no record, a failed teardown step, a refused release and a passed limit each leave the run's flaws in place of the record's line.

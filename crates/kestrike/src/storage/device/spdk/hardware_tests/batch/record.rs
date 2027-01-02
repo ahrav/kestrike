@@ -127,7 +127,7 @@ pub(super) fn line_read_back(
     format!("{record}\n")
 }
 
-/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work, the two lines, and whether the record names the word `each` in its member [`HIT_KEYS`]. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it. A run with the word `each` states its fills as its hits, whichever row it is: each sent one get of each filled key, row `hit` as its counted work and row `fill` behind it. So a record that names the word beside `hits` that are not its `fills` holds no count of either row. A null in the member's place reads as no member, as a null in a count's place reads as no count. `read` and `read_open` are the `READ` line and the word of the open ahead of its gets, each `None` where the record holds no string for it.
+/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work, the two lines, and whether the record names the word `each` in its member [`HIT_KEYS`]. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it. A run with the word `each` states its fills as its hits, whichever row it is: each sent one get of each filled key, row `hit` as its counted work and row `fill` behind it. So a record that names the word beside `hits` that are not its `fills` holds no count of either row. A null in the member's place reads as no member, as a null in a count's place reads as no count. `read` and `read_open` are the `READ` line and the word of the open ahead of its gets, and `blank` is the `BLANK` line, each `None` where the record holds no string for it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Read {
     pub(super) row: Row,
@@ -140,6 +140,7 @@ pub(super) struct Read {
     pub(super) batch: Option<String>,
     pub(super) work: Option<String>,
     pub(super) each: bool,
+    pub(super) blank: Option<String>,
     pub(super) read: Option<String>,
     pub(super) read_open: Option<String>,
 }
@@ -200,6 +201,8 @@ struct Stored {
     #[serde(default)]
     work: Option<Text>,
     #[serde(default)]
+    blank: Option<Text>,
+    #[serde(default)]
     read: Option<Text>,
     #[serde(default)]
     read_open: Option<Text>,
@@ -231,6 +234,7 @@ pub(super) fn read(text: &str) -> Option<Read> {
         batch: Text::text(stored.batch),
         work: Text::text(stored.work),
         each,
+        blank: Text::text(stored.blank),
         read: Text::text(stored.read),
         read_open: Text::text(stored.read_open),
     })

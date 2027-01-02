@@ -1,5 +1,7 @@
 //! The run of row `fill` with the word `each`, which reads back what its timed fills stored: the good run, each way in which a fill can leave a command out or send one too many, and the runs that the word leaves as they are.
 
+use std::ops::Range;
+
 use super::super::super::cell::{cap::Capped, shape::Record};
 use super::super::{judged, judged_tests};
 use super::*;
@@ -14,6 +16,8 @@ const CLASSES: [(usize, usize, u64); 4] = [
     (48, 241011, 59),
     (0, 8076, 2),
 ];
+/// The bytes of the headers that the doc of [`CLASSES`] works out.
+const HEADERS: [usize; 4] = [120, 120, 232, 116];
 const UNIT: u64 = 4096;
 const FILLS: u64 = 12;
 
@@ -79,13 +83,32 @@ fn cut_of(found: &Watched) -> &str {
     &found.ran.cut.as_ref().expect("a cut").what
 }
 
-/// A good run passes at concurrency 1 and 8. `READ` holds the digest of one get of each key in key order, from the pattern alone, the bytes that the records take by the units of [`CLASSES`], and two zeroes, and the checker reads the run's record ok. So a count of units that gives each record the largest class's header, which takes the last class into a third unit, fails here.
+/// A good run passes at concurrency 1 and 8. `READ` holds the digest of one get of each key in key order, from the pattern alone, the bytes that the records take by the units of [`CLASSES`], and two zeroes, and the checker reads the run's record ok. So a count of units that gives each record the largest class's header, which takes the last class into a third unit, fails here. Behind `WORK` the run reads each place once through the fills' own driver, and neither the clean stop nor the warm open nor a get writes into the payload.
 #[test]
 fn a_run_reads_back_each_fill_and_states_what_its_fills_sent() {
     for (seed, concurrency, depth) in [(7, 1, 16), (7, 8, 22), (11, 8, 22)] {
-        let (batch, _, due) = filling(seed, concurrency);
-        let Watched { ran, text, .. } = over(&batch, &bare(&batch), &mut |_, _| {});
+        let (batch, payload, due) = filling(seed, concurrency);
+        let Watched {
+            ran,
+            text,
+            sessions,
+            ..
+        } = over(&batch, &bare(&batch), &mut |_, _| {});
         assert_eq!(ran.cut, None, "{text}");
+        let moved = |driver: usize, of: Operation| -> u64 {
+            let own =
+                |(held, range): &&(Operation, DeviceRange)| *held == of && range.start() >= payload;
+            let commands = sessions[driver].iter().filter(own);
+            commands.map(|(_, range)| range.end() - range.start()).sum()
+        };
+        let (fills, warm) = (moved(FILLING, Operation::Write), FILLING + 1);
+        assert_eq!(fills, due, "the clean stop writes nothing there");
+        assert_eq!(moved(FILLING, Operation::Read), due, "each place once");
+        assert_eq!(
+            moved(warm, Operation::Write),
+            0,
+            "nor the open and the gets"
+        );
         let mut gets = batch.clone();
         gets.row = Row::Hit;
         let lines = [
@@ -183,7 +206,7 @@ fn leaving_out(seed: u64, left: impl Fn(usize, Write, Write) -> bool, judge: imp
     let at = payload as usize..(payload + due) as usize;
     let bytes = medium.borrow()[at.clone()].to_vec();
     let sent = good.sessions.into_iter().nth(FILLING).unwrap().into_iter();
-    let sent = sent.filter(|(_, range)| range.start() >= payload);
+    let sent = sent.filter(|(of, range)| *of == Operation::Write && range.start() >= payload);
     for own in sent.map(|(_, range)| range).enumerate() {
         medium.borrow_mut()[at.clone()].copy_from_slice(&bytes);
         let mut out = Vec::new();
@@ -225,40 +248,50 @@ fn every_write_at_one_place_left_out_the_zero_with_the_fill_ends_the_run() {
     }
 }
 
-/// Runs a batch whose fills send one command more: behind the writes of the first record, once, the operation `of` over `units` units goes over the run's medium through a capped driver of the case's own, from the device byte that `at` gives for the payload's first byte and the first record's end. A write carries the bytes that stand in its range; where it is `left` out, the device reports it done and moves none of them.
+/// Sends one command of `bytes` bytes from the device byte `start` on over `medium`, through a capped driver of the case's own, and waits for its end: a read, or a write that carries `bytes`. A write that is `left` out the device reports done and moves none of its bytes.
+fn command(
+    (batch, medium, arena): (&Batch, &Media, &BufferArena<TestPlatform>),
+    (of, start, bytes): (Operation, u64, &[u8]),
+    left: bool,
+) {
+    let (mut config, mut budget) = (config_for(7), EngineBudget::new(usize::MAX));
+    config.capacity = batch.shape.bytes;
+    let (disk, control) = sim_over(config, Rc::clone(medium));
+    let disk = Capped::new(disk, batch.shape.bytes).unwrap();
+    let mut table = CommandTable::new(disk, arena, 1, &mut budget).unwrap();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+    let range = DeviceRange::new(start, bytes.len() as u32).unwrap();
+    let sent = match of {
+        Operation::Write => table.submit_write(buffer, range),
+        Operation::Read => table.submit_read(buffer, range),
+    };
+    let token = sent.unwrap_or_else(|rejected| panic!("{:?}", rejected.refusal));
+    if left {
+        control.fault(token, LEFT_OUT);
+    }
+    control.tick(1);
+    let mut ended = Vec::with_capacity(1);
+    table.poll(&mut ended);
+    let failed = matches!(ended[..], [] | [Terminal::Failed { .. }]);
+    assert!(!failed, "premise: the command ended");
+}
+
+/// Runs a batch whose fills send one command more: behind the writes of the first record, once, the operation `of` over `units` units goes over the run's medium by [`command`], from the device byte that `at` gives for the payload's first byte and the first record's end. A write carries the bytes that stand in its range; where it is `left` out, the device reports it done and moves none of them.
 fn one_more((of, units): (Operation, u64), at: impl Fn(u64, u64) -> u64, left: bool) -> Watched {
     let (batch, payload, _) = filling(7, 1);
     let (medium, mut done) = (bare(&batch), false);
     let first = payload + CLASSES[batch.pattern.class(0)].2 * UNIT;
-    let (start, len) = (at(payload, first), units * UNIT);
-    let range = DeviceRange::new(start, len as u32).unwrap();
+    let start = at(payload, first);
+    let held = start as usize..(start + units * UNIT) as usize;
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let found = over(&batch, &medium, &mut |driver, control| {
         // At one fill in flight, a write behind the first record's place follows the end of that record's writes.
         if driver != FILLING || done || writes(control, first).is_empty() {
             return;
         }
-        let (mut config, mut budget) = (config_for(7), EngineBudget::new(usize::MAX));
-        config.capacity = batch.shape.bytes;
-        let (disk, control) = sim_over(config, Rc::clone(&medium));
-        let disk = Capped::new(disk, batch.shape.bytes).unwrap();
-        let mut table = CommandTable::new(disk, &arena, 1, &mut budget).unwrap();
-        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-        let held = start as usize..(start + len) as usize;
-        buffer.bytes_mut()[..held.len()].copy_from_slice(&medium.borrow()[held]);
-        let sent = match of {
-            Operation::Write => table.submit_write(buffer, range),
-            Operation::Read => table.submit_read(buffer, range),
-        };
-        let token = sent.unwrap_or_else(|rejected| panic!("{:?}", rejected.refusal));
-        if left {
-            control.fault(token, LEFT_OUT);
-        }
-        control.tick(1);
-        let mut ended = Vec::with_capacity(1);
-        table.poll(&mut ended);
-        let failed = matches!(ended[..], [] | [Terminal::Failed { .. }]);
-        assert!(!failed, "premise: the command ended");
+        let bytes = medium.borrow()[held.clone()].to_vec();
+        command((&batch, &medium, &arena), (of, start, &bytes), left);
         done = true;
     });
     assert!(done, "the command was sent");
@@ -294,6 +327,168 @@ fn a_write_below_the_payload_and_a_read_among_the_timed_fills_each_end_the_run()
         let found = one_more((operation, units), |payload, _| payload - below, false);
         assert_eq!(cut_of(&found), cut, "{operation:?} of {units} units");
     }
+}
+
+/// Where a tree lays the bytes that its timed fills owed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Late {
+    /// At their places, at the first turn that the volume gets behind `WORK`, which stands in the clean stop.
+    Turn,
+    /// At their places, at the first turn of the warm open, ahead of every get.
+    Open,
+    /// Below the payload in the clean stop, and its gets read them there.
+    Below,
+}
+
+/// The bytes that a tree's fills wrote in the place of records, by the bytes that the records take on the volume.
+type Stand<'s> = &'s dyn Fn(&[u8]) -> Vec<u8>;
+
+/// The cut of a run whose timed fills wrote `stand` over the bytes `owed` of their places, and whose records reach the device `late`. At the line `WORK`, ahead of every act behind it, the case takes the records' bytes off those places and lays `stand` there, as the device holds them behind such fills. The simulated owner looks up no place below the payload, so for [`Late::Below`] the case writes as many bytes there, through a capped driver, and lays the records at their places past every driver, where a get of such a tree finds them.
+fn deferred(batch: &Batch, owed: &Range<usize>, stand: Stand<'_>, late: Late) -> String {
+    let (payload, medium) = (batch.shape.prefix().unwrap(), bare(batch));
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let places = payload as usize..(payload + batch.taken().unwrap()) as usize;
+    let held = places.start + owed.start..places.start + owed.end;
+    let (records, mut laid) = (RefCell::new(Vec::new()), false);
+    let write = |mut start: u64, bytes: &[u8]| {
+        for bytes in bytes.chunks(16_384) {
+            command(
+                (batch, &medium, &arena),
+                (Operation::Write, start, bytes),
+                false,
+            );
+            start += bytes.len() as u64;
+        }
+    };
+    let mut turned = |driver: usize, _: &SimControl| {
+        let records = records.borrow();
+        if records.is_empty() || laid || (driver == FILLING && late == Late::Open) {
+            return;
+        }
+        laid = true;
+        if late != Late::Below {
+            return write(held.start as u64, &records);
+        }
+        let below = payload - UNIT;
+        let standing = medium.borrow()[below as usize..places.start].to_vec();
+        (records.chunks(UNIT as usize)).for_each(|_| write(below, &standing));
+        medium.borrow_mut()[held.clone()].copy_from_slice(&records);
+    };
+    let (scratch, calls) = (Scratch::new(), Cell::new(0));
+    let mut bench = Strained::<{ 1 << 20 }> {
+        sim: Sim::shaped(&arena, &batch.shape),
+        calls: &calls,
+        attached_at: Vec::new(),
+        loading: Vec::new(),
+        turned: Some(&mut turned),
+    };
+    bench.sim.media = Rc::clone(&medium);
+    let at = |line: &[u8]| {
+        if line.windows(5).any(|word| word == b"WORK ") {
+            let mut bytes = medium.borrow_mut();
+            *records.borrow_mut() = bytes[held.clone()].to_vec();
+            let stand = stand(&bytes[places.clone()]);
+            bytes[held.clone()].copy_from_slice(&stand);
+        }
+        Ok(())
+    };
+    let mut out = Hooked {
+        text: Vec::new(),
+        at,
+    };
+    let ran = sent(&mut bench, scratch.path(), batch, ticking(), &mut out);
+    let text = String::from_utf8(out.text).unwrap();
+    assert!(laid, "premise: {late:?}: {text}");
+    assert!(text.contains("WORK") && !text.contains("READ"), "{text}");
+    ran.cut.expect("a cut").what
+}
+
+/// A timed part that was no fill ends the run with no `READ`, wherever its records reach the device behind it: it wrote as many bytes as they take, every get of the read-back is a hit, and the places showed no record directly behind `WORK`. It holds for a whole batch of zeroes and for one record of it, whose place showed zeroes, the record of another key of its class, its own bytes but one, its own bytes with no header, or its own bytes behind a header that the key has at another seed or with 8 bytes less. So each of these forms of the run fails here: one that reads no place, one that gives the volume a turn ahead of that reading, one that counts the payload's bytes up to the gets in its place, one that asks a place for bytes that are not zero, one that lets two places show one record, one that looks at a record's first unit alone, and one that leaves out the header, its checksums or its length.
+#[test]
+fn records_that_reach_the_device_behind_work_end_the_run() {
+    let (batch, payload, due) = filling(7, 1);
+    let class = |seed, key| pattern(seed, FILLS).class(key);
+    // At one fill in flight the records stand in the order of their keys.
+    let place = |seed, key| {
+        let units = |keys: Range<u64>| keys.map(|key| CLASSES[class(seed, key)].2).sum::<u64>();
+        (units(0..key) * UNIT) as usize..(units(0..key + 1) * UNIT) as usize
+    };
+    let mut twins = (1..FILLS).filter(|&key| class(11, key) == class(7, key));
+    let twin = |key| (0..key).find(|&twin| class(7, twin) == class(7, key));
+    let twins = twins.find_map(|key| Some((key, twin(key)?)));
+    let (key, twin) = twins.expect("premise: a key with its class at both seeds and a twin");
+    let (all, one) = (0..due as usize, place(7, key));
+    let (last, header) = (one.len() - UNIT as usize, HEADERS[class(7, key)]);
+    // The header that a run at `seed` writes for the key, over bodies of `less` bytes less, which take the same units.
+    let header_of = |seed, less| {
+        let (mut batch, payload, _) = filling(seed, 1);
+        (batch.shape.classes.iter_mut()).for_each(|class| class.body -= less);
+        batch.pattern = Pattern::new(seed, FILLS, batch.shape.classes.clone(), &[1; 4]).unwrap();
+        let medium = bare(&batch);
+        let good = over(&batch, &medium, &mut |_, _| {});
+        assert_eq!(good.ran.cut, None, "premise: {}", good.text);
+        let start = payload as usize + place(seed, key).start;
+        medium.borrow()[start..start + header].to_vec()
+    };
+    let (other, short) = (header_of(11, 0), header_of(7, 8));
+    let own =
+        |places: &[u8], header: &[u8]| [header, &places[one.clone()][header.len()..]].concat();
+    let blank: Stand<'_> = &|_| vec![0; all.len()];
+    let zeroes: Stand<'_> = &|_| vec![0; one.len()];
+    let but_one = |places: &[u8]| {
+        let mut own = own(places, &[]);
+        own[last] ^= 1;
+        own
+    };
+    for (owed, stand, late, at) in [
+        (&all, blank, Late::Turn, 0),
+        (&all, blank, Late::Open, 0),
+        (&all, blank, Late::Below, 0),
+        (&one, zeroes, Late::Turn, 0),
+        (&one, zeroes, Late::Open, 0),
+        (&one, zeroes, Late::Below, 0),
+        (
+            &one,
+            &|places| places[place(7, twin)].to_vec(),
+            Late::Turn,
+            0,
+        ),
+        (&one, &but_one, Late::Turn, last),
+        (&one, &|places| own(places, &vec![0; header]), Late::Turn, 0),
+        (&one, &|places| own(places, &other), Late::Turn, 0),
+        (&one, &|places| own(places, &short), Late::Turn, 0),
+    ] {
+        let at = payload + (owed.start + at) as u64;
+        let due =
+            format!("hit: the place at byte {at} held no record of the fills directly behind WORK");
+        let cut = deferred(&batch, owed, stand, late);
+        assert_eq!(cut, due, "{late:?} of {owed:?}");
+    }
+}
+
+/// A read of the places that the device fails ends the run by name, with the fills' tenure stopped over the reads that stood beside it: such a reading shows no place.
+#[test]
+fn a_read_of_the_places_that_fails_ends_the_run() {
+    let (batch, payload, _) = filling(7, 8);
+    let found = over(&batch, &bare(&batch), &mut |driver, control| {
+        if driver != FILLING {
+            return;
+        }
+        let read = |event: &Captured| match event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Read,
+                device,
+                ..
+            } if device.start() >= payload => Some(*token),
+            _ => None,
+        };
+        let first = control.capture().events.iter().find_map(read);
+        if let Some(first) = first.filter(|first| control.ready(Stage::Execute).contains(first)) {
+            control.fault(first, Fault::Status(DeviceStatus::Nvme(0x0281)));
+        }
+    });
+    assert_eq!(cut_of(&found), "places: Read Failed");
 }
 
 /// A get whose record lies behind the blanked places ends the run. Behind the clean stop of the timed fills the case removes the owner file, and a cold tenure of its own fills a further key and then the run's keys with the same bytes and stops cleanly, so each record lies one record further on. Every get of the read-back is then a hit with its key's bytes, and a run that holds no bound on its reads prints `READ`.

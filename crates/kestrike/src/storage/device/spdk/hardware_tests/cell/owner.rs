@@ -2136,28 +2136,76 @@ pub(super) fn zero_with<'a, R: CellRig<'a>>(
     zero_by(rig, dir, shape, 0..0, state_owner, mounted, admit).map(drop)
 }
 
-/// Writes zeroes over the device bytes `blank` through `table` and then reads them back, each pass in commands of at most `span` bytes, with `flights` commands in flight, which the table and the arena's receive buffers hold. A byte that reads back other than zero is a cut, and so is a command that does not end whole. Ahead of its read a buffer holds no zero, so a read that moved no byte shows no blank. It returns with no command in flight, but for a cut, which leaves those to the caller's teardown.
+/// Writes zeroes over the device bytes `blank` and then reads them back, by [`carried`]. A byte that reads back other than zero is a cut. Ahead of its read a buffer holds no zero, so a read that moved no byte shows no blank.
 fn blanked<'a, R: CellRig<'a>>(
     rig: &mut R,
-    (table, flights): (&mut crate::storage::CommandTable<'a, R::Disk>, u16),
+    table: (&mut crate::storage::CommandTable<'a, R::Disk>, u16),
     span: u64,
     blank: std::ops::Range<u64>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
+    use crate::storage::Operation;
+    let passes = [(Operation::Write, 0), (Operation::Read, 0xff)];
+    let mut zero = |_, bytes: &[u8]| match bytes.iter().fold(0, |or, byte| or | byte) {
+        0 => Ok(()),
+        _ => Err("a byte is not zero".to_owned()),
+    };
+    carried(
+        rig,
+        table,
+        span,
+        blank,
+        ("blank", &passes),
+        &mut zero,
+        admit,
+    )
+}
+
+/// Reads the device bytes `places` through the command table of the tenure's own driver, by [`carried`], and hands each read to `seen`. The volume gets no turn while it reads: it polls the table in the volume's place, and a command that the table holds besides is a cut. The reads take the slots that the driver's reservation limits leave free and no more than the arena's free receive buffers. Ahead of its read a buffer holds zeroes, so a read that moved no byte shows no record.
+pub(crate) fn read_places<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    tenure: &mut Tenure<'_, 'a, R::Disk>,
+    places: std::ops::Range<u64>,
+    seen: Seen<'_>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    use crate::storage::{Operation, PoolKind};
+    let pool = rig.arena().report(PoolKind::ReceiveWrite);
+    let table = tenure.volume.table_mut();
+    let reserve = (table.reservation_limits()).map_or(0, |limits| limits.commands());
+    let flights = (table.report().free_slots.saturating_sub(reserve)).min(pool.free) as u16;
+    let span = u64::from(table.geometry().max_transfer().min(pool.buffer_len));
+    let word = ("places", &[(Operation::Read, 0)][..]);
+    carried(rig, (table, flights), span, places, word, seen, admit)
+}
+
+/// What [`carried`] hands on of each read that ended: the device byte at which it starts, and its bytes. An error's words cut the passes.
+pub(crate) type Seen<'s> = &'s mut dyn FnMut(u64, &[u8]) -> Result<(), String>;
+
+/// Carries each of `passes` over the device bytes `bytes` through `table`, one behind the other, each in commands of at most `span` bytes, with `flights` commands in flight, which the table and the arena's receive buffers hold. A pass is its operation and the byte that fills a buffer ahead of its command, and each read is handed to `seen` as it ends. A command that does not end whole is a cut, in words behind `word`. It returns with no command in flight, but for a cut, which leaves those to the caller.
+fn carried<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (table, flights): (&mut crate::storage::CommandTable<'a, R::Disk>, u16),
+    span: u64,
+    bytes: std::ops::Range<u64>,
+    (word, passes): (&str, &[(crate::storage::Operation, u8)]),
+    seen: Seen<'_>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
     use crate::storage::{DeviceRange, Operation, PoolKind, Terminal};
-    let failed = |cause: String| Cut::new(format!("blank: {cause}"));
+    let failed = |cause: String| Cut::new(format!("{word}: {cause}"));
     let (arena, depth) = (rig.arena(), usize::from(flights));
     let buffers = (0..depth).map(|_| arena.acquire(PoolKind::ReceiveWrite));
     let buffers = buffers.collect::<Result<Vec<_>, _>>();
     let mut free = buffers.map_err(|error| failed(format!("buffer {error:?}")))?;
-    let mut out = Vec::with_capacity(depth);
-    for (operation, byte) in [(Operation::Write, 0), (Operation::Read, 0xff)] {
-        let mut at = blank.start;
-        while at < blank.end || free.len() < depth {
-            while at < blank.end
+    let (mut out, mut flying) = (Vec::with_capacity(depth), Vec::with_capacity(depth));
+    for &(operation, byte) in passes {
+        let mut at = bytes.start;
+        while at < bytes.end || free.len() < depth {
+            while at < bytes.end
                 && let Some(mut buffer) = free.pop()
             {
-                let len = span.min(blank.end - at);
+                let len = span.min(bytes.end - at);
                 let range = DeviceRange::new(at, len as u32);
                 let range = range.map_err(|error| failed(variant(&error)))?;
                 buffer.bytes_mut()[..len as usize].fill(byte);
@@ -2165,7 +2213,8 @@ fn blanked<'a, R: CellRig<'a>>(
                     Operation::Write => table.submit_write(buffer, range),
                     Operation::Read => table.submit_read(buffer, range),
                 };
-                sent.map_err(|rejected| failed(format!("refused {:?}", rejected.refusal)))?;
+                let sent = sent.map_err(|rejected| format!("refused {:?}", rejected.refusal));
+                flying.push((sent.map_err(failed)?, at));
                 at += len;
             }
             admit()?;
@@ -2176,11 +2225,15 @@ fn blanked<'a, R: CellRig<'a>>(
             });
             ended.ok_or_else(|| failed("unfinished".to_owned()))?;
             for done in out.drain(..) {
-                let zero = |bytes: &[u8]| bytes.iter().fold(0, |or, byte| or | byte) == 0;
+                let own = flying.iter().position(|(token, _)| *token == done.token());
+                let own = own.ok_or_else(|| failed("a command of another's".to_owned()))?;
+                let (_, start) = flying.swap_remove(own);
                 free.push(match done {
                     Terminal::Written { buffer, .. } => buffer,
-                    Terminal::Read { done, .. } if zero(done.bytes()) => done.into_buffer(),
-                    Terminal::Read { .. } => return Err(failed("a byte is not zero".to_owned())),
+                    Terminal::Read { done, .. } => {
+                        seen(start, done.bytes()).map_err(failed)?;
+                        done.into_buffer()
+                    }
                     other => return Err(failed(format!("{operation:?} {}", variant(&other)))),
                 });
             }
