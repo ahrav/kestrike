@@ -11,6 +11,8 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
+use kestrike_tools::tools::activation_records::{field_span, step_span};
+use regex::Regex;
 
 use super::cuts::cut_all;
 use super::held::{document_in, flat_in, held_in};
@@ -1641,19 +1643,85 @@ fn replaced(text: &str, from: &str, to: &str, with: &str) -> String {
     format!("{ahead}{with}{behind}")
 }
 
-/// The failures that the word rows' case reports over a copy of the committed tree of the volume
-/// requirement's table whose bind runbook is the text that `planted` makes of the committed one:
-/// the lines of the case's failure behind its count. The case holds on the copy with the committed
-/// runbook, so each failure is one the planted text draws.
+/// `respaced` is `text` with `with` in the place of its one passage that reads `passage` once each run
+/// of white space is read as one blank, which is how a `step`, `field`, `section` or `flat` cut reads a
+/// text: a passage that a line break divides is found as one that stands on one line is.
 ///
 /// # Panics
 ///
-/// `bind_runbook_walked` panics where the case fails on the copy with the committed runbook, and
-/// where it holds on the planted copy.
-fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
-    let copy = |change: &dyn Fn(String) -> String| {
-        copied_table("volume-requirement", Some((BIND_RUNBOOK, change))).0
+/// `respaced` panics unless `text` holds the passage once: a text that lacks the passage, or holds it
+/// twice, is no text with that one passage changed.
+fn respaced(text: &str, passage: &str, with: &str) -> String {
+    let words: Vec<String> = passage.split(' ').map(regex::escape).collect();
+    let pattern = Regex::new(&words.join(r"\s+")).expect("escaped words are a pattern");
+    let mut places = pattern.find_iter(text);
+    let (Some(place), None) = (places.next(), places.next()) else {
+        panic!("premise: the text holds {passage:?} once");
     };
+    format!("{}{with}{}", &text[..place.start()], &text[place.end()..])
+}
+
+/// `in_field` is the runbook `text` with what `change` makes of the field `field` of step `step` in that
+/// field's place, and every other byte as it stood. The field runs from behind its label to the next
+/// line that opens an item of the step, as the cut of a step's field takes it.
+///
+/// # Panics
+///
+/// `in_field` panics unless one line of `text` opens with the step's heading and one line of the step
+/// with the field's label.
+fn in_field(text: &str, step: &str, field: &str, change: &dyn Fn(&str) -> String) -> String {
+    let within = step_span(text, step)
+        .unwrap_or_else(|opened| panic!("premise: one heading of step {step}: {opened}"));
+    let span = field_span(&text[within.clone()], field)
+        .unwrap_or_else(|opened| panic!("premise: one label {field} in step {step}: {opened}"));
+    let (start, end) = (within.start + span.start, within.start + span.end);
+    format!(
+        "{}{}{}",
+        &text[..start],
+        change(&text[start..end]),
+        &text[end..]
+    )
+}
+
+const VOLUME_TABLE: &str = "volume-requirement";
+
+/// The opening of each failure line of the one word row of the volume requirement's committed table
+/// that reads `document` through the cuts `region`: the table, the row's index, its case and the
+/// document, up to the failure's own words.
+///
+/// # Panics
+///
+/// `row_line` panics unless one row of the table reads the document through those cuts.
+fn row_line(document: &str, region: &[Cut]) -> String {
+    let committed = table(VOLUME_TABLE).unwrap_or_else(|refused| panic!("{}", refused.join("\n")));
+    let reads = |row: &&Row| {
+        matches!(&row.form, Form::Words { document: named, region: cuts, .. }
+            if named == document && cuts.as_slice() == region)
+    };
+    let mut rows = committed.rows().iter().filter(reads);
+    let (Some(row), None) = (rows.next(), rows.next()) else {
+        panic!("premise: one row reads {document} through {region:?}");
+    };
+    format!(
+        "{} row {} case {}: document {document}: ",
+        row.table,
+        row.index,
+        row.case()
+    )
+}
+
+/// The failures that the word rows' case reports over a copy of the committed tree of the volume
+/// requirement's table whose document `document` is the text that `planted` makes of the committed
+/// one: the lines of the case's failure behind its count. The case holds on the copy with the
+/// committed document, so each failure is one the planted text draws.
+///
+/// # Panics
+///
+/// `walked` panics where the case fails on the copy with the committed document, and where it holds
+/// on the planted copy.
+fn walked(document: &str, planted: &dyn Fn(String) -> String) -> Vec<String> {
+    let copy =
+        |change: &dyn Fn(String) -> String| copied_table(VOLUME_TABLE, Some((document, change))).0;
     let hold = |tree: &Tree| word_rows_hold(&tree.0.join("tables"), &tree.0.join("documents"));
     hold(&copy(&|text| text));
     let tree = copy(planted);
@@ -1667,6 +1735,16 @@ fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
         .expect("the failure holds its count and its lines");
     assert!(count.ends_with(" failures:"), "{failure}");
     lines.lines().map(str::to_owned).collect()
+}
+
+/// The failures that [`walked`] reports over a copy whose bind runbook is the text that `planted` makes
+/// of the committed one.
+///
+/// # Panics
+///
+/// `bind_runbook_walked` panics where [`walked`] does.
+fn bind_runbook_walked(planted: &dyn Fn(String) -> String) -> Vec<String> {
+    walked(BIND_RUNBOOK, planted)
 }
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook opens step 1's
@@ -1712,6 +1790,108 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
         !failures.is_empty() && failures.iter().all(failed),
         "{failures:#?}"
     );
+}
+
+/// `one_row_failed` holds where `failures` is one failure, that of the row that reads `document`
+/// through `region`, by `equals`, and the text that the row asks holds `held`.
+///
+/// # Panics
+///
+/// `one_row_failed` panics where the walk printed another number of failures than one, where that
+/// failure is of another row or another key, and where the row's asked text lacks `held`.
+fn one_row_failed(failures: &[String], document: &str, region: &[Cut], held: &str) {
+    let line = format!("{}key equals ", row_line(document, region));
+    let [failure] = failures else {
+        panic!("one failure, of the row {line:?}: {failures:#?}");
+    };
+    let asked = failure
+        .strip_prefix(&line)
+        .and_then(|rest| rest.split_once(": the region is "))
+        .map(|(asked, _)| asked);
+    assert!(asked.is_some_and(|asked| asked.contains(held)), "{failure}");
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook gives the owner's
+/// operator's two confirmations twice `{bind_wait}` behind the refusal's print, in step 4's Timeout and
+/// in no other place, fails one row and no other: the row that holds step 4's Timeout whole, by
+/// `equals`, whose asked text holds the sentence on their one wait. The plant reads the Timeout with each
+/// run of white space as one blank, as the row's cut reads it, and changes the word of that sentence
+/// that gives the confirmation its time, so the copy differs from the committed runbook in that time
+/// alone. A row that held the sentence's opening words, or the sentence with a later time behind it,
+/// would fail this control: by another key, or at the plant's premise.
+#[test]
+fn a_bind_runbook_whose_timeout_gives_the_two_confirmations_twice_the_wait_fails_the_word_row_of_the_timeout()
+ {
+    let one_wait = "By one `{bind_wait}` behind the print: the owner's operator's confirmation of both in hand, \
+                    whole, and one that comes later makes no release.";
+    let twice = one_wait.replacen("By one", "By twice", 1);
+    let failures = bind_runbook_walked(&|text| {
+        in_field(&text, "4", "Timeout", &|timeout| {
+            respaced(timeout, one_wait, &twice)
+        })
+    });
+    one_row_failed(&failures, BIND_RUNBOOK, &[field("4", "Timeout")], one_wait);
+}
+
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook words the time of
+/// the owner's operator's words anew in the item on `SpdkAttachError::Geometry` of step 3's Deviation,
+/// as the bound of step 4's clock, and holds the item's sentence as committed in the item behind it,
+/// fails one row and no other: the row that holds the geometry item whole, by `equals`. The plant takes
+/// the committed sentence out of the item, so the copy holds it once, in the next item, and words the
+/// clock's bound in words that no row names: a row that read the sentence anywhere in the Deviation
+/// would hold on the copy.
+#[test]
+fn a_bind_runbook_whose_geometry_item_words_the_clock_s_bound_anew_fails_the_word_row_of_the_item_though_the_next_item_holds_its_sentence()
+ {
+    let bound =
+        "come as step 4 asks them, each inside the bound that step 4's Timeout gives it, and every";
+    let clock = "come as step 4 asks them, inside the bound of step 4's clock, and every";
+    let sentence = format!(
+        "Only where the two lines were read and state a geometry an attach accepts, make the release as step \
+         4 makes the release behind a refused attach, under each of its conditions, with this line in the \
+         place of `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still \
+         runs, bars it, as step 4's Deviation states, the owner's operator's confirmation and account, and \
+         the vouch for the directory, {bound} result of the release goes where that step sends it, by the \
+         confirmed time of its return first."
+    );
+    let reworded = sentence.replacen(bound, clock, 1);
+    let next = "- `kestrike-bind: instance metadata: <error>`, with exit 75";
+    let moved = format!("{next}. {sentence} The exit is 75");
+    let failures = bind_runbook_walked(&|text| {
+        in_field(&text, "3", "Deviation", &|deviation| {
+            respaced(&respaced(deviation, &sentence, &reworded), next, &moved)
+        })
+    });
+    let item = [
+        field("3", "Deviation"),
+        Cut::After(
+            "- Behind a bind that printed `bound`, a `kestrike-soak` run, or another attach of the owner, that \
+             prints "
+                .to_owned(),
+        ),
+        Cut::Before(format!(" {next}")),
+    ];
+    one_row_failed(&failures, BIND_RUNBOOK, &item, bound);
+}
+
+const CONFIRMATIONS_DECISION: &str = "docs/decisions/2027-01-02-0600-bind-refused-attach-takes-both-confirmations-inside-one-wait.md";
+
+/// Control of the walk over the volume requirement's rows. A copy whose decision on the two
+/// confirmations reads "inside two waits" in its title, and in no other place, fails one row and no
+/// other: the row that holds the title's line whole, by `equals`. The rows over the decision's
+/// paragraphs hold on the copy, since each of them reads its own passage.
+#[test]
+fn a_decision_whose_title_alone_gives_the_two_confirmations_two_waits_fails_the_word_row_of_the_title()
+ {
+    let one_wait =
+        "takes both confirmations inside one wait, in the words the runbook had for them";
+    let two_waits =
+        "takes both confirmations inside two waits, in the words the runbook had for them";
+    let failures = walked(CONFIRMATIONS_DECISION, &|text| {
+        respaced(&text, one_wait, two_waits)
+    });
+    let title = [Cut::Line("# 2027-01-02. ".to_owned())];
+    one_row_failed(&failures, CONFIRMATIONS_DECISION, &title, one_wait);
 }
 
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry

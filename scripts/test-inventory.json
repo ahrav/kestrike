@@ -11751,6 +11751,7 @@
             "probe_fence::a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing",
             "probe_fence::a_receipt_for_another_command_than_its_row_s_reads_stale",
             "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
+            "readiness_words::controls::a_bind_runbook_whose_timeout_gives_the_two_confirmations_twice_the_wait_fails_the_word_row_of_the_timeout",
             "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
             "readiness_words::controls::a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions",
             "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",

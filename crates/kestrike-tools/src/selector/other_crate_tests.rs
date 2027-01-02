@@ -603,6 +603,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "readiness_words::walking::every_word_row_of_the_tables_holds",
     "readiness_words::controls::a_bind_runbook_without_the_first_form_of_step_1_s_read_fails_the_word_row_of_the_step_s_action",
     "readiness_words::controls::a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_word_row_of_that_sentence",
+    "readiness_words::controls::a_bind_runbook_whose_timeout_gives_the_two_confirmations_twice_the_wait_fails_the_word_row_of_the_timeout",
     "readiness_words::controls::a_bind_runbook_without_the_requirement_s_sentence_fails_the_word_row_of_the_entry_conditions",
     "tools::activation_records::check::tests::a_signer_passes_only_as_a_person_the_operator_file_lists_for_a_role_slot",
     "verify_receipts_replay::declaration::the_admission_refuses_a_declaration_that_repeats_a_member_as_unreadable",
