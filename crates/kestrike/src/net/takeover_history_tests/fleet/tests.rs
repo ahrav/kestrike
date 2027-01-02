@@ -4706,8 +4706,9 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
 /// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
-/// unsettled. The history records the INVALIDATE of each excluded object once, as unanswered and covered, that of no other
-/// object, and none as acknowledged. Each row states the count of entries left unsettled and the excluded objects.
+/// unsettled. The history records the INVALIDATE of each excluded object once, under the label that the object was published
+/// by, as unanswered and covered, that of no other object, and none as acknowledged. Each row states the object that the
+/// settle hands back as uncovered, the count of entries left unsettled and the excluded objects.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
     use super::super::{Event, Left};
@@ -4737,21 +4738,28 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
             .expect("the page commits");
         cell.unsettled.push((1, page, held_by));
         let events = cell.world.events.len();
-        cell.settle_held(T);
+        let uncovered = cell.settle_held(T);
         let logged = cell.world.events[events..].iter().map(|event| match event {
             Event::Unanswered {
                 n,
+                label,
                 tenure: T,
                 left: Some(Left::Covered),
-                ..
-            } => *n,
+            } => (*n, label.0),
             _ => panic!("{row}: no client read an acknowledgment"),
         });
-        let mut logged: Vec<u8> = logged.collect();
+        let mut logged: Vec<(u8, u64)> = logged.collect();
         logged.sort_unstable();
         let excluded: Vec<u8> = cell.invalidated.iter().copied().collect();
-        assert_eq!(logged, excluded, "{row}: one row for each excluded object");
-        (cell.unsettled.len(), excluded)
+        let rows: Vec<(u8, u64)> = excluded.iter().map(|&n| (n, first(n).0)).collect();
+        assert_eq!(logged, rows, "{row}: one row for each excluded object");
+        let of_another = (held_by != T).then_some((1, page, held_by));
+        let of_another: Vec<_> = of_another.into_iter().collect();
+        assert_eq!(
+            cell.unsettled, of_another,
+            "{row}: another tenure's entry stays as held"
+        );
+        (uncovered, cell.unsettled.len(), excluded)
     };
     let fence = |tenure: Tenure| (tenure.g << 32) | tenure.a;
     let page = |tenure: Tenure, saturated, entries: Vec<u8>| CoveragePage {
@@ -4770,31 +4778,41 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         }
     };
     let none = Vec::new();
+    let uncovered = (vec![1], 0, none.clone());
     assert_eq!(
         settled("the key at version 0", &own_key(0), T),
-        (0, vec![1])
+        (none.clone(), 0, vec![1])
     );
     assert_eq!(
         settled("the key at versions 5 to 9", &own_key(5), T),
-        (0, vec![1])
+        (none.clone(), 0, vec![1])
     );
     let others = |cell: &Cell| {
         let key = other(cell).expect("a second object on object 1's page");
         page(T, false, encode_entries(&[(key, interval(0, 4))]))
     };
-    assert_eq!(settled("another key alone", &others, T), (0, none.clone()));
+    assert_eq!(settled("another key alone", &others, T), uncovered);
     let foreign = |_: &Cell| {
         let entries = encode_entries(&[(object_key(1), interval(0, 4))]);
         page(Tenure { g: 3, a: 14 }, false, entries)
     };
-    assert_eq!(
-        settled("another tenure's fence", &foreign, T),
-        (0, none.clone())
-    );
+    assert_eq!(settled("another tenure's fence", &foreign, T), uncovered);
     let saturated = |_: &Cell| page(T, true, Vec::new());
-    // Every object on object 1's page, and no other, leaves the retained set. They are written out, since a routing that
-    // `Cell::page_key` gets wrong would be wrong in a list that asks it too.
-    assert_eq!(settled("saturated", &saturated, T), (0, vec![1, 2, 5, 7]));
+    let (returned, left, excluded) = settled("saturated", &saturated, T);
+    // Every object on object 1's page, and no other, leaves the retained set.
+    let on_page = {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        let cell = &fleet.cells[0];
+        let page = cell.page_key(1);
+        (cell.world.objects.iter())
+            .filter(|object| cell.page_key(object.n) == page)
+            .count()
+    };
+    assert_eq!((left, excluded.len()), (0, on_page));
+    // The objects are written out as well, since a routing that `Cell::page_key` gets wrong is wrong in that count too.
+    assert_eq!((returned, excluded), (none.clone(), vec![1, 2, 5, 7]));
     // A key of another page beside the object's key is a page the warm loader refuses.
     let off_page = |cell: &Cell| {
         let own = cell.page_key(1);
@@ -4803,16 +4821,13 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         let entries = encode_entries(&[(object_key(1), interval(0, 4)), (off, interval(0, 4))]);
         page(T, false, entries)
     };
-    assert_eq!(
-        settled("a key of another page", &off_page, T),
-        (0, none.clone())
-    );
+    assert_eq!(settled("a key of another page", &off_page, T), uncovered);
     let torn = |_: &Cell| page(T, true, vec![0xAB; 7]);
-    assert_eq!(settled("undecodable entries", &torn, T), (0, none.clone()));
+    assert_eq!(settled("undecodable entries", &torn, T), uncovered);
     let held = Tenure { g: 3, a: 10 };
     assert_eq!(
         settled("another tenure's hold", &own_key(0), held),
-        (1, none)
+        (none.clone(), 1, none)
     );
 }
 

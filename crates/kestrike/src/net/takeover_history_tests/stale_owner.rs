@@ -414,10 +414,11 @@ pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
 }
 
 /// Whether [`removal`] reads the suffix of `lost` for object `n`: the read starts at the first block of the tenure's own
-/// suffix and ends at the first block that does not read whole, and no block behind that one is read. It does where the
-/// last suffix that the shard record names is that tenure's own and starts at or above the record's cut, and A's
-/// checkpoint captured an entry of the object. Where one of these fails, [`removal`] can give `None` with the removal's
-/// record whole on the media, so a case that takes its `None` for a read that met no such record asserts this first.
+/// suffix and ends at the block that holds the record, at the first block that does not read whole or at the suffix's
+/// end, and no block behind that one is read. It does where the last suffix that the shard record names is that tenure's
+/// own and starts at or above the record's cut, and A's checkpoint captured an entry of the object. Where one of these
+/// fails, [`removal`] can give `None` with the removal's record whole on the media, so a case that takes its `None` for a
+/// read that met no such record asserts this first.
 fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
     let record = restart_tests::shard_now(&world.records);
     let last = record.ancestry.as_slice().last();

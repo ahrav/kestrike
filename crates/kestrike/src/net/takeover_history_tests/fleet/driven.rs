@@ -1093,9 +1093,10 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
 }
 
 /// The teardown of a tenure that still holds the INVALIDATE of object 2 at its close, with its authority withdrawn ahead of
-/// the close where `withdrawn` says so. Returns whether the removal's record stands on the media behind the drain, and the
-/// seed checkpoint members in the retained set then, which the boot workload's INVALIDATE of object 1 left: no other object
-/// of the shard, such as the boot workload's FILL, is asked for.
+/// the close where `withdrawn` says so. Beside that hold stands one of object 3, whose INVALIDATE the tenure's log never
+/// took, so that no drain lands a record of it. Returns whether [`removal`] reads the record of object 2 behind the drain,
+/// and the seed checkpoint members that the cell does not exclude then, which the boot workload's INVALIDATE of object 1
+/// left: no other object of the shard, such as the boot workload's FILL, is asked for.
 fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
     use crate::failover::serving::{Cause, Event};
     const AT: usize = 2;
@@ -1113,6 +1114,8 @@ fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
             assert_eq!(super::super::hold(&mut serving, n), Ok(true));
             let page = fleet.cells[AT].page_key(n);
             fleet.cells[AT].unsettled.push((n, page, tenure));
+            let unlogged = (n + 1, fleet.cells[AT].page_key(n + 1), tenure);
+            fleet.cells[AT].unsettled.push(unlogged);
             let landed = |fleet: &Fleet<'_>| removal(&fleet.cells[AT].world, tenure, n).is_some();
             assert!(!landed(fleet), "premise: no record at the close");
             if withdrawn {
@@ -1120,16 +1123,21 @@ fn torn_down_holding(withdrawn: bool) -> (bool, Vec<u8>) {
                 (serving.owner).authority_event(Event::Withdraw(Cause::Unheld), now);
             }
             assert!(fleet.tear_down(AT, serving), "the owner shut down");
-            let left = &fleet.cells[AT].invalidated;
-            let retained = (1..fill).filter(|n| !left.contains(n)).collect();
-            (landed(fleet), retained)
+            let (cell, landed) = (&fleet.cells[AT], landed(fleet));
+            assert_eq!(
+                cell.invalidated.contains(&n),
+                landed,
+                "settled by the record"
+            );
+            let retained = (1..fill).filter(|&n| !cell.excludes(tenure, n)).collect();
+            (landed, retained)
         },
     )
 }
 
 /// The drain of a teardown lands the removal record of an INVALIDATE that the tenure still held at its close, and the
 /// shard's next load reads it. So `Fleet::tear_down` settles the INVALIDATE by the media behind the drain: a read at
-/// the close finds no record and leaves the object retained.
+/// the close finds no record and leaves the object retained. The object of a hold with no record stays retained beside it.
 #[test]
 fn a_teardown_settles_a_held_invalidate_by_the_removal_record_that_its_drain_lands() {
     assert_eq!(torn_down_holding(false), (true, vec![3, 4, 5, 6, 7, 8]));

@@ -117,13 +117,18 @@ fn log_of(session: u64, first: u64, run: usize) -> SuffixLog {
 }
 
 fn sent(log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
+    sent_into(RUN, log, changes)
+}
+
+/// The blocks of `changes`, one a change, as `log` hands them out into a buffer of `room` blocks, each with its command's
+/// start.
+fn sent_into(room: usize, log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
     for change in changes {
         log.append(1, change).expect("the log takes the change");
         log.seal();
     }
     let mut blocks = Vec::new();
-    // The buffer holds one block more than a command may, so that the log's own limit ends the command.
-    while let Some((start, units)) = take_run(log, RUN + 1) {
+    while let Some((start, units)) = take_run(log, room) {
         log.written(start);
         blocks.extend(units.into_iter().map(|unit| (start, unit)));
     }
@@ -312,6 +317,9 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
     let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
     let starts: Vec<u64> = own.iter().map(|(start, _)| start - REGION).collect();
     assert_eq!(starts, [vec![0; RUN], vec![16]].concat(), "premise");
+    // A buffer of one block more than a command may hold: the log's own limit ends the command there.
+    let roomy = sent_into(RUN + 1, &mut log_of(SESSION, REGION, RUN), &changes);
+    assert!(roomy == own, "premise: the same commands into more room");
     let misreads = |landed: &u32| {
         let followed = landed.count_ones().is_multiple_of(3);
         let whole = |n: usize| {

@@ -625,6 +625,7 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     let mut expected = vec![held; behind.len()];
     expected[0].2 = Class::Silent;
     let fresh = planned(behind);
+    assert_eq!(fresh.last(), Some(&held), "a loop that starts at a refusal");
     assert_eq!(
         fresh, expected,
         "the first report after the loop forgets the host is a refusal"
@@ -996,6 +997,11 @@ fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() 
     assert!(
         last.is_some_and(|(at, _)| *at > RESTART_GRACE_US),
         "premise: the owner's agent takes a serving status past the grace: {last:?}"
+    );
+    assert_eq!(
+        watcher.offered.iter().rfind(served),
+        last,
+        "premise: the receipt is of the last serving status offered"
     );
     assert_eq!((watcher.unhealthy_at, watcher.nominated), (None, None));
     watcher.pass(2 * RESTART_GRACE_US);
