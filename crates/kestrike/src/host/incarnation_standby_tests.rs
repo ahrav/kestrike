@@ -413,6 +413,88 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
     assert_eq!(left.recovery, refused);
 }
 
+/// A nomination that the supervisor's side wrote to the inbox pipe reaches the waiting standby: the relay
+/// of the owner's process reads the frame and puts the message into the link's inbox, the wait's next view
+/// period takes it from there, and it starts one takeover. The records name the nominated target and hold
+/// no fence mark of its owner, so that takeover stops at its fence check, with no write and no device
+/// command, and the wait goes on to its stop. The take is said by the pipe's road. The relay runs for the
+/// length of the one view period that delivers, so no take of its thread stands beside a publication of the
+/// wait. A relay that read no inbox pipe would leave the wait with no attempt, and an inbox that said the
+/// road of `deliver` would say `other`.
+#[test]
+fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeover_stops_at_its_fence_check()
+ {
+    use crate::bind::supervise::frames::{Ends, Inlet, pipe, relay, send};
+    use crate::host::link::{Arrival, Road};
+    use crate::storage::{BootClock, ServingClock};
+    let records = store(shard_record(), with_c());
+    let registry = own_holds();
+    let (link, now) = (Link::default(), Cell::new(0));
+    // The relay reads the expiry against the boot clock, and the wait against its witness clock, which
+    // reads 0 here.
+    let boot_us = BootClock::default().now_us().expect("a reading");
+    let witness = Revalidated {
+        until_us: boot_us + 600_000_000,
+        ..witness_of(&records)
+    };
+    let (_statuses, status) = pipe().expect("a status pipe");
+    let (inbox, messages) = pipe().expect("an inbox pipe");
+    let ends = Ends {
+        statuses: std::fs::File::from(status),
+        inlet: Some(Inlet::over(inbox)),
+    };
+    let mut messages = std::fs::File::from(messages);
+    let left = begun(
+        (c_host(), c_record()),
+        (&records, &registry),
+        &link,
+        &now,
+        &mut |period, link, stop| match period {
+            2 => {
+                send(&Inbound::Nominate(witness), &mut messages).expect("the pipe takes the frame");
+                let (publishing, published) = std::sync::mpsc::channel();
+                std::thread::scope(|scope| {
+                    let relaying = scope.spawn(|| relay(link, &ends, published));
+                    let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    while link.inbox.hold().is_empty() {
+                        assert!(
+                            std::time::Instant::now() < bound,
+                            "the relay delivered nothing"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    drop(publishing);
+                    relaying.join().expect("the relay");
+                });
+            }
+            4 => stop.store(true, Ordering::Release),
+            _ => {}
+        },
+    );
+    assert_eq!(left.exit, Some(Exit::Stopped));
+    assert_eq!(left.periods.len(), 4, "the wait went on behind the refusal");
+    assert!(
+        left.calls.iter().all(|(write, _)| !write),
+        "the refused takeover and the wait wrote nothing: {:?}",
+        left.calls
+    );
+    assert!(commands(&registry).is_empty());
+    assert_eq!(shard_now(&records), shard_record());
+    let refused = Part {
+        kind: Some(RecoveryKind::Takeover),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::Unfenced),
+        attempts: Some(1),
+        ..left.recovery
+    };
+    assert_eq!(left.recovery, refused);
+    let by_pipe = Arrival {
+        witness,
+        road: Road::SupervisorPipe,
+    };
+    assert_eq!(link.inbox.arrived(), Some(by_pipe));
+}
+
 /// `entry_on` samples the standing entry and leaves the published status available to `take`.
 fn entry_on(link: &Link) -> Option<(Option<RecordedRole>, Option<bool>)> {
     let held = link.status.hold();
@@ -1188,6 +1270,58 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
 
 const LEAKED: [u8; KEY_LEN] = [0x51; KEY_LEN];
 const ISSUED: [u8; KEY_LEN] = [0x52; KEY_LEN];
+
+/// ROAD-SAID through the driver: for the nomination a standby's wait took, the driver writes one line to
+/// the caller's sink, with the nomination's shard, target and expiry and the road it came by. A nomination
+/// that the pipe's door queued is said as `supervisor-pipe`, and the same nomination through `deliver`,
+/// the door of every other road, as `other`: no line gives the pipe's word for another road. A driver that
+/// said nothing would leave no such line, and one that said the pipe's road for every take would fail the
+/// first row.
+#[test]
+fn the_driver_says_the_nomination_a_wait_took_in_one_line_with_its_expiry_and_the_road_it_came_by()
+{
+    for (piped, road) in [(false, "other"), (true, "supervisor-pipe")] {
+        let (world, link) = (World::fenced(), Link::default());
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let nominate = Inbound::Nominate(witness);
+            let _ = match piped {
+                true => link.inbox.piped(nominate),
+                false => link.inbox.deliver(nominate),
+            };
+        };
+        let ran = incarnation(&world, &link, nominated(&mut deliver));
+        assert!(
+            ran.ending.is_some(),
+            "{road}: the takeover's tenure ends at the stop"
+        );
+        let lines = String::from_utf8(ran.lines.1).expect("the sink's lines are text");
+        let said: Vec<&str> = (lines.lines())
+            .filter(|line| line.starts_with("line=nomination "))
+            .collect();
+        let [line] = said[..] else {
+            panic!("{road}: one line for the one take: {lines:?}");
+        };
+        let (target, volume) = (witness.target, c_holder().volume);
+        let opens = format!(
+            "line=nomination shard={} volume={} pid=",
+            witness.shard.get(),
+            volume.as_str()
+        );
+        let closes = format!(
+            " generation={} owner={} attempts={} until_us={} road={road}",
+            target.generation.get(),
+            target.owner.get(),
+            target.attempts,
+            witness.until_us
+        );
+        assert!(
+            line.starts_with(&opens) && line.ends_with(&closes),
+            "{line}"
+        );
+        assert_eq!(link.inbox.arrived(), None, "{road}: the take is said once");
+    }
+}
 
 fn keyed_end(waited: bool, held: [u8; KEY_LEN]) -> Option<(SessionState, Option<Fetched>)> {
     use crate::host::config::Config;

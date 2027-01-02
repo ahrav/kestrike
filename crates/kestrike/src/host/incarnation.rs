@@ -200,7 +200,7 @@ use super::fencer::{Admit, Connect, Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
 use super::lane::{Lane, Plane};
-use super::link::{Incarnation, Link, Run, Status, StatusCell};
+use super::link::{Arrival, Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
     device_status, discarded, fresh_request, fresh_request_status, fresh_rerun_status, gaining,
@@ -1533,6 +1533,16 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// ```text
     /// line=connect-wait shard=<s> volume=<id> pid=<pid> incarnation=<n> wait_s=<seconds>.<microseconds>
     /// ```
+    ///
+    /// For each nomination a standby's or an unnamed role's wait of this incarnation took from its link's
+    /// inbox, [`incarnate`] calls `write` once, ahead of the wait's next view period or behind [`begin`]'s
+    /// return, with the nomination's shard, target and expiry and the road it came by (ROAD-SAID of
+    /// [`link`](super::link)): `supervisor-pipe` for the pipe from the process's supervisor, and `other`
+    /// for every other road.
+    ///
+    /// ```text
+    /// line=nomination shard=<s> volume=<id> pid=<pid> incarnation=<n> generation=<g> owner=<host> attempts=<E> until_us=<microseconds> road=<supervisor-pipe|other>
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -2078,16 +2088,6 @@ where
         let selecting = (inputs, instance, execution, vetting);
         let attempts = recovery.recovery(0).attempts;
         let dated = (&mut *recovery, &mut now_us);
-        // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
-        // the driver lends here and keeps for a park.
-        let waiting = Waiting {
-            stop: stopping,
-            period: &mut park,
-            now: witness_us,
-            window_us,
-            persist,
-            attached,
-        };
         // The incarnation attempts `lock_program` before reading the role.
         if let Err(unlocked) = device.arena.platform().lock_program() {
             let (pid, started) = (run.0, run.1.get());
@@ -2097,6 +2097,36 @@ where
             );
             let _ = contain(|| drop(sink.write(line.as_bytes())));
         }
+        // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
+        // the driver lends here and keeps for a park. Ahead of each view period the driver says the
+        // nomination the wait took since the last one (ROAD-SAID of `link`).
+        let inbox = &announce.link.inbox;
+        let arrived = |sink: &mut dyn std::io::Write| {
+            if let Some(arrival) = inbox.arrived() {
+                let (pid, started, volume) = (run.0, run.1.get(), holder.volume.as_str());
+                let Arrival { witness, road } = arrival;
+                let (shard, target, until_us) =
+                    (witness.shard.get(), witness.target, witness.until_us);
+                let (generation, owner) = (target.generation.get(), target.owner.get());
+                let attempts = target.attempts;
+                let line = format!(
+                    "line=nomination shard={shard} volume={volume} pid={pid} incarnation={started} generation={generation} owner={owner} attempts={attempts} until_us={until_us} road={road}\n"
+                );
+                let _ = contain(|| drop(sink.write(line.as_bytes())));
+            }
+        };
+        let mut period = |bound_us: u64| {
+            arrived(&mut *sink);
+            park(bound_us)
+        };
+        let waiting = Waiting {
+            stop: stopping,
+            period: &mut period,
+            now: witness_us,
+            window_us,
+            persist,
+            attached,
+        };
         let gates = (gate, &standby, time);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
         // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds
@@ -2115,6 +2145,8 @@ where
                 resume_unwind(payload)
             }
         };
+        // The nomination of the wait's last take, which no view period followed.
+        arrived(&mut *sink);
         // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
         let began = recovery.recovery(0).attempts != attempts;
