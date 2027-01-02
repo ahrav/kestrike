@@ -708,23 +708,41 @@ fn one_at_a_time(stage: &Stage) -> Result<(), String> {
     }
 }
 
+/// Whether `failed`, the error of a read below a process's entry of the process table, says that the
+/// process is gone: the entry is missing, or the kernel answers `ESRCH` for a process that ended inside
+/// the read.
+fn process_gone(failed: &io::Error) -> bool {
+    failed.kind() == io::ErrorKind::NotFound || failed.raw_os_error() == Some(libc::ESRCH)
+}
+
 /// The judge of a stop: the process table shows no child of this process among those the stage started. A
 /// process ID that another process took since is no child of this one. A last row of `starts` with no line
 /// feed behind it names no process that the judge could read, and is told in its place
-/// ([`Stage::whole_starts`]).
+/// ([`Stage::whole_starts`]). A `status` entry that is missing, or whose process is gone
+/// ([`process_gone`]), is no child that stands. An entry that does not read for another reason ends the
+/// judge with that error's words and the entry's path: a reading that failed shows no process table
+/// without the child.
 fn no_child_stands(stage: &Stage) -> Result<(), String> {
     let own = format!("PPid:\t{}", std::process::id());
     let stands = |began: &Began| {
-        let status = fs::read_to_string(format!("/proc/{}/status", began.pid));
-        status.is_ok_and(|status| status.lines().any(|line| line == own))
+        let path = format!("/proc/{}/status", began.pid);
+        match fs::read_to_string(&path) {
+            Ok(status) => Ok(status.lines().any(|line| line == own)),
+            Err(failed) if process_gone(&failed) => Ok(false),
+            Err(failed) => Err(format!(
+                "a stop leaves no child: {path} does not read: {failed}"
+            )),
+        }
     };
-    match stage.whole_starts()?.iter().find(|began| stands(began)) {
-        None => Ok(()),
-        Some(began) => Err(format!(
-            "a stop leaves no child: the child {} still stands",
-            began.pid
-        )),
+    for began in stage.whole_starts()? {
+        if stands(&began)? {
+            return Err(format!(
+                "a stop leaves no child: the child {} still stands",
+                began.pid
+            ));
+        }
     }
+    Ok(())
 }
 
 /// The keeper of a child's step `k`, once its process ID is held to it: the ID and a process descriptor of
@@ -738,7 +756,11 @@ fn no_child_stands(stage: &Stage) -> Result<(), String> {
 /// An open that fails for another reason than a process that is gone (`ESRCH`) ends the hold with that
 /// error's words and with no further try: an open that fails at a check leaves the kernel's descriptor
 /// open in the case's process, and each further try could leave one more. A poll of the descriptor that
-/// fails ends the hold with its error's words as well.
+/// fails ends the hold with its error's words as well. The start tick is read first and the descriptor is
+/// asked behind it. Where the tick does not read and the descriptor reads the process as ended, the try
+/// gives none: the process was reaped between the two looks. Where the tick does not read and the
+/// descriptor reads the process as not ended, the hold ends in words of its own, which name the process:
+/// a look that failed is no tick of another start.
 fn held_keeper(stage: &Stage, bound: Duration) -> Result<(u32, OwnedFd), String> {
     let unheld = || Err(format!("no process held as the keeper in {bound:?}"));
     within(bound, || keeper_try(stage)).unwrap_or_else(unheld)
@@ -754,8 +776,8 @@ fn keeper_ended(keeper: u32, process: &OwnedFd) -> Result<bool, String> {
     }
 }
 
-/// One try of the hold of [`held_keeper`]: none where no keeper is held yet, and the words of an open or of
-/// a poll that ends the hold.
+/// One try of the hold of [`held_keeper`]: none where no keeper is held yet, and the words of an open, of
+/// a poll or of a start tick's reading that ends the hold.
 fn keeper_try(stage: &Stage) -> Option<Result<(u32, OwnedFd), String>> {
     let written = stage.text("keeper");
     let (keeper, tick) = written.strip_suffix('\n')?.split_once(' ')?;
@@ -766,9 +788,13 @@ fn keeper_try(stage: &Stage) -> Option<Result<(u32, OwnedFd), String>> {
         Err(failed) => return Some(Err(format!("the open of the keeper {keeper}: {failed}"))),
     };
     let started = leader_start_tick(Path::new("/proc"), keeper);
-    match keeper_ended(keeper, &process) {
-        Ok(ended) => (started == Some(tick) && !ended).then_some(Ok((keeper, process))),
-        Err(failed) => Some(Err(failed)),
+    match (started, keeper_ended(keeper, &process)) {
+        (_, Err(failed)) => Some(Err(failed)),
+        (None, Ok(false)) => Some(Err(format!(
+            "the start tick of the keeper {keeper} does not read, and its descriptor reads the process \
+             as not ended"
+        ))),
+        (started, Ok(ended)) => (started == Some(tick) && !ended).then_some(Ok((keeper, process))),
     }
 }
 
@@ -804,12 +830,9 @@ fn held_real_keeper(
             Ok(held) => held,
             Err(failed) => return Some(Err(failed)),
         };
-        let gone = |failed: &io::Error| {
-            failed.kind() == io::ErrorKind::NotFound || failed.raw_os_error() == Some(libc::ESRCH)
-        };
         let shown = match fs::read(format!("/proc/{keeper}/cmdline")) {
             Ok(shown) => shown,
-            Err(failed) if gone(&failed) => return None,
+            Err(failed) if process_gone(&failed) => return None,
             Err(failed) => {
                 let unread = format!("the command line of the keeper {keeper}: {failed}");
                 return Some(Err(unread));
