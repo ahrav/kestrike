@@ -230,7 +230,11 @@ The head comment of `kestrike-client` lists the other reason codes in the
 order `check` tries them. The `RESULT` line is the standard output. `check`
 also writes one line on the error stream that states what it read, here
 `kestrike-client: check:record: no end record and no ready record stand`;
-[docs/client-host.md](docs/client-host.md) lists those lines.
+[docs/client-host.md](docs/client-host.md) lists those lines. NOT KEPT where
+the error stream takes no byte inside two seconds: `check` then ends by its
+`RESULT` line and its exit status with that line unwritten, as the case
+`a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line` of
+`crates/kestrike/tests/client_cli.rs` shows.
 
 Where a directory above `DIR` breaks that rule, `check` prints `check:state`
 in the place of `check:record`, exits 0 as well and leaves no lock file in
