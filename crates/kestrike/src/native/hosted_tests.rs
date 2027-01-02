@@ -58,6 +58,8 @@ mod lock_fixture;
 mod proc_rule;
 mod record_bound;
 mod two_mounts;
+#[cfg(all(debug_assertions, not(loom)))]
+pub(crate) mod unfed;
 mod unlocked_check;
 mod unread_causes;
 

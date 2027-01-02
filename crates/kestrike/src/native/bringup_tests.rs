@@ -385,8 +385,11 @@ pub(super) struct Script {
     pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
-    /// Whether the host gives no memory from the return of the arena's release on, where a case sets it in a child process of its own: the scripted stages then have the test allocator refuse every allocation of every thread as their arena's release returns, with room taken for the one record the script's own log still makes, and they leave out their own later read of the register, which takes memory.
+    /// Whether the host gives no memory from the return of the scripted initialization on, where a case sets it in a child process of its own: the scripted stages then have the test allocator refuse every allocation of every thread as their environment's stage returns the refusal of an initialization that was entered, with room taken ahead of it for what the script and a made kernel record behind it, and they leave out their own later read of the register, which takes memory. The refusal ends where the case ends it, at the park's hook, or by `fed_at_its_log`.
     pub(super) unfed: Cell<bool>,
+    /// Whether the refusal of `unfed` ends, for every thread but the polling one, where the stages are asked for their kept log, where a case sets it for a start whose starter pays the hold: the polling thread arms that hold and asks the stages for the log next, with a move alone between the two. The polling thread's own allocations stay refused from there to the drop of its stages, behind the telling of its refusal, while the starter it woke allocates.
+    #[cfg(debug_assertions)]
+    pub(super) fed_at_its_log: Cell<bool>,
     /// Whether the scripted function's command register reads [`PROBED`] again behind the environment's finish, where a case sets it: the finished environment holds the function no longer, and another holder has it at work.
     pub(super) reprobed: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -541,6 +544,9 @@ struct Scripted {
     observations: u32,
     /// The expired watchdog under [`Plant::ExpiryUnheeded`].
     unheeded: Option<Watchdog>,
+    /// The platform log of the arena in hand, for a script whose host gives no memory: the room for what the arena's release records is taken ahead of the refusal.
+    #[cfg(debug_assertions)]
+    memory: Option<Log>,
 }
 
 impl Scripted {
@@ -607,6 +613,9 @@ impl Scripted {
 
 impl Drop for Scripted {
     fn drop(&mut self) {
+        // A polling thread whose own allocations a script refused is fed again here, where its stages drop: what follows is the fixture's own.
+        #[cfg(debug_assertions)]
+        crate::instrument::refuse_thread(false);
         // The function's directory stands until this value's fields drop, behind this body.
         if let Some(command) = self.pci.command_read() {
             let left = LEFT | u32::from(command);
@@ -775,6 +784,10 @@ impl Stages<TestPlatform> for Scripted {
                 region: None,
             });
         }
+        #[cfg(debug_assertions)]
+        if self.script.unfed.get() {
+            self.memory = Some(platform.log());
+        }
         let arena = BufferArena::initialize(config, platform, budget)?;
         arena.backing().base().as_ptr().expose_provenance();
         Ok(arena)
@@ -837,7 +850,21 @@ impl Stages<TestPlatform> for Scripted {
         }
         if refused {
             let scripted = self.script.refusal.borrow().clone();
-            return Err(scripted.unwrap_or(EnvError::Init(-libc::ENOMEM)));
+            let scripted = scripted.unwrap_or(EnvError::Init(-libc::ENOMEM));
+            #[cfg(debug_assertions)]
+            if self.script.unfed.get() {
+                // The room for what the fixture itself records behind here is taken ahead of the refusal: the script's steps of the arena's release and of the ask, the card's acts at that release, the platform's unmap, and the made kernel's unpin of each piece of the arena.
+                self.script.log.borrow_mut().reserve(4);
+                self.script.card.reserve(4);
+                if let Some(memory) = &self.memory {
+                    memory.reserve(4);
+                }
+                if let Some(made) = self.script.made.borrow().as_ref() {
+                    made.journal.reserve(16);
+                }
+                crate::instrument::refuse_every(true);
+            }
+            return Err(scripted);
         }
         self.script.card.probed();
         for listed in self.script.listed.borrow().iter() {
@@ -1370,12 +1397,6 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::LatePayload) {
             self.script.down(ReleaseStage::PayloadPool);
         }
-        #[cfg(debug_assertions)]
-        if self.script.unfed.get() {
-            // The ask's record is the one entry the script's log makes behind here.
-            self.script.log.borrow_mut().reserve(4);
-            crate::instrument::refuse_every(true);
-        }
         released
     }
 
@@ -1406,6 +1427,11 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn native_log(&mut self) -> Option<String> {
+        #[cfg(debug_assertions)]
+        if self.script.fed_at_its_log.get() {
+            crate::instrument::refuse_thread(true);
+            crate::instrument::refuse_every(false);
+        }
         self.script.kept.take()
     }
 
@@ -1702,6 +1728,8 @@ impl Process {
                 readings: 0,
                 observations: 0,
                 unheeded: None,
+                #[cfg(debug_assertions)]
+                memory: None,
             },
             caller: Caller {
                 script: Rc::clone(&script),

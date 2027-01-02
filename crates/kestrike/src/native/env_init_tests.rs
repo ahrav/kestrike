@@ -244,8 +244,19 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
 
 /// The refusal of an initialization that was entered and returned `code`, for a start that is allowed a device: what the environment's own initialization gives over scripted steps whose captured log is one line of another logger, so it is not empty and holds no line of the bus's call of a driver. The steps reached the native initialization's call and no step behind it.
 pub(crate) fn entered_and_failed(code: i32) -> EnvError {
+    entered_and_failed_over(code, "probe report\n", None)
+}
+
+/// [`entered_and_failed`] with `log` as the initialization's captured log and `unpinned` as the page hold the pin refused inside the call, where it refused one: an empty capture gives `Init`, and a refused hold gives `Pin`, whatever the capture holds.
+pub(crate) fn entered_and_failed_over(
+    code: i32,
+    log: &'static str,
+    unpinned: Option<PinError>,
+) -> EnvError {
     let mut script = Script::healthy(CORE);
     script.init = code;
+    script.log = log;
+    script.unpinned = unpinned;
     let ended = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
     let ended = ended.map(|_| ()).expect_err("the library's call refuses");
     assert_eq!(

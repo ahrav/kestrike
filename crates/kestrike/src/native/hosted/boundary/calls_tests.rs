@@ -1419,11 +1419,17 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
 
 const UNFED: &str = "native::hosted::boundary::calls_tests::a_start_contained_behind_its_failed_initialization_is_told_and_parks_where_the_host_gives_no_memory";
 
-/// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK, where the host gives no memory: a start through the boundary whose environment's stage failed behind its initialization's entry is told contained, and its polling thread parks, with every allocation of every thread refused from the return of its arena's release to the park. In a child process of the case's own, the start runs over the scripted stages under the boundary's own observer, with a kept native log, a native log's destination that stands, and a function that reads quiet. The scripted stages set the refusal where their arena's release returns, and the park's hook lifts it. Inside that stretch stand the list of the release's stages, the thread's one read of the function, the echo of the kept log onto the destination with its bounded wait, the containment's notice and the park's own notice, and on the calling thread the return of the contained number with its result.
+/// The environment variable that names its row to a child of the case [`UNFED`].
+#[cfg(all(debug_assertions, not(loom)))]
+const UNFED_ROW: &str = "KESTRIKE_UNFED_ROW";
+
+/// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK, where the host gives no memory: a start whose environment's stage failed behind its initialization's entry, with no environment handed back, is held, with every allocation of every thread refused from the return of its initialization to its hold. The hold is the polling thread's park for the linked start and the start through the boundary. For the client program it is the arming of the starter's half of the hold, and the polling thread's own allocations stay refused behind it, through the telling of its refusal, to the drop of its stages. A refused allocation that cannot fail aborts the process, so each row runs in a child process of its own, over the scripted stages, which set the refusal where their initialization returns its failure.
 ///
-/// The call returns the contained number with the arena's stage written as held and no token, and the thread parks with the notice of a function in reach. A line of the echo that the host gives no memory for is a dropped line.
+/// The rows are the three starts, each over a command register that reads bus mastering off (`0x0402`) and one that reads it on (`0x0406`), and each with a log that holds a probe's line and with one that holds none. The rows of a log with no line pin over a made kernel and library, which give the start a ring, and the start then unpins its arena's range under the refusal. Four rows more stand for each start over the register that reads off: an initialization whose capture is empty, which refuses as one whose log holds a probe's line; one that refused a page hold of the library beside its failure, which refuses by that hold; a kernel that refuses the unmap of the arena, so the release is held at the arena's release; and a made kernel that refuses the unpin of the arena's range. The linked start runs under its own observer, which watches nothing. The start through the boundary runs under the boundary's observer, with a kept native log and a native log's destination that stands, so its echo goes through the destination's queue. The client program runs under its own observer, with the program's reader of the host's free hugepages over a pool directory that holds two page sizes, and makes its count ahead of the arena's release under the refusal. One row more gives the program a pool directory whose last count ahead of the initialization reads nothing.
 ///
-/// The case rejects a release whose list of stages asks for memory at its first entry, an echo whose queue copies a line or forms a count by an allocation that cannot fail, and a return of the call that allocates: each meets the refusal, which aborts the child. What runs ahead of the arena's release, the environment's own keeping and reading of its log among it, stands outside the stretch.
+/// Each start ends held: the linked start returns `Contained` with the arena's stage, the start through the boundary returns the contained number with the arena's stage written and no token, each with its polling thread parked with the notice of a function in reach, and the program's starter parks with that notice behind its end record, which names the arena's release as held on the row of the refused unmap and no stage on every other. On the rows of a made ring the arena's range is out of the ring's table and the library's two ranges still stand in it, with the ring not ended; the made kernel records the unpin of the arena's range but where it refuses it. The program's end record holds the count ahead of the arena's release as the pools read at that moment, 9 free pages where the counts ahead of the initialization read 10, and as `unread` on the row whose last count ahead of the initialization read nothing.
+///
+/// The case rejects a stop of the function that boxes the text of its refusal over a register that reads bus mastering on, an unpin that lists its pieces or grows its list of free slots, a count ahead of the arena's release that lists the pool directory or reports what an earlier count read, a polling thread that copies its release or boxes its refusal behind the arming of its starter's hold, a release whose list of stages asks for memory at its first entry, an echo whose queue copies a line or forms a count by an allocation that cannot fail, and a return of the call that allocates: each meets the refusal, which aborts the child. What the environment's own stage takes for its captured log stands ahead of the scripted initialization's return, and what the program's starter builds behind its armed half is none of the polling thread's.
 #[cfg(all(debug_assertions, not(loom)))]
 #[cfg_attr(
     miri,
@@ -1432,66 +1438,232 @@ const UNFED: &str = "native::hosted::boundary::calls_tests::a_start_contained_be
 #[test]
 fn a_start_contained_behind_its_failed_initialization_is_told_and_parks_where_the_host_gives_no_memory()
  {
-    use crate::native::bringup_tests::hosted_start_observed;
-    use crate::native::log_tests::{CHILD, Unread, refused_start};
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    use crate::native::log_tests::CHILD;
+    if is_child(UNFED) {
+        report(&entered(UNFED));
+        let row = std::env::var(UNFED_ROW).expect("the child's row");
+        unfed_row(&row);
+        return;
+    }
+    let mut rows = Vec::new();
+    for start in ["linked", "c", "program"] {
+        for register in ["0402", "0406"] {
+            for log in ["line", "made"] {
+                rows.push(format!("{start}-{register}-{log}"));
+            }
+        }
+        for log in ["empty", "hold", "unmapped", "stuck"] {
+            rows.push(format!("{start}-0402-{log}"));
+        }
+    }
+    rows.push("program-0402-unkept".to_owned());
+    // The rows run side by side, each in a child of its own.
+    let spawned = |row: String| {
+        let env = [(UNFED_ROW, std::ffi::OsStr::new(&row))];
+        let child = ExactChild::spawn(UNFED, &env);
+        let child = child.unwrap_or_else(|error| panic!("{row}: {error}"));
+        (row, child)
+    };
+    let children: Vec<_> = rows.into_iter().map(spawned).collect();
+    let deadline = Instant::now() + CHILD;
+    for (row, child) in children {
+        let outcome = child.finish(deadline);
+        assert!(credited(UNFED, &outcome), "{row}: {outcome:?}");
+    }
+}
+
+/// The row `row` of the case [`UNFED`], in the child it was given to: `<start>-<register>-<log>`, with `linked`, `c` or `program` as the start, `0402` or `0406` as the command register, and as the log `line` for one that holds a probe's line; `made` for one that holds none, over a made kernel and library; `stuck` for that row over a made kernel that refuses each unpin; `empty` for an empty capture; `hold` for a page hold of the library refused beside the failed call; `unmapped` for an arena whose unmap the kernel refuses; and `unkept` for the program's row whose last count ahead of the initialization reads nothing.
+#[cfg(all(debug_assertions, not(loom)))]
+fn unfed_row(row: &str) {
+    use crate::native::bringup_tests::{LIBRARY_PAGE, STARTED, hosted_start_observed};
+    use crate::native::dma::DmaPolicy;
+    use crate::native::env::EnvError;
+    use crate::native::env::init_tests::{entered_and_failed, entered_and_failed_over};
+    use crate::native::hosted_tests::{LIVE, unfed};
+    use crate::native::log_tests::{Unread, refused_start};
+    use crate::native::pin::{self, PinError, PinStep};
+    use crate::native::pin_tests::{Event, Made};
     // Two lines: the second is offered behind the count of the first, which the host gave no memory for, into a queue that holds free slots.
     const KEPT: &str =
         "the environment's own line of a failed initialization\nand the line behind it\n";
-    crate::exact_child::run(UNFED, CHILD, || {
-        // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
-        let waits = || {
-            let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
-            let state = stat.rsplit_once(") ").map(|(_, state)| state);
-            state.is_some_and(|state| state.starts_with('S'))
+    let mut parts = row.split('-');
+    let (start, register, log) = (parts.next(), parts.next(), parts.next());
+    let register = match register {
+        Some("0402") => QUIET,
+        Some("0406") => LIVE,
+        _ => panic!("{row}: the row's register"),
+    };
+    let (start, log) = (start.expect("the row's start"), log.expect("the row's log"));
+    // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
+    let waits = || {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let state = stat.rsplit_once(") ").map(|(_, state)| state);
+        state.is_some_and(|state| state.starts_with('S'))
+    };
+    assert!(
+        crate::native::hosted_tests::reaches(waits),
+        "the premise: the harness's thread waits"
+    );
+    // The refusal of the environment's stage as the environment's own initialization gives it for the row's capture and hold, and the made kernel and library the start pins over.
+    let page = PinError {
+        step: PinStep::Page,
+        code: libc::ENOMEM,
+    };
+    let code = -libc::ENOMEM;
+    let (refusal, made) = match log {
+        "line" | "unkept" | "unmapped" => (None, None),
+        "made" => (Some(entered_and_failed(code)), Some(Made::new())),
+        "stuck" => {
+            let mut made = Made::new();
+            made.stuck = true;
+            (Some(entered_and_failed(code)), Some(made))
+        }
+        "empty" => (Some(entered_and_failed_over(code, "", None)), None),
+        "hold" => {
+            let refused = entered_and_failed_over(code, "probe report\n", Some(page));
+            (Some(refused), None)
+        }
+        _ => panic!("{row}: the row's log"),
+    };
+    let premise = match (log, &refusal) {
+        ("made" | "stuck", Some(EnvError::Unprobed { .. })) => true,
+        ("empty", Some(EnvError::Init(_))) => true,
+        ("hold", Some(refused)) => *refused == EnvError::Pin(page),
+        ("line" | "unkept" | "unmapped", None) => true,
+        _ => false,
+    };
+    assert!(
+        premise,
+        "{row}: the premise: the refusal of the row: {refusal:?}"
+    );
+    let given = unfed::Row {
+        register,
+        refusal,
+        made,
+        unmapped: log == "unmapped",
+    };
+    let made = given.made.clone();
+    let in_reach = super::super::runtime::HELD_IN_REACH.to_owned();
+    // The library's two ranges still stand in the ring's table behind the unpin of the arena's range, which is out of it, and the ring is not ended. The made kernel records that unpin but where it refuses it.
+    let pinned = |made: &Made| {
+        let events = made.journal.events();
+        let arena = |event: &Event| match *event {
+            Event::Pin(va, len) if !STARTED.contains(&va) => Some((va, len)),
+            _ => None,
+        };
+        let arena: Vec<(usize, usize)> = events.iter().filter_map(arena).collect();
+        let [(base, extent)] = arena[..] else {
+            panic!("{row}: the premise: the arena is one pinned range: {events:?}");
         };
         assert!(
-            crate::native::hosted_tests::reaches(waits),
-            "the premise: the harness's thread waits"
+            !pin::covers(base, extent),
+            "{row}: the arena's range is out of the table"
         );
-        // The destination stands over a pipe of the case's own, so the echo goes through its queue; descriptor 2 is the child's own error stream again behind its setup.
+        assert_eq!(
+            events.contains(&Event::Unpin(base, extent)),
+            !made.stuck,
+            "{row}: the kernel's unpin of the arena's range: {events:?}"
+        );
+        for page in STARTED {
+            assert!(
+                pin::covers(page, LIBRARY_PAGE),
+                "{row}: the library's range at {page:#x} stays pinned: {events:?}"
+            );
+        }
+        assert!(!events.contains(&Event::End), "{row}: the ring stands");
+    };
+    if start == "program" {
+        let shown = unfed::program(given, log == "unkept");
+        assert_eq!(shown.notice, in_reach, "{row}: the starter parks");
+        let ten = "2048kB:10,1048576kB:0";
+        let counts = (&*shown.first, &*shown.arena, &*shown.ahead);
+        let expected = match log {
+            "unkept" => (ten, "unread", "unread"),
+            _ => (ten, ten, "2048kB:9,1048576kB:0"),
+        };
+        assert_eq!(counts, expected, "{row}: the end record's counts");
+        let held = if log == "unmapped" {
+            "ArenaRelease"
+        } else {
+            "none"
+        };
+        assert_eq!(shown.held, held, "{row}: the stage the release is held at");
+        if let Some(made) = &made {
+            pinned(made);
+        }
+        return;
+    }
+    let boundary = start == "c";
+    assert!(boundary || start == "linked", "{row}: the row's start");
+    // The destination stands over a pipe of the case's own, so the boundary's echo goes through its queue; descriptor 2 is the child's own error stream again behind its setup. The pipe's reader stays to the row's end.
+    let _error = boundary.then(|| {
         let error = Unread::standard_error();
         refused_start();
         error.restored();
-        let valid = stated(&config());
-        // Whether the polling thread reached its park, where the refusal ends, and the notice it parked with.
-        let parked = Arc::new(AtomicBool::new(false));
-        let notice = Arc::new(Mutex::new(None));
-        let (at_park, told) = (Arc::clone(&parked), Arc::clone(&notice));
-        let mut result = Untouched::<StartResult>::new();
-        let start = move |config: Config| {
-            let dataplane = config.dataplane.config();
-            let sized = (dataplane.receive, dataplane.reserve);
-            let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
-                script.fail.set(Some(bringup::Stage::Environment));
-                script.function.set(Some(0x0402));
-                script.probe.set(Some(KEPT));
-                script.sized.set(Some(sized));
-                script.unfed.set(true);
-                // The maker runs on the polling thread, where the park's hook is set. The hook ends the refusal ahead of its own first allocation.
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    crate::instrument::refuse_every(false);
-                    *told.lock().unwrap() = Some(why.to_owned());
-                    at_park.store(true, Ordering::SeqCst);
-                })));
-                Box::new(|_| {})
-            };
-            hosted_start_observed(config, process_latch(), scripted, calls::observer)
-        };
-        let code = start_over(&valid.record, result.out(), start);
-        // The calling thread allocates nothing until the park has ended the refusal.
-        while !parked.load(Ordering::SeqCst) {
-            std::hint::spin_loop();
-        }
-        let arena = Some(contained_result(&UP[..1]));
-        assert_eq!(
-            (code, result.written()),
-            (START_CONTAINED, arena),
-            "the call returns contained, with the arena's stage and no token"
-        );
-        let notice = notice.lock().unwrap().clone();
-        let in_reach = super::super::runtime::HELD_IN_REACH.to_owned();
-        assert_eq!(notice, Some(in_reach), "the polling thread parks");
+        error
     });
+    let mut config = config();
+    config.dataplane.dma = DmaPolicy {
+        allow_no_iommu: made.is_some(),
+    };
+    // Whether the polling thread reached its park, where the refusal ends, and the notice it parked with.
+    let parked = Arc::new(AtomicBool::new(false));
+    let notice = Arc::new(Mutex::new(None));
+    let (at_park, told) = (Arc::clone(&parked), Arc::clone(&notice));
+    // An empty capture keeps no log.
+    let kept = (log != "empty").then_some(KEPT);
+    let begin = move |config: Config| {
+        let dataplane = config.dataplane.config();
+        let sized = (dataplane.receive, dataplane.reserve);
+        let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
+            script.probe.set(kept);
+            script.sized.set(Some(sized));
+            given.scripts(script);
+            // The maker runs on the polling thread, where the park's hook is set. The hook ends the refusal ahead of its own first allocation.
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                crate::instrument::refuse_every(false);
+                *told.lock().unwrap() = Some(why.to_owned());
+                at_park.store(true, Ordering::SeqCst);
+            })));
+            Box::new(|_| {})
+        };
+        match boundary {
+            true => hosted_start_observed(config, process_latch(), scripted, calls::observer),
+            false => hosted_start(config, process_latch(), scripted),
+        }
+    };
+    let mut result = Untouched::<StartResult>::new();
+    let ended = match boundary {
+        true => {
+            let valid = stated(&config);
+            Ok(start_over(&valid.record, result.out(), begin))
+        }
+        false => Err(begin(config).err()),
+    };
+    // The calling thread allocates nothing until the park has ended the refusal.
+    while !parked.load(Ordering::SeqCst) {
+        std::hint::spin_loop();
+    }
+    let arena = &UP[..1];
+    match ended {
+        Ok(code) => assert_eq!(
+            (code, result.written()),
+            (START_CONTAINED, Some(contained_result(arena))),
+            "{row}: the call returns contained, with the arena's stage and no token"
+        ),
+        Err(refused) => {
+            let Some(StartError::Contained { held }) = refused else {
+                panic!("{row}: the start returns contained");
+            };
+            assert_eq!(held, arena, "{row}: the start holds its arena's stage");
+        }
+    }
+    let notice = notice.lock().unwrap().clone();
+    assert_eq!(notice, Some(in_reach), "{row}: the polling thread parks");
+    if let Some(made) = &made {
+        pinned(made);
+    }
 }
 
 /// The number of a client's `fetch_boxes` among the start errors, as `kestrike.h` writes it.

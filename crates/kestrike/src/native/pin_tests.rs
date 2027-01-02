@@ -42,6 +42,13 @@ impl Journal {
         events.push(event);
     }
 
+    /// Takes room for `events` further events, for a case whose host then gives no memory.
+    #[cfg(debug_assertions)]
+    pub(crate) fn reserve(&self, events: usize) {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.reserve(events);
+    }
+
     pub(crate) fn frame(&self, va: usize, len: usize) {
         self.push(Event::Frame(va, len));
     }
@@ -194,6 +201,8 @@ pub(crate) struct Made {
     pub(crate) ringless: Option<PinError>,
     /// The ring's pin that fails, counted from 1, with its error number.
     pub(crate) refuse: Option<(usize, i32)>,
+    /// Whether the kernel refuses each unpin of the ring.
+    pub(crate) stuck: bool,
     pub(crate) setter: Setter,
     /// Holds the pin back until [`started`](Self::started): the order of a start that pins behind its environment's initialization.
     pub(crate) late: bool,
@@ -244,6 +253,7 @@ impl Made {
             None => {
                 let mut ring = MadeRing::new(&self.journal);
                 ring.refuse = self.refuse;
+                ring.stuck = self.stuck;
                 Ok(Box::new(ring) as Box<dyn Ring + Send>)
             }
         }

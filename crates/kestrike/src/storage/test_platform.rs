@@ -253,6 +253,12 @@ impl Log {
         log.calls.push(call);
         log.calls.iter().filter(|c| c.op == call.op).count()
     }
+
+    /// Takes room for `calls` further calls, for a case whose host then gives no memory.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn reserve(&self, calls: usize) {
+        self.0.lock().unwrap().calls.reserve(calls);
+    }
 }
 
 pub(crate) enum Backing {

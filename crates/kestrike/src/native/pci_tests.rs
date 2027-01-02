@@ -258,6 +258,25 @@ fn a_request_that_stays_pending_ends_the_wait_and_proves_no_stop() {
     }
 }
 
+const UNSLEPT: &str =
+    "native::pci_tests::a_wait_whose_pause_the_host_refuses_reads_on_to_its_bound_with_no_unwind";
+
+/// The wait for Transactions Pending pauses in `nanosleep`, called directly, and drops a refusal of it, so a host whose system call policy refuses the sleep neither unwinds the wait nor ends it early. In a child process whose policy answers `nanosleep` and `clock_nanosleep` with `EPERM`, the wait over a function whose Transactions Pending stays set returns `TimedOut`, which it gives only behind the last of its reads, and a wait over a function with nothing pending returns `Ok`. A hosted start makes this wait between its failed initialization and its hold.
+///
+/// The case rejects a wait that pauses in the standard library's sleep, which panics at the refused call.
+#[test]
+fn a_wait_whose_pause_the_host_refuses_reads_on_to_its_bound_with_no_unwind() {
+    crate::exact_child::run(UNSLEPT, Duration::from_secs(60), || {
+        let (waiting, quiet) = (Dir::new(0x0402, Some(false)), Dir::new(0x0402, Some(false)));
+        set_pending(&waiting.0, true);
+        let commands = [&waiting, &quiet].map(|dir| Command::file_backed(&dir.0).unwrap());
+        crate::bind::tool_tests::refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+        crate::bind::tool_tests::refuse(libc::SYS_nanosleep, libc::EPERM);
+        let waited = commands.map(|command| command.no_request_pending().map_err(|e| e.kind()));
+        assert_eq!(waited, [Err(io::ErrorKind::TimedOut), Ok(())]);
+    });
+}
+
 /// The control of the two cases above: over a function whose Transactions Pending reads clear, the clear returns `Ok` at its first read of the bit, with no pause. The first row's Device Status is zero; the second's holds the register's four error bits, of value 0x000F, and Transactions Pending clear.
 ///
 /// By its second row the case rejects a wait that takes any set bit of Device Status for a request pending, which runs out over a register whose error bits stay set.

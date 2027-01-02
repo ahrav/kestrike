@@ -1821,6 +1821,12 @@ impl End {
 /// reads, so the reads stand in one order.
 pub(crate) type Counts = Arc<Mutex<dyn FnMut() -> Option<Free> + Send>>;
 
+/// The program's reader of the kernel's pools under `root`, for a start's two threads: each count reads them as [`free_hugepages`] does.
+pub(crate) fn kernel_counts(root: &Path) -> Counts {
+    let root = root.to_owned();
+    Arc::new(Mutex::new(move || free_hugepages(&root)))
+}
+
 /// A value the start's two threads share, as it stands. A thread that
 /// unwound while it held the value changed nothing a reader misreads.
 fn shared<T: ?Sized>(value: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -3699,7 +3705,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 Err(error) => return refused(format_args!("the output streams: {error}")),
             };
             let notify = notify.as_deref();
-            let counts: Counts = Arc::new(Mutex::new(|| free_hugepages(Path::new(HUGEPAGES))));
+            let counts = kernel_counts(Path::new(HUGEPAGES));
             native(kind, &words, LOCK_WAIT, notify, &counts, streams)
         }
         Step::Stop {

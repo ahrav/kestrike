@@ -147,6 +147,8 @@ pub(crate) fn charged<R>(
 thread_local! {
     static REFUSE_NEXT: Cell<bool> = const { Cell::new(false) };
     static REFUSALS: Cell<usize> = const { Cell::new(0) };
+    /// Whether this thread's allocations are refused ([`refuse_thread`]).
+    static REFUSE_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Arms one refusal on the current thread: its next `alloc`, `alloc_zeroed`
@@ -173,7 +175,9 @@ pub(crate) fn refusals() -> usize {
 #[cfg(debug_assertions)]
 fn refused() -> bool {
     let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
-    let fired = fired || REFUSE_EVERY.load(std::sync::atomic::Ordering::SeqCst);
+    let every = REFUSE_EVERY.load(std::sync::atomic::Ordering::SeqCst);
+    let every = every || REFUSE_THREAD.with(Cell::get);
+    let fired = fired || every;
     if fired {
         REFUSALS.with(|count| count.set(count.get() + 1));
     }
@@ -198,6 +202,13 @@ pub(crate) fn refuse_every(refused: bool) {
     REFUSE_EVERY.store(refused, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Sets or lifts the refusal of every allocation of the calling thread alone, as [`refuse_every`] does for every thread: a case sets it on a thread whose way to its end may ask the host for no memory while another thread of the process allocates, and the thread lifts it ahead of its own next allocation.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn refuse_thread(refused: bool) {
+    REFUSE_THREAD.with(|thread| thread.set(refused));
+}
+
 #[cfg(test)]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
@@ -207,7 +218,8 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 // assertions on: after `refuse_next` arms a refusal, the thread's next call
 // to `alloc`, `alloc_zeroed` or `realloc` returns null before reaching
 // `System`, and while `refuse_every` holds its refusal set, each such call
-// of every thread does. Null is the `GlobalAlloc` contract's report of a failed
+// of every thread does, and each such call of a thread whose own refusal
+// `refuse_thread` set. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
 // counter and refusal updates touch only thread-local `Cell`s and one
 // atomic flag and never

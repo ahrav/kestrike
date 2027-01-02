@@ -75,6 +75,13 @@ impl Card {
         self.given.borrow_mut().clear();
     }
 
+    /// Takes room for `acts` further acts and as many stages that give memory back, for a case whose host then gives no memory.
+    #[cfg(debug_assertions)]
+    pub(crate) fn reserve(&self, acts: usize) {
+        self.acts.borrow_mut().reserve(acts);
+        self.given.borrow_mut().reserve(acts);
+    }
+
     pub(crate) fn started(&self) {
         self.receives.set(true);
     }

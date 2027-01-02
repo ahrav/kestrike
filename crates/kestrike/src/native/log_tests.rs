@@ -995,3 +995,28 @@ fn a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them() {
         assert!(dropped > 0, "premise: the burst passed the queue's bound");
     });
 }
+
+#[cfg(all(debug_assertions, not(loom)))]
+const UNSLEPT: &str = "native::log_tests::the_wait_for_the_queue_whose_sleep_the_host_refuses_runs_out_its_bound_with_no_unwind";
+
+/// The wait for the queue sleeps in `nanosleep`, called directly, between two reads of the queue's counts, and drops a refusal of it, so a host whose system call policy refuses the sleep does not unwind the wait. In a child process whose error stream is full, so that the queue's thread cannot write the line the queue took, and whose policy then answers `nanosleep` and `clock_nanosleep` with `EPERM`, the wait runs out its bound and returns. A start whose initialization failed makes this wait between that failure and its hold.
+///
+/// The case rejects a wait that sleeps in the standard library's sleep, which panics at the refused call, and one that takes the refusal for a settled queue and returns ahead of its bound.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn the_wait_for_the_queue_whose_sleep_the_host_refuses_runs_out_its_bound_with_no_unwind() {
+    crate::exact_child::run(UNSLEPT, CHILD, || {
+        let error = Unread::standard_error();
+        refused_start();
+        let _full = error.filled_behind(2);
+        logged("a line the full stream does not take\n");
+        crate::bind::tool_tests::refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+        crate::bind::tool_tests::refuse(libc::SYS_nanosleep, libc::EPERM);
+        let began = Instant::now();
+        super::log::written();
+        let took = began.elapsed();
+        error.restored();
+        assert!(took >= LAST_LINES, "the wait returned behind {took:?}");
+        assert!(took < 3 * LAST_LINES, "the wait took {took:?}");
+    });
+}
