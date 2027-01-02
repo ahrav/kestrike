@@ -245,8 +245,12 @@ fn binary(args: &[&std::ffi::OsStr]) -> Output {
         .unwrap()
 }
 
+/// The SHA-256 of the file at `path`, as `sha256sum` prints it for the bytes on its standard input. The program
+/// is handed no name, so its line opens with the digest: ahead of the digest of a named file whose name holds
+/// a backslash or a line feed it writes a backslash.
 fn sha256sum(path: &Path) -> String {
-    let output = Command::new("sha256sum").arg(path).output().unwrap();
+    let file = fs::File::open(path).unwrap();
+    let output = Command::new("sha256sum").stdin(file).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     text.split(' ').next().unwrap().to_owned()
@@ -1065,12 +1069,15 @@ mod init {
     /// and its place, the closing quote of the mark on the file's one line, the line of a planted `format`
     /// is the fixed sentence `configuration file: a format other than 2`, which holds no check's name, and
     /// the line of a window too short and of a window that reaches its settle time is the name of the check
-    /// with its requirement. No line holds the mark or the planted number.
+    /// with its requirement. No line holds the mark or the planted number. Each text was read back from a
+    /// written configuration, so it names the scratch directory and is written as it stands: the
+    /// directory's label holds `@DIR@`, the fixture's placeholder, and the file read back equals the text,
+    /// where a write that put the directory's path in the placeholder's place would change its paths.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
         const MARK: &str = "zq7-marked-by-the-case";
         const NUMBER: u32 = 3_062_911_577;
-        let scratch = Scratch::new("refused-config");
+        let scratch = Scratch::new("refused-@DIR@-config");
         let written = |edit: &dyn Fn(&mut Value)| {
             fs::read_to_string(scratch.config(|config| edit(config))).unwrap()
         };
@@ -1135,7 +1142,12 @@ mod init {
                 .map(|name| fs::read(scratch.path().join(name)).unwrap())
         };
         for (place, file, planted, refusal) in rows {
-            let config = scratch.write("config.json", &file);
+            let config = scratch.put("config.json", &file);
+            assert_eq!(
+                fs::read_to_string(&config).unwrap(),
+                file,
+                "{place}: the file holds the text as it was handed over"
+            );
             let original = inputs();
             let line = format!("kestrike-reconciler: {}: {refusal}\n", config.display());
             for name in ["init", "run", "verdict"] {
@@ -4840,11 +4852,20 @@ mod runs {
         assert_eq!(calls(&control).0, json!("Stopped"));
     }
 
-    /// The running loop continues to print consecutive tick numbers after the configuration replacement.
+    /// The running loop continues to print consecutive tick numbers after the configuration replacement. The
+    /// first scratch directory's label holds `@DIR@`, the fixture's placeholder, as a temporary directory's name
+    /// can. The replaced configuration already names that directory, so it is written as it stands, and the
+    /// file read back equals it: a write that put the scratch path in the placeholder's place would change
+    /// its three paths.
     #[test]
     fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
         let rows = [
-            (libc::SIGTERM, "rewritten-stop", 3, "a format other than 2"),
+            (
+                libc::SIGTERM,
+                "rewritten-@DIR@-stop",
+                3,
+                "a format other than 2",
+            ),
             (
                 libc::SIGKILL,
                 "rewritten-kill",
@@ -4859,7 +4880,12 @@ mod runs {
             await_line(&scratch, 0, |_| true);
             let mut other = read_json(&config);
             other["format"] = json!(format);
-            scratch.write("config.json", &other.to_string());
+            scratch.put("config.json", &other.to_string());
+            assert_eq!(
+                read_json(&config),
+                other,
+                "{name}: the file holds the configuration as it was handed over"
+            );
             let printed = status_lines(&scratch).len();
             let until = Instant::now() + Duration::from_secs(60);
             let lines = loop {

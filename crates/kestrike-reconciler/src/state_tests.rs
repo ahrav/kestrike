@@ -844,23 +844,35 @@ fn a_directory_open_to_its_group_is_refused() {
 }
 
 /// Under `ProtectSystem=strict`, the shipped unit's `ReadWritePaths=` permits writes to the state directory while
-/// preserving the owner and mode that [`State::open`] checks.
+/// preserving the owner and mode that [`State::open`] checks. The two settings are read as the service manager
+/// reads them, in the `[Service]` section and over joined lines (`setting` of the command line's cases): the
+/// unit's text with `ProtectSystem=strict` behind a line that ends in a backslash states no such setting. No
+/// line of the file, in any section, sets `StateDirectory` or `StateDirectoryMode`.
 #[test]
 fn the_unit_leaves_the_state_directory_owner_and_mode_to_the_open_check() {
-    let settings: Vec<(&str, &str)> = include_str!("../kestrike-reconciler.service")
+    const UNIT: &str = include_str!("../kestrike-reconciler.service");
+    let repaired: Vec<_> = UNIT
         .lines()
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
-        .collect();
-    let repaired: Vec<_> = settings
-        .iter()
         .filter(|(name, _)| matches!(*name, "StateDirectory" | "StateDirectoryMode"))
         .collect();
     assert!(repaired.is_empty(), "{repaired:?}");
-    assert!(settings.contains(&("ProtectSystem", "strict")));
-    assert!(
-        settings.contains(&("ReadWritePaths", "-/var/lib/kestrike-reconciler")),
-        "{settings:?}"
+    let read = |unit: &str| {
+        ["ProtectSystem", "ReadWritePaths"].map(|name| crate::cli::tests::setting(unit, name))
+    };
+    let stated = [
+        Ok("strict".to_owned()),
+        Ok("-/var/lib/kestrike-reconciler".to_owned()),
+    ];
+    assert_eq!(read(UNIT), stated);
+    let line = "\nProtectSystem=strict\n";
+    let continued = UNIT.replace(line, "\nEnvironment=A=1 \\\nProtectSystem=strict\n");
+    assert_ne!(continued, UNIT, "premise: the unit holds the line");
+    assert_eq!(
+        read(&continued)[0],
+        Err("the unit's [Service] section holds no ProtectSystem".to_owned()),
+        "a line behind a line that ends in a backslash is part of that line's value"
     );
 }
 

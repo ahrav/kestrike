@@ -8,13 +8,39 @@ const UNIT: &str = include_str!("../kestrike-reconciler.service");
 const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.json");
 const CPU_CHECK: &str = include_str!("../../spdk-sys/native/cpu.c");
 
-fn setting<'a>(unit: &'a str, name: &str) -> Result<&'a str, String> {
+/// The lines of `unit` as the service manager reads them (`systemd.syntax(7)`): a line that ends in a backslash
+/// is joined to the line behind it, with a blank in the backslash's place, and a comment line, one that opens
+/// with `#` or `;`, is left out, inside such a run as outside one.
+fn joined(unit: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in unit.lines() {
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        let (text, continues) = match line.strip_suffix('\\') {
+            Some(head) => (format!("{head} "), true),
+            None => (line.to_owned(), false),
+        };
+        match lines.last_mut() {
+            Some(last) if open => last.push_str(&text),
+            _ => lines.push(text),
+        }
+        open = continues;
+    }
+    lines
+}
+
+/// The value of the one setting `name` in the `[Service]` section of `unit`, over the lines that [`joined`]
+/// gives: a setting that the syntax joins to the value of the line ahead of it is no setting of its own.
+pub(crate) fn setting(unit: &str, name: &str) -> Result<String, String> {
     let mut service = false;
-    let mut values = unit
-        .lines()
+    let lines = joined(unit);
+    let mut values = lines
+        .iter()
         .filter(|line| {
             if line.starts_with('[') {
-                service = *line == "[Service]";
+                service = line.as_str() == "[Service]";
             }
             service
         })
@@ -25,9 +51,29 @@ fn setting<'a>(unit: &'a str, name: &str) -> Result<&'a str, String> {
         .next()
         .ok_or(format!("the unit's [Service] section holds no {name}"))?;
     match values.next() {
-        None => Ok(value),
+        None => Ok(value.to_owned()),
         Some(_) => Err(format!("the unit holds {name} twice")),
     }
+}
+
+/// How many lines of `unit` are `line`, whole: a header or a setting that stands as a part of another line, as
+/// at the end of a comment, counts for none.
+fn standing(unit: &str, line: &str) -> usize {
+    unit.lines().filter(|text| *text == line).count()
+}
+
+/// `unit` with each line that is `setting` taken out and one put directly behind each line that is `header`.
+fn moved(unit: &str, setting: &str, header: &str) -> String {
+    let mut text = String::new();
+    for line in unit.lines().filter(|line| *line != setting) {
+        text.push_str(line);
+        text.push('\n');
+        if line == header {
+            text.push_str(setting);
+            text.push('\n');
+        }
+    }
+    text
 }
 
 fn restart_delay_us(unit: &str) -> Result<u64, String> {
@@ -64,9 +110,7 @@ fn restarts_later_than_the_window(unit: &str, catalog: &str) -> Result<bool, Str
 
 #[test]
 fn the_unit_joins_both_streams_in_one_journal_stream() {
-    let streams = |unit: &str| {
-        ["StandardOutput", "StandardError"].map(|name| setting(unit, name).map(str::to_owned))
-    };
+    let streams = |unit: &str| ["StandardOutput", "StandardError"].map(|name| setting(unit, name));
     let joined = [Ok("journal".to_owned()), Ok("inherit".to_owned())];
     assert_eq!(streams(UNIT), joined);
     for line in ["\nStandardOutput=journal\n", "\nStandardError=inherit\n"] {
@@ -117,7 +161,7 @@ fn the_unit_starts_a_command_line_that_parses_as_run() {
 
 #[test]
 fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
-    assert_eq!(setting(UNIT, "Restart"), Ok("always"));
+    assert_eq!(setting(UNIT, "Restart"), Ok("always".to_owned()));
     let kept: Vec<Result<u8, _>> = setting(UNIT, "RestartPreventExitStatus")
         .unwrap()
         .split_whitespace()
@@ -132,41 +176,72 @@ fn the_unit_restarts_every_exit_but_the_four_that_wait_for_an_operator() {
     assert_eq!(kept, waiting);
 }
 
+/// The limit stands in the `[Service]` section, once, and the text with the line moved under another header
+/// states none. A header and the line are counted as whole lines: the second text holds a comment that ends in
+/// `[Install]`, which a count of the header as a part of a line reads as a second section, and a move behind
+/// that part would leave the line in the `[Service]` section.
 #[test]
 fn the_unit_bounds_a_core_at_one_byte() {
-    assert_eq!(setting(UNIT, "LimitCORE"), Ok("1"));
-    let line = "\nLimitCORE=1\n";
-    assert_eq!(UNIT.matches(line).count(), 1);
-    for section in ["[Unit]\n", "[Install]\n"] {
-        assert_eq!(UNIT.matches(section).count(), 1, "{section}");
-        let moved = (UNIT.replace(line, "\n")).replace(section, &format!("{section}LimitCORE=1\n"));
-        assert_eq!(
-            setting(&moved, "LimitCORE"),
-            Err("the unit's [Service] section holds no LimitCORE".to_owned()),
-            "{section}"
-        );
+    let line = "LimitCORE=1";
+    let noted = UNIT.replace(
+        "\nLimitCORE=1\n",
+        "\n# No limit stands under [Install]\nLimitCORE=1\n",
+    );
+    assert_ne!(noted, UNIT, "premise: the comment stands in the text");
+    for unit in [UNIT, noted.as_str()] {
+        assert_eq!(setting(unit, "LimitCORE"), Ok("1".to_owned()));
+        assert_eq!(standing(unit, line), 1);
+        for header in ["[Unit]", "[Install]"] {
+            assert_eq!(standing(unit, header), 1, "{header}");
+            assert_eq!(
+                setting(&moved(unit, line, header), "LimitCORE"),
+                Err("the unit's [Service] section holds no LimitCORE".to_owned()),
+                "{header}"
+            );
+        }
     }
 }
 
 /// The unit is of `Type=exec`: the service manager then reads it active only behind the main process's `execve`
 /// of the program (`systemd.service(5)`), which the word `running-file` rests on for the file it names. The
-/// type stands in the `[Service]` section, once. Two other texts are refused: the unit's lines with `Type=exec`
-/// moved under `[Install]`, which leave the service with the manager's default type, and the unit's lines with
-/// `Type=simple` behind `Type=exec`, which state two types. A reading that matched `Type=exec` anywhere in the
-/// file would pass both, and one that took a section's first value would pass the second.
+/// type stands in the `[Service]` section, once. Three other texts are refused: the unit's lines with `Type=exec`
+/// moved under `[Install]`, which leave the service with the manager's default type, the unit's lines with
+/// `Type=simple` behind `Type=exec`, which state two types, and the unit's lines with `Type=exec` behind a line
+/// that ends in a backslash, with comment lines between the two or none, which the syntax joins to that line's
+/// value (`systemd.syntax(7)`). A reading that matched `Type=exec` anywhere in the file would pass all three, one
+/// that took a section's first value would pass the second, and one that read each line of the file as a
+/// setting of its own would pass the third. The header and the line are counted as whole lines, over the unit
+/// and over its text with a comment that ends in `[Install]`.
 #[test]
 fn the_unit_s_service_section_states_the_type_exec_once() {
-    assert_eq!(setting(UNIT, "Type"), Ok("exec"));
-    let (line, section) = ("\nType=exec\n", "[Install]\n");
-    for text in [line, section] {
-        assert_eq!(UNIT.matches(text).count(), 1, "{text:?}");
-    }
-    let moved = (UNIT.replace(line, "\n")).replace(section, "[Install]\nType=exec\n");
-    assert_eq!(
-        setting(&moved, "Type"),
-        Err("the unit's [Service] section holds no Type".to_owned())
+    let (line, header) = ("Type=exec", "[Install]");
+    let noted = UNIT.replace(
+        "\nType=exec\n",
+        "\n# No type stands under [Install]\nType=exec\n",
     );
-    let twice = UNIT.replace(line, "\nType=exec\nType=simple\n");
+    assert_ne!(noted, UNIT, "premise: the comment stands in the text");
+    for unit in [UNIT, noted.as_str()] {
+        assert_eq!(setting(unit, "Type"), Ok("exec".to_owned()));
+        for text in [line, header] {
+            assert_eq!(standing(unit, text), 1, "{text:?}");
+        }
+        assert_eq!(
+            setting(&moved(unit, line, header), "Type"),
+            Err("the unit's [Service] section holds no Type".to_owned())
+        );
+    }
+    for joined in [
+        "\nEnvironment=A=1 \\\nType=exec\n",
+        "\nEnvironment=A=1 \\\n# a comment\n; and another\nType=exec\n",
+    ] {
+        let continued = UNIT.replace("\nType=exec\n", joined);
+        assert_eq!(
+            setting(&continued, "Type"),
+            Err("the unit's [Service] section holds no Type".to_owned()),
+            "{joined:?}"
+        );
+    }
+    let twice = UNIT.replace("\nType=exec\n", "\nType=exec\nType=simple\n");
     assert_eq!(
         setting(&twice, "Type"),
         Err("the unit holds Type twice".to_owned())

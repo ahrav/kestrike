@@ -393,16 +393,24 @@ fn a_manager_that_fails_or_names_no_one_path_leaves_its_lines_unread_and_the_kep
 
 /// STARTS-NOTHING-IT-NAMES: a named path that is absent, a symbolic link or no regular file reads `unread`
 /// with its cause and its path, and the lines of the other files stand. The kept files are a path with no
-/// entry, a link to a file that reads, a directory and that file itself; in two further runs the unit's path
+/// entry, a link to a file that reads, a directory, that file itself and a file of the same bytes whose name
+/// holds a backslash; in two further runs the unit's path
 /// is the link, and a relative path at which a file stands in this process's working directory. An open that
 /// followed the link would print the digest of the link's file, and one that took a relative path the digest
 /// of that file. The scratch directory's name holds a quote, so the path on the line of a file that reads, and
-/// on the line of one that does not, holds an escape.
+/// on the line of one that does not, holds an escape. The two files of the same bytes have one digest: a
+/// digest taken as the first word of `sha256sum`'s line for a named file would open with a backslash for the
+/// name that holds one.
 #[test]
 fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_other_lines_stand() {
     let scratch = Scratch::new("running-file-unread's");
     let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
     let (good, held) = written(&scratch, "good", "a kept file\n");
+    let (slashed, same) = written(&scratch, "good\\name", "a kept file\n");
+    assert_eq!(
+        same, held,
+        "a name that holds a backslash has the digest of its bytes"
+    );
     let [absent, link, directory] =
         ["absent", "link", "directory"].map(|name| scratch.path().join(name));
     std::os::unix::fs::symlink(&good, &link).unwrap();
@@ -413,6 +421,7 @@ fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_ot
         link.clone(),
         directory.clone(),
         good.clone(),
+        slashed.clone(),
     ];
     let ended = lines(&kept, twice(reply("active", pid, INVOCATION, &unit)));
     let expected = running(pid, &own)
@@ -420,7 +429,8 @@ fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_ot
         + &unread("kept", "No such file or directory (os error 2)", &absent)
         + &unread("kept", "a symbolic link", &link)
         + &unread("kept", "not a regular file", &directory)
-        + &can_start("kept", &held, &good);
+        + &can_start("kept", &held, &good)
+        + &can_start("kept", &held, &slashed);
     assert_eq!(ended, (expected, 1));
     let relative = Path::new("Cargo.toml");
     assert!(
@@ -447,13 +457,16 @@ fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_ot
 /// so the mark shows a start, and takes the mark away: the word then prints the script's digest twice, ends 0
 /// and leaves no mark. The script names its mark between single quotes, with each quote of the path as
 /// `'\''`, and the scratch directory's name holds one: a script that held the path as it is would end at the
-/// shell's refusal of it, in the case's own start.
+/// shell's refusal of it, in the case's own start. The mark's name holds `@DIR@`, the fixture's placeholder,
+/// as a temporary directory's name can, and the script's text is written as it stands: a write that put the
+/// scratch path in the placeholder's place would leave a script that names a path the shell cannot create,
+/// and the case's own start would fail.
 #[test]
 fn the_word_starts_no_file_that_it_names() {
     let scratch = Scratch::new("running-file-starts-none's");
-    let mark = scratch.path().join("mark");
+    let mark = scratch.path().join("mark @DIR@");
     let quoted = mark.to_str().unwrap().replace('\'', "'\\''");
-    let text = scratch.write("script.text", &format!("#!/bin/sh\n: > '{quoted}'\n"));
+    let text = scratch.put("script.text", &format!("#!/bin/sh\n: > '{quoted}'\n"));
     let script = scratch.path().join("script");
     let digest = copied(&text, &script);
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();

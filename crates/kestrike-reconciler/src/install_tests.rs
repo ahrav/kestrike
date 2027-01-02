@@ -79,8 +79,12 @@ const ORDER: [&str; 7] = [
     "sync Placed",
 ];
 
+/// The SHA-256 of the file at `path`, as `sha256sum` prints it for the bytes on its standard input: handed no
+/// name, the program opens its line with the digest, where it writes a backslash ahead of the digest of a named
+/// file whose name holds a backslash or a line feed.
 fn sha256sum(path: &Path) -> String {
-    let output = crate::state::tests::spawned(Command::new("sha256sum").arg(path)).unwrap();
+    let file = File::open(path).unwrap();
+    let output = crate::state::tests::spawned(Command::new("sha256sum").stdin(file)).unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     text.split(' ').next().unwrap().to_owned()
@@ -342,6 +346,14 @@ fn a_candidate_rewritten_behind_its_read_leaves_the_approved_bytes_at_the_config
     );
     assert_eq!(fs::read(&candidate).unwrap(), b"other bytes");
     assert_eq!(sha256sum(&site.configured), digest);
+    let aside = Scratch::new("install-digest");
+    let placed = fs::read_to_string(&site.configured).unwrap();
+    let twin = aside.put("placed\\twin", &placed);
+    assert_eq!(
+        sha256sum(&twin),
+        digest,
+        "a name that holds a backslash has the digest of its bytes"
+    );
 }
 
 #[test]

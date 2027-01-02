@@ -375,4 +375,4 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 
 #[cfg(test)]
 #[path = "cli_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -37,8 +37,12 @@ fn check(config: &Path, candidate: &Path, prior: Option<&Path>) -> Result<Checke
     )
 }
 
+/// The SHA-256 of the file at `path`, as `sha256sum` prints it for the bytes on its standard input: handed no
+/// name, the program opens its line with the digest, where it writes a backslash ahead of the digest of a named
+/// file whose name holds a backslash or a line feed.
 fn sha256sum(path: &Path) -> String {
-    let output = crate::state::tests::spawned(Command::new("sha256sum").arg(path)).unwrap();
+    let file = fs::File::open(path).unwrap();
+    let output = crate::state::tests::spawned(Command::new("sha256sum").stdin(file)).unwrap();
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     text.split(' ').next().unwrap().to_owned()
@@ -730,6 +734,13 @@ fn under_prior_the_copy_the_loop_holds_goes_in_and_each_other_copy_is_refused_wi
         Change::Succeeds(phrases.map(str::to_owned).to_vec())
     );
     let held = sha256sum(&admitted);
+    let aside = Scratch::new("check-digest");
+    let twin = aside.put("held\\twin", &fs::read_to_string(&admitted).unwrap());
+    assert_eq!(
+        sha256sum(&twin),
+        held,
+        "a name that holds a backslash has the digest of its bytes"
+    );
     for wrong in [&older, &of_refused] {
         let refused = check(&config, &repair, Some(wrong)).unwrap_err();
         let ends = format!(

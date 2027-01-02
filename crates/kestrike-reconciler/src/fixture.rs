@@ -139,18 +139,23 @@ impl Scratch {
         &self.path
     }
 
-    /// Writes `text` with `@DIR@` replaced at `name` under the scratch directory, mode 0600: into a staged file,
+    /// Writes `text` with `@DIR@` replaced at `name` under the scratch directory, by [`Scratch::put`].
+    pub(crate) fn write(&self, name: &str, text: &str) -> PathBuf {
+        self.put(name, &text.replace("@DIR@", &self.path.to_string_lossy()))
+    }
+
+    /// Writes `text` as it stands at `name` under the scratch directory, mode 0600: into a staged file,
     /// renamed over `name`, so a reader sees the old or the new file whole. `name` is one ordinary path
     /// component, so both files stand in the scratch directory, and any other panics ahead of a path being
-    /// built.
-    pub(crate) fn write(&self, name: &str, text: &str) -> PathBuf {
+    /// built. A text that already names the scratch directory takes this write: the directory's own path can
+    /// hold `@DIR@`, which [`Scratch::write`] would replace a second time.
+    pub(crate) fn put(&self, name: &str, text: &str) -> PathBuf {
         assert!(
             one_component(name),
             "the name {name:?} is not one path component"
         );
         let path = self.path.join(name);
         let staged = self.path.join(format!(".{name}.staged"));
-        let text = text.replace("@DIR@", &self.path.to_string_lossy());
         let _ = fs::remove_file(&staged);
         let mut file = fs::OpenOptions::new()
             .write(true)
