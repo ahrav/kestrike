@@ -1132,6 +1132,61 @@ fn a_fault_of_the_first_reads_length_alone_removes_no_sound_object_and_hides_no_
     }
 }
 
+/// The header of a record of four units fails its check at rest, and the record's last 120 bytes stand in memory. One
+/// more bit is flipped on the device. In the last byte the first read asks for, and for that read alone, it makes other
+/// bytes come the second time. In the byte behind that one, and for good, it makes the kept byte in memory another than
+/// the device's, and the same bytes come twice.
+#[test]
+fn the_sums_of_a_failed_check_end_with_the_last_byte_the_first_read_took_from_the_device() {
+    const AHEAD: u32 = 12_288;
+    for (at, leaves) in [(AHEAD - 1, false), (AHEAD, true)] {
+        let mut config = wide_config(8, 128);
+        config.volume.maintenance = Some(watermarks(64, 1));
+        config.volume.kept_tails = 8;
+        let storage = wide_from(2, &config);
+        let buffers = arena();
+        let mut dev = Device::new(&storage, &buffers);
+        let lease = published(&storage, &mut dev, &key(1), 0, &bytes(AHEAD as usize, 1));
+        let extent = held_units(&storage, lease.id());
+        let slot = lease.id().slot_index();
+        let first = start(&storage, slot);
+        change(&storage, &dev.control, slot, Place::Header);
+        let control = dev.control.clone();
+        let flip = || {
+            let at = (first + u64::from(at)) as usize;
+            control.write_device(at, &[control.device(at, 1)[0] ^ 1]);
+        };
+        flip();
+        control.clear_capture();
+        dev.volume.read(lease, u64::MAX).unwrap();
+        control.execute(*reads(&control).last().unwrap());
+        if !leaves {
+            flip();
+        }
+        let ends = granted(&mut dev);
+        assert!(
+            matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+            "{at}: {ends:?}"
+        );
+        assert_eq!(
+            read_ranges(&control),
+            [(first, AHEAD), (first, AHEAD + 512)],
+            "{at}: premise: the first read leaves the last unit out"
+        );
+        for _ in 0..8 {
+            maintain(&storage);
+            settle(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(missing(&storage, 1), leaves, "{at}: the object left");
+        let units = u64::from(extent.1);
+        let held = match leaves {
+            true => (vec![(extent.0, units)], units),
+            false => (Vec::new(), 0),
+        };
+        assert_eq!(write_holds(&storage), held, "{at}: the places held");
+    }
+}
+
 #[test]
 fn a_changed_sector_in_a_records_padding_fails_no_check_and_removes_nothing() {
     for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {

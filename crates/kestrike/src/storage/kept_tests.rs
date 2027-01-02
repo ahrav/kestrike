@@ -407,8 +407,17 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
 
 #[test]
 fn a_flipped_bit_in_memory_costs_one_more_read_and_keeps_the_object() {
+    hits_over_a_flipped_bit(false);
+}
+
+#[test]
+fn a_flipped_bit_in_memory_on_a_volume_with_maintenance_keeps_the_object_behind_it() {
+    hits_over_a_flipped_bit(true);
+}
+
+fn hits_over_a_flipped_bit(maintained: bool) {
     let mut config = wide_config(8, 128);
-    config.volume.maintenance = Some(watermarks(64, 1));
+    config.volume.maintenance = maintained.then(|| watermarks(64, 1));
     config.volume.kept_tails = 8;
     let storage = wide_from(2, &config);
     let buffers = arena();
@@ -452,6 +461,9 @@ fn a_flipped_bit_in_memory_costs_one_more_read_and_keeps_the_object() {
     let (third, lens) = hit(&mut dev, &lease);
     assert_eq!((third.bytes == payload, lens), (true, vec![UNIT + 512]));
     assert_eq!(dev.volume.report().kept_refused, 1);
+    if !maintained {
+        return;
+    }
     drop(lease);
     for _ in 0..8 {
         assert!(storage.maintain(&mut generous()).is_ok());
