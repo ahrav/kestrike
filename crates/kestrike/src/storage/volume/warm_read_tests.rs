@@ -9622,7 +9622,7 @@ fn control_a_refusal_read_with_another_outcome_fails_the_attach_table_by_its_out
 
 /// Control of the judge's third reading, the installed set of an open attach. The attach of `unit-chunk` opens and
 /// installs its 43 untouched entries; read with one of them left out of the installed set, or with one of them in it
-/// twice, it fails the judge by the set.
+/// twice, or with one of them in the place of another, a list of the set's own length, it fails the judge by the set.
 #[test]
 fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table_by_its_installed_set()
  {
@@ -9642,6 +9642,16 @@ fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table
         refused,
         "an open attach installs the untouched set alone: 0 entries installed outside it, 0 of its 43 not installed, \
          by allocation [] and [], of 44 drained"
+    );
+    let refused = misread("unit-chunk", |shown| {
+        shown.installed.pop().expect("an installed entry");
+        shown.installed.extend_from_within(..1);
+    });
+    assert!(
+        refused.starts_with(
+            "an open attach installs the untouched set alone: 0 entries installed outside it, 1 of its 43 not installed"
+        ) && refused.ends_with(", of 43 drained"),
+        "{refused}"
     );
 }
 
