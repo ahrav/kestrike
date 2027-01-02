@@ -119,8 +119,9 @@ fn start(disks: usize) -> (Scratch, ServiceChild) {
 /// Each of a run's first six ticks ends within `TICK_US` on the loop's clock for 0, 64 and 4,096 listed
 /// disks, and the sixth status ends within six tick periods of the start.
 ///
-/// The loop's clock is the one [`child`] reads. One thing on it is stepped and takes no real time: each sleep
-/// the service asks for between two of the six ticks, by the length asked. No thread sleeps in those waits, so a
+/// The loop's clock is the one [`child`] reads. Two things on it are stepped and take no real time: the charge
+/// of each failed store read, a tenth of a tick, and each sleep the service asks for between two of the six
+/// ticks, by the length asked. No thread sleeps in those waits, so a
 /// wake that the host delivers late lengthens none of them. Nothing else is stepped, and all the service does
 /// counts: a tick has its period, less the charge of its store reads, for its computing, and time that passes
 /// between two ticks behind a tick's deadline delays each later status. A thread's wait for a processor still
