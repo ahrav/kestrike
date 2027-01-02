@@ -11,13 +11,23 @@
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
 //!
+//! LAB-SOURCE: a lab build alone, one compiled under the cfg `kestrike_lab`, installs the report source that reads
+//! the hosts' report records of the zone's store (`StoreReports` of `kestrike::failover::store_reports`, counted
+//! by [`sources::Counted`](crate::sources::Counted)). Every other build installs
+//! [`sources::NoReports`](crate::sources::NoReports), which answers `Unreachable` for every host, so a shipped
+//! build's loop chooses no candidate and the confirmations that bind from a service with a report source bind
+//! for no build that ships. `installed` is the one item that names the cfg, once for each of the two, and a lab
+//! build's names itself a lab build on standard error ahead of the run's first line.
+//!
 //! READ-FAULT: behind each tick's publish, and ahead of its status line, the loop names on standard error each
 //! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
 //! on that stream; a tick that ends at a failed clock read names them ahead of its return. A line holds the store
-//! with the key and the fault of its first failed read, or a zone listing with the first failure it names, and the
+//! or the hosts' report records with the key and the fault of its first failed read, or a zone listing with the
+//! first failure it names, and the
 //! count where more than one read of the source failed ([`sources::Failures`](crate::sources::Failures)). When
-//! the tick reports store calls that ended before a complete reply, the store's line ends with the fault from the
-//! first such call. Where
+//! the tick reports store calls that ended before a complete reply, the line of the first source that reads
+//! through the store exchange, the report records' or the store's, ends with the fault from the first such call.
+//! Where
 //! every failed store read of the tick returned one fault, the tick's `status.json` names it in each row that
 //! reads `Unavailable` ([`status::Context::fault`]).
 //!
@@ -46,12 +56,16 @@ use kestrike::failover::reconcile::Reconciler;
 use kestrike::failover::records::{CodecError, Namespace};
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
+#[cfg(kestrike_lab)]
+use kestrike::failover::store_reports::StoreReports;
 use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
-use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
+use kestrike::failover::zone_loop::sources::{
+    InstanceSource, ReportSource, Unreachable, VolumeSource,
+};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
 use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
@@ -59,7 +73,11 @@ use kestrike_aws::CallFaults;
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
-use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
+#[cfg(not(kestrike_lab))]
+use crate::sources::NoReports;
+#[cfg(kestrike_lab)]
+use crate::sources::{Counted, Shared};
+use crate::sources::{Failures, Marks, Noted, REPORTS, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
 use crate::{base, check, cli, directory, signal, status};
@@ -261,6 +279,33 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
         .map_err(|error| Exit::Open(format!("the boot clock: {error}")))
 }
 
+/// The report source of a shipped build, beside the exchange as it was given (LAB-SOURCE).
+#[cfg(not(kestrike_lab))]
+pub(crate) fn installed<X: Exchange, C>(
+    exchange: X,
+    _: &Failures,
+    _: &Rc<Marks<C>>,
+) -> (NoReports, X) {
+    (NoReports, exchange)
+}
+
+/// The report source of a lab build: the store's, over the exchange that the store client sends through as well
+/// (LAB-SOURCE). It says on standard error that the build is a lab build.
+#[cfg(kestrike_lab)]
+pub(crate) fn installed<X: Exchange, C>(
+    exchange: X,
+    failures: &Failures,
+    marks: &Rc<Marks<C>>,
+) -> (StoreReports<Shared<X>, Counted<C>>, Shared<X>) {
+    cli::report(format_args!(
+        "lab build: this binary was compiled under the cfg kestrike_lab and reads the hosts' report records of \
+         the store table as its report source; it stays on the lab host that built it and is no release artifact"
+    ));
+    let exchange = Shared::new(exchange);
+    let reports = StoreReports::new(exchange.clone(), Counted::new(failures, marks));
+    (reports, exchange)
+}
+
 /// Runs the zone `service` configures. It installs the stop handlers, opens and locks `service`'s state directory,
 /// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
 /// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
@@ -314,9 +359,10 @@ where
         }
     };
     let (failures, marks) = (Failures::default(), Marks::new(clock));
+    let (reports, exchange) = installed(exchange, &failures, &marks);
     let exchange = Noted::new(exchange, &failures, &marks);
     let mut sources = Sources {
-        reports: NoReports,
+        reports,
         instances,
         volumes,
         failures,
@@ -342,17 +388,18 @@ where
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
 /// reports one line for each source in it (READ-FAULT).
-fn run<X, F, I, V, C>(
+fn run<X, F, R, I, V, C>(
     service: &Service,
     state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
-    sources: &mut Sources<NoReports, I, V, C>,
+    sources: &mut Sources<R, I, V, C>,
     mut wall: impl FnMut() -> u64,
 ) -> Exit
 where
     X: Exchange,
     F: FnMut() -> Option<CallFaults>,
+    R: ReportSource,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
     C: FnMut() -> io::Result<u64>,
@@ -481,7 +528,7 @@ where
             }
             let mut lost = lost.as_ref();
             for failed in &failed {
-                match lost.take_if(|_| failed.source == STORE) {
+                match lost.take_if(|_| matches!(failed.source, STORE | REPORTS)) {
                     Some(lost) => cli::report(format_args!(
                         "tick {number}: {failed}; the first call that ended before a complete reply: {:?}",
                         lost.first
@@ -683,3 +730,57 @@ where
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
+
+/// LAB-SOURCE, held in this file, which alone names the lab cfg: over an exchange that holds one host's report
+/// record, a lab build's source answers the record, and the source of every other build answers `Unreachable`
+/// and sends no read.
+#[cfg(test)]
+mod lab_source_tests {
+    use kestrike::failover::records::{Host, Namespace};
+    use kestrike::failover::zone_loop::sources::{ReportSource, Unreachable};
+    use kestrike::storage::store::dynamo::{Exchange, Fault};
+    use kestrike::storage::store::{Item, Version, Write};
+
+    use super::installed;
+    use crate::sources::{Failures, Marks};
+
+    /// An exchange that answers each read with one record and counts its reads into the cell it shares.
+    struct Held(std::rc::Rc<std::cell::Cell<u64>>);
+
+    impl Exchange for Held {
+        fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+            self.0.set(self.0.get() + 1);
+            Ok(Some(Item {
+                version: Version::FIRST,
+                value: b"a host's record".to_vec(),
+            }))
+        }
+
+        fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
+            Err(Fault::Unsent)
+        }
+
+        fn namespace(&self) -> Namespace {
+            Namespace::new([7; 16]).unwrap()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_lab_build_alone_installs_the_report_source_that_reads_the_store() {
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (failures, marks) = (Failures::default(), Marks::new(|| Ok(0)));
+        let (mut reports, _exchange) = installed(Held(reads.clone()), &failures, &marks);
+        let answers = reports.latest(&[Host::new(7).unwrap()]);
+        if cfg!(kestrike_lab) {
+            assert_eq!(answers, [Ok(Some(b"a host's record".to_vec()))]);
+            assert_eq!(reads.get(), 1);
+        } else {
+            assert_eq!(answers, [Err(Unreachable)]);
+            assert_eq!(reads.get(), 0);
+        }
+    }
+}

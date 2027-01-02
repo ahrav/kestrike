@@ -1,10 +1,17 @@
-//! The zone loop's three sources as one value, the report source the service runs with, and the tally of a tick's
-//! failed reads.
+//! The zone loop's three sources as one value, the two report sources a build of the service runs with, and the
+//! tally of a tick's failed reads.
 //!
-//! [`NoReports`] answers `Unreachable` for every host, the default the reconciler takes until a report transport
-//! reaches it: each host the directory lists as active or draining reads `Unknown`, which no rule reads as lost, a
-//! retired host reads `Lost` from its retirement alone, and the report source reads complete only when the directory
-//! lists no host in the reconciler's zone.
+//! [`NoReports`] answers `Unreachable` for every host, the source of a shipped build (LAB-SOURCE of
+//! [`run`](crate::run)): each host the directory lists as active or draining reads `Unknown`, which no rule reads
+//! as lost, a retired host reads `Lost` from its retirement alone, and the report source reads complete only when
+//! the directory lists no host in the reconciler's zone.
+//!
+//! The source of a lab build is `StoreReports` of `kestrike::failover::store_reports`, which reads each host's
+//! report record of the zone's store and answers by the contract of `ReportSource::latest` (ANSWER-PER-HOST and
+//! RECORD-AS-READ there). Its reads go out through the exchange that the run's store client sends through
+//! ([`Shared`]), so the service keeps one store client, and the service counts them ([`Counted`]): each call in
+//! the tick's store time, reads and calls, and each read that failed under [`REPORTS`] with its key and its fault
+//! (READ-FAULT).
 //!
 //! READ-FAULT: [`Failures`] holds, for one tick, each source whose reads failed, with its first failed read in words
 //! and the count of them. [`Noted`] counts each failed read of the store exchange with the read's key and the fault
@@ -19,6 +26,7 @@ use std::{fmt, io};
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, VolumeId};
 use kestrike::failover::standbys::Zone;
+use kestrike::failover::store_reports::Noting;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -35,6 +43,111 @@ pub struct NoReports;
 impl ReportSource for NoReports {
     fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
         hosts.iter().map(|_| Err(Unreachable)).collect()
+    }
+}
+
+/// The name the tally counts the failed reads of the hosts' report records under.
+pub const REPORTS: &str = "reports";
+
+/// One store exchange behind a handle that two holders send through, the run's store client and its report
+/// source, so both use one connection pool, one set of credentials and one deadline for each request. The run is
+/// one thread and no call of the exchange starts another, so a call never finds the exchange borrowed.
+pub struct Shared<X>(Rc<RefCell<X>>);
+
+impl<X> Shared<X> {
+    pub fn new(exchange: X) -> Self {
+        Self(Rc::new(RefCell::new(exchange)))
+    }
+}
+
+impl<X> Clone for Shared<X> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<X: Exchange> Exchange for Shared<X> {
+    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        self.0.borrow_mut().get(key)
+    }
+
+    fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+        self.0.borrow_mut().get_all(keys)
+    }
+
+    fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        self.0.borrow_mut().write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+        self.0.borrow_mut().write_all(writes)
+    }
+
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        self.0.borrow_mut().write_asked(writes, ask)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.borrow().request_us()
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.0.borrow().call_times()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.0.borrow_mut().pause(us)
+    }
+
+    fn at_once(&self) -> usize {
+        self.0.borrow().at_once()
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.0.borrow().call_bytes()
+    }
+
+    fn limit(&self, key: &str) -> usize {
+        self.0.borrow().limit(key)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.0.borrow().namespace()
+    }
+}
+
+/// What the service counts of the reads of its report source (`StoreReports` of
+/// `kestrike::failover::store_reports`): each call in the tick's store time, reads and calls, and each failed
+/// read under [`REPORTS`] with its key and its fault (READ-FAULT).
+pub struct Counted<C> {
+    failures: Failures,
+    marks: Rc<Marks<C>>,
+}
+
+impl<C> Counted<C> {
+    pub fn new(failures: &Failures, marks: &Rc<Marks<C>>) -> Self {
+        Self {
+            failures: failures.clone(),
+            marks: Rc::clone(marks),
+        }
+    }
+}
+
+impl<C: FnMut() -> io::Result<u64>> Noting for Counted<C> {
+    fn called(&mut self, reads: u64) {
+        let _ = self
+            .marks
+            .read(|spans, took_us| spans.store(took_us, reads));
+    }
+
+    fn failed(&mut self, key: &str, fault: &Fault) {
+        let fault = word(fault);
+        let first = format!("GetItem of {} returned {fault}", key.escape_debug());
+        self.failures.note(REPORTS, first, &fault);
     }
 }
 

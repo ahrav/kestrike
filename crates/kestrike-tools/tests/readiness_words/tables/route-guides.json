@@ -3924,7 +3924,7 @@
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike-reconciler/src/run.rs",
    "region": [],
-   "count": {"        reports: NoReports,": 1, "                let _ = writeln!(std::io::stdout(), \"{}\", status::line(status, &context));": 1, "    let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);": 1, "            && now_us.saturating_sub(previous) > gap_us\n        {\n            cli::report(format_args!(\n                \"tick started {} us after the previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \\": 1}},
+   "count": {"    (NoReports, exchange)": 1, "    let (reports, exchange) = installed(exchange, &failures, &marks);": 1, "                let _ = writeln!(std::io::stdout(), \"{}\", status::line(status, &context));": 1, "    let gap_us = tick_us.saturating_mul(LISTING_GAP_TICKS);": 1, "            && now_us.saturating_sub(previous) > gap_us\n        {\n            cli::report(format_args!(\n                \"tick started {} us after the previous one, more than {LISTING_GAP_TICKS} tick periods ({gap_us} us), \\": 1}},
   {"case": "the_committed_standby_capacity_guide_ties_a_lost_host_to_answered_report_reads_and_ends_the_wait",
    "document": "crates/kestrike-reconciler/src/status.rs",
    "region": [],

@@ -7,6 +7,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
 
+# `src/run.rs` names the lab cfg where it installs a build's report source.
+# This row declares the name to the compiler's cfg check and sets nothing.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }
+
 [dependencies]
 kestrike = { path = "../kestrike" }
 kestrike-aws = { path = "../kestrike-aws" }
