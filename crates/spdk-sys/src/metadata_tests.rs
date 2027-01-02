@@ -216,8 +216,10 @@ fn a_dpdk_library_outside_the_whole_archive_scope_is_refused() {
 /// archive whose `-l` name stands behind its path, ahead of it or among
 /// libdpdk's libraries, and for an archive of the whole-archive scope whose
 /// name SPDK's system libraries hold. The final system libraries decide: an
-/// `asan` archive plans under a sanitizer, which drops `-lasan`, and is
-/// refused with none.
+/// `asan` archive plans under a sanitizer, which drops `-lasan`, whether
+/// SPDK's libraries alone name it or libdpdk's do as well, as a sanitized
+/// install's do, and is refused with none. An archive of either kind that is
+/// a link to another one is refused beside the other's `-l` name.
 #[test]
 fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() {
     let dir = libdir("twice-named", &[&ARCHIVES[..], &["numa", "asan"]].concat());
@@ -242,6 +244,19 @@ fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() 
     }
     let sanitized = planned(&sanitizer, DPDK, &dir, Some("address")).unwrap();
     assert_eq!(sanitized.bundled, names(&["isal", "asan"]));
+    let installed = std::format!("{DPDK} -lasan");
+    let installed = planned(&sanitizer, &installed, &dir, Some("address")).unwrap();
+    assert_eq!(installed, sanitized);
+    std::os::unix::fs::symlink("libisal.a", dir.join("libisal_compat.a")).unwrap();
+    let path = behind.replace("libisal.a", "libisal_compat.a");
+    let bare = SPDK.replace("/tmp/build/spdk/isa-l/.libs/libisal.a", "-lisal");
+    let whole = DPDK.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libisal_compat.a");
+    for (spdk, dpdk) in [(path, DPDK), (bare, whole.as_str())] {
+        assert_eq!(
+            refusal(&spdk, dpdk, &dir),
+            "isal is the file of the link plan's archive isal_compat and a system library, which would link it a second time"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
