@@ -1021,6 +1021,86 @@ list is what the host composition gives a waiting standby
 (`crates/kestrike/src/host/mod.rs`), whose wait runs in the crate's test
 builds.
 
+A lab owner reads the list of its volume's attachments as its file names it
+(`crates/kestrike-aws/src/bin/kestrike-owner/run/listed.rs`). A file with the
+key `region` reads the provider's own list of that region: one
+`DescribeVolumes` call for each read, under the file's `listing_deadline_us`,
+signed with the credentials of the host's instance role. That role needs the
+right to describe volumes, `ec2:DescribeVolumes`, and no other right of the
+provider: the owner sends no other action. A file without the key reads the
+configured listing, one record of the file's own `attachment`, and its start
+says that the run is no evidence of what a provider reports. The file chooses
+once: a provider that gives no answer gives no list, and the configured
+listing stands in for it at no time. A file of an owner of a local drive names
+no region. The provider lists such a drive as no volume, so each read would
+return no list, and the loader refuses a region beside more than one owner;
+it cannot tell a single owner of such a drive.
+
+Under the provider's list two things are events of a run that the configured
+listing never showed.
+
+- A whole list that omits the owner's own instance retires nothing and
+  withdraws nothing. The poll reads it as no observation (NO-OBSERVATION of
+  `crates/kestrike/src/failover/poll.rs`), the owner's report reads `missing`
+  for its enumeration, and the owner serves on until its device or the records
+  end the tenure. A list that lags and omits the instance wrongly reads the
+  same way. At a takeover such a list turns the attempt down ahead of its
+  write, and the next role read asks again; a fresh start does not activate on it.
+- A list that holds an instance outside the owner's admitted set retires the
+  volume at the first poll that judges it
+  (ATTACH-OUTSIDE-DESIRED-STATE-RETIRES of the same file): the owner withdraws
+  and asks for the retirement. A lab owner admits its own instance and each
+  instance that an attach or ended entry of the volume's record binds for
+  another host, and binds no peer of its own. One list suffices: the poll
+  counts no second look, since an owner that looked again would serve on
+  beside a disk that another host may hold.
+
+Behind a takeover the former owner's attachment can stand in the provider's
+list for a while, and that retires nobody: the fence's mark leaves the former
+owner's entry ended, and an ended entry's instance is expected state, with its
+pair and without. The case
+`failover::poll_tests::a_former_owner_s_listed_instance_retires_the_new_owner_only_once_its_entry_reads_gone`
+of the test target `failover_unit` holds the new owner's verdict over that
+entry:
+
+| The former owner's entry | Its instance listed | Not listed |
+| --- | --- | --- |
+| ended, its pair recorded, behind the fence's mark | continues | continues |
+| ended, its pair dropped, behind the fence's mark | continues | continues |
+| gone | retires, `Attachment(Foreign)` | continues |
+
+Two roads are left by which the provider's list retires a healthy lab owner.
+
+- An instance whose entry the record holds gone, listed again. The zone loop
+  turns an ended entry gone only behind two whole listings a settle time apart
+  that omit its instance (GONE-AFTER-CLEAN-LISTINGS of
+  `crates/kestrike/src/failover/reconcile.rs`), so this road needs the
+  provider to show a disk again behind two whole lists that did not hold it.
+  The operator then sees the owner stop serving at one such list: it withdraws
+  with the cause `attachment` and ends its tenure with a request to retire the
+  volume. That answer is the safe one. The code reads such a list as an attach
+  that landed late, and then it is one. This tree states no figure for how long
+  the provider's list can lag behind a detach;
+  [the storage assumptions](storage-assumptions.md), behind the list of what
+  the repository states of a control-plane listing, say so.
+- An instance that no entry of the record binds: a second attachment whose
+  entry binds no instance or that has no entry, and an `in-use` volume that
+  the provider lists with no attachment record, which reads as one record that
+  cannot be read. The owner retires at the first list it judges.
+
+Whoever builds a lab cell attaches no further instance to the volume unless
+the volume's record holds an entry that binds it. Before a run under a region,
+read the volume's record against the provider's list: each listed instance but
+the owner's own stands bound in an attach or ended entry.
+
+A takeover's read of its list offers two lines to the owner's standard error,
+`takeover-begun` ahead of the call and `takeover-list` behind it, each with
+the shard, the attempt of the tenure the takeover would take and the instant
+in microseconds of UTC. The second names the instances the list held, or says
+that no list was read and why, and a takeover that read no list goes on by the
+fence's marks alone. No program runs a standby's wait today, so no run of this
+tree prints them.
+
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 10 by default
