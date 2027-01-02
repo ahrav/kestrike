@@ -201,7 +201,8 @@ write or whose owner reads as the overflow user ID, and takes a mappings
 file there only where root or the directory's owner owns it and neither
 its group nor other users can write it. Where such a directory holds no
 mappings file, the tool syncs it, asks for its modification time to be set
-and syncs it again, and goes on only where none of the three fails. A record
+and syncs it again, and goes on only where none of the three fails; the rule
+for them stands at `sync_named` in the tool's source. A record
 removed there then stays removed behind a power cut, as far as the disk and
 its file system report a lost write. This wants a mount that can be written,
 and a caller who owns that directory or has `CAP_FOWNER`; without them a bind

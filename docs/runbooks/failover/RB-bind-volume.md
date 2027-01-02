@@ -2309,10 +2309,11 @@ What the read does not see:
       `{other_state_dir}`.
     - `kestrike-bind: Mappings(Io(...))` whose error is of kind `Other`, with the words
       `no record stands in <directory> and that directory's sync failed`, at a bind and at a release: an
-      `--other-state-dir` holds no mappings record, and the tool's sync of that directory failed, or one of the
-      two calls behind it: the setting of the directory's modification time and a second sync. The tool asks the
-      three on reaching the check of another directory, before publication, restore or removal, not necessarily
-      before reading the current record, and goes on only where none fails: a record removed there with no sync
+      `--other-state-dir` holds no mappings record, and opening the directory for sync, or one of the three
+      calls, failed: its sync, the setting of its modification time and a second sync. The rule for them stands at
+      `sync_named` in the tool's source. The tool asks the three on reaching the check of another directory, before
+      publication, restore or removal, not necessarily before reading the current record, and goes on only where
+      none fails: a record removed there with no sync
       behind it then does not come back behind a power cut beside the record of this run, as far as the disk and
       its file system report a lost write. The calls want a mount that can be written, and a caller who owns the
       directory or has `CAP_FOWNER`. Without them each run that reaches this check in that directory prints the

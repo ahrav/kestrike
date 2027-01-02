@@ -257,10 +257,12 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 /// each call counts, and a caller takes an error of this function as it
 /// takes one of the directory's sync.
 ///
-/// The rule for each caller: all three calls must succeed on the indicated
-/// object. This confirms what stands now on a stack that reports loss
-/// through those calls. It does not prove survival of a silent loss or
-/// recover a previously lost rename.
+/// The rule for each caller: first sync the containing directory. Then set
+/// the time and sync the indicated inode, through the writer's open file
+/// description for a written file; for removal or absence, use the directory
+/// itself. All three must succeed. This confirms the current state only on a
+/// stack that reports loss through these calls; it cannot recover an already
+/// lost rename.
 ///
 /// The time can equal the one that stood, or lie ahead of it, as under a
 /// clock that was set back. No caller relies on a newer one.

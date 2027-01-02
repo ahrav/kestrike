@@ -4,8 +4,7 @@
  * the thirteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
- * again, and the four calls of a record that a script can fail. A case builds
- * it under the library's file name and links the
+ * again. A case builds it under the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
@@ -120,13 +119,17 @@
  *   the case holds back for the bound's other half and a little more. So the
  *   wait and the write pass the bound only together, and neither alone.
  *
- * Four calls of a record's publication fail as the word of
- * KESTRIKE_SCRIPT_RECORD says: a list of `<call>:<name>`, a comma apart, each
- * a call of `close`, `fsync`, `futimens` or `unlinkat` and the name that the
- * file bears in its directory when the call is made. Such a call answers EIO.
- * A `close` closes the descriptor all the same, and an `unlinkat` fails only
- * over an entry that stands. So a case tells a close ahead of the rename from
- * one behind it by the name alone.
+ * Compiled with SCRIPTED_RECORD, for the one case that asks it, the stand-in
+ * also answers for four calls of a record's publication, in the C library's
+ * place. They fail as the word of KESTRIKE_SCRIPT_RECORD says: a list of
+ * `<call>:<name>`, a comma apart, each a call of `close`, `fsync`,
+ * `futimens` or `unlinkat` and the name that the file bears in its directory
+ * when the call is made. Such a call answers EIO. A `close` closes the
+ * descriptor all the same, and an `unlinkat` fails only over an entry that
+ * stands. So a case tells a close ahead of the rename from one behind it by
+ * the name alone. There too, where KESTRIKE_SCRIPT_FULL names a file, the
+ * start fills the pipe at the error stream and the stop makes that file, so
+ * a case sees that the stop was called while no word can leave.
  *
  * Where the pipe could not be filled the stand-in ends the process with
  * SCRIPTED_UNFILLED, so the case reads no line as late that nothing held.
@@ -456,6 +459,8 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	return completion;
 }
 
+static void filled(const char *stream);
+
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
 {
@@ -466,6 +471,10 @@ int32_t kestrike_start(const kestrike_config *config,
 		told(config);
 	if (acts != NULL)
 		owner_started(acts, config->peers_count);
+#ifdef SCRIPTED_RECORD
+	if (getenv("KESTRIKE_SCRIPT_FULL") != NULL)
+		filled("/proc/self/fd/2");
+#endif
 	memset(result, 0, sizeof *result);
 	result->runtime.generation = 1;
 	result->held_present = KESTRIKE_ABSENT;
@@ -485,6 +494,12 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 {
 	const char *script = getenv("KESTRIKE_SCRIPT_STOP");
 
+#ifdef SCRIPTED_RECORD
+	const char *full = getenv("KESTRIKE_SCRIPT_FULL");
+
+	if (full != NULL)
+		close(open(full, O_WRONLY | O_CREAT | O_CLOEXEC, 0600));
+#endif
 	(void)runtime;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
@@ -851,16 +866,16 @@ int nanosleep(const struct timespec *wait, struct timespec *left)
 }
 
 /*
- * Fills the pipe at standard output through an open of this function's own,
+ * Fills the pipe at `stream`, a path of `/proc/self/fd`, through an open of this function's own,
  * which does not block and so leaves the service's stream as it stood: line
  * feeds up to the pipe's capacity. A full pipe turns back one byte more; one
  * that takes it has room for a line, and so has a stream that cannot be
  * opened so or is no pipe, and each ends the process.
  */
-static void filled(void)
+static void filled(const char *stream)
 {
 	char feeds[4096];
-	int second = open("/proc/self/fd/1", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	int second = open(stream, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 	long room = second < 0 ? -1 : (long)fcntl(second, F_GETPIPE_SZ);
 	ssize_t took = 1;
 
@@ -915,12 +930,13 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 			waited(INSIDE_MS);
 		if (strcmp(script, "late") == 0) {
 			waited(timeout / 2);
-			filled();
+			filled("/proc/self/fd/1");
 		}
 	}
 	return ready;
 }
 
+#ifdef SCRIPTED_RECORD
 /* Whether the script of a record's calls fails `call` on a file that bears `name`. */
 static int recorded(const char *call, const char *name)
 {
@@ -983,6 +999,7 @@ int unlinkat(int directory, const char *name, int flags)
 		return refused();
 	return (int)syscall(SYS_unlinkat, directory, name, flags);
 }
+#endif
 
 /*
  * The call in which a service that keeps itself alive stays, which tells the

@@ -11,9 +11,8 @@ unconfirmed sync, with the meaning that a failed directory sync had at that
 place before.
 
 The invariant: a caller is told that a record stands, or that it is gone,
-only where none of the three calls failed. This confirms what stands now on a
-stack that reports loss through those calls. It does not prove survival of a
-silent loss or recover a previously lost rename.
+only where none of the three calls failed. The documentation of `sync_named`
+states the rule for a caller, and how far it confirms what stands.
 
 Reason: the sync of a directory can succeed over an entry that the file
 system lost. Where a write of its journal fails, XFS shuts down and ext4
@@ -61,12 +60,16 @@ call makes it again only where the clean-up worked and the name is still
 free. Where the level remains, the success of a next call over the standing
 directory is no retry of the failed sync.
 
-The C program closes the descriptor that wrote a record ahead of the rename,
-and a close that reports a lost write keeps the name from standing. The calls
-behind the rename go over a duplicate of that descriptor, whose own close
-counts too. That one can fail over a name that is visible already, and the
-name's presence acknowledges nothing. A name that could not be taken away
-behind a failure is named on standard error.
+The C program follows the rule of `sync_named` by its own calls. It closes the
+descriptor that wrote a record ahead of the rename, and a close that reports a
+lost write keeps the name from standing. Behind the directory's sync the two
+file calls go over a duplicate of that descriptor, whose own close counts too.
+That one can fail over a name that is visible already, and the name's presence
+acknowledges nothing. A name that could not be taken away behind a failure is
+named on standard error, for the `ready` record behind the stop of its start,
+since such a word can wait for a reader. Publishing either C record needs one
+extra free descriptor. If only the stage can be opened, publication fails
+before rename.
 
 A key or an assignment that `init` finds and keeps asks its directory's sync
 alone, as before. That directory can belong to root, or stand on a mount
@@ -112,8 +115,10 @@ Rejected:
 
 - One `fstat` behind the sync. It failed over no loss on ext4.
 - Writing the bytes of a format 2 log back over it ahead of its sync. The
-  reload does not rewrite its source, this build writes no byte of format 2
-  to a log, and the write would rest on SECTOR-ATOMIC of
+  new watermark images are encoded in format 3, and a converting reload does
+  not rewrite its format 2 source. The staging sweep may write an existing
+  log's bytes back in place, including format 2, before removing a marked
+  stage. Here the write would rest on SECTOR-ATOMIC of
   `docs/storage-assumptions.md` for a success that proves nothing.
 - The two further calls inside `sync_in`, for every caller. They would go to
   the directory in the place of the written file, and a writer would then
