@@ -31,14 +31,19 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::process::{Signal, pidfd_send_signal};
 
 use crate::paths::tests::{Scratch, private_dir};
+use crate::process_support::opened;
 use crate::restart::{bounded, shell_word};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree as Held};
-use crate::rust_lane::{LIMIT, led_by};
+use crate::rust_lane::{LIMIT, led_by, marker};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable;
 
@@ -662,6 +667,127 @@ fn pinned_source() -> String {
     format!("Source: SPDK {spdk} DPDK {dpdk}\n")
 }
 
+/// The variable by which a start of `install.sh` marks its processes. Its value is a word of that
+/// start alone, and a process keeps it in the environment it was started with.
+const START: &str = "KESTRIKE_OUTSIDE_START";
+
+/// The time a process of a start has to end by itself where the runner has returned or unwound,
+/// with no signal sent: a member that is just ending still holds the word for a moment.
+const GRACE: Duration = Duration::from_secs(3);
+
+/// The time the processes of a start have to end behind `SIGTERM`, and then behind `SIGKILL`. The
+/// script's trap waits some five seconds for its job ahead of its own `SIGKILL`.
+const ENDING: Duration = Duration::from_secs(10);
+
+/// Whether the file `kind` of the process `id` under `/proc` holds `word`: the one place that
+/// reads the process table. A process whose file this user cannot read holds none for the cases,
+/// and neither does one that has ended and waits for its parent.
+fn holds(id: libc::pid_t, kind: &str, word: &str) -> bool {
+    fs::read(format!("/proc/{id}/{kind}")).is_ok_and(|bytes| {
+        bytes
+            .windows(word.len())
+            .any(|held| held == word.as_bytes())
+    })
+}
+
+/// The processes whose file `kind` holds `word`, each as its id and command line.
+fn holding(kind: &str, word: &str) -> Vec<String> {
+    let ids = fs::read_dir("/proc").expect("the process table lists");
+    ids.flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
+        .filter(|id| holds(*id, kind, word))
+        .map(|id| {
+            let line = fs::read(format!("/proc/{id}/cmdline")).unwrap_or_default();
+            format!("{id} {}", String::from_utf8_lossy(&line).replace('\0', " "))
+        })
+        .collect()
+}
+
+/// One start of `install.sh`, and the one owner of its clean-up. The start's processes are those
+/// of this user that hold its word in their environment: `timeout`, the script's shell behind
+/// `setsid`, which the runner's hard stop of its own group does not reach, and the job that the
+/// script starts in a group of its own. A process started with an emptied environment holds no
+/// word and is not found.
+///
+/// The owner runs where the value drops, on every way out of [`Tree::install_sh`], return and
+/// unwind, and so ahead of the end of the case's scratch directory. It gives what it finds
+/// [`GRACE`] to end by itself. What stands then was left behind: it gets `SIGTERM`, and what
+/// stands [`ENDING`] later gets `SIGKILL`. A signal goes through a process descriptor and only
+/// where the process it names holds the word behind the descriptor's open, so none goes to a
+/// process that took the id of an ended one.
+///
+/// A process left behind fails the start where the runner returned an output: the script had
+/// ended, and what it left could change the files the case reads next. Where the thread unwinds
+/// already, the owner prints what it did.
+struct Start {
+    word: String,
+    call: String,
+}
+
+impl Start {
+    /// Marks `command`, which starts `install.sh`, with a word of its own.
+    fn of(command: &mut Command) -> Self {
+        let word = marker();
+        command.env(START, &word);
+        let call = format!("{command:?}");
+        Self { word, call }
+    }
+
+    /// Ends what the start left behind and returns what it did to which process, or `None` where
+    /// every process of the start ended by itself.
+    fn ended(&self) -> Option<String> {
+        let begun = Instant::now();
+        let (mut left, mut stopped) = (Vec::new(), Vec::new());
+        let standing = loop {
+            let found = holding("environ", &self.word);
+            let waited = begun.elapsed();
+            if found.is_empty() || waited > GRACE + ENDING * 2 {
+                break found;
+            }
+            let (list, signal) = if waited > GRACE + ENDING {
+                (&mut stopped, Signal::KILL)
+            } else {
+                (&mut left, Signal::TERM)
+            };
+            let begun_to_signal = waited > GRACE;
+            for process in found.into_iter().filter(|_| begun_to_signal) {
+                let id = process.split(' ').next().and_then(|id| id.parse().ok());
+                if !list.contains(&process)
+                    && let Some(id) = id
+                    && let Ok(held) = opened(id)
+                    && holds(id, "environ", &self.word)
+                {
+                    let _ = pidfd_send_signal(&held, signal);
+                    list.push(process);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        (!left.is_empty() || !stopped.is_empty()).then(|| {
+            format!(
+                "left behind {GRACE:?} later, they got SIGTERM: {left:?}; {ENDING:?} later, these \
+                 got SIGKILL: {stopped:?}; these stand yet: {standing:?}"
+            )
+        })
+    }
+}
+
+impl Drop for Start {
+    fn drop(&mut self) {
+        let did = self.ended();
+        if thread::panicking() {
+            let did = did.unwrap_or_else(|| "each of its processes ended by itself".to_owned());
+            eprintln!(
+                "{} did not return an output that a case takes; {did}. Where the runner says \
+                 that the binary does not start, `timeout` is the program that is missing.",
+                self.call
+            );
+        } else if let Some(did) = did {
+            panic!("{} ended, and processes of it were {did}", self.call);
+        }
+    }
+}
+
 /// A scratch copy of the crate's tree for `record`, which writes the install record it selects: the
 /// crate's `native` directory, a launcher that starts the tools binary Cargo built for this test,
 /// and the stand-in `pkg-config`.
@@ -723,27 +849,30 @@ impl<'a> Tree<'a> {
     /// `timeout`, which sends the script `SIGTERM` at [`INSIDE`] and then exits with 124. A run that
     /// `timeout` ended is no answer of the script: it fails the case here, by a line of its own.
     ///
-    /// `setpriv` stands between the two and gives the script's shell `SIGTERM` as its parent-death
-    /// signal. Where the test process is ended hard, the runner's signal ends `timeout`, which
-    /// passes none on; the shell then gets `SIGTERM` by the death of `timeout`, and its trap ends the
-    /// job's group as at the limit.
+    /// `setsid` and `setpriv` stand between the two. `setsid` gives the script's shell a session
+    /// and a group of its own, so the runner's hard stop, which goes to the group of `timeout`,
+    /// ends no shell ahead of its trap. `setpriv` gives the shell `SIGTERM` as its parent-death
+    /// signal: where the runner stops `timeout`, and where the test process is ended hard and the
+    /// runner's own signal ends `timeout`, the shell gets `SIGTERM` and its trap ends the job's
+    /// group as at the limit. A [`Start`] owns what is left on every way out of the call.
     #[track_caller]
     fn install_sh(&self, args: &[&str]) -> Output {
         let mut command = program("timeout", self.scratch);
         command
             .args(["--foreground", "-s", "TERM"])
             .arg(INSIDE.as_secs().to_string())
-            .args(["setpriv", "--pdeathsig", "TERM"])
+            .args(["setsid", "setpriv", "--pdeathsig", "TERM"])
             .arg("bash")
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
             .env("PATH", led_by(&self.scratch.0.join("bin")));
-        let call = format!("{command:?}");
+        let start = Start::of(&mut command);
         let output = bounded(command, LIMIT);
         assert_ne!(
             output.status.code(),
             Some(124),
-            "{call} ran past {INSIDE:?}, and `timeout` ended it: {}",
+            "{} ran past {INSIDE:?}, and `timeout` ended it: {}",
+            start.call,
             said(&output)
         );
         output
@@ -1170,4 +1299,36 @@ fn the_cases_of_record_pass_under_a_mask_that_lets_the_group_write() {
             said(&output)
         );
     }
+}
+
+/// The owner of a start's clean-up, where the runner ends the start early. A stand-in `install.sh`
+/// starts a job in a group of its own, as the script does. A member of the job waits and holds no
+/// stream of the start, and the job writes without an end, so the runner stops the start where the
+/// bytes it keeps pass its bound. Its hard stop goes to its own group alone, and the stand-in has
+/// no trap. Where `install_sh` has unwound, no process holds the member's word: the owner ended
+/// the member ahead of the end of the case's scratch directory.
+#[test]
+fn a_start_that_the_runner_ends_early_leaves_no_process_of_its_job() {
+    let scratch = case_scratch();
+    let tree = Tree::new(&scratch);
+    let word = marker();
+    write(
+        &tree.spdk_sys.join("native/install.sh"),
+        format!(
+            "set -m\n{{ sh -c 'sleep 120; : {word}' > /dev/null 2>&1 & exec cat /dev/zero; }} &\n\
+             wait \"$!\"\n"
+        ),
+    );
+    let unwound = catch_unwind(AssertUnwindSafe(|| tree.install_sh(&["record"])))
+        .expect_err("the runner ends a start that writes without an end");
+    let line = unwound.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(
+        line.contains("wrote more than"),
+        "the runner ends the start for the bytes it wrote: {line}"
+    );
+    let left = holding("cmdline", &word);
+    assert!(
+        left.is_empty(),
+        "a member of the job stands where the start has unwound: {left:?}"
+    );
 }
