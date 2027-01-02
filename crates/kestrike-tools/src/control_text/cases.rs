@@ -190,9 +190,13 @@ fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::M
     })
 }
 
+/// One declaration as [`declared`] gives it: its name, the offset of its item and its keyword.
+type Named<'m> = (Cow<'m, str>, usize, regex::Match<'m>);
+
 /// The head of the one table of `masked`, a text's masked code, as [`TABLE`] matches it:
-/// the one declaration that the compiler names `CASES`, among the declarations of
-/// [`declared`], where it is a `const` in the plain spelling. A second one under the raw
+/// the one declaration that the compiler names `CASES`, among `declarations`, the
+/// declarations of [`declared`] for the code, where it is a `const` in the plain spelling.
+/// A second one under the raw
 /// name, or behind a blank of the lexer's that is no space, is a second table, and so is a
 /// `static` of the name, which the compiler holds in the same namespace: beside either,
 /// the text has no one table.
@@ -200,8 +204,8 @@ fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::M
 /// # Errors
 ///
 /// A sentence for a text with no such table or with two.
-fn table(masked: &str) -> Result<regex::Match<'_>, String> {
-    let mut tables = declared(masked).filter(|(name, ..)| name == "CASES");
+fn table<'m>(masked: &'m str, declarations: &[Named<'m>]) -> Result<regex::Match<'m>, String> {
+    let mut tables = declarations.iter().filter(|(name, ..)| name == "CASES");
     let plain = match (tables.next(), tables.next()) {
         (Some((_, _, keyword)), None) => {
             let at = keyword.start();
@@ -215,7 +219,7 @@ fn table(masked: &str) -> Result<regex::Match<'_>, String> {
 }
 
 /// `Constants` indexes one scope's `const` and `static` declarations by the name the
-/// compiler gives each ([`declared`]).
+/// compiler gives each, from the one scan of [`declared`] that also found the scope's table.
 struct Constants<'a> {
     text: &'a str,
     masked: &'a str,
@@ -260,10 +264,10 @@ fn constant<'a>(text: &'a str, masked: &str, at: usize, name: &str) -> Option<&'
 }
 
 impl<'a> Constants<'a> {
-    fn read(text: &'a str, masked: &'a str, table: usize) -> Self {
+    fn read(text: &'a str, masked: &'a str, table: usize, declarations: &[Named<'a>]) -> Self {
         let mut found = Vec::new();
-        for (name, item, keyword) in declared(masked) {
-            found.push((name, item, keyword.start()));
+        for (name, item, keyword) in declarations {
+            found.push((name.clone(), *item, keyword.start()));
         }
         let slot = found.partition_point(|&(_, _, at)| at < table);
         let mut offsets: Vec<usize> = found.iter().map(|&(_, _, at)| at).collect();
@@ -331,7 +335,8 @@ pub(crate) struct Place {
 /// ([`starts_item`]), such as a qualifier that hides an attribute ahead of it.
 pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     let masked = code(text);
-    let table = table(&masked)?;
+    let declarations: Vec<Named<'_>> = declared(&masked).collect();
+    let table = table(&masked, &declarations)?;
     let ahead = &masked[..table.start()];
     let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
     if attributed(&masked[..item]) {
@@ -499,7 +504,10 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 /// `String` and the bytes of its name before the name is copied.
 fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
     let masked = code(text);
-    let table = table(&masked)?;
+    // One scan of the text gives the table and, for the first entry that names a constant,
+    // the index of the constants.
+    let declarations: Vec<Named<'_>> = declared(&masked).collect();
+    let table = table(&masked, &declarations)?;
     // The array stands behind the `=` that follows the type, outside the type's own brackets.
     let mut depth = 0_usize;
     let assigned = masked
@@ -542,7 +550,7 @@ fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
         };
         let name = text[start..stop].trim();
         let case = literal(name).or_else(|| {
-            let read = || Constants::read(text, &masked, table.start());
+            let read = || Constants::read(text, &masked, table.start(), &declarations);
             NAME.is_match(name)
                 .then(|| constants.get_or_insert_with(read).text_of(name))
                 .flatten()
