@@ -539,6 +539,8 @@ A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move betwe
 
 `get` asks for the key's object with the configuration's caps. `invalidate` asks the owner to invalidate the key's cache versions `low..=high`. Each takes a free entry and queues the request for the polling thread.
 
+An invalidate's acknowledgment can come later than the owner's removal and later than the commit of its coverage page. Where the removal ended an object that the page does not keep out of a later start, a nonzero version of the key outside `low..=high` or another key's object under the same fingerprint, the owner answers once the record of that removal is durable on its volume. An invalidate that ends no object, or only the key's own object at version 0 or at a version inside `low..=high`, waits for nothing more than the page. A request that gets no acknowledgment by its deadline ends `Expired`, as any unanswered invalidate does, and the caller submits it again.
+
 ### `lend`, `Lent::write` and `put`
 
 `lend` reserves one entry and lends its buffer for writing, with no ticket. The loan reserves an entry and names no key: it grants no ticket and no claim on a key, and it starts no fill that a get can join. The put's `attempted_us` is its `lend`'s.
