@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 
-use super::peak::{peak_gap, run_gap};
+use super::peak::{failed_tests_exit, peak_gap, run_gap};
 use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -348,4 +348,106 @@ fn the_rows_of_the_listed_processes_are_the_executables_the_bound_run_log_names(
             "{GAP}: peak-rss.txt holds a row of cell_unit-4c, which no Running line of the run names"
         ))
     );
+}
+
+/// The run of [`RAN`] with one failed test in the process of `net_unit`, by its outcome line
+/// and its summary.
+fn ran_with_a_failed_test() -> String {
+    let header = "     Running tests/net_unit.rs (target/debug/deps/net_unit-1f)\n";
+    assert_eq!(RAN.matches(header).count(), 1);
+    let failed = "running 1 test\ntest b::case ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n";
+    RAN.replace(header, &format!("{header}{failed}"))
+}
+
+/// A test process whose tests failed ends by an exit status other than 0, which is the run's
+/// own outcome. Its row is the record's gap where the record holds no other, and a gap beside
+/// it is the one named, whether it stands behind that process in the order of the processes
+/// or ahead of it: a row that no `Running` line names, and the row of a process that did
+/// not exit 0 and whose tests did not fail. A judgment that named the first row that did not
+/// exit 0, whatever stands behind it, would name the failed tests' process for each gap
+/// behind it, and a reader that passes that process's exit over would then pass the other gap
+/// with it.
+#[test]
+fn the_exit_of_a_process_whose_tests_failed_is_the_gap_only_where_the_record_holds_no_other() {
+    let log = ran_with_a_failed_test();
+    let failed = WITHIN.replace("net_unit-1f\texit 0\t", "net_unit-1f\texit 101\t");
+    assert_ne!(failed, WITHIN);
+    let own =
+        format!("{GAP}: peak-rss.txt holds a row of net_unit-1f (exit 101), which did not exit 0");
+    assert_eq!(unrun("ran-failed-test", &failed, &log, true), Some(own));
+    let stale = failed.replace("cell_unit-4c", "cell_unit-9a");
+    assert_ne!(stale, failed);
+    assert_eq!(
+        unrun("ran-failed-test-stale", &stale, &log, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of cell_unit-9a, which no Running line of the run names"
+        ))
+    );
+    let ahead = failed.replace("kestrike-0a1b", "kestrike-9a");
+    assert_ne!(ahead, failed);
+    assert_eq!(
+        unrun("ran-failed-test-ahead", &ahead, &log, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of kestrike-9a, which no Running line of the run names"
+        ))
+    );
+    let other = failed.replace("storage_unit-3d\texit 0\t", "storage_unit-3d\texit 7\t");
+    assert_ne!(other, failed);
+    assert_eq!(
+        unrun("ran-failed-test-other", &other, &log, true),
+        Some(format!(
+            "{GAP}: peak-rss.txt holds a row of storage_unit-3d (exit 7), which did not exit 0"
+        ))
+    );
+}
+
+/// `tells` is [`failed_tests_exit`]'s answer for `reason` over the run `log`, which the receipt
+/// binds or, with `bound` false, does not.
+fn tells(name: &str, log: &str, bound: bool, reason: &str) -> bool {
+    let scratch = Scratch::new(name);
+    fs::write(scratch.0.join("run.txt"), log).expect("the log is written");
+    let digest = python::hexdigest(if bound { log.as_bytes() } else { b"" });
+    let inputs: Value =
+        json::parse(&format!(r#"{{"run.txt": "{digest}"}}"#)).expect("the case's JSON");
+    failed_tests_exit(&scratch.0, &inputs, reason).expect("the inputs are an object")
+}
+
+/// The gap that a reader may take for the suite's own outcome is the one of a row that names
+/// a test process whose tests failed, by the run log that the receipt binds, and that an exit
+/// status ended. Each other reason is none: the row of a process of which no test failed, of
+/// one that a signal ended or that exited 0, an end that is no exit status as the record's
+/// check takes one, a gap of another kind, the same words without the gap's own ahead of
+/// them, and the row of the failed tests' process over a log that the receipt does not bind
+/// or that holds no failed test. A reader that took each row that did not exit 0 for the
+/// suite's outcome would pass the first four over.
+#[test]
+fn the_gap_of_a_failed_tests_exit_is_told_by_the_row_s_end_and_the_bound_run_s_summaries() {
+    let log = ran_with_a_failed_test();
+    let row = |binary: &str, end: &str| {
+        format!("{GAP}: peak-rss.txt holds a row of {binary} ({end}), which did not exit 0")
+    };
+    let own = row("net_unit-1f", "exit 101");
+    assert!(tells("tells-failed-test", &log, true, &own));
+    for (name, reason) in [
+        ("tells-other-process", row("storage_unit-3d", "exit 101")),
+        ("tells-unrun-process", row("net_unit-9a", "exit 101")),
+        ("tells-signal", row("net_unit-1f", "signal 9")),
+        ("tells-exit-0", row("net_unit-1f", "exit 0")),
+        ("tells-exit-padded", row("net_unit-1f", "exit 0101")),
+        ("tells-exit-wide", row("net_unit-1f", "exit 256")),
+        (
+            "tells-other-gap",
+            format!(
+                "{GAP}: peak-rss.txt holds a row of net_unit-1f, which no Running line of the run names"
+            ),
+        ),
+        (
+            "tells-bare",
+            "peak-rss.txt holds a row of net_unit-1f (exit 101), which did not exit 0".to_owned(),
+        ),
+    ] {
+        assert!(!tells(name, &log, true, &reason), "{reason}");
+    }
+    assert!(!tells("tells-unbound", &log, false, &own));
+    assert!(!tells("tells-passed", RAN, true, &own));
 }

@@ -497,6 +497,8 @@ pub(super) struct Judged {
     /// itself lists the names under no target. Empty where the judgment derived no such
     /// receipt: with no receipt path, for a checker's lane and for the barrier scan.
     pub passed: Passed,
+    /// The evidence directory that the judgment read.
+    pub evidence: PathBuf,
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
@@ -638,6 +640,7 @@ pub(super) fn judged(
             receipt,
             imported_sha256,
             passed,
+            evidence: evidence.to_owned(),
         });
     }
     let (records, refusals) = if !admission.is_empty() || word == "barriers" {
@@ -667,6 +670,7 @@ pub(super) fn judged(
         receipt,
         imported_sha256,
         passed,
+        evidence: evidence.to_owned(),
     })
 }
 

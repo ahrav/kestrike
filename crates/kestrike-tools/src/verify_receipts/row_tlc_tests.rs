@@ -293,6 +293,7 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         receipt: Value::Null,
         imported_sha256: None,
         passed: Vec::new(),
+        evidence: std::path::PathBuf::new(),
     };
     let mutant = ["tla/Identity.tla", "a", "b", "c"];
     let own = judge(Selection::Record("identity-holds"));

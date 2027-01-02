@@ -240,12 +240,17 @@ pub(super) trait Arm {
         ran_on(commit, evidence).map(Some)
     }
 
-    /// Returns `true` when `receipt` shows the lane's own stop as the cause of `refused`: the
-    /// lane ended its run ahead of what the refusal misses. [`verdict`] treats that refusal
-    /// like [`PASSED_OVER`], and gives it as the reason of a tool failure only where the arm
-    /// names every refusal of the run; the run remains uncredited.
-    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
-        false
+    /// Returns `true` when the run `lane` shows the lane's own stop as the cause of `refused`,
+    /// by its receipt and by the evidence that the judgment read: the lane ended its run ahead
+    /// of what the refusal misses. [`verdict`] treats that refusal like [`PASSED_OVER`], and
+    /// gives it as the reason of a tool failure only where the arm names every refusal of the
+    /// run; the run remains uncredited.
+    ///
+    /// # Errors
+    ///
+    /// The fault of a read of the evidence that says nothing of the file it read.
+    fn passed_over(&self, _lane: &Judged, _refused: &Refused) -> Result<bool, Fault> {
+        Ok(false)
     }
 
     /// Implementations can override `unstored` to reject a row before [`live`] creates the
@@ -719,11 +724,15 @@ pub(super) fn verdict(
         (Value::String(named), Some(own)) => *named == own,
         _ => false,
     };
-    let stands = |refused: &&Refused| {
-        let passed = PASSED_OVER.contains(&refused.code) || arm.passed_over(refused, &lane.receipt);
+    let mut stopped = Vec::with_capacity(lane.refusals.len());
+    for refused in &lane.refusals {
+        stopped.push(arm.passed_over(lane, refused)?);
+    }
+    let stands = |(refused, stopped): &(&Refused, &bool)| {
+        let passed = PASSED_OVER.contains(&refused.code) || **stopped;
         !passed && (refused.record == Value::Null || names(refused))
     };
-    if let Some(decides) = lane.refusals.iter().find(stands) {
+    if let Some((decides, _)) = lane.refusals.iter().zip(&stopped).find(stands) {
         let outcome = match decides.code {
             MISSING if names(decides) => unmet,
             code if STOPPED.contains(&code) => Outcome::Incomplete,
@@ -752,8 +761,9 @@ pub(super) fn verdict(
             parts.push(arm.entry(run.checkout, test)?);
         }
     }
-    let own = |refused: &&Refused| !arm.passed_over(refused, &lane.receipt);
-    if let Some(first) = lane.refusals.iter().find(own).or(lane.refusals.first()) {
+    let mut own = lane.refusals.iter().zip(&stopped);
+    let own = own.find(|(_, stopped)| !**stopped).map(|(own, _)| own);
+    if let Some(first) = own.or(lane.refusals.first()) {
         let reason = said(&first.reason);
         let reason = format!(
             "{reason}; no refusal names the row's selection, and a run with a refusal credits none"
@@ -1090,7 +1100,13 @@ fn stated<'a>(
 /// receipt's place and, as `said`,
 /// what an incomplete run, a tool failure or a mutant's rejection says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
-fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
+pub(super) fn report(
+    id: &str,
+    mode: &str,
+    evidence: &str,
+    verdict: &Verdict,
+    place: Option<&Path>,
+) -> Output {
     let Verdict {
         outcome,
         detail,

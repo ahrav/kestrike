@@ -483,6 +483,7 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         receipt: Value::Null,
         imported_sha256: None,
         passed: Vec::new(),
+        evidence: std::path::PathBuf::new(),
     };
     let missing = "the control m-mutant-drop has no ok outcome";
     let credited = format!(
@@ -966,6 +967,7 @@ fn a_first_shard_mismatch_runs_from_credit_s_refusals_to_a_written_receipt() {
         receipt,
         imported_sha256: None,
         passed: Vec::new(),
+        evidence: std::path::PathBuf::new(),
     };
     let scratch = Scratch::new("row-quint-first-shard-run");
     let checkout = checkout(&scratch.0, listing(&scratch, &cases()));

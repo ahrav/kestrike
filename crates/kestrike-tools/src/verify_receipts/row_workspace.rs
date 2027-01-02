@@ -54,19 +54,21 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use super::admit::{Checkout, INVENTORY, WORKFLOW};
-use super::command::{UNREAD_RUN, judged};
+use super::command::{Judged, UNREAD_RUN, judged};
 use super::completion::Completion;
 use super::credit::{NO_CONTRACT_LINE, Refused, UNBOUND_DIGEST};
-use super::evidence::read_once;
+use super::evidence::{named, read_once};
 use super::fault::Fault;
+use super::peak::failed_tests_exit;
 use super::pointer::{self, WORKSPACE};
 use super::pointer_links::{Selection, record, text, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, absolute, failed_write, refusal};
-use super::shared::dict_of;
+use super::shared::{NUMBER_BYTES, dict_of, json_of};
 use super::starts::STARTUP_FILES;
 use super::unheld::LANE_SCRIPT;
+use super::workspace::bound_bytes;
 use crate::environ::{self, Environ};
 use crate::hit_gate;
 use crate::json::{self, Integer, Text, Value};
@@ -188,6 +190,8 @@ const LIBRARIES: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "pr
 /// The evidence file of the lane's `contract` step, which the lane runs behind its suite's
 /// judgment.
 const CONTRACT: &str = "contract.txt";
+/// The report that the suite's own judge saves in the lane's evidence.
+const REPORT: &str = "report.json";
 /// The evidence file of the lane's lab step, which the lane runs behind its `contract` step.
 const LAB_LOG: &str = "lab-test.txt";
 
@@ -1734,6 +1738,26 @@ pub(super) fn first_ended(beside: &Path) -> String {
     }
 }
 
+/// `turned_down` says whether the report that the suite's own judge saved in `evidence`, the
+/// bytes whose digest `inputs` binds under [`REPORT`], states its refusal in its own words: it
+/// is an object whose `credited` is `false`. The receipt's derivation reads a report with no
+/// such member, or with one that is no truth value, as not credited as well and fills the
+/// member in, so the arm reads the report ahead of that step: a report that states no verdict
+/// is no refusal of the suite's.
+///
+/// # Errors
+///
+/// The fault of [`bound_bytes`], and of [`json_of`] for bound bytes that are no JSON.
+fn turned_down(evidence: &Path, inputs: &Value) -> Result<bool, Fault> {
+    let Some(bytes) = bound_bytes(evidence, inputs, REPORT)? else {
+        return Ok(false);
+    };
+    let path = named(evidence, REPORT);
+    let report = json_of(&path, &bytes, NUMBER_BYTES, json::try_parse)?;
+    let refused = Some(&Value::Bool(false));
+    Ok(matches!(report, Value::Object(report) if report.get("credited") == refused))
+}
+
 impl Arm for Workspace {
     fn jobs(&self) -> &'static [&'static str] {
         &[WORKSPACE]
@@ -1754,19 +1778,44 @@ impl Arm for Workspace {
     /// and behind that refusal, ahead of the records' refusals, as the contract case's missing
     /// line and as the lab log that cannot be read. The arm names those four refusals, by
     /// `credit`'s own words for them ([`UNBOUND_DIGEST`] ahead of each file's name,
-    /// [`NO_CONTRACT_LINE`], and [`UNREAD_RUN`] behind the lab log's name), where `receipt`
-    /// shows that stop: it reads completed, its saved report is not credited, as `credit`
-    /// reads that report where it refuses the selection by it, and it binds no digest of
-    /// either file. Every other refusal stands: of a committed name, of a file that differs
-    /// from its digest and of another evidence file, these four under a receipt whose saved
-    /// report is credited, since a lane that passed its suite goes on to both steps, and
-    /// these four under a receipt that binds a digest of one of the two files, which shows
-    /// another state than a stop ahead of both steps.
-    fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
+    /// [`NO_CONTRACT_LINE`], and [`UNREAD_RUN`] behind the lab log's name), and a fifth: the
+    /// exit of a test process whose tests failed, which `credit` refuses as a row of the
+    /// record of peak memory that did not exit 0 and which is the suite's own outcome, by
+    /// [`failed_tests_exit`] over the run log that the receipt binds. It names them where the
+    /// run shows that stop: its receipt reads completed, its saved report is not credited, as
+    /// `credit` reads that report where it refuses the selection by it, the receipt binds no
+    /// digest of either file, and the report that the receipt binds in the evidence says so
+    /// in its own words, by [`turned_down`]. Every other refusal stands: of a committed name,
+    /// of a file that differs from its digest and of another evidence file, of a test process
+    /// that a signal ended, that no failed test ended or whose record holds another gap,
+    /// these five under a receipt whose saved report is credited, since a lane that passed its
+    /// suite goes on to both steps, these five under a receipt that binds a digest of one of
+    /// the two files, which shows another state than a stop ahead of both steps, and these
+    /// five beside a saved report that states no verdict, which the receipt's derivation reads
+    /// as not credited and which no judge of the suite wrote as a refusal.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`turned_down`] and of [`failed_tests_exit`].
+    fn passed_over(&self, lane: &Judged, refused: &Refused) -> Result<bool, Fault> {
         let reason = match (&refused.record, &refused.reason) {
             (Value::Null, Value::String(reason)) => reason.to_str().unwrap_or_default(),
-            _ => return false,
+            _ => return Ok(false),
         };
+        let Value::Object(held) = &lane.receipt else {
+            return Ok(false);
+        };
+        let Some(inputs @ Value::Object(bound)) = held.get("inputs") else {
+            return Ok(false);
+        };
+        let completed = text(held, "completion") == Some(Completion::Completed.word());
+        let selection = dict_of(held.get("selection").unwrap_or(&Value::Null));
+        let saved = dict_of(selection.get("report").unwrap_or(&Value::Null));
+        let credited = saved.get("credited").is_some_and(python::truthy);
+        let bound = bound.get(CONTRACT).is_some() || bound.get(LAB_LOG).is_some();
+        if !completed || credited || bound {
+            return Ok(false);
+        }
         let absent = match refused.code {
             "unbound-input" => {
                 let name = reason.strip_prefix(UNBOUND_DIGEST);
@@ -1776,22 +1825,11 @@ impl Arm for Workspace {
                 let unread = reason.strip_prefix(LAB_LOG);
                 reason.ends_with(NO_CONTRACT_LINE)
                     || unread.is_some_and(|run| run.starts_with(UNREAD_RUN))
+                    || failed_tests_exit(&lane.evidence, inputs, reason)?
             }
             _ => false,
         };
-        let Value::Object(held) = receipt else {
-            return false;
-        };
-        let completed = text(held, "completion") == Some(Completion::Completed.word());
-        let selection = dict_of(held.get("selection").unwrap_or(&Value::Null));
-        let saved = dict_of(selection.get("report").unwrap_or(&Value::Null));
-        let credited = saved.get("credited").is_some_and(python::truthy);
-        let bound = matches!(
-            held.get("inputs"),
-            Some(Value::Object(inputs))
-                if inputs.get(CONTRACT).is_some() || inputs.get(LAB_LOG).is_some()
-        );
-        absent && completed && !credited && !bound
+        Ok(absent && turned_down(&lane.evidence, inputs)?)
     }
 
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
