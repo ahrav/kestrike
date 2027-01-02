@@ -2747,8 +2747,8 @@ impl Mappings {
     /// its move and its unlink left there. That entry is the directory's record until an acquisition of the
     /// owner lock moves it back ([`returned_in`](Self::returned_in)), so a reader that went by `name` alone would
     /// take a directory that holds a record for one that holds none. A record that goes back to `name` between
-    /// the two looks is pinned by a third look, at `name`. The answer holds the name that was pinned. An entry at
-    /// the record's displaced name is pinned by no look.
+    /// the two looks is pinned by a third look, at `name`. The answer holds the name that was pinned, which is
+    /// the name that the caller's refusal names. An entry at the record's displaced name is pinned by no look.
     ///
     /// # Errors
     ///
@@ -2791,7 +2791,8 @@ impl Mappings {
 
     /// `ruled_in` uses the held directory's owner to construct the trust rule for `mappings`. Where `mappings`
     /// links nothing, the read takes a record that an ended removal set aside, at the removal's own name
-    /// ([`pinned_or_set_aside`](Self::pinned_or_set_aside)).
+    /// ([`pinned_or_set_aside`](Self::pinned_or_set_aside)), and a refusal of trust names the entry under the
+    /// name that was pinned.
     ///
     /// # Errors
     ///
@@ -2803,8 +2804,10 @@ impl Mappings {
     ) -> Result<Self, MappingsError> {
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let name = OsStr::new(MAPPINGS_NAME);
-        trusted.ruled(&state_dir.join(name), |rule| {
-            Self::read_in_where(directory, name, rule)
+        let pinned = Self::pinned_or_set_aside(directory, name, HeldDirectory::pinned);
+        let (name, pin) = pinned.map_err(MappingsError::Io)?;
+        trusted.ruled(&state_dir.join(&name), |rule| {
+            Self::read_pinned(&name, &pin, rule)
         })
     }
 

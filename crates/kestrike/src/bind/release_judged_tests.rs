@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, Binder, OtherRecord, Released, mappings_path};
+use super::binder::{BindError, Binder, OtherRecord, Released, Unruled, mappings_path};
 use super::binder_tests::{
     CONTROLLER, EARLIER_BOOT, LATER_BOOT, SECONDARY_BDF, aged, bind_eni, exchanged, kernel_logs,
     new_binder, observed,
@@ -782,4 +782,46 @@ fn a_controller_found_under_another_serial_than_the_recorded_one_shows_no_record
     );
     assert_eq!((kernel_logs(&binder), entries(&beside)), before);
     assert_eq!(fs::read_to_string(&record).unwrap(), crafted);
+}
+
+/// A refusal of trust names the entry whose bytes were judged, by the name at which it stood. Another owner's
+/// record that its group can write stands at `mappings` in the first row and at the removal's own name in the
+/// second. The release's look at that directory and a read of it with no lock each refuse with `Unruled`, whose
+/// path ends in the name that held the record.
+///
+/// A refusal that names `mappings` whatever was pinned sends its reader to a name that links nothing.
+#[test]
+fn a_trust_refusal_names_the_entry_that_was_judged() {
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["mappings", REMOVING] {
+        let (fixture, binder, _, text) = interface();
+        let beside = fixture.root.join("beside");
+        owner_dir(&beside).unwrap();
+        let entry = beside.join(name);
+        record_at(&entry, &text).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o620)).unwrap();
+        let judged = |error: &io::Error| {
+            Unruled::of(error).map(|unruled| (unruled.path.clone(), unruled.mode))
+        };
+        let released = binder.release(std::slice::from_ref(&beside));
+        let looked = match &released {
+            Err(BindError::Mappings(MappingsError::Io(error))) => judged(error),
+            _ => None,
+        };
+        assert_eq!(
+            looked,
+            Some((entry.clone(), 0o620)),
+            "{name}: the release's look: {released:?}"
+        );
+        let read = Mappings::ruled_at(&beside).map(|read| read.first_bdf().to_owned());
+        let unlocked = match &read {
+            Err(MappingsError::Io(error)) => judged(error),
+            _ => None,
+        };
+        assert_eq!(
+            unlocked,
+            Some((entry, 0o620)),
+            "{name}: a read with no lock: {read:?}"
+        );
+    }
 }

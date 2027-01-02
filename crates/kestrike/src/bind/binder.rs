@@ -2522,8 +2522,9 @@ impl<K: Kernel> Binder<K> {
     /// finds an entry at the record's name and the read returns `NotFound`. Where the record's name links nothing,
     /// the read takes the entry at the removal's own name as that owner's record
     /// ([`Mappings::pinned_or_set_aside`]): a removal that ended between its move and its unlink left it there,
-    /// and the look moves nothing in a directory that is not its caller's. The two looks that confirm an absent
-    /// record go by the record's name alone: they stand behind a read that found an entry at neither name.
+    /// and the look moves nothing in a directory that is not its caller's. A refusal of trust names the entry by
+    /// the name at which it was read. The two looks that confirm an absent record go by the record's name alone:
+    /// they stand behind a read that found an entry at neither name.
     ///
     /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
     /// reads the file system type on the opened descriptor before any other read of the entry, and returns
@@ -2578,13 +2579,15 @@ impl<K: Kernel> Binder<K> {
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
-                // A record that an ended removal set aside is still that owner's record, and is read where it stands.
-                let pinned = Mappings::pinned_or_set_aside(&held, name, HeldDirectory::placed);
-                let (name, pin) = pinned.map_err(MappingsError::Io)?;
-                Mappings::read_pinned(&name, &pin, rule)
-            };
-            let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
+            // A record that an ended removal set aside is still that owner's record. It is read where it stands, and
+            // a refusal of trust names it there.
+            let pinned = Mappings::pinned_or_set_aside(&held, name, HeldDirectory::placed);
+            let read = pinned.map_err(MappingsError::Io).and_then(|(at, pin)| {
+                let read =
+                    |rule: &dyn Fn(&fs::Metadata) -> bool| Mappings::read_pinned(&at, &pin, rule);
+                trusted.ruled(&state_dir.join(&at), read)
+            });
+            let mappings = match read {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     match ahead {
