@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 42] = [
+const CURED: [(&str, &str); 46] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -231,6 +231,23 @@ const CURED: [(&str, &str); 42] = [
     (
         r#""lines": raw"#,
         r#""lines": raw.filter(|_| cut.is_none())"#,
+    ),
+    // A path that the walk for a procfs mount cannot follow to its end is not shown to be clear of one.
+    (
+        r#"symlink_metadata(at.join(".")).is_err() => { return false; }"#,
+        r#"symlink_metadata(at.join(".")).is_err() => { return true; }"#,
+    ),
+    (
+        "let Ok(entry) = std::fs::symlink_metadata(&at) else { return false; };",
+        "let Ok(entry) = std::fs::symlink_metadata(&at) else { return true; };",
+    ),
+    (
+        "let Ok(target) = std::fs::read_link(&at) else { return false; }; if links > 40 { return false; }",
+        "let Ok(target) = std::fs::read_link(&at) else { return true; }; if links > 40 { return true; }",
+    ),
+    (
+        r#"refused("a path that leads through no procfs mount")"#,
+        r#"refused("a path that leads through no procfs mount and that the walk for one follows to its end, with every level read and at most 40 links",)"#,
     ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (

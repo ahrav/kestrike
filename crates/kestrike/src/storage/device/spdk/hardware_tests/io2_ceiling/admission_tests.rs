@@ -835,6 +835,27 @@ fn a_refused_path_is_stated_with_its_variable_its_value_and_its_rule() {
     assert_eq!(placed, Err(unresolved.to_owned()));
 }
 
+/// A path that the walk for a procfs mount cannot follow to its end is refused by fio's variable: it is not shown to be clear of such a mount. So are a path with a level that does not stand, one that leaves a regular file by `..`, and one that needs a 41st link. A path of 40 links is followed and taken, as the kernel follows one.
+#[test]
+fn a_path_that_the_walk_cannot_follow_is_refused_as_fio_s() {
+    let dir = Dir::new();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("link0"), "").unwrap();
+    for link in 1..=41 {
+        let to = format!("link{}", link - 1);
+        std::os::unix::fs::symlink(to, at(&format!("link{link}"))).unwrap();
+    }
+    let named = |path: &Path| fio_named(&|_| Some(path.as_os_str().to_owned()));
+    for taken in ["link0", "link40"] {
+        assert_eq!(named(&at(taken)), Ok(at(taken)));
+    }
+    let rule = "a path that leads through no procfs mount and that the walk for one follows to its end, with every level read and at most 40 links";
+    for lost in ["absent", "absent/fio", "link0/../link0", "link41"] {
+        let refusal = refused("FIO", &at(lost).display().to_string(), rule);
+        assert_eq!(named(&at(lost)), Err(refusal), "{lost}");
+    }
+}
+
 /// An input, or fio's program, at a name whose entry the owner lock's acquisition can act on is refused by its variable ahead of that acquisition, and the entry stands as it was: the lock's own file, whose mode the acquisition sets, each staged record, which it removes, and the discarded record, which it moves. An input at a name beside those is taken with the lock, and stands as well. A staged record that no input names refuses nothing.
 #[test]
 fn an_input_that_the_lock_s_acquisition_can_remove_is_refused_ahead_of_it() {

@@ -85,7 +85,7 @@ fn procfs_devices(list: &[u8]) -> Vec<u64> {
     list.lines().filter_map(device).collect()
 }
 
-/// Whether the resolution of the absolute `path` meets an entry on a device of `procfs`, at a level of the path or of a link's target. `false` is no proof that the path is clear of procfs: a failed lookup, a failed read of a link and the 41st link end the walk with it, and a level on a device that `procfs` does not name is passed over. `fio-run` walks the path again ahead of its start of fio.
+/// Whether the absolute `path` is not shown to be clear of `procfs`: its resolution meets an entry on a device of the list, at a level of the path or of a link's target, or the walk cannot follow it to its end, as at a failed lookup, a failed read of a link, a `..` that leaves no directory and the 41st link. A level on a device that `procfs` does not name is passed over, so `false` rests on the list. `fio-run` walks the path again ahead of its start of fio.
 fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
@@ -98,13 +98,13 @@ fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
             Some("/") => at = PathBuf::from("/"),
             Some(".") => {}
             Some("..") if !directory || std::fs::symlink_metadata(at.join(".")).is_err() => {
-                return false;
+                return true;
             }
             Some("..") => drop(at.pop()),
             _ => at.push(&part),
         }
         let Ok(entry) = std::fs::symlink_metadata(&at) else {
-            return false;
+            return true;
         };
         if procfs.contains(&entry.dev()) {
             return true;
@@ -113,10 +113,10 @@ fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
         if entry.file_type().is_symlink() {
             links += 1;
             let Ok(target) = std::fs::read_link(&at) else {
-                return false;
+                return true;
             };
             if links > 40 {
-                return false;
+                return true;
             }
             at.pop();
             directory = true;
@@ -136,7 +136,7 @@ fn fio_named_by(var: &dyn Fn(&str) -> Option<OsString>, list: &Path) -> Result<P
     fio_listed(var, regular(list))
 }
 
-/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that [`through_procfs`] finds on no mount of type `proc` in the list. A list that was not read refuses the path, and a path that the walk could not classify passes.
+/// [`fio_named`] over the read `list` of a mount list: an absolute path in UTF-8 with no `=`, which `/usr/bin/env` reads as an assignment, that [`through_procfs`] finds on no mount of type `proc` in the list. A list that was not read refuses the path, and so does a walk that could not follow it to its end.
 fn fio_listed(
     var: &dyn Fn(&str) -> Option<OsString>,
     list: std::io::Result<Vec<u8>>,
@@ -156,7 +156,9 @@ fn fio_listed(
         ));
     }
     match through_procfs(&path, &procfs_devices(&procfs)) {
-        true => Err(refused("a path that leads through no procfs mount")),
+        true => Err(refused(
+            "a path that leads through no procfs mount and that the walk for one follows to its end, with every level read and at most 40 links",
+        )),
         false => Ok(path),
     }
 }
