@@ -2102,6 +2102,34 @@ const KEPT: [&str; 3] = [
     reading::ADMISSION,
 ];
 
+/// The opening words of the cell's refusal beside an entry at `cell-discard` (`discard_vacant` of the cell's
+/// binding file). Behind them that refusal tells its reader to move the entry and to run the command again.
+const PARKED_ENTRY: &str = "cell-discard holds an entry: ";
+
+/// What the wipe tells beside an entry at `cell-discard`. Behind a moved entry both names of a handback read
+/// free and nothing was shown of the device, so the sentence puts the host's own reading ahead of any move.
+/// The wipe tells it only where no entry stands at `mappings`. There no `stop` of the cell ends with 0: its
+/// read of a standing binding refuses beside the entry, and the `stop` ends with 1 whatever its read of the
+/// volume's block node gives, or with 2 where it refuses ahead of its release.
+const PARKED: &str = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed \
+                      handed back: the entry is evidence of that cycle's binding and is kept; the cell's stop \
+                      confirms nothing beside it, since with no mappings record it ends with 1 or 2 there \
+                      and never with 0, whatever its read of the volume's block node gives, so the handback \
+                      is read on the host ahead of a retry and ahead of a detach of the volume: the volume's \
+                      controller stands on the kernel's nvme driver and the volume's block node reads its \
+                      serial; behind that reading alone, and with no command of the cell running, the \
+                      operator sets the entry aside at a free name outside the state directory and keeps it";
+
+/// The wipe's reason for `refused`, a refusal of the cell's look at `cell-discard`. Beside an entry there the
+/// wipe tells `PARKED` and no word of the cell's refusal, which opens with `PARKED_ENTRY`; every other refusal
+/// of that look, a name that does not read among them, keeps the cell's words.
+pub(crate) fn discard_reason(refused: &str) -> String {
+    match refused.starts_with(PARKED_ENTRY) {
+        true => PARKED.to_owned(),
+        false => format!("the mappings file: {refused}"),
+    }
+}
+
 fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
     let reader = Reader(var);
     let (run, cycle) = (reader.run()?, reader.number("CYCLE")?);
@@ -2176,15 +2204,54 @@ pub(crate) fn unused(
         }
         Err(error) => return Err(format!("the mappings record is unread: {:?}", error.kind())),
     }
+    // The lock's acquisition returns a record parked at `cell-discard` to the mappings name only where the
+    // record decodes, so an entry that still stands there can be the record of a device the host holds bound:
+    // the handback is confirmed by both names.
+    super::super::cell::binding::discard_vacant(&lock)
+        .map_err(|refused| discard_reason(&refused))?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
-    super::super::cell::measure::marked(&dir, boot)
-        .map_err(|why| format!("a custody mark stands: {why}"))?;
-    // `marked` reads the mark's own name alone, and `emptied` removes every other entry unread. An owner's
-    // admission also judges each entry at a name that a removal set the mark aside to, and holds every entry it
-    // judges to the directory's mount: the wipe asks that judgment under the owner lock, which changes no entry.
+    // `emptied` removes unread every entry but those at the three names of `KEPT`, each in its exact spelling,
+    // so the wipe asks an owner's admission for its judgment under the owner lock: it judges the entry at the
+    // mark's own name and each entry at a name that a removal set the mark aside to, holds every entry it
+    // judges to the directory's mount, and changes no entry.
     (lock.0.unmarked_boot(Some(boot)))
         .map_err(|refusal| format!("a custody mark stands: {refusal}"))?;
     Ok((cycle, lock))
+}
+
+/// One run of the wipe over the state directory that `held` holds: its checks under the two locks, its removal
+/// and its line on `out`. `Err` holds the one line that the wipe tells on the error stream as it ends with 1;
+/// the run has dropped each lock that it took by then.
+pub(crate) fn wipe_run(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let (cycle, mut lock) =
+        unused(held, base, units, boot).map_err(|why| format!("wipe removed nothing: {why}"))?;
+    // The taking of the owner lock swept these staging files ahead of the checks. They left the directory in
+    // this wipe, so its count holds them beside the entries that `emptied` removes.
+    let swept = (lock.0.take_kept().iter())
+        .filter(|line| line.removed())
+        .count();
+    let removed = emptied(&commands::within(held)).and_then(|removed| {
+        let synced = held.sync_all();
+        synced
+            .map(|()| removed + swept)
+            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
+    });
+    drop((cycle, lock));
+    let removed =
+        removed.map_err(|why| format!("wipe stopped at an entry it could not remove: {why}"))?;
+    let line = serde_json::json!({"removed": removed, "kept": KEPT});
+    super::super::cell::measure::tagged(out, "WIPED", &line.to_string()).map_err(|error| {
+        format!(
+            "standard output: {:?}; the state directory is wiped",
+            error.kind()
+        )
+    })
 }
 
 pub(crate) fn wiped(
@@ -2194,37 +2261,10 @@ pub(crate) fn wiped(
     boot: Option<&str>,
     out: &mut impl std::io::Write,
 ) -> i32 {
-    let locks = match unused(held, base, units, boot) {
-        Ok(locks) => locks,
-        Err(why) => {
-            told(format_args!("wipe removed nothing: {why}"));
-            return 1;
-        }
-    };
-    let removed = emptied(&commands::within(held)).and_then(|removed| {
-        let synced = held.sync_all();
-        synced
-            .map(|()| removed)
-            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
-    });
-    drop(locks);
-    let removed = match removed {
-        Ok(removed) => removed,
-        Err(why) => {
-            told(format_args!(
-                "wipe stopped at an entry it could not remove: {why}"
-            ));
-            return 1;
-        }
-    };
-    let line = serde_json::json!({"removed": removed, "kept": KEPT});
-    match super::super::cell::measure::tagged(out, "WIPED", &line.to_string()) {
+    match wipe_run(held, base, units, boot, out) {
         Ok(()) => 0,
-        Err(error) => {
-            told(format_args!(
-                "standard output: {:?}; the state directory is wiped",
-                error.kind()
-            ));
+        Err(line) => {
+            told(format_args!("{line}"));
             1
         }
     }
@@ -2449,4 +2489,16 @@ fn handoff_resolve() {
 #[ignore = "needs a cell: root, the state directory of a cycle of the exercise planned-handoff-refused and the KESTRIKE_CELL_* variables of the usage text; the step stop of that exercise runs it on each host that started, in the sibling on the first alone"]
 fn handoff_stop() {
     commands::run(super::handoff::commands::stop_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the disposable EBS volume and the state directory of a cycle whose gated start was stopped or killed, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_DAMAGE of the gated guide's damage section; the step damage of the damage exercise runs it ahead of the next gated start of the cycle"]
+fn damage() {
+    commands::run(super::damage::damage_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the disposable EBS volume that the last gated start of the cycle serves behind the step damage, its state directory, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_DAMAGE of the gated guide's damage section; the step check of the damage exercise runs it"]
+fn damage_check() {
+    commands::run(super::damage::check_command);
 }

@@ -2488,6 +2488,10 @@ pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String
     Ok(false)
 }
 
+pub(crate) fn shortens(_kind: &str) -> bool {
+    false
+}
+
 pub(crate) fn events<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> usize {
