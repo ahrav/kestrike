@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::super::handle::{Counters, Handle, Shell, Taken};
 use super::super::lock::SCRIPTED_US;
-use super::super::runtime::{OnLoan, Parts, serve};
+use super::super::runtime::{OnLoan, Parts, serve, serve_port};
 use super::{
     Custody, Gate, KEY, SEED, Scripted, config_tests, dark_start, kind_of, link_config, link_up,
 };
@@ -88,7 +88,7 @@ fn over_armed_mock_port(
     over_endpoints(false, counts, port, watch, armed, lent, step)
 }
 
-/// [`over_armed_mock_port`] for a slot of one endpoint or, with `paired`, for a slot of an owner and its standby: a client, a peer of the wire, a release board and a boot nonce for each, over the one mock port.
+/// [`over_armed_mock_port`] for a slot of one endpoint or, with `paired`, for a slot of an owner and its standby: a client, a peer of the wire, a release board and a boot nonce for each, over the one mock port. The body runs through the polling frame's arm for the port, [`serve_port`], which lends the burst by the port's own loan, so each case over this fixture runs that arm; the fixture makes no start and runs no stage of a bring-up.
 pub(super) fn over_endpoints(
     paired: bool,
     counts: PortCounts,
@@ -187,11 +187,10 @@ pub(super) fn over_endpoints(
             shell.lock.close();
         }
     };
-    let loan = OnLoan::port(&mut burst);
-    let served = serve(
+    let served = serve_port(
         &charged,
         &shell,
-        loan,
+        &mut burst,
         parts,
         &mut budget,
         nonce,

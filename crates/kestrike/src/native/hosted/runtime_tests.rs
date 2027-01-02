@@ -2754,7 +2754,7 @@ fn a_stop_names_stopped_only_behind_a_proof_the_registration_accepted() {
     );
 }
 
-/// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline. Each waiter holds the timer still on its own thread, by the lock's script of it, from its read of the clock to the return of its submit: the table takes the get however long the host holds the thread between the two, and the wait behind it runs on the host's clock. The case's thread reads each waiter's result inside the case's time bound, so a wait that its deadline does not bring back fails the case and does not hang it: the unwind opens the gate and drops the runtime, whose stop ends the get and wakes its waiter.
+/// With the polling side stalled, a waiter returns at its deadline with `Expired`, stamped by its own clock read and never by the deadline. Each waiter holds the timer still on its own thread, by the lock's script of it, from its read of the clock to the return of its submit: the table takes the get however long the host holds the thread between the two, and the wait behind it runs on the host's clock. The case's thread reads each waiter's result inside the case's time bound, so a wait that its deadline does not bring back fails at the read, and where it holds the table's lock the case's stop does not end either.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4368,11 +4368,11 @@ const CHECK_SERVICES: u32 = 64;
 
 /// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
 ///
-/// The port's check runs on a turn's first service and on every 64th behind it, so two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The case reads the checks from a port of its own: a start on the public start's path, whose scripted port has a mock port behind it and whose frame lends that port to the driver. Each turn services the port once, and the port's service reaches the mock port only where the port's cadence checks. This case compares a cumulative difference at the first 129 between-turn callbacks, not independently counted services or timed checks.
+/// The client's port checks its device on its first service and on every 64th behind it, so where each turn services the port once, two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. Of that the case reads, over the cases' fixture of the polling frame's arm for the port, which runs the runtime's body over the native transport on a mock port, on the case's own thread: the mock port's calls that are no receive, no cleanup, no prepare and no burst are one more behind each of the first 129 callbacks between two turns, and while no recovery of the port runs those calls are its services. The case compares that cumulative difference, which the port's far side notes at its first meeting with the port in each of 130 turns, the turn's first receive: the 129 are callbacks between turns, and the case counts no service at the port by itself and times no check. The mock port stands under the burst with no port of the client's between the two, so each service reaches it: the count of 64 is the client's port's own, and this case does not read it.
 ///
 /// The case runs in a child of the test executable, under a time bound. Its runtimes' stops have no bound of their own, so a close that does not end a runtime's body fails the case at the child's bound and does not hang its suite.
 ///
-/// The case rejects a port that checks its device at each service, and one that checks it at none behind its first.
+/// The case rejects a body whose turns behind its first make no such call of the port, and one whose turns make two.
 #[cfg_attr(
     miri,
     ignore = "reads the test executable's path to start its child, which Miri's isolation refuses"
@@ -4400,50 +4400,40 @@ fn idle_checks_spaced() {
         gate.open();
         assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     }
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("port-checks");
-    let services = 2 * CHECK_SERVICES as usize + 1;
-    let checked: Arc<Mutex<Vec<u32>>> = Arc::default();
-    let runtime = wired_public_start(&bound, {
-        let checked = Arc::clone(&checked);
-        move |port| {
-            // The mock port's far side runs inside each receive and each cleanup of the port, and nowhere else: it counts them and returns the buffers of each frame the device took.
-            let met = Rc::new(std::cell::Cell::new(0));
-            let far = {
-                let met = Rc::clone(&met);
-                move |port: &mut MockPort| {
-                    met.set(met.get() + 1);
-                    port.take_accepted();
-                    port.complete();
+    // Each turn makes one call of the port that is no receive, no cleanup, no prepare and no burst, over the cases' fixture of the polling frame's arm for the port, on this thread.
+    let callbacks = 2 * CHECK_SERVICES + 1;
+    // The mock port's far side runs inside each receive and each cleanup of the port, and nowhere else, and a turn's first call of the port is a receive. At its first meeting of each turn it notes the port's calls that are no meeting of its own, no prepare and no burst, as they stand behind every turn before, and at each meeting it returns the buffers of each frame the device took.
+    let fresh = Rc::new(std::cell::Cell::new(true));
+    let checked: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let port = {
+        let (fresh, checked) = (Rc::clone(&fresh), Rc::clone(&checked));
+        let mut met = 0;
+        move |port: &mut MockPort| {
+            let far = move |port: &mut MockPort| {
+                met += 1;
+                if fresh.replace(false) {
+                    let checks = port.calls - met - port.prepares - port.bursts;
+                    checked.borrow_mut().push(checks);
                 }
+                port.take_accepted();
+                port.complete();
             };
-            port.borrow_mut().far = Some(Box::new(far));
-            let port = Rc::clone(port);
-            Box::new(move |_| {
-                let port = port.borrow();
-                let checks = port.calls - met.get() - port.prepares - port.bursts;
-                let mut checked = checked.lock().unwrap();
-                if checked.len() < services {
-                    checked.push(checks);
-                }
-            })
+            port.far = Some(Box::new(far));
         }
-    });
-    let began = Instant::now();
-    while checked.lock().unwrap().len() < services {
-        assert!(began.elapsed() < PROMPT, "the polling thread turns");
-        thread::sleep(Duration::from_micros(200));
-    }
-    let checked = checked.lock().unwrap().clone();
-    let expected: Vec<u32> = (0..=2 * CHECK_SERVICES)
-        .map(|service| 1 + service / CHECK_SERVICES)
-        .collect();
+    };
+    // One turn more than the callbacks the case reads, whose first receive notes what stands behind the last of them.
+    let step = |_: &Counted, _: &Handle, turn: u32| {
+        let more = turn <= callbacks;
+        fresh.set(more);
+        more
+    };
+    over_watched_mock_port(SIX, port, mock::watch(), |_| {}, step);
+    let expected: Vec<u32> = (0..=callbacks).collect();
     assert_eq!(
-        checked, expected,
-        "the checks of the port behind each of its first {services} services"
+        *checked.borrow(),
+        expected,
+        "the port's calls that are no receive, no cleanup, no prepare and no burst, at the first turn's first receive and behind each of the first {callbacks} callbacks between two turns"
     );
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
 /// A polling thread that holds a request turns again within a period of its own, whatever later time the driver names: each turn returns a time to wait to that is at most the turn's own time plus the smaller of 100 microseconds and `idle_sleep_us`. A get the silent owner never answers stays with the thread through sixteen turns, and the hook behind each reads the clock and the returned time as the idle case does. At an idle sleep of zero no turn asks for a wait, at 50 microseconds the idle sleep is the smaller, and at five milliseconds the 100 microseconds are. A turn that keeps its idle period while it holds a request fails the case at five milliseconds, where the driver's own time, the get's first retry, stands three milliseconds behind the send.
@@ -5620,173 +5610,292 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     assert!(!bound.held(), "a whole release gives the lock back");
 }
 
-/// A start on the public start's own path over the scripted stages with a mock port wired behind the scripted port, so that the polling frame lends its driver the transport the rig names, the port's own: no case's transport stands in its place. `wired` runs on the polling thread ahead of the stages with the mock port, where a case scripts the port's far side, and gives what the runtime's body runs between two turns.
-fn wired_public_start(
-    bound: &Bound,
-    wired: impl FnOnce(&Rc<RefCell<MockPort>>) -> Box<dyn FnMut(u64)> + Send + 'static,
-) -> Runtime {
+/// A start on the public start's own path whose case wires a mock port behind the scripted port is lent the silent transport, as every start over the scripted stages is. The rig that path builds names the port, and that name is what the case's `prepare` is handed: the rig's word, and not the transport that is lent. The cases' helper puts the silent transport in its place, and the case reads what was lent at the wired port itself. The port's far side counts its meetings, which are the port's receives and cleanups. The polling thread tells the port's counts three times: in the hook behind the first turn, in the hook behind the ninth, and where the polling frame drops that hook, behind the body's return and the release. The driver turned nine times at the least, and from the first turn to the end the port met no receive and no cleanup, prepared no frame and took none in a burst. The handle reads no word on a port either: the two counts of recoveries read absent, as under each loan that has no such word.
+///
+/// The counts are the port's own, read behind the body's end. A queue that stands empty behind a stop, a request that ends `OwnerUnavailable` and a close that sends nothing hold of a port that was lent and stood idle as well, so the case reads none of them for this.
+///
+/// The case rejects a helper that keeps the rig's port for a start whose case wired a mock port: each turn's poll then draws from that port, the driver's HELLO is prepared on it, and the handle reads the port's two counts of recoveries.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_wires_a_mock_port_behind_the_scripted_port_is_lent_the_silent_transport() {
+    /// The turns the case waits for ahead of its stop.
+    const TURNS: u32 = 9;
+    /// What the polling thread tells of the wired port: the turns its hook ran, the far side's meetings, and the port's prepares and bursts.
+    type Told = (u32, u32, u32, u32);
+    /// The polling thread's view of the wired port. Its drop tells the port's counts where the polling frame drops the hook that holds it: behind the body's return and the release.
+    struct Wired {
+        port: Rc<RefCell<MockPort>>,
+        met: Rc<std::cell::Cell<u32>>,
+        turns: u32,
+        tells: mpsc::Sender<Told>,
+    }
+    impl Wired {
+        fn tell(&self) {
+            let port = self.port.borrow();
+            let told = (self.turns, self.met.get(), port.prepares, port.bursts);
+            let _ = self.tells.send(told);
+        }
+    }
+    impl Drop for Wired {
+        fn drop(&mut self) {
+            self.tell();
+        }
+    }
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("wired-silent");
     let config = bound.config();
     let dataplane = config.dataplane.config();
     let sized = (dataplane.receive, dataplane.reserve);
     let counts = (dataplane.descriptors, dataplane.batch);
+    let (names, named) = mpsc::channel();
+    let (tells, told) = mpsc::channel();
     let started = hosted_public_start(config, process_latch(), move |script, wire| {
-        assert_eq!(wire, Wire::Port, "the public start's rig names the port");
+        let _ = names.send(wire);
         script.sized.set(Some(sized));
         script.counts.set(Some(counts));
-        let port = Rc::new(RefCell::new(MockPort::open()));
-        let between = wired(&port);
-        script.wire.replace(Some(port));
-        between
+        let met = Rc::new(std::cell::Cell::new(0));
+        let far = {
+            let met = Rc::clone(&met);
+            move |_: &mut MockPort| met.set(met.get() + 1)
+        };
+        let port = MockPort {
+            far: Some(Box::new(far)),
+            ..MockPort::open()
+        };
+        let port = Rc::new(RefCell::new(port));
+        script.wire.replace(Some(Rc::clone(&port)));
+        let mut wired = Wired {
+            port,
+            met,
+            turns: 0,
+            tells,
+        };
+        Box::new(move |_| {
+            wired.turns += 1;
+            if wired.turns == 1 || wired.turns == TURNS {
+                wired.tell();
+            }
+        })
     });
-    started.expect("the start returned with no owner reachable")
+    let runtime = started.expect("the start returned with no owner reachable");
+    assert_eq!(
+        named.try_recv(),
+        Ok(Wire::Port),
+        "the public start's rig names the port"
+    );
+    let first = told.recv_timeout(PROMPT).expect("the driver's first turn");
+    let ninth = told.recv_timeout(PROMPT).expect("the driver turns on");
+    let counters = runtime.handle().counters_unnoted();
+    let outcome = runtime.stop().outcome;
+    let last = told
+        .recv_timeout(PROMPT)
+        .expect("the polling frame dropped its hook");
+    assert_eq!((first.0, ninth.0), (1, TURNS), "the turns that told");
+    assert!(last.0 >= TURNS, "the driver turned: {last:?}");
+    assert_eq!(
+        (ninth.1, last.1),
+        (first.1, first.1),
+        "the wired port met no receive and no cleanup behind the first turn"
+    );
+    assert_eq!(
+        (last.2, last.3),
+        (0, 0),
+        "the wired port prepared no frame and took none, behind the body's end"
+    );
+    assert_eq!(
+        (counters.port_resets, counters.port_recoveries),
+        (None, None),
+        "the transport that was lent has no word on a port"
+    );
+    assert_eq!(outcome, Outcome::Stopped);
 }
 
-/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own datagram with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them. The implementation uses the port arm; the case compares a captured frame, the answer slot, a version row, a snapshot and a stop report. It does not trace client input, each buffer return, the note flag or each release operation. It does not show that the client got each byte of the datagram: the case compares no byte behind the version field. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up.
+/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: [`serve_port`](super::runtime::serve_port), which the polling frame calls where its rig names the port, lends the driver the port's burst by the port's own loan. The case runs that arm through the cases' fixture over a mock port, which calls it in the place of a loan of its own, on the case's own thread: no start and no stage of a bring-up is part of it. The driver's HELLO stands on that port: the two hardware addresses of its frame are the first peer's and the port's own, and its datagram decodes as a HELLO. Behind it the port hands in one datagram from the first peer's station: the HELLO's own datagram with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them. The case compares a captured frame, the answer slot, a version row and a snapshot. It does not trace client input, each buffer return or the note flag. It does not show that the client got each byte of the datagram: the case compares no byte behind the version field. The handle reads the port through the loan's word, which the body's first look wrote: no recovery begun and none that left the link up.
 ///
-/// The port's far side runs inside a polling turn, where a failure contains the runtime, and a thread that drops a contained runtime parks. So the far side looks into no frame: it keeps a copy of the first frame the device took, returns every frame's buffers, and brings in the one frame the case's thread hands it. The case's thread reads the copy with its polling thread held at the gate: it holds the copy's length to a version field's place ahead of reading one, and the answer's length to the receive buffers' data room ahead of handing the answer over. A first frame too short for a version field fails the case on its own thread, and the case returns. The far side still takes one receive buffer for the answer inside a turn, and a pool that refuses that take fails the turn. So the case runs in a child of the test executable, under a time bound: a runtime contained there parks the child's thread in the runtime's drop, and the child's bound fails the case and lets its suite go on.
+/// The port's far side runs inside each receive and each cleanup of the port, so inside a turn. It looks into no frame: it keeps a copy of the first frame the device took, returns every frame's buffers, and brings in the one frame the case's step hands it. The step runs between two turns and reads the copy: it holds the copy's length to a version field's place ahead of reading one, and the answer's length to the receive buffers' data room ahead of handing the answer over. A HELLO that stands on the port behind none of the first sixteen turns fails the case at its step.
 ///
-/// The scripted port reads its six counts from the native library, and a call of the counters leaves a note that asks the next turn for that read. The case reads its snapshot with no note left, so no turn asks the read, whichever assertion fails and however the case unwinds.
+/// A call of the counters leaves a note that asks the next turn for a read of the port's counts. The case reads its snapshot with no note left, so its reading asks no turn for that read.
 ///
-/// The case rejects a frame that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects a loan that draws from the port and hands the driver nothing: the count of the port's raw draws reads one all the same, and the endpoint's row records no other version. It rejects a frame that lends the silent transport in the port's place, whose HELLO never reaches the port.
+/// The case rejects an arm that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects a loan that draws from the port and hands the driver nothing: the count of the port's raw draws reads one all the same, and the endpoint's row records no other version. It rejects an arm that lends a transport no datagram crosses in the port's place, whose HELLO never reaches the port.
 #[cfg_attr(
     miri,
-    ignore = "reads the test executable's path to start its child, which Miri's isolation refuses"
+    ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan() {
-    const ID: &str = "native::hosted::runtime_tests::a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan";
-    crate::exact_child::run(ID, 4 * PROMPT, port_lent_by_its_own_loan);
-}
-
-/// The body of the case of the port's own loan, which runs in that case's child.
-fn port_lent_by_its_own_loan() {
+fn the_polling_frame_s_arm_for_the_port_lends_its_driver_the_burst_by_the_port_s_own_loan() {
+    use crate::native::burst_tests::{LOCAL, PEERS};
     /// The version field of the datagram the port hands in: one above the version this build speaks.
     const OTHER: u16 = VERSION + 1;
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("lent-port");
-    let config = bound.config();
-    let dataplane = config.dataplane.config();
-    let stations = crate::native::stations(&mappings(false), dataplane.port, dataplane.peers);
-    let (local, peers) = stations.expect("the inventory's station and the configuration's peers");
+    /// The turns within which the driver's HELLO stands on the port.
+    const TURNS: u32 = 16;
+    // The fixture's port stands at the burst cases' own station, and its first endpoint's peer at their first peer's.
+    let (local, owner) = (LOCAL, PEERS[0]);
+    let config = link_config();
     let receive = config.dataplane.pools.iter();
     let receive = receive.filter(|pool| pool.kind == PoolKind::PacketReceive);
     let stride = receive.map(|pool| pool.buffer_len as usize).next();
     let private = PacketLayout::private(PoolKind::PacketReceive);
     let layout = PacketLayout::of(stride.expect("a receive pool"), private);
     let layout = layout.expect("the receive buffers' layout");
-    let owner = peers[0];
-    let gate: Arc<Gate> = Arc::default();
-    // The copy of the first frame the port's device took, and the frame the case's thread hands the port's far side to bring in.
-    let first: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
-    let answer: Arc<Mutex<Option<(Vec<u8>, _)>>> = Arc::default();
-    let runtime = wired_public_start(&bound, {
-        let (gate, first, answer) = (Arc::clone(&gate), Arc::clone(&first), Arc::clone(&answer));
-        move |port| {
-            // The port's far side, inside each receive and each cleanup of the port. It copies a frame and hands one on and looks into neither, and it takes each lock as it stands, so nothing a frame holds and no failure of the case's thread fails it inside a turn.
+    // The copy of the first frame the port's device took, and the frame the step hands the port's far side to bring in.
+    let first: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
+    let answer: Rc<RefCell<Option<(Vec<u8>, _)>>> = Rc::default();
+    let port = {
+        let (first, answer) = (Rc::clone(&first), Rc::clone(&answer));
+        move |port: &mut MockPort| {
+            // The port's far side, inside each receive and each cleanup of the port. It copies a frame and hands one on and looks into neither.
             let far = move |port: &mut MockPort| {
                 let taken = port.take_accepted();
-                let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut first = first.borrow_mut();
                 if let (None, Some(head)) = (first.as_ref(), taken.first()) {
                     *first = Some(mock::chain_bytes(*head));
                 }
                 drop(first);
                 port.complete();
-                let mut answer = answer.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(receive) = port.receive
-                    && let Some((frame, meta)) = answer.take()
+                    && let Some((frame, meta)) = answer.borrow_mut().take()
                 {
                     let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
                     let arrived = mock::arrive_on(receive, layout, &frame, meta, headroom);
                     port.arriving.push(arrived);
                 }
             };
-            port.borrow_mut().far = Some(Box::new(far));
-            Box::new(move |_| gate.pass())
+            port.far = Some(Box::new(far));
         }
-    });
-    let handle = runtime.handle();
-    let began = Instant::now();
-    while first.lock().unwrap().is_none() {
+    };
+    let (mut handed, mut read) = (false, false);
+    let step = |_: &Counted, handle: &Handle, turn: u32| {
+        if !handed {
+            let Some(hello) = first.borrow().clone() else {
+                assert!(turn < TURNS, "the driver's HELLO reaches the port");
+                return true;
+            };
+            let versioned = FRAME_OVERHEAD + MAGIC.len() + size_of::<u16>();
+            assert!(
+                hello.len() >= versioned,
+                "the first frame on the port holds a version field: {} bytes",
+                hello.len()
+            );
+            assert_eq!(
+                (&hello[..6], &hello[6..12]),
+                (&owner.mac[..], &local.mac[..]),
+                "the frame leaves the port's own station for the first peer's next hop"
+            );
+            let header = Message::decode(0, 0, 0, &hello[FRAME_OVERHEAD..]).header;
+            assert_eq!(
+                header.map(|header| header.kind),
+                Some(Kind::Hello),
+                "the driver's first frame on the port"
+            );
+            // The answer, from the first peer's station: the HELLO's own datagram under the other version. A frame's version field stands directly behind its magic.
+            let mut datagram = hello[FRAME_OVERHEAD..].to_vec();
+            datagram[MAGIC.len()..][..size_of::<u16>()].copy_from_slice(&OTHER.to_be_bytes());
+            let (frame, meta) = mock::inbound(&local, &owner, &datagram);
+            assert!(
+                frame.len() <= layout.data_room,
+                "the answer fits a receive buffer's data room: {} bytes",
+                frame.len()
+            );
+            *answer.borrow_mut() = Some((frame, meta));
+            handed = true;
+            return true;
+        }
         assert!(
-            began.elapsed() < PROMPT,
-            "the driver's HELLO reaches the port"
+            answer.borrow().is_none(),
+            "the port's far side took the answer"
         );
-        gate.passed(1);
-    }
-    let _shut = gate.stall();
-    let hello = first.lock().unwrap().clone();
-    let hello = hello.expect("the far side keeps the first frame it copied");
-    let versioned = FRAME_OVERHEAD + MAGIC.len() + size_of::<u16>();
-    assert!(
-        hello.len() >= versioned,
-        "the first frame on the port holds a version field: {} bytes",
-        hello.len()
-    );
+        let other = OtherVersion {
+            found: OTHER,
+            spoken: VERSION,
+        };
+        assert_eq!(
+            one_row(handle).other_version,
+            Some(other),
+            "the endpoint's client was handed the datagram of the other version"
+        );
+        let counters = handle.counters_unnoted();
+        assert_eq!(
+            (counters.received, counters.strangers),
+            (1, 0),
+            "one raw draw from the port, and no datagram of a stranger"
+        );
+        assert_eq!(
+            (
+                counters.port_resets,
+                counters.port_recoveries,
+                counters.link
+            ),
+            (Some(0), Some(0), Link::Up),
+            "the loan's word on its port, as the first look wrote it"
+        );
+        read = true;
+        false
+    };
+    let (link, report) = over_watched_mock_port(SIX, port, mock::watch(), |_| {}, step);
+    assert!(read, "the step read the endpoint's row and the snapshot");
     assert_eq!(
-        (&hello[..6], &hello[6..12]),
-        (&owner.mac[..], &local.mac[..]),
-        "the frame leaves the port's own station for the first peer's next hop"
+        (link, report.resets),
+        (Link::Up, 0),
+        "the port behind the body's return"
     );
-    let header = Message::decode(0, 0, 0, &hello[FRAME_OVERHEAD..]).header;
-    assert_eq!(
-        header.map(|header| header.kind),
-        Some(Kind::Hello),
-        "the driver's first frame on the port"
-    );
-    // The answer, from the first peer's station: the HELLO's own datagram under the other version. A frame's version field stands directly behind its magic.
-    let mut datagram = hello[FRAME_OVERHEAD..].to_vec();
-    datagram[MAGIC.len()..][..size_of::<u16>()].copy_from_slice(&OTHER.to_be_bytes());
-    let (frame, meta) = mock::inbound(&local, &owner, &datagram);
-    assert!(
-        frame.len() <= layout.data_room,
-        "the answer fits a receive buffer's data room: {} bytes",
-        frame.len()
-    );
-    *answer.lock().unwrap() = Some((frame, meta));
-    gate.step();
-    assert!(
-        answer.lock().unwrap().is_none(),
-        "the port's far side took the answer"
-    );
-    let other = OtherVersion {
-        found: OTHER,
-        spoken: VERSION,
+}
+
+/// The product calls the polling frame's arm for the port from the polling frame alone. [`serve_port`](super::runtime::serve_port) is visible inside the hosted client's module and no further, which the compiler holds, so the case searches the text of that module's sources outside its cases, by the list it writes out: `runtime.rs` holds the call once, inside the polling frame and on the line behind the opening of the frame's arm for the port, and none of the others holds one. Which arm a frame that runs takes is held where one runs: a start over the scripted stages, whose frame takes the other arm, reads no word on a port.
+///
+/// The case rejects a second caller of the arm in one of those sources, and a polling frame that calls it from another place than its arm for the port.
+#[test]
+fn the_product_calls_the_port_s_arm_from_the_polling_frame_alone() {
+    const CALL: &str = "serve_port(";
+    let runtime: Vec<&str> = include_str!("runtime.rs").lines().collect();
+    let calls: Vec<usize> = (0..runtime.len())
+        .filter(|&at| runtime[at].contains(CALL))
+        .collect();
+    let [call] = calls[..] else {
+        panic!("`runtime.rs` calls the port's arm once: at lines {calls:?}");
     };
     assert_eq!(
-        one_row(&handle).other_version,
-        Some(other),
-        "the endpoint's client was handed the datagram of the other version"
+        runtime[call - 1].trim(),
+        "Wire::Port => {",
+        "the call stands in the polling frame's arm for the port"
     );
-    let counters = handle.counters_unnoted();
-    assert_eq!(
-        (counters.received, counters.strangers),
-        (1, 0),
-        "one raw draw from the port, and no datagram of a stranger"
+    // The polling frame, from its first line to the first line behind it that closes an item of the module.
+    let opens = runtime
+        .iter()
+        .position(|line| line.starts_with("fn polling<"));
+    let opens = opens.expect("the polling frame");
+    let closes = (opens..runtime.len()).find(|&at| runtime[at] == "}");
+    assert!(
+        opens < call && Some(call) < closes,
+        "the call stands in the polling frame: line {call}, and the frame from {opens} to {closes:?}"
     );
-    assert_eq!(
+    let others = [
+        ("../hosted.rs", include_str!("../hosted.rs")),
+        ("boundary.rs", include_str!("boundary.rs")),
+        ("boundary/abi.rs", include_str!("boundary/abi.rs")),
+        ("boundary/calls.rs", include_str!("boundary/calls.rs")),
+        ("boundary/checks.rs", include_str!("boundary/checks.rs")),
         (
-            counters.port_resets,
-            counters.port_recoveries,
-            counters.link
+            "boundary/configuration.rs",
+            include_str!("boundary/configuration.rs"),
         ),
-        (Some(0), Some(0), Link::Up),
-        "the loan's word on its port, as the first look wrote it"
-    );
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
+        ("boundary/reads.rs", include_str!("boundary/reads.rs")),
+        ("boundary/requests.rs", include_str!("boundary/requests.rs")),
+        ("boundary/tables.rs", include_str!("boundary/tables.rs")),
+        ("config.rs", include_str!("config.rs")),
+        ("contained.rs", include_str!("contained.rs")),
+        ("handle.rs", include_str!("handle.rs")),
+        ("lock.rs", include_str!("lock.rs")),
+        ("trust.rs", include_str!("trust.rs")),
+        ("worded.rs", include_str!("worded.rs")),
+        ("words.rs", include_str!("words.rs")),
+    ];
+    for (file, text) in others {
+        assert!(!text.contains(CALL), "`{file}` calls the port's arm");
     }
-    gate.open();
-    let report = stop_returned(&gate, stopper);
-    assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
-    let release = report
-        .release
-        .expect("the stop joined its polling thread")
-        .expect("the release ran to its end");
-    assert_eq!(release.stages, RELEASE);
 }
 
 /// The polling thread of a start blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and keeps them blocked while it serves. The start runs on the public start's own path over the scripted stages, from a thread of the case's own that first opens the three on itself: the polling thread is given a mask that holds none of them, so what it reads is its own call's and no inherited mask. That thread reads its mask twice: in the hook that runs where its rig is built, ahead of every stage, and in the hook between two turns, directly behind the reclaim in which a recovery of the port writes the driver's log. The starter reads its own mask behind the start and the stop: the three are as open on it as they were.
@@ -7076,33 +7185,13 @@ fn a_thread_allowed_a_cpu_at_or_above_the_limit_is_bound_to_one_below_it() {
     }
 }
 
-/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case holds its thread to a CPU below the environment's limit as a start does, names that CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once. It reads the thread's allowed CPUs ahead of the initialization, holds the core it names to them, and fails where it cannot read them. A thread that is allowed no CPU below the environment's limit is one a start refuses at the thread's stage, which is right: there the case holds that refusal on its own thread, with an unreadable core's cause, nothing to release and the thread's CPUs as they stood, starts no child, and says that the initialization's binding was not read. With no allowed CPU below `RTE_MAX_LCORE`, the case checks the placement refusal on this thread and never enters the binding child. `not_run` marks the body unrun: ordinarily it writes a diagnostic and returns; with `KESTRIKE_REQUIRE_BODY` present it fails. A return on the refusal path is not an observation of binding.
-#[cfg_attr(miri, ignore = "the binding body initializes the native environment")]
+/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case holds its thread to a CPU below the environment's limit as a start does, names that CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once. It reads the thread's allowed CPUs ahead of the initialization, holds the core it names to them, and fails where it cannot read them.
+#[cfg_attr(miri, ignore = "the case initializes the native environment")]
 #[test]
 fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names() {
     const ID: &str = "native::hosted::runtime_tests::the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names";
-    let limit = sys::RTE_MAX_LCORE;
-    let allowed = CpuSet::current().expect("this thread's allowed CPUs read");
-    let below = |cpu: usize| u32::try_from(cpu).is_ok_and(|cpu| cpu < limit);
-    if !allowed.cpus().any(below) {
-        // The start's own check refuses a thread that is allowed no CPU below the environment's limit, and it changes nothing of the thread where it refuses, so the refusal is held on this thread and no child initializes an environment.
-        let Err(StartError::Stage(refusal)) = placed(limit) else {
-            panic!("a thread with no allowed CPU below the limit is refused at a stage");
-        };
-        let core = Failure::Dataplane(bringup::StartError::Core);
-        assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, core));
-        assert_eq!(refusal.release, Ok(ReleaseReport::default()));
-        let kept = CpuSet::current().expect("this thread's allowed CPUs read");
-        assert!(
-            kept.cpus().eq(allowed.cpus()),
-            "a refused thread keeps its CPUs"
-        );
-        return crate::bind::fixture::not_run(
-            "the initialization's binding is read on a thread that is allowed a CPU below the environment's limit",
-        );
-    }
     crate::exact_child::run(ID, Duration::from_secs(120), || {
-        placed(limit).expect("a CPU the environment can name");
+        placed(sys::RTE_MAX_LCORE).expect("a CPU the environment can name");
         let core = crate::soak::current_cpu().expect("this thread's CPU reads");
         let before = CpuSet::current().expect("this thread's allowed CPUs read");
         assert!(

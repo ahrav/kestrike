@@ -17,7 +17,7 @@
 //! - AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY: the port's burst recovers in place inside its reclaim, which each poll of the driver asks for last. The loan records that a poll asked, and the body's loop makes the reclaim once a turn, whatever the count of polls that asked, behind the turn's publication and outside the table's lock, ahead of the thread's wait and so of the next turn's sends. Of a reclaim that comes in two halves, as the burst's does, each poll's ask makes the cleanup half at once: the burst services its device there, which reads a reset, and then makes the cleanup that returns what the device finished, so a buffer returns between the poll's sends and the turn's offers. The loop makes the recovery half. On the turn whose service reads a reset the burst makes no cleanup and refuses each send behind that reading, so the turn's offers send nothing into a port whose reset the service has read. So a request whose outcome a turn published reads it through its wait whatever time that turn's recovery then takes. The driver decides nothing more until the recovery returns, and no deadline waits for it: a request the turn did not decide is ended at its deadline by its caller's take or wait, inside the recovery too, or is decided by a turn behind it. The loop makes its last reclaim behind the last turn that called the driver and returned, since the turn that finds admission closed returns ahead of the driver's call; that reclaim runs the recovery for a frame the turn's send set aside, which settles it behind a proven stop of the port, and begins none where it reads admission closed (NO RECOVERY BEHIND A CLOSED ADMISSION). A turn that unwound has no reclaim behind it. A frame still set aside where the burst hands its port back, one its recovery did not settle, one whose recovery a closed admission held back, one the close's send set aside or one the send of a turn that unwound set aside, is settled there, behind a proven stop of the port alone and where no recovery's watchdog expired, and what else the device holds returns at the ordered release's proven stop of the port and stays charged to its pools where that stop is not proven.
 //! - NO RECOVERY BEHIND A CLOSED ADMISSION: where the call that the loop makes behind a turn finds a recovery due, behind a reset that the turn's poll read or a frame set aside, it asks whether admission is closed, and where it reads it closed, by a stop or a containment inside that turn or since, it begins none. A stop that closes admission behind that read meets a recovery that has begun. The port then goes back as it stands, and nothing is sent into it: the driver's close stands between that turn and the hand-back, and the burst answers each frame of the close `RecoveryDue`, behind a reset that the poll read, whose reading the recovery half puts back, and behind a frame set aside alike, so no CANCEL of that close leaves and the owner ends each such get by its own deadline. The look behind that call can still read the port's counts, once, where the turn asked a read: one admin command of the device, which reaches no ring. The stop waits for no restart of the port, a frame set aside is settled where the burst hands its port back, behind a proven stop of the port alone, and a pending reset ends at the ordered release's stop of the port. A turn that owes no recovery asks nothing, and while admission is open the recovery follows the turn's publication, as the invariant above states. The word is one section of the table's lock, taken and given back ahead of the recovery's first step, so no recovery runs under that lock, and the loan it is asked through is the polling thread's own cell, on which no other thread waits.
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and counts it in the prefix its send returns, as taken from its caller. The loan, [`OnLoan`], hands the driver that count as it is, so the engine offers the frame no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. An invalidate whose frame is set aside so is not offered again and, where still pending, expires when a turn, a take or a wait observes its deadline.
-//! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases' rigs over the scripted stages name it, since the scripted port has no device behind it. One helper of the cases keeps the port over those stages, `hosted_public_start` of `native/bringup_tests.rs`, for a start whose case wired a mock port behind the scripted port.
+//! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another; the client program's rig over the process's native stages names the port too, since its served start speaks to an owner. The other wire, `Silent`, sends and receives nothing and is compiled for the cases alone: the cases over the scripted stages lend it, since their port has no device behind it.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
 //! - THE SLOT'S SHARD IS DECLARED: the body hands the driver the configuration's slot list, one slot that lists each of the configuration's clients once under the shard number the configuration declares, and takes no shard from a READY. The driver compares each activating READY of an endpoint with that number, the first included, so an endpoint whose READY names another shard is offered no request, and the slot's requests end `OwnerUnavailable` while no endpoint of the slot serves, until an activating READY of one of them names the declared shard. The shard route table holds the routes the driver's build asks for the one slot and its endpoints, by [`routes_needed`]: a place for the declared shard, which the driver's build holds as its last refusal, ahead of its first turn, and one spare place for each endpoint, none of which the driver's own clients take, since each hands the table the frames of the declared shard alone.
 //! - A CLIENT FOR EACH ENDPOINT THE SLOT LISTS: the body builds the request driver over every client of the configuration, each with a release board, an equal share of the source slots and a boot nonce of its own, so a request of a started client goes to an endpoint that its slot lists, the owner or a standby that took the slot over at a higher tenure, and to no other.
@@ -620,7 +620,7 @@ pub(crate) struct Rig<S, P> {
 pub(crate) enum Wire {
     /// The port's own transport, the burst the bring-up lends. The public start and the client program lend this one, always.
     Port,
-    /// A transport no datagram crosses, [`Silent`], which the cases' rigs over the scripted stages name, since the scripted port has no device behind it. The cases' helper `hosted_public_start` alone keeps [`Wire::Port`] over those stages, for a start whose case wired a mock port behind the scripted port.
+    /// A transport no datagram crosses, [`Silent`], for the cases over the scripted stages, whose port has no device behind it.
     #[cfg(test)]
     Silent,
 }
@@ -1241,15 +1241,8 @@ where
                         let nonce = crate::entropy::os_entropy;
                         let served = match wire {
                             Wire::Port => {
-                                let served = serve(
-                                    charged,
-                                    shell,
-                                    OnLoan::port(&mut burst),
-                                    parts,
-                                    budget,
-                                    nonce,
-                                    lent,
-                                    between,
+                                let served = serve_port(
+                                    charged, shell, &mut burst, parts, budget, nonce, lent, between,
                                 );
                                 #[cfg(test)]
                                 crossed(burst.report(), None);
@@ -1911,6 +1904,37 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: the engine hands the transport the CANCEL of each get it had not decided, and each frame of an earlier give-up it still held due. A CANCEL the engine dropped for want of a session and a send the transport refused stay unsent, and a send it failed is lost; nothing here waits for any of them or reads the report of the sends. NO RECOVERY BEHIND A CLOSED ADMISSION: where the call behind the last turn held a due recovery back, the port's burst answers each frame of this close `RecoveryDue`, so none leaves.
     let _ = driver.close(shell.lock.now_us());
     Ok(())
+}
+
+/// The polling frame's arm for the port: [`serve`] over `burst` by the port's own loan, [`OnLoan::port`], with every other word handed on as it is. The polling frame calls it where its rig names [`Wire::Port`], and nothing else outside the cases does. The cases' fixture over a mock port calls it in the place of a loan of its own, so a loan of the port's burst that this function makes otherwise fails those cases.
+///
+/// # Errors
+///
+/// What [`serve`] refuses.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the words of `serve`, with the port's burst in the loan's place"
+)]
+pub(super) fn serve_port<'m, T: Port, P: Platform>(
+    charged: &Charged,
+    shell: &Shell,
+    burst: &mut Burst<'m, T>,
+    parts: Parts<'m, P>,
+    budget: &mut EngineBudget,
+    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    lent: impl FnOnce(),
+    between: impl FnMut(u64),
+) -> Result<(), (Stage, Failure)> {
+    serve(
+        charged,
+        shell,
+        OnLoan::port(burst),
+        parts,
+        budget,
+        nonce,
+        lent,
+        between,
+    )
 }
 
 /// Runs `turn` and sets `unwound` where it unwinds: the mark by which the serving loop's one catch tells a turn's unwind from an unwind of the work between two turns. A turn that returns costs nothing for it: the mark is a borrow, forgotten behind the turn's return.
