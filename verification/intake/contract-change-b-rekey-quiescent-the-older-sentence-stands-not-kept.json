@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-rekey-quiescent-the-older-sentence-stands-not-kept",
+  "kind": "contract-change",
+  "changed": "The invariant of b-rekey-quiescent in verification/obligations.json holds one older clause again, byte for byte as it stood ahead of the change that made a client of the request driver merge the frames of its slot's declared shard alone: \"a HOLDER sealed under the old key names no route where the same kind was taken ahead of the commit\". Directly behind it, in a parenthesis, stands NOT KEPT: ahead of the commit the client drops a HOLDER of a shard that no slot declares at its declared shard, the poll that takes it counts it unrouted and the table holds no route of its shard. The words that stood in the clause's place follow as the next member of the sentence: \"a HOLDER sealed under the old key for a shard no slot declares is dropped at the client's declared shard and counted unrouted by the poll that takes it ahead of the commit, no poll behind the commit counts one, and the table holds a route of its shard neither time\". No case, control, rule text, model or statement changes with this row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-rekey-quiescent",
+    "reason": "This row joins the change that made a client of the request driver merge the frames of its slot's declared shard alone, whose narrower clause stood in the place (the row contract-change-b-rekey-quiescent-the-unrouted-count). The record states its older clause as what it holds, and says behind it where the tree does not keep it: the case behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key of net/driver_tests/owners/rekeys.rs reads one unrouted frame and no route of shard 21 for the old key's HOLDER ahead of the commit. Behind the commit the clause is kept: the HOLDER names no route. A reader of the record reads no narrower clause in the older one's place."
+  }
+}

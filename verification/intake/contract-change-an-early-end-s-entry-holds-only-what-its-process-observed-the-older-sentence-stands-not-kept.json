@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-early-end-s-entry-holds-only-what-its-process-observed-the-older-sentence-stands-not-kept",
+  "kind": "contract-change",
+  "changed": "The invariant of an-early-end-s-entry-holds-only-what-its-process-observed in verification/obligations.json holds one older sentence of its LIMITS again, byte for byte as it stood ahead of the change that made a lab build's supervisor build a host agent behind its one read of the state directory: \"the cases show what the agent's turn seals of a status handed to it, and no build runs a host agent beside an owner, so they show no entry of a deployed report\". Directly behind it stands NOT KEPT for the word supervise of a lab build of the owner's program, which builds one host agent beside the owner it supervises, while no default build has that word. The words that stood in the sentence's place follow as a sentence of their own: \"no shipped build runs a host agent beside an owner\". No case, control, rule text, model or statement changes with this row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "an-early-end-s-entry-holds-only-what-its-process-observed",
+    "reason": "This row joins the change that made a lab build's supervisor build a host agent behind its one read of the state directory, whose narrower sentence stood in the place (the row contract-change-an-early-end-s-entry-holds-only-what-its-process-observed). The record states its older sentence as what it holds, and says behind it where the tree does not keep it: supervise in bind/supervise/shell.rs calls Sealer::new of bind/supervise/agent.rs behind the shell's one read, and bind/mod.rs compiles that module for tests and under the lab cfg alone. A reader of the record reads no narrower sentence in the older one's place."
+  }
+}

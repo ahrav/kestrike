@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-unrepresented-state-refuses-the-older-sentence-stands-not-kept",
+  "kind": "contract-change",
+  "changed": "The invariant of eni-unrepresented-state-refuses in verification/obligations.json holds one older clause again, byte for byte as it stood ahead of the change that made a capture refuse an IPv4 rule that is attached to a name no link holds: \"a multipath IPv6 route with a next hop on the device and an IPv6 route that names no device refuse with the detail routes\". Directly behind it, in a parenthesis, stands NOT KEPT for an IPv6 route that names no device and lists next hops, none of them on the device: the capture takes it for no route of the device and returns its record. The words that stood in the clause's place follow NOT KEPT in the same parenthesis as a sentence of their own: \"an IPv6 route that names neither a device nor a next hop refuses with the detail routes\". No case, control, rule text, model or statement changes with this row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-unrepresented-state-refuses",
+    "reason": "This row joins the change that made a capture refuse an IPv4 rule attached to a name that no link holds, whose narrower clause on an IPv6 route stood in the place (the row contract-change-eni-unrepresented-state-refuses-an-ipv4-rule-by-a-lost-name). The record states its older clause as what it holds, and says behind it where the tree does not keep it: ipv6_state in bind/eni.rs refuses a route that names no device only where it lists no next hop either, and the case a_name_that_spells_a_route_s_words_is_one_member_of_its_route of bind/route_listing_tests.rs captures the kernel's entries alone beside a route that names no device and lists two next hops on other devices. A reader of the record reads no narrower clause in the older one's place."
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-the-older-sentence-on-a-host-agent-stands-not-kept",
+  "kind": "contract-change",
+  "changed": "No invariant of verification/obligations.json changes with this row. The reference of alarm-catalog-controls-and-reference-evaluator said alone what the narrower sentence of an-early-end-s-entry-holds-only-what-its-process-observed said: \"no shipped build of this tree runs a host agent beside an owner process\". It now states the older sentence of that record in its own words, \"no build runs a host agent beside an owner process\", and directly behind it, in a parenthesis, NOT KEPT for the word supervise of a lab build of the owner's program, which builds one host agent beside the owner it supervises, while no default build has that word; the sentence that stood there follows NOT KEPT in the same parenthesis, unchanged. No case, control, rule text, model or statement changes with this row.",
+  "property_action": {
+    "action": "none",
+    "reason": "This row joins the change that made a lab build's supervisor build a host agent behind its one read of the state directory (the row contract-change-an-early-end-s-entry-holds-only-what-its-process-observed). The record's invariant is as it was. Its reference speaks of the same fact as that record's older sentence, so it says the sentence and where the tree does not keep it, and a reader of the catalog finds the narrower sentence alone in neither record."
+  }
+}

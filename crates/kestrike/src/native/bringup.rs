@@ -86,7 +86,15 @@
 //!   ([`CallerStage::claim`]) is none, and the stop reads no controller: the
 //!   volume's controller is shown off by its own disable, which the caller's
 //!   stage reads back ahead of its stop proof, and a lease of it that the
-//!   registration counts holds the release. A start
+//!   registration counts holds the release. The catalog holds that the
+//!   release of a start whose caller claimed its network function names no
+//!   port's stop and leaves the function's register as the probe left it
+//!   (`b-refused-start-stops-its-probed-functions` of
+//!   `verification/obligations.json`); NOT KEPT for the claim's own stop,
+//!   which the release asks as the next sentence states, while the stop of
+//!   the allowed functions is not called; above that sentence stands the
+//!   rule named below, that no memory a device can still write is given
+//!   back, and the order of giving back stays as stated here. A start
 //!   whose caller claimed its network function, as
 //!   a hosted start's does, is given no stop of the allowed functions:
 //!   at the same stage, on each of the four refusals that reach it, the

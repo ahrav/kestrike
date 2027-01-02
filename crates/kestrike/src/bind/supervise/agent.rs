@@ -4,7 +4,11 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE-AGENT: [`Sealer::new`] is called once in a supervision, with the host key and the verified
+//! - ONE-AGENT: the catalog holds that no build runs a host agent beside an owner
+//!   (`an-early-end-s-entry-holds-only-what-its-process-observed` of `verification/obligations.json`); NOT KEPT
+//!   for the word `supervise` of a lab build of the owner's program, whose supervision builds this agent
+//!   beside the owner it supervises, while no default build has that word. [`Sealer::new`] is called once in
+//!   a supervision, with the host key and the verified
 //!   assignment of the shell's one read. The heartbeat key, the probe key and the report writer's key derive
 //!   from that host key and from no second read of it. The agent's host is the fleet host number of the
 //!   store's one holder (`soak::store::HOST`), read with no store opened; its boot nonce and the writer's
