@@ -468,11 +468,13 @@ impl FindingRow {
     /// state or status label is `unknown`. A finding that automatic triage
     /// starts no further step for is `waiting`, and its record gives the
     /// `reason`. A triage record outside the producer's shapes is `held`: a
-    /// verified row without a `triage` member, a wait without a string `reason`,
-    /// a latest step, also of a wait, without a string `state`, or with another
-    /// status than a string for a `complete` state, null for an `interrupted`
-    /// state and one of the two for any other state, and a record that does not
-    /// wait without a boolean `stalled` or a string or null `limit_hit`.
+    /// verified row without a `triage` member, a wait without a string `reason`
+    /// or behind a latest step in another state than `complete` or
+    /// `interrupted`, a latest step, also of a wait, without a string `state`,
+    /// or with another status than a string for a `complete` state, null for an
+    /// `interrupted` state and one of the two for any other state, and a record
+    /// that does not wait without a boolean `stalled` or a string or null
+    /// `limit_hit`.
     pub fn triage_state(&self) -> &str {
         let Some(triage) = &self.triage else {
             return if self.verified.is_some() {
@@ -512,7 +514,7 @@ impl FindingRow {
             }
             (Some("interrupted"), Some(Value::Null)) => "interrupted",
             (Some("complete" | "interrupted"), _) => return "held",
-            (Some(_), Some(Value::String(_) | Value::Null)) => "unknown",
+            (Some(_), Some(Value::String(_) | Value::Null)) if !waits => "unknown",
             _ => return "held",
         };
         if waits {

@@ -485,25 +485,28 @@ fn is_control(job: &Job) -> bool {
 /// that the README names, each under its own rule as the supervisor's
 /// `calibration/controls.rs` declares it and a summary cuts it at 41 bytes.
 fn planted(job: &Job, outcome: &Outcome) -> bool {
-    matches!(
-        (job.profile.as_str(), outcome.label.as_str()),
-        (
-            "cluster-late-leak",
-            "unsuccessful: a healed owner kept the resources of fini"
-        ) | (
-            "cluster-version-end",
-            "unsuccessful: a key's version counter reached its end"
+    is_control(job)
+        && matches!(
+            (job.profile.as_str(), outcome.label.as_str()),
+            (
+                "cluster-late-leak",
+                "unsuccessful: a healed owner kept the resources of fini"
+            ) | (
+                "cluster-version-end",
+                "unsuccessful: a key's version counter reached its end"
+            )
         )
-    )
 }
 
 /// Emits a signal for each workload whose settled runs end in more than one
 /// outcome. A control has to fail and can fail in two ways under two seeds, so
 /// two failures of one raise nothing. Where one of its runs passed, the signal
-/// is of that pass, which no other one reports.
+/// is a warning of that pass, which no other one reports. A workload is a
+/// control here where each of the runs compared is one.
 fn seed_sensitive(context: &Context) -> Vec<Signal> {
-    type Workload<'a> = (&'a str, &'a str, &'a str, &'a str, bool);
-    let mut by_workload: BTreeMap<Workload, BTreeMap<&Outcome, BTreeSet<u64>>> = BTreeMap::new();
+    type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
+    type Runs<'a> = (bool, BTreeMap<&'a Outcome, BTreeSet<u64>>);
+    let mut by_workload: BTreeMap<Workload, Runs> = BTreeMap::new();
     for (job, outcome) in settled(context) {
         let Some(run) = job.run else {
             continue;
@@ -514,22 +517,14 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
         {
             continue;
         }
-        let control = is_control(job);
-        by_workload
-            .entry((
-                &job.campaign,
-                &job.profile,
-                &job.build,
-                &job.variant,
-                control,
-            ))
-            .or_default()
-            .entry(outcome)
-            .or_default()
-            .insert(run);
+        let (control, outcomes) = by_workload
+            .entry((&job.campaign, &job.profile, &job.build, &job.variant))
+            .or_insert((true, BTreeMap::new()));
+        *control &= is_control(job);
+        outcomes.entry(outcome).or_default().insert(run);
     }
     let mut signals = Vec::new();
-    for ((campaign, profile, build, variant, control), outcomes) in by_workload {
+    for ((campaign, profile, build, variant), (control, outcomes)) in by_workload {
         if outcomes.len() < 2 || control && !outcomes.keys().any(|outcome| outcome.is_pass()) {
             continue;
         }
@@ -538,7 +533,7 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
             .filter_map(|outcome| outcome.domain)
             .min()
             .unwrap_or(Domain::Simulator);
-        let severity = if domain == Domain::Service {
+        let severity = if control || domain == Domain::Service {
             Severity::Warning
         } else {
             Severity::Info

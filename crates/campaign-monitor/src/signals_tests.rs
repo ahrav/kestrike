@@ -125,35 +125,63 @@ fn an_unresolved_failure_group_is_new_when_the_newest_earlier_sample_lacks_its_i
 }
 
 /// A rule fails on one build, its findings are resolved, and hours later it
-/// fails on the build of the fix; a second rule keeps one of two findings open.
-/// Rejects a sample that keeps the key of a group with nothing unresolved.
+/// fails on the build of the fix; a second rule keeps one of two findings open,
+/// its first or its second, and its group is listed ahead of the other one or
+/// behind it. Rejects a sample that keeps the key of a group with nothing
+/// unresolved, one that leaves out such groups at the head of the list alone,
+/// one that asks the first finding of a group, and the word on the other group.
 #[test]
 fn a_rule_that_fails_again_behind_resolved_findings_reads_new() {
-    let with = |identity: &str, findings: Value, unresolved: u64| {
+    let with = |identity: &str, findings: &[&str], unresolved: u64| {
         let mut row = group(Some(identity));
-        row["findings"] = findings;
+        row["findings"] = json!(findings);
         row["unresolved"] = json!(unresolved);
         row
     };
-    let open = with("03bb", json!(["d-0001", "e-0001"]), 1);
-    let fixed = with("02aa", json!(["a-0001", "b-0001"]), 0);
-    let earlier = Sample::of(&snapshot(
-        json!({"observed_ms": 1, "failure_groups": [fixed, open.clone()]}),
-    ));
-    let again = with("02aa", json!(["a-0001", "b-0001", "c-0001"]), 1);
-    let shown = snapshot(json!({"failure_groups": [again, open]}));
-    let signals = detect(&shown, std::slice::from_ref(&earlier));
-    let titles: Vec<&str> = of(&signals, "failure-group")
-        .iter()
-        .map(|signal| signal.title.as_str())
-        .collect();
-    assert_eq!(
-        titles,
-        [
-            "NEW violation, violating Progress in get",
-            "violation, violating Progress in get"
-        ]
-    );
+    let open = with("03bb", &["d-0001", "e-0001"], 1);
+    let fixed = with("02aa", &["a-0001", "b-0001"], 0);
+    let again = with("02aa", &["a-0001", "b-0001", "c-0001"], 1);
+    for left in ["d-0001", "e-0001"] {
+        let seen = |observed_ms: u64, open_ids: &[&str], groups: [&Value; 2]| {
+            let findings = ["a-0001", "b-0001", "c-0001", "d-0001", "e-0001"].map(|id| {
+                json!({"id": id, "resolved": !open_ids.contains(&id), "triage": null,
+                       "verified": {"kind": "violation",
+                                    "admission": {"job": {"experiment": {"profile": "get"}}}}})
+            });
+            snapshot(json!({"observed_ms": observed_ms, "findings": findings,
+                            "failure_groups": groups}))
+        };
+        for (before, after) in [
+            ([&fixed, &open], [&again, &open]),
+            ([&open, &fixed], [&open, &again]),
+        ] {
+            let earlier = Sample::of(&seen(1, &[left], before));
+            assert_eq!(
+                *earlier.identities,
+                BTreeSet::from(["9:violation=03bb".to_owned()]),
+                "{left}"
+            );
+            let shown = seen(10_000_000, &["c-0001", left], after);
+            let signals: Vec<_> = detect(&shown, std::slice::from_ref(&earlier))
+                .into_iter()
+                .map(|signal| (signal.title, signal.subjects.join(" ")))
+                .collect();
+            assert_eq!(
+                signals,
+                [
+                    (
+                        "NEW violation, violating Progress in get".to_owned(),
+                        "a-0001 b-0001 c-0001".to_owned()
+                    ),
+                    (
+                        "violation, violating Progress in get".to_owned(),
+                        "d-0001 e-0001".to_owned()
+                    )
+                ],
+                "{left}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -965,6 +993,44 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
+/// A job that is no control bears the name of a planted one and ends under the
+/// same rule: its class is `live`, or its row has none. Rejects silence by the
+/// name and the rule alone.
+#[test]
+fn a_job_named_like_a_planted_control_keeps_its_service_warning() {
+    for (profile, rule) in [
+        (
+            "cluster-late-leak",
+            "a healed owner kept the resources of fini",
+        ),
+        (
+            "cluster-version-end",
+            "a key's version counter reached its end",
+        ),
+    ] {
+        for (class, silent) in [
+            (Some("live"), false),
+            (None, false),
+            (Some("control"), true),
+        ] {
+            let mut failed = job("v", profile, 1, "unsuccessful", None);
+            failed["class"] = json!(class);
+            failed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+            let signals: Vec<_> = detect(&snapshot(json!({"jobs": [failed]})), &[])
+                .into_iter()
+                .map(|signal| (signal.severity, signal.domain, signal.title))
+                .collect();
+            let warning = (
+                Severity::Warning,
+                Domain::Service,
+                format!("unsuccessful: {rule} in 1 job(s)"),
+            );
+            let wanted: Vec<_> = (!silent).then_some(warning).into_iter().collect();
+            assert_eq!(signals, wanted, "{profile}, class {class:?}");
+        }
+    }
+}
+
 /// A control that ends `unsuccessful` and not under its own rule did not do
 /// what it is there for: its plant met no check or took no effect, its summary
 /// names no rule or the rule of another control, or it has to end in a
@@ -1008,9 +1074,11 @@ fn a_control_that_ends_under_another_rule_than_its_own_keeps_its_service_warning
 }
 
 /// A control that passes under seed 71 and ends in its violation under seed 72
-/// passed where it had to fail, and no other signal says so. Rejects silence
-/// for each control, and words that give the service an outcome that its seed
-/// changes.
+/// passed where it had to fail, and no other signal says so. So does one that
+/// ends in a panic that its finding reports, or at a limit of its host. Rejects
+/// silence for each control, words that give the service an outcome that its
+/// seed changes, and a pass that is no warning where its other run failed
+/// outside the service.
 #[test]
 fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
     let ended = |id: &str, run: u64, end: &str| {
@@ -1020,22 +1088,85 @@ fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
         row["seed"] = json!(70 + run);
         row
     };
-    let jobs = [ended("a", 1, "pass"), ended("b", 2, "violation")];
-    let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
-        .into_iter()
-        .map(|signal| (signal.severity, signal.domain, signal.title, signal.detail))
-        .collect();
-    assert_eq!(
-        signals,
-        [(
-            Severity::Warning,
+    for (end, domain, runs) in [
+        (
+            "violation",
             Domain::Service,
-            "control cluster-wrong-owner passed under one seed and failed under another".to_owned(),
-            "a control has to fail, so its pass was not meant; campaign calibration, build b1, \
-             variant v1: pass in runs 1; violation in runs 2"
-                .to_owned()
-        )]
-    );
+            "pass in runs 1; violation in runs 2",
+        ),
+        (
+            "engine-failure",
+            Domain::Simulator,
+            "engine-failure in runs 2; pass in runs 1",
+        ),
+        ("oom", Domain::Host, "oom in runs 2; pass in runs 1"),
+    ] {
+        let mut failed = ended("b", 2, end);
+        failed["attempts"][0]["finding"] = json!("b-0001");
+        let jobs = [ended("a", 1, "pass"), failed];
+        let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
+            .into_iter()
+            .map(|signal| (signal.severity, signal.domain, signal.title, signal.detail))
+            .collect();
+        assert_eq!(
+            signals,
+            [(
+                Severity::Warning,
+                domain,
+                "control cluster-wrong-owner passed under one seed and failed under another"
+                    .to_owned(),
+                format!(
+                    "a control has to fail, so its pass was not meant; campaign calibration, \
+                     build b1, variant v1: {runs}"
+                )
+            )]
+        );
+    }
+}
+
+/// The runs of one workload, of which a part has the class `control` and the
+/// rest none, as where two rows hold unlike facts of one profile. They share
+/// the four names of the workload, and so one signal. Rejects a comparison
+/// within each class alone, two signals under one key, and the words on a
+/// control where a run that is none takes part.
+#[test]
+fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
+    let (plain, control) = (None, Some("control"));
+    for runs in [
+        vec![(plain, "pass"), (control, "violation")],
+        vec![(control, "pass"), (plain, "violation")],
+        vec![(plain, "engine-failure"), (control, "violation")],
+        vec![
+            (plain, "pass"),
+            (plain, "violation"),
+            (control, "pass"),
+            (control, "violation"),
+        ],
+    ] {
+        let jobs: Vec<Value> = (1..)
+            .zip(&runs)
+            .map(|(run, (class, end))| {
+                let id = format!("j{run}");
+                let mut row = job(&id, "cluster-wrong-owner", run, end, None);
+                row["class"] = json!(class);
+                row["attempts"][0]["finding"] = json!(format!("{id}-0001"));
+                row
+            })
+            .collect();
+        let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
+            .into_iter()
+            .map(|signal| (signal.severity, signal.title, signal.subjects))
+            .collect();
+        assert_eq!(
+            signals,
+            [(
+                Severity::Warning,
+                "cluster-wrong-owner changes outcome with the seed".to_owned(),
+                vec![r#"["c","cluster-wrong-owner","b1","v1"]"#.to_owned()]
+            )],
+            "{runs:?}"
+        );
+    }
 }
 
 /// A control's plant takes no effect under the first seed, so the operator
@@ -1140,10 +1271,10 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
 /// replay it, and one whose replay lacks a stored digest waits behind its last
 /// step, which an operator can have started by hand and interrupted. The
 /// supervisor writes these shapes, also once the finding is resolved. It writes
-/// no wait behind a step that completed without a status, and none without a
-/// reason. Rejects a triage record of a shape that it writes that reads as
-/// held, one of the two others that does not, and a cure that takes the signal
-/// of an open group with it.
+/// no wait behind a step that completed without a status or that did not end,
+/// and none without a reason. Rejects a triage record of a shape that it writes
+/// that reads as held or as no wait, one of the others that does not read as
+/// held, and a cure that takes the signal of an open group with it.
 #[test]
 fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
     let absent = "stored replay digest or terminal is absent";
@@ -1169,6 +1300,16 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
             true,
         ),
         (
+            json!({"state": "waiting", "reason": "r",
+                   "latest": {"state": "pending", "status": null}}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "reason": "r",
+                   "latest": {"state": "running", "status": "reproduced"}}),
+            true,
+        ),
+        (
             json!({"state": "waiting", "stalled": false, "limit_hit": null,
                    "latest": {"state": "complete", "status": "reproduced"}}),
             true,
@@ -1187,16 +1328,19 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
             }));
             let signals = detect(&shown, &[]);
             assert_eq!(detectors(&signals), wanted, "{triage}: {signals:?}");
+            let label = if held { "held" } else { "waiting" };
+            assert_eq!(shown.findings[0].triage_state(), label, "{triage}");
         }
     }
 }
 
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
-/// stopped calibration. Rejects advice that opens with the start of
-/// `dispatch`, also within the sentence on the lock, which each of the three
-/// meets with a start that runs no job, a member of the report under the limit
-/// of another, and advice that turns on who reads the lock.
+/// stopped calibration. Rejects advice that tells its reader to start anything
+/// ahead of the report and of the hold, also within the sentence on the lock,
+/// which each of the three meets with a start that runs no job, a member of the
+/// report under the limit of another, and advice that turns on who reads the
+/// lock.
 #[test]
 fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
     let queued = |campaign: &str| {
@@ -1260,8 +1404,16 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
         ]
         .map(|step| advice[0].find(step));
         let in_order = places.iter().all(Option::is_some) && places.is_sorted();
-        if !in_order || !advice[0].contains(stop) {
-            missed.push(format!("{stop}: {places:?}: {}", advice[0]));
+        // What `unfit` names is no instruction, so the first `start` in the rest
+        // of the advice is the first one that its reader is told to make.
+        let told = advice[0].replace("a job too large to start", "");
+        let told = told.to_lowercase();
+        let start = told.find("start");
+        let last = ["read its report", "clear a hold that still applies"]
+            .iter()
+            .all(|step| told.find(step) < start);
+        if !in_order || !last || !advice[0].contains(stop) {
+            missed.push(format!("{stop}: {places:?}, {start:?}: {}", advice[0]));
         }
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
