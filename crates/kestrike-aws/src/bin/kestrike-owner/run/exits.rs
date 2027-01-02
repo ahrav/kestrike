@@ -119,7 +119,8 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows a reset",
+         behind any panic the process contained; the next start follows the stop of the cycle's clients, \
+         a reset, the volume's wipe and its detach, attach and bind anew",
     ),
     (
         End::Marked,
@@ -147,6 +148,15 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
          proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
     ),
 ];
+
+/// What the next start behind the end of a store cycle follows: the four acts of its operator ahead of a
+/// new cycle's first start, none of which any code checks. The last line of one owner's run holds these
+/// words (`closed` of `start`), the supervisor's line behind status 9 ends with them, and the table's
+/// words for that status name the acts in short.
+pub(crate) const NEW_CYCLE: &str = "the next start follows four acts of its operator: the stop of each \
+                                    client of the ended cycle, a reset, the wipe of the volume's whole \
+                                    metadata prefix, and the volume's detach from every host, its attach \
+                                    and its bind anew";
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
 /// start, and the labels. The table is the one table of the exit labels'

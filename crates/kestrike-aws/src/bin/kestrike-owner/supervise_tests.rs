@@ -186,7 +186,8 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
 
 /// A supervision's end names the word's status: 0 behind a stop request that was carried out; the child's
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
-/// each with the line that says what the next start waits for; and 1 behind a supervision that ended short,
+/// each with the line that says what the next start waits for, behind a cycle's end each of its operator's
+/// four acts and not the reset alone; and 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
 /// may still stand. A word that ended with status 0 or 1 behind a child's refusal would be started again by
 /// its unit: the unit's list of the statuses it does not restart behind holds the word's 2 and 9 and no
@@ -204,9 +205,16 @@ fn a_supervision_s_end_names_the_word_s_status() {
         ended_as(&Ok(Stopped::Last(2))),
         (2, Some(refused.to_owned()))
     );
+    let (ended, said) = ended_as(&Ok(Stopped::Last(9)));
+    for act in ["client", "reset", "wipe", "attach"] {
+        let named = said.as_deref().is_some_and(|said| said.contains(act));
+        assert!(named, "the line behind status 9 names no {act}: {said:?}");
+    }
     let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
-                 the next start follows a reset";
-    assert_eq!(ended_as(&Ok(Stopped::Last(9))), (9, Some(cycle.to_owned())));
+                 the next start follows four acts of its operator: the stop of each client of the ended \
+                 cycle, a reset, the wipe of the volume's whole metadata prefix, and the volume's detach \
+                 from every host, its attach and its bind anew";
+    assert_eq!((ended, said), (9, Some(cycle.to_owned())));
     let second = "refused: another supervisor holds this state directory";
     assert_eq!(
         ended_as(&Err(Failed::Supervised)),

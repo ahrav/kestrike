@@ -1283,7 +1283,7 @@ fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
     }
     let config = config.to_str().expect("a path of text");
     let reset = invoked(&["reset", "--config", config], Some(INSTANCE));
-    let removed = "reset: 2 entries removed\n".to_owned();
+    let removed = "reset: 2 entries removed; the volume is neither read nor wiped\n".to_owned();
     assert_eq!(reset, (Some(DONE), removed, String::new()));
     assert_eq!(snapshot([&owners[0], &owners[1]]), before[1]);
     for dir in [files, state] {
@@ -1790,7 +1790,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         invoked(&["reset", "--config", config], Some(INSTANCE)),
         (
             Some(DONE),
-            "reset: 2 entries removed\n".to_owned(),
+            "reset: 2 entries removed; the volume is neither read nor wiped\n".to_owned(),
             String::new()
         )
     );
@@ -1804,7 +1804,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         invoked(&["reset", "--config", config], Some(INSTANCE)),
         (
             Some(DONE),
-            "reset: 0 entries removed\n".to_owned(),
+            "reset: 0 entries removed; the volume is neither read nor wiped\n".to_owned(),
             String::new()
         )
     );

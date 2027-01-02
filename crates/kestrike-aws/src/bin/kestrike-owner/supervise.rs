@@ -231,7 +231,7 @@ use kestrike::host::time_namespace::{Source, check};
 use kestrike::native::Handoff;
 use kestrike::storage::{BootClock, ServingClock};
 
-use crate::run::{Words, exited};
+use crate::run::{NEW_CYCLE, Words, exited};
 
 /// A stop request was carried out and no child is left; for `status`, the record was read and its lines
 /// were handed to standard output; for `launch`, the three digests were read and printed; for `page`, an
@@ -463,7 +463,7 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
         Ok(Stopped::Last(code)) => {
             let line = format!(
                 "the child ended with status {code}, the end of its store cycle: no next child is started, \
-                 and the next start follows a reset"
+                 and {NEW_CYCLE}"
             );
             (CYCLE, Some(line))
         }

@@ -116,7 +116,7 @@ use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
-use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
+use super::exits::{End, LABELS, NEW_CYCLE, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
@@ -1253,7 +1253,7 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
                 Cycle::Ended(ended) => ended.to_string(),
                 Cycle::Unproven => "cycle: the cycle's end is not proven".to_owned(),
             };
-            line.push_str(&format!("; {ended}: the next start follows a reset"));
+            line.push_str(&format!("; {ended}: {NEW_CYCLE}"));
             (End::Cycle, line)
         }
     }

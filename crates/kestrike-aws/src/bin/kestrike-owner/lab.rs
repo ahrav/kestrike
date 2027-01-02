@@ -279,7 +279,10 @@ impl Lab<'_> {
             self.swept("reset", report, state);
         }
         match ended {
-            Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
+            Ok(removed) => self.ended(
+                DONE,
+                format!("reset: {removed} entries removed; the volume is neither read nor wiped"),
+            ),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),
         }
     }

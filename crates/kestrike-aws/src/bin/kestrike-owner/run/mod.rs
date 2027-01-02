@@ -111,7 +111,7 @@ mod tenure;
 
 #[cfg(test)]
 pub(crate) use exits::ENDS;
-pub(crate) use exits::exited;
+pub(crate) use exits::{NEW_CYCLE, exited};
 pub(crate) use start::{Words, invoked};
 
 #[cfg(test)]
