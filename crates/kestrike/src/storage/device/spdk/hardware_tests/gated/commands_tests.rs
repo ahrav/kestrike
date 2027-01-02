@@ -4600,6 +4600,43 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     }
 }
 
+/// The units of a case that hands `hosted_over` a launch of its own and no unit. `hosted_over` asks of its
+/// units that a held start can be launched over them; a case over `()` launches none, and each body ends a
+/// case that reaches it with its own text.
+impl super::super::cell::units::Units for () {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        panic!("Units::active was called on the units of a case that lists none")
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        panic!("Units::stop was called on the units of a case that stops none")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        panic!("Units::launched_over was called on the units of a case that shows none")
+    }
+}
+
+impl super::super::cell::units::Runner for () {
+    fn run(&mut self, _: &[String]) -> Result<(), super::super::cell::units::Unlaunched> {
+        panic!("Runner::run was called on the units of a case that launches none")
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        panic!("Runner::deadline was called on the units of a case that waits for none")
+    }
+
+    fn shows(
+        &mut self,
+        _: &str,
+        _: &std::path::Path,
+        _: u64,
+        _: Option<&super::super::cell::inputs::Launch>,
+    ) -> Result<bool, String> {
+        panic!("Runner::shows was called on the units of a case that shows none")
+    }
+}
+
 #[test]
 fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_every_host() {
     use super::super::cell::binding::Manifest;

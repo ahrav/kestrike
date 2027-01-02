@@ -683,6 +683,40 @@ pub(crate) fn carried(
     Ok((pattern, puts))
 }
 
+/// `formed` is the acts and the shape that [`carried`] sizes a start's tenure over, by the steps of
+/// `carried` up to its shape: the workload's one admitted read, held to `workload_sha256`, the digest of
+/// the start's first read; the exercise's acts and shape of those bytes; and that shape of the sizing's
+/// kind, behind a takeover's cut of the named extents and as a standing cut of the cycle shapes it.
+/// `carried` hands those steps to no caller, and cases hold its text as it stands, so they are stated
+/// again here, and a case holds the two texts equal. A start's rule on a state of a fill ([`reached`])
+/// decides on what this returns.
+///
+/// # Errors
+///
+/// As [`carried`] up to its shape.
+fn formed(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+    cpus: Option<Cpus>,
+) -> Result<(super::super::cell::pattern::Pattern, Shape), String> {
+    exercise.supported_under(Composition::Cache { named: None })?;
+    let workload = commands::admitted_workload(exercise)?;
+    if sha256_of(&workload) != workload_sha256 {
+        return Err(format!(
+            "{}: the workload changed behind its first read",
+            super::super::cell::inputs::Reader::name("WORKLOAD")
+        ));
+    }
+    let (acts, shape) = exercise.shaped(&workload, cpus)?;
+    let base = &exercise.base;
+    let (shape, _) = super::cut::shaped(
+        &base.state,
+        takeover::shortened(sizing::kinded(shape)?, crash.takeover)?,
+    )?;
+    Ok((acts, shape))
+}
+
 fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &ebs)
 }
@@ -1803,15 +1837,9 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
-/// The gated start's command: [`start_kinded`] for the network-disk kind over [`hosted_over`]'s caller and the
-/// host's service manager, as [`start_with`] composes them, under the launch [`instant::launched`]: the cell's
-/// launch for every start but a held one, whose unit holds at a state of the open.
+/// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
 fn start_command(var: Var<'_>) -> i32 {
-    let start = |var: Var<'_>, caller: (u32, (u32, &Host)), launch: Launch<'_>| {
-        let units = |base: &Base| Systemd::new(base.limit_s);
-        start_kinded(var, caller, &networked, units, launch)
-    };
-    hosted_over(var, start, &instant::launched)
+    start_with(var, &networked)
 }
 
 fn networked(
@@ -1875,7 +1903,11 @@ pub(super) fn hosted(
     hosted_over(var, start, &commands::launched)
 }
 
-pub(super) fn hosted_over<U>(
+/// `hosted_over` runs `start` for the caller of this host with the launch of a gated start: `launched`, the
+/// launch its caller hands it, for every start but a held one, whose unit holds at a state of its open
+/// ([`instant::launched`]). Every gated start passes here, so the held start's dispatch stands once, behind
+/// the one composition that the two disk kinds share ([`start_with`]).
+pub(super) fn hosted_over<U: super::super::cell::units::Runner>(
     var: Var<'_>,
     start: impl FnOnce(Var<'_>, (u32, (u32, &Host)), Launch<'_, U>) -> i32,
     launched: Launched<'_, U>,
@@ -1893,14 +1925,14 @@ pub(super) fn hosted_over<U>(
         var,
         (0, (own_euid(), &host)),
         &|exercise, held, manifest, units, binder, workload_sha256| {
-            launched(
+            instant::launched(
                 var,
                 held,
                 binder,
                 (exercise, manifest, workload_sha256),
                 units,
                 (clocks, host_time),
-                (0, &host),
+                ((0, &host), launched),
             )
         },
     )
@@ -1968,7 +2000,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         Ok(clock) => clock,
         Err(why) => return usage(&why),
     };
-    if let Err(why) = untimed_hold(var, &crash) {
+    if let Err(why) = untimed_hold(var, &crash).and_then(|()| one_exercise(var, &crash)) {
         return usage(&why);
     }
     let kind = |binder: Binder, word: Option<&str>| kinded(var, binder, word, crash);
@@ -1981,7 +2013,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
-            if let Err(why) = reached(var, exercise) {
+            if let Err(why) = reached(var, exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
             let base = &exercise.base;
@@ -2039,6 +2071,30 @@ pub(super) fn untimed_hold(var: Var<'_>, crash: &Given) -> Result<(), String> {
     untimed_form(true, crash.takeover)
 }
 
+/// `one_exercise` holds a start to one exercise: a start whose word names a state of the write path, which
+/// arms the writes record for the exercise of a held write, is given no form of a takeover. The crash's check
+/// judges a takeover's cycle and the gated check a state's, and each refuses the other's cycle, so a start
+/// that armed both would begin a cycle that no check gives a verdict. A state beside a point is refused by
+/// what the words arm ([`arms`]). The rule reads the start's words alone and stands ahead of its bind and
+/// of its first read of the state directory.
+///
+/// # Errors
+///
+/// One line that names the takeover's variable with its form and the instant's variable with its state.
+pub(super) fn one_exercise(var: Var<'_>, crash: &Given) -> Result<(), String> {
+    let (Ok(Some(state)), Some(form)) = (named(var), crash.takeover) else {
+        return Ok(());
+    };
+    Err(format!(
+        "{}: a start takes no form of a takeover ({}) beside the state {} of {}: the crash's check judges \
+         a takeover's cycle and the gated check a state's, and neither judges a cycle of both",
+        Reader::name(takeover::TAKEOVER),
+        form.word(),
+        state.name(),
+        Reader::name(instant::INSTANT),
+    ))
+}
+
 /// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
 ///
 /// # Errors
@@ -2061,62 +2117,69 @@ pub(super) fn ahead_of_launch(
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
-/// `reached` holds the workload of `exercise` to the state of a fill that the words of `var` name, ahead
-/// of the start's bind: the hold of that state takes the write its name tells only over a fill of more
-/// than one write command. A fill's record, its header's bytes and the object's, leaves in commands of
-/// one buffer of the shape, and its first buffer, which holds the header, leaves last. A record that is
-/// no longer than that buffer is one write command, which holds the header as well.
+/// `reached` holds what a start's workload gives its owner, `formed`, to the state of a fill that the words
+/// of `var` name, ahead of the start's bind: the hold of that state takes the write its name tells only
+/// over a fill of more than one write command. A fill's record, its header's bytes and the object's, leaves
+/// in commands of one buffer of the shape, and its first buffer, which holds the header, leaves last. A
+/// record that is no longer than that buffer is one write command, which holds the header as well.
 ///
-/// Under `segment-write` and `segment-landed` the hold takes the tenure's first payload write, so the
-/// record of the pattern's first fill is longer than the buffer: over a shorter one the line would name a
-/// segment where the header's write was held. Under `header-write` and `header-landed` the hold takes the
-/// first payload write that starts below the one before it, which only a fill of more than one command
-/// gives, so the record of one fill of the pattern is longer than the buffer. Both starts of a cycle
-/// take the same words and the same workload, and each is held to the rule. Every other state, and a
-/// start whose words name none, pass.
+/// Under `segment-write` and `segment-landed` the hold takes the tenure's first payload write, whichever
+/// fill issues it, so every class of the workload gives a record longer than the buffer: a record of one
+/// command would have its header's write held where the line names a later segment. Under `header-write`
+/// and `header-landed` the hold takes the first payload write that starts below the one before it, which
+/// only a fill of more than one command gives, so the record of one fill of the pattern is longer than the
+/// buffer. Both starts of a cycle take the same words and the same workload, and each is held to the rule.
+/// Every other state, and a start whose words name none, pass.
 ///
-/// The rule reads the shape's buffer and the record's length as the sizing's own storage lays it out. It
-/// does not read what a volume that joins its writes makes of two records.
+/// The rule decides on what the start's owner gets: the acts, the shape and the record's layout that
+/// [`carried`] sizes the tenure over, the shape of a standing cut and of a takeover's form among them, as
+/// [`formed`] states them again, from bytes held to `workload_sha256`, the digest of the start's first
+/// read. It reads the record's length as the sizing's own storage lays it out. It does not read what a
+/// volume that joins its writes makes of two records.
 ///
 /// # Errors
 ///
-/// The refusal of the workload or of its shape, and the rule, with the state, the record's length and the
-/// buffer's.
-pub(super) fn reached(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
+/// As [`formed`], a workload that changed behind the start's first read among them; the refusal of the
+/// shape's record; and the rule, with the state, the record's length and the buffer's.
+pub(super) fn reached(
+    var: Var<'_>,
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+) -> Result<(), String> {
     let Ok(Some(state)) = named(var) else {
         return Ok(());
     };
-    let first = matches!(state, Instant::SegmentWrite | Instant::SegmentLanded);
-    if !first && !matches!(state, Instant::HeaderWrite | Instant::HeaderLanded) {
+    let every = matches!(state, Instant::SegmentWrite | Instant::SegmentLanded);
+    if !every && !matches!(state, Instant::HeaderWrite | Instant::HeaderLanded) {
         return Ok(());
     }
-    let workload = commands::admitted_workload(exercise)?;
-    let (acts, shape) = exercise.shaped(&workload, None)?;
-    let shape = sizing::kinded(shape)?;
+    let (acts, shape) = formed(exercise, workload_sha256, crash, None)?;
     let buffer = u64::from(shape.values().buffer_bytes);
     let record = shape
         .fixture(crate::storage::IO_UNIT, 1, 1)?
         .record
         .validate();
     let record = record.map_err(|error| format!("the sizing: the record: {error:?}"))?;
-    let length = |act: &super::super::cell::pattern::Act| {
-        let class = acts.classes()[acts.class(act.key)];
+    let length = |class: &super::super::cell::ops::Class| {
         let lengths = (u32::try_from(class.metadata), u32::try_from(class.body));
         match lengths {
             (Ok(metadata), Ok(body)) => record.layout(metadata, body).record_len(),
             _ => u64::MAX,
         }
     };
-    let fills = acts.acts().into_iter().filter(|act| act.op == Op::Fill);
-    let lengths: Vec<u64> = fills.map(|act| length(&act)).collect();
-    let (held, longest) = match first {
-        true => ("the pattern's first fill", lengths.first().copied()),
-        false => (
-            "the longest fill of the pattern",
-            lengths.iter().copied().max(),
-        ),
+    let (held, judged) = match every {
+        true => {
+            let shortest = acts.classes().iter().map(length).min();
+            ("the shortest class of the workload", shortest)
+        }
+        false => {
+            let fills = acts.acts().into_iter().filter(|act| act.op == Op::Fill);
+            let longest = fills.map(|act| length(&acts.classes()[acts.class(act.key)]));
+            ("the longest fill of the pattern", longest.max())
+        }
     };
-    match longest {
+    match judged {
         Some(length) if length > buffer => Ok(()),
         _ => Err(format!(
             "{}: the state {} is not reached: the record of {held} is {} bytes with its header, no longer \
@@ -2124,9 +2187,11 @@ pub(super) fn reached(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
              the header; {}",
             Reader::name("WORKLOAD"),
             state.name(),
-            longest.unwrap_or(0),
-            match first {
-                true => "a segment state holds a later segment of the first fill's record",
+            judged.unwrap_or(0),
+            match every {
+                true =>
+                    "a segment state holds the tenure's first payload write, so every class of the \
+                     workload gives a record longer than that buffer",
                 false =>
                     "a header state holds the header's segment of a fill of more than one command",
             }

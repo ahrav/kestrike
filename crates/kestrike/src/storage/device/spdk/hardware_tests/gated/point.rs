@@ -10,18 +10,25 @@
 //!   already `Err`.
 //! - CREDIT-BY-HIT: [`ruled`] requires a warm open and an exact `reuse` hit before the judged session's
 //!   first refill.
-//! - LINE-BESIDE-ITS-RECORDS: [`credited`] passes a trip record for a line of a hold only beside the writes
-//!   record whose header states its tenure and the tenure record of its start, the two records the
-//!   cycle's next start holds a trip record to.
+//! - LINE-BY-THE-CHECK'S-RULES: [`credited`] passes the records of a cycle for a line of a hold by no rule
+//!   of its own. Behind the trip record that [`held`] admits, it calls the functions by which the cycle's
+//!   check and its next start admit the same records: no form of a takeover and no record of a crash
+//!   exercise ([`super::check::unarmed_cycle`]), the start history with no owner's record above its last
+//!   start, that start's record, the writes record as the check replays it for the next start
+//!   ([`super::check::replayed`]) and the trip record as the reading takes it beside that replay
+//!   ([`reading::tripped`]).
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::cell::exercise::entered;
+use super::super::cell::commands::{PATTERN, patterned};
+use super::super::cell::exercise::{Exercise, started};
 use super::super::cell::inputs::Base;
+use super::super::cell::ledger::{self, BOUNDS, LEDGER, Ledger};
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
+use super::super::cell::units::none_above;
 use super::crash::Reused;
 use super::hold::{Removed, TRIP, Trip, WRITES};
 use super::instant::Instant;
@@ -82,38 +89,93 @@ fn stood(
     Ok(Some(trip))
 }
 
-/// `credited` is whether a line of the hold of start `ordinal` at `point` may stand: the trip record of
-/// that start and point stands ([`held`]) beside the two records that the cycle's next start holds it
-/// to, the writes record whose header states the trip record's tenure ([`super::hold::armed`]) and the
-/// tenure record of that start ([`super::commands::written`]). It is `false` where no trip record
-/// stands.
+/// `credited` is whether a line of the hold of start `ordinal` at `point` may stand over the records of
+/// `dir`, ahead of the cycle's cut. It is `false` where no trip record stands ([`held`]). Behind a trip
+/// record that stands it holds no rule of its own: it asks the records what the cycle's check and its next
+/// start will ask them, by their functions, in this order.
+///
+/// - No start of the cycle was given a form of a takeover and no record of a crash exercise stands, as the
+///   check's witness reads the cycle it judges ([`super::check::unarmed_cycle`]).
+/// - `ordinal` is the last start of the history, no record that only an owner writes stands above it
+///   ([`none_above`]), and its start record reads as this run's and cycle's ([`started`]), as the cell's
+///   check and its fill read the last start.
+/// - The writes record replays for the start that the directory numbers next, under the bytes of the
+///   exercise, states `point`, was armed by no point, and its writer left its start record, by its digest,
+///   and its tenure record ([`super::check::replayed`]), as the check admits the record it judges a
+///   reading by.
+/// - The trip record is of that record's tenure, states the hold of the record's last line and, for a
+///   landed hold, the digests of the write whose completion that record lacks ([`reading::tripped`]), as
+///   the next start's reading and the check take it.
 ///
 /// # Errors
 ///
-/// As [`held`]; and, for a trip record that stands, the reason where no writes record stands, where
-/// its header states another tenure than the trip record, where the writes record or the tenure record
-/// does not read, and where the tenure record of the start does not stand as the run's and cycle's.
+/// As [`held`]; and, for a trip record that stands, the refusal of each function named above, and the
+/// reason where `ordinal` is not the history's last start.
 pub(super) fn credited(
     dir: &Path,
     (base, ordinal): (&Base, u64),
     point: Instant,
 ) -> Result<bool, String> {
-    let Some(trip) = stood(dir, (base, ordinal), point)? else {
+    if stood(dir, (base, ordinal), point)?.is_none() {
         return Ok(false);
-    };
-    let refused = |lacks: &str| {
-        format!(
-            "{TRIP} of start {ordinal} stands beside {lacks}: the cycle's next start refuses the trip \
-             record there"
-        )
-    };
-    if super::hold::standing(dir)? != Some(trip.of) {
-        return Err(refused(&format!("no {WRITES} of its tenure")));
     }
-    match entered(dir, ordinal, base)? {
-        true => Ok(true),
-        false => Err(refused("no tenure record of that start")),
+    let within = Base {
+        state: dir.to_path_buf(),
+        ..base.clone()
+    };
+    let last = super::check::unarmed_cycle(&within)?;
+    if last != ordinal {
+        return Err(format!(
+            "{TRIP} is of start {ordinal}, and the cycle's last start is {last}"
+        ));
     }
+    none_above(dir, last)?;
+    started(dir, last, base)?;
+    let next = Start {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ordinal: last
+            .checked_add(1)
+            .ok_or("the cycle's starts are past u64")?,
+    };
+    let replay = super::check::replayed(dir, &next, point, base.bytes)?;
+    Ok(reading::tripped(dir, &replay)?.is_some())
+}
+
+/// `filled` reads the two records of a cycle's fill in the state directory of `exercise`, ahead of the
+/// cycle's cut, by the functions the cell's check reads them by, and returns the ledger, or `None` where
+/// none stands. It holds no rule of its own. The pattern record stands as the exact text that `exercise`
+/// and `workload` make ([`patterned`]), which that check demands of an open it accepts. The ledger is
+/// read through a descriptor of its own that writes nothing and takes no lock, by the reader that the
+/// ledger's open runs ([`ledger::streamed`]): its header is this cycle's, each row is one the header
+/// admits, and bytes behind the last line feed, which an append in flight leaves, are dropped.
+///
+/// # Errors
+///
+/// The refusal of [`patterned`], a pattern record that does not stand, a ledger that is no regular file or
+/// does not open, and the ledger's own refusal ([`ledger::refusal`]).
+pub(super) fn filled(exercise: &Exercise, workload: &[u8]) -> Result<Option<Ledger>, String> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if !patterned(exercise, workload)?.1 {
+        return Err(format!(
+            "no {PATTERN} stands beside {TRIP}: the cycle's check takes no open beside none"
+        ));
+    }
+    let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+    let opened = (std::fs::OpenOptions::new().read(true))
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(exercise.base.state.join(LEDGER));
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unread(error)),
+    };
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err("the ledger is no regular file".to_owned());
+    }
+    let (reader, header) = (std::io::BufReader::new(file), exercise.header());
+    let read = ledger::streamed(reader, Some(&header), BOUNDS, &mut Vec::new());
+    read.map(|read| Some(read.ledger)).map_err(ledger::refusal)
 }
 
 /// For `judged`'s check, `met` verifies `interrupted`'s hold at `point`.

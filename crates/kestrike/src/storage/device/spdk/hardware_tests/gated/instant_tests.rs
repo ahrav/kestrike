@@ -3,8 +3,9 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::os::unix::fs::MetadataExt;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::super::cell::binding::{Binder, Host};
@@ -29,19 +30,20 @@ use super::super::cell::units::{
     Live, Runner, Stopped as UnitStopped, Units, Unlaunched, unit_name,
 };
 use super::commands::{
-    Cased, Worded, admitted, arms, earlier, owner_under, reached, recorded, start_under, worded,
+    Cased, Worded, admitted, arms, earlier, one_exercise, owner_under, reached, recorded,
+    start_under, worded,
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::crash::Shared;
 use super::hold::{self, Armed, Arming, Header, PENDING, PIECE, TRIP, Trip, WRITES, Writes};
 use super::instant::{
-    ARM, INSTANT, Instant, Listing, Look, Synced, WORDS, crash_words, held_at, held_fill,
-    held_filled, held_printed, held_submitted, named, observed, watched,
+    ARM, Gate, INSTANT, Instant, Look, Owned, Synced, WORDS, crash_words, dispatched, held_at,
+    held_fill, held_filled, held_printed, held_submitted, named, observed, own_row, watched,
 };
 use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape};
-use super::reading::{Observed, READING, Report, Road, Start, launched};
+use super::reading::{self, Observed, READING, Report, Road, Start, launched};
 use super::reading_tests::By;
 use crate::bind::authority_tests::owner_setup;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1671,14 +1673,61 @@ fn entered_as(cycle: &Cycle, ordinal: u64) {
     state::publish(&cycle.state, &name, record.as_bytes()).unwrap();
 }
 
+/// `written_as` writes the writes record of the tenure that `trip` states, whole, as that tenure's wrapper
+/// leaves it at its hold: the header, the line of the regions the hold was armed by, the line of the
+/// driver's attach and, last, the line of the held write that `trip` states.
+fn written_as(cycle: &Cycle, trip: &Trip) {
+    let dir = cycle.state.as_path();
+    // A suffix state's write lies in the delta region, so such a record states regions that put that
+    // region round the hold; every other record states the regions of the reading's cases, whose
+    // payload begins at the first slot's unit.
+    let unit = PIECE as u64;
+    let armed = match trip.of.instant {
+        Instant::SuffixWrite | Instant::SuffixLanded => {
+            let (delta, payload) = (trip.start - 32 * unit, trip.start + 64 * unit);
+            let armed = serde_json::json!({ "armed": {
+                "instant": trip.of.instant.name(), "delta": delta, "payload": payload,
+            } });
+            format!("{armed}\n")
+        }
+        _ => String::new(),
+    };
+    let attach = super::reading_tests::attach();
+    let begun = format!("{}{armed}{attach}\n", trip.of.line());
+    std::fs::write(dir.join(WRITES), begun).unwrap();
+    let held = super::reading_tests::held_beside(dir, trip.kept, (trip.start, trip.len));
+    assert_eq!(
+        held.of, trip.of,
+        "the hold's line under the trip record's header"
+    );
+}
+
+/// `sized_as` publishes the gated record of the start `ordinal` of `cycle` as its owner writes it ahead
+/// of its first device command, with the seed and the key count `pattern` that the owner sized by.
+fn sized_as(cycle: &Cycle, ordinal: u64, pattern: (u64, u64)) {
+    let base = cycle.base();
+    let record = serde_json::json!({
+        "form": 3, "run": base.run, "cycle": base.cycle, "ordinal": ordinal, "owner": "gated",
+        "why": "w", "checkpoint_named": false, "seeded": [], "played": ["attachment-listing"],
+        "seed": pattern.0, "keys": pattern.1, "queue": null, "ceiling_ns": 1_000_000,
+        "recovery": null, "first_publish": null,
+    });
+    let name = record_name("gated", ordinal);
+    state::publish(&cycle.state, &name, format!("{record}\n").as_bytes()).unwrap();
+}
+
+/// The seed and the key count of the cases' cycle, as [`Cycle`] words them.
+const SIZED: (u64, u64) = (7, 8);
+
 /// `tripped` publishes the records a hold of the start `ordinal` of the cycle `of` at `instant` stands
-/// behind, as that start's owner leaves them once its hold stands: the tenure record of its entry, the
-/// writes record with the header of that tenure, which the owner begins ahead of its first driver, and,
+/// behind, as that start's owner leaves them once its hold stands: the tenure record of its entry, its
+/// gated record, the writes record of that tenure with the line of its held write ([`written_as`]) and,
 /// last, the trip record ([`trip_of`]).
 fn tripped(cycle: &Cycle, (of, ordinal): (u64, u64), instant: Instant) -> Trip {
     entered_as(cycle, ordinal);
+    sized_as(cycle, ordinal, SIZED);
     let trip = trip_of(cycle, (of, ordinal), instant);
-    std::fs::write(cycle.state.join(WRITES), trip.of.line()).unwrap();
+    written_as(cycle, &trip);
     published(cycle, trip)
 }
 
@@ -1699,6 +1748,17 @@ struct Listed {
     stopped: Vec<String>,
     unit: String,
     row: Option<bool>,
+    /// The state column of the unit's row: `active` but where a case says otherwise.
+    state: Option<String>,
+    /// Whether the unit's environment is the one the asking start submitted, and whether it states the
+    /// state directory that is asked for.
+    own: (bool, bool),
+    /// What each read of a unit's environment was asked: the unit with the start's state directory,
+    /// ordinal and launch, or with the device and inode of a state directory.
+    shown: Vec<(String, std::path::PathBuf, u64, Option<Launch>)>,
+    over: Vec<(String, (u64, u64))>,
+    /// Whether a row that names no unit stands beside the unit's own row.
+    beside: bool,
 }
 
 impl Units for Listed {
@@ -1710,10 +1770,15 @@ impl Units for Listed {
             } else {
                 "a row".to_owned()
             },
-            state: Some("active".to_owned()),
+            state: self.state.clone(),
             named,
         });
-        Ok(live.into_iter().collect())
+        let beside = live.as_ref().filter(|_| self.beside).map(|_| Live {
+            unit: "a row".to_owned(),
+            state: None,
+            named: false,
+        });
+        Ok(live.into_iter().chain(beside).collect())
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<UnitStopped, String> {
@@ -1721,8 +1786,12 @@ impl Units for Listed {
         Ok(UnitStopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        self.over.push((unit.to_owned(), state));
+        match self.own.1 && unit == self.unit {
+            true => Ok(()),
+            false => Err("its KESTRIKE_CELL_STATE_ID names another state directory".to_owned()),
+        }
     }
 }
 
@@ -1739,11 +1808,13 @@ impl Runner for Listed {
     fn shows(
         &mut self,
         unit: &str,
-        _: &std::path::Path,
-        _: u64,
-        _: Option<&Launch>,
+        state: &std::path::Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
     ) -> Result<bool, String> {
-        Ok(unit == self.unit)
+        let asked = (unit.to_owned(), state.to_owned(), ordinal, launch.cloned());
+        self.shown.push(asked);
+        Ok(self.own.0 && unit == self.unit)
     }
 }
 
@@ -1759,11 +1830,8 @@ fn held_start(cycle: &Cycle, instant: Instant, units: &mut Listed, sync: Synced<
         Binder::new(cycle.host.clone(), cycle.state.clone()),
         Given::default(),
     );
-    let now = Cell::new(0_u64);
-    let clock = || {
-        now.set(now.get() + 1_000_000);
-        Some(now.get())
-    };
+    let now = AtomicU64::new(0);
+    let clock = || Some(now.fetch_add(1_000_000, Ordering::AcqRel) + 1_000_000);
     let (released, mut out) = (Cell::new(0), Vec::new());
     let digest = sha256_of(custody::WORKLOAD);
     let unopened = held_submitted(
@@ -1788,9 +1856,7 @@ fn held_start(cycle: &Cycle, instant: Instant, units: &mut Listed, sync: Synced<
 fn listed(cycle: &Cycle, row: Option<bool>) -> Listed {
     Listed {
         ran: 0,
-        stopped: Vec::new(),
-        unit: unit_name(&cycle.base(), 1),
-        row,
+        ..shown(cycle, 1, row)
     }
 }
 
@@ -1962,16 +2028,19 @@ fn the_held_launch_states_the_cell_s_steps_ahead_of_the_unit_s_submit() {
     let own = include_str!("instant.rs");
     let held = steps(body(own, "\nfn held_launched("), "\n    let unopened = {");
     assert_eq!(held, cell, "the held launch's steps and the cell's");
-    let launch = "None => commands::launched(var, held, binder, given, units, clocks, caller),";
+    let launch = "|units| cell(var, held, binder, given, units, clocks, caller),";
     let launched = body(own, "\npub(super) fn launched<");
     assert_eq!(launched.matches(launch).count(), 1, "{launched}");
     let plain = "Ok(None) => return commands::fill_as(var, (owner, caller), connect),";
     let fill = body(own, "\nfn fill_under<");
     assert_eq!(fill.matches(plain).count(), 1, "{fill}");
-    let command = body(include_str!("commands.rs"), "\nfn start_command(");
-    let hosted = "    hosted_over(var, start, &instant::launched)";
-    assert_eq!(command.matches(hosted).count(), 1, "{command}");
-    assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
+    let hosted = body(include_str!("commands.rs"), "\npub(super) fn hosted_over<");
+    assert_eq!(hosted.matches("instant::launched(").count(), 1, "{hosted}");
+    assert_eq!(
+        hosted.matches("((0, &host), launched),").count(),
+        1,
+        "{hosted}"
+    );
 }
 
 /// The lines a fill printed, which the case's owner reads while the fill's second thread writes them.
@@ -2062,6 +2131,8 @@ struct Filled {
     asked: Vec<Request>,
     rows: usize,
     lined: Option<bool>,
+    /// The units the fill read, with what each read of a unit's environment was asked.
+    units: Listed,
 }
 
 /// `shown` is the units of `cycle` as a fill's listing shows them: the unit of the start `last` by its
@@ -2072,6 +2143,11 @@ fn shown(cycle: &Cycle, last: u64, row: Option<bool>) -> Listed {
         stopped: Vec::new(),
         unit: unit_name(&cycle.base(), last),
         row,
+        state: Some("active".to_owned()),
+        own: (true, true),
+        shown: Vec::new(),
+        over: Vec::new(),
+        beside: false,
     }
 }
 
@@ -2083,33 +2159,97 @@ fn filled(
     owner: (usize, &dyn Fn(), Ends, Duration),
     seams: (Shared<'_>, Synced<'_>),
 ) -> Filled {
-    filled_under(cycle, lines, at, owner, seams, Some(true))
+    filled_under(cycle, lines, at, owner, seams, sent(cycle, Some(true)))
+}
+
+/// `exercised` is the exercise of `cycle` with its workload's bytes and the pattern that both give: the
+/// one exercise that a fill's pattern record, its acts and its ledger come from.
+fn exercised(cycle: &Cycle) -> (Exercise, Vec<u8>, Pattern) {
+    let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+    let workload = exercise.snapshot().expect("the cycle's workload");
+    let (acts, _) = exercise
+        .shaped(&workload, None)
+        .expect("the cycle's pattern");
+    (exercise, workload, acts)
+}
+
+/// `opened_as` publishes the open record and the ready record of the start `last` of `cycle`, as an
+/// owner that opened cold under the cases' session leaves them ahead of a fill's first act. Both state
+/// the launch [`LAUNCHED`] of that start over the cycle's state directory.
+fn opened_as(cycle: &Cycle, last: u64) {
+    let held = std::fs::metadata(&cycle.state).unwrap();
+    let launch = Launch {
+        id: LAUNCHED.to_owned(),
+        state: (held.dev(), held.ino()),
+    };
+    let base = Base {
+        launch: Some(launch),
+        ..cycle.base()
+    };
+    let open = open_record(&base, last, &opened_cold());
+    state::publish(&cycle.state, &record_name("open", last), open.as_bytes()).unwrap();
+    readied(&base, last, &sha256_of(custody::WORKLOAD)).unwrap();
+}
+
+/// What a fill of the cases sends its acts over: the ledger it writes, and the seams a case hands it.
+struct Sent<'s> {
+    /// The header of the ledger the fill appends to: the cycle's own, but for a foreign ledger.
+    ledger: super::super::cell::ledger::Header,
+    /// The acts the fill sends: the cycle's own pattern's, but for a foreign ledger.
+    acts: Pattern,
+    row: Option<bool>,
+    /// What a case does to the units ahead of the fill.
+    units: &'s dyn Fn(&mut Listed),
+    /// Whether the system gives the fill's watcher a thread.
+    threads: bool,
+}
+
+/// `sent` is what a fill of `cycle` sends its acts over where every part is the cycle's own exercise's
+/// and the listing shows the unit of the fill's start as `row` says.
+fn sent(cycle: &Cycle, row: Option<bool>) -> Sent<'static> {
+    let (exercise, _, acts) = exercised(cycle);
+    Sent {
+        ledger: exercise.header(),
+        acts,
+        row,
+        units: &|_| (),
+        threads: true,
+    }
 }
 
 /// `filled_under` runs `held_fill` of the state `instant` for the last start `last` of `cycle` against an
 /// owner that acknowledges `acks` acts, then runs `hold` and ends the next act as `ends` says, waiting at
-/// most `patience` where it answers nothing, over the cycle's pattern record and a listing of the
-/// cycle's units that shows that start's unit as `row` says ([`shown`]). The fill writes its lines to
-/// `lines`. Its limit is one second of the clock `now`, and `sync` is its sync of the state directory.
+/// most `patience` where it answers nothing, over the open and ready records of that start, the cycle's
+/// pattern record and what `over` gives: a ledger, the acts and a listing of the cycle's units
+/// ([`sent`]). The fill writes its lines to `lines`. Its limit is one second of the clock `now`, and
+/// `sync` is its sync of the state directory.
 fn filled_under(
     cycle: &Cycle,
     lines: &Mutex<Vec<u8>>,
+    at: (u64, Instant),
+    owner: (usize, &dyn Fn(), Ends, Duration),
+    seams: (Shared<'_>, Synced<'_>),
+    over: Sent<'_>,
+) -> Filled {
+    filled_through(cycle, (lines, &mut Lines(lines)), at, owner, seams, over)
+}
+
+/// `filled_through` is [`filled_under`] with the fill's lines written through `out`, which a case hands
+/// in where it holds the writer; the owner reads `lines` for a line that stands.
+fn filled_through(
+    cycle: &Cycle,
+    (lines, out): (&Mutex<Vec<u8>>, &mut (impl std::io::Write + Send)),
     (last, instant): (u64, Instant),
     (acks, hold, ends, patience): (usize, &dyn Fn(), Ends, Duration),
     (now, sync): (Shared<'_>, Synced<'_>),
-    row: Option<bool>,
+    over: Sent<'_>,
 ) -> Filled {
-    let base = Base {
-        limit_s: 1,
-        ..cycle.base()
-    };
+    let (mut exercise, workload, _) = exercised(cycle);
+    exercise.base.limit_s = 1;
     patterned_as(cycle);
+    opened_as(cycle, last);
     let dir = cycle.state.as_path();
-    let (acts, ledger) = (
-        super::commands_tests::acts(),
-        super::commands_tests::header(),
-    );
-    let mut book = blank_book(dir, &ledger).unwrap();
+    let mut book = blank_book(dir, &over.ledger).unwrap();
     let mut call = Parking {
         session: SESSION,
         acks,
@@ -2120,23 +2260,45 @@ fn filled_under(
         asked: Vec::new(),
         lined: None,
     };
-    let start = (&base, last, SESSION);
-    let out = (&mut Lines(lines), now);
-    let units = Mutex::new(shown(cycle, last, row));
-    let listing = || units.lock().unwrap().active("", 0);
-    let seams = (sync, &listing as Listing<'_>);
-    let result = held_fill(&mut call, &mut book, start, &acts, instant, out, seams);
-    drop(book);
+    let fill = (&exercise, workload.as_slice(), last, SESSION);
+    let out = (out, now);
+    let mut units = shown(cycle, last, over.row);
+    (over.units)(&mut units);
+    let held = std::fs::metadata(dir).unwrap();
+    let owned = Owned {
+        units: Mutex::new(&mut units),
+        base: &exercise.base,
+        stated: dir,
+        id: (held.dev(), held.ino()),
+        now,
+    };
+    let threads = over.threads;
+    let result = held_fill(
+        &mut call,
+        &mut book,
+        fill,
+        &over.acts,
+        instant,
+        out,
+        (sync, &owned, |scope, watcher| match threads {
+            true => std::thread::Builder::new().spawn_scoped(scope, watcher),
+            false => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
+        }),
+    );
+    drop((book, owned));
     // The rows are read from the ledger's text, with no lock: a child that another case forked while
-    // the book was open can still hold the book's lock.
+    // the book was open can still hold the book's lock. Bytes that a case left behind the last line
+    // feed are no row.
     let text = std::fs::read_to_string(dir.join(LEDGER)).unwrap();
-    let rows = Ledger::parse(&text, Some(&ledger)).unwrap();
+    let whole = text.rfind('\n').map_or("", |feed| &text[..=feed]);
+    let rows = Ledger::parse(whole, Some(&over.ledger)).unwrap();
     Filled {
         result,
         printed: String::from_utf8(lines.lock().unwrap().clone()).unwrap(),
         asked: call.asked,
         rows: rows.lines.len(),
         lined: call.lined,
+        units,
     }
 }
 
@@ -2147,9 +2309,9 @@ const NOW: Shared<'static> = &clock_us;
 const LONG: Duration = Duration::from_secs(20);
 const BRIEF: Duration = Duration::from_millis(100);
 
-/// The requests of the first `count` acts of the cases' pattern, as the cell's fill sends them.
-fn requests(count: usize) -> Vec<Request> {
-    let acts = super::commands_tests::acts();
+/// The requests of the first `count` acts of the pattern of `cycle`, as the cell's fill sends them.
+fn requests(cycle: &Cycle, count: usize) -> Vec<Request> {
+    let (_, _, acts) = exercised(cycle);
     let asked = |act| super::commands_tests::asked(&acts, act);
     acts.acts().into_iter().take(count).map(asked).collect()
 }
@@ -2204,7 +2366,8 @@ fn topped_up(out: &std::io::PipeWriter) -> usize {
 fn a_fill_prints_its_state_s_line_once_while_its_owner_holds_and_fails_with_no_line_where_none_holds()
  {
     let held = Instant::SegmentWrite;
-    let every = super::commands_tests::acts().acts().len();
+    let every = exercised(&Cycle::new()).2.acts().len();
+    assert!(every > 2, "premise: the cases' pattern holds a third act");
     let line = "\nINSTANT segment-write\n";
     for (row, acks, holds) in [
         ("a hold under the third act", 2, true),
@@ -2219,7 +2382,7 @@ fn a_fill_prints_its_state_s_line_once_while_its_owner_holds_and_fails_with_no_l
         let owner = (acks, &hold as &dyn Fn(), Ends::Channel, patience);
         let lines = Mutex::new(Vec::new());
         let fill = filled(&cycle, &lines, (1, held), owner, (NOW, SYNCED));
-        let asked = requests((acks + 1).min(every));
+        let asked = requests(&cycle, (acks + 1).min(every));
         assert_eq!(fill.asked, asked, "{row}: the requests the owner took");
         match holds {
             true => {
@@ -2229,10 +2392,9 @@ fn a_fill_prints_its_state_s_line_once_while_its_owner_holds_and_fails_with_no_l
             }
             false => {
                 let why = fill.result.expect_err(row);
-                assert!(
-                    why.ends_with("the state segment-write was not reached"),
-                    "{why}"
-                );
+                assert!(why.contains("no confirmed record was seen"), "{why}");
+                assert!(why.ends_with("of the state segment-write"), "{why}");
+                assert!(!why.contains("not reached"), "{why}");
                 assert_eq!(why.contains("the channel ended"), acks < every, "{why}");
                 assert_eq!((fill.printed.as_str(), fill.rows), ("", acks), "{row}");
             }
@@ -2243,7 +2405,7 @@ fn a_fill_prints_its_state_s_line_once_while_its_owner_holds_and_fails_with_no_l
     let suffix = Instant::SuffixWrite;
     entered_as(&cycle, 1);
     let trip = trip_of(&cycle, (cycle.base().cycle, 1), suffix);
-    std::fs::write(cycle.state.join(WRITES), trip.of.line()).unwrap();
+    written_as(&cycle, &trip);
     // The hold comes behind the last acknowledgment: the fill's first reading of its wait's clock
     // publishes the trip record.
     let (dir, record, came) = (cycle.state.clone(), trip.line(), AtomicBool::new(false));
@@ -2283,7 +2445,7 @@ fn a_fill_s_line_stands_behind_the_confirmed_trip_record_of_its_own_start_and_st
         (
             "one whose publish is pending",
             (0, 2, held, true),
-            Some("was not reached"),
+            Some("no confirmed record was seen"),
         ),
         ("the last start's own", (0, 2, held, false), None),
     ];
@@ -2339,15 +2501,27 @@ fn at_the_open_under(
     cycle: &Cycle,
     lines: &Mutex<Vec<u8>>,
     instant: Instant,
-    (now, sync): (Shared<'_>, Synced<'_>),
+    seams: (Shared<'_>, Synced<'_>),
     row: Option<bool>,
+) -> (i32, String) {
+    let last = last_start(&cycle.state).expect("the cycle's starts");
+    let mut units = shown(cycle, last, row);
+    at_the_open_with(cycle, lines, instant, seams, &mut units)
+}
+
+/// `at_the_open_with` is [`at_the_open_under`] over the units `units`, which a case reads behind the
+/// fill for what each read of a unit's environment was asked.
+fn at_the_open_with(
+    cycle: &Cycle,
+    lines: &Mutex<Vec<u8>>,
+    instant: Instant,
+    (now, sync): (Shared<'_>, Synced<'_>),
+    units: &mut Listed,
 ) -> (i32, String) {
     let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
     let out = (&mut Lines(lines), now);
-    let last = last_start(&cycle.state).expect("the cycle's starts");
-    let mut units = shown(cycle, last, row);
     let fill = (exercise, own_euid());
-    let exit = held_filled(fill, instant, unconnected, out, (sync, &mut units));
+    let exit = held_filled(fill, instant, unconnected, out, (sync, units));
     (
         exit,
         String::from_utf8(lines.lock().unwrap().clone()).unwrap(),
@@ -2387,27 +2561,31 @@ fn a_fill_at_a_state_of_the_open_prints_its_line_behind_the_held_start_s_trip_re
 }
 
 /// A line of a hold stands only beside the two records that the cycle's next start holds the trip record
-/// to: the writes record whose header states the trip record's tenure, and the tenure record of its
-/// start. The same confirmed trip record stands in each row. Alone, beside a writes record of another
-/// tenure, and beside no tenure record, the held start prints no `HELD` and is unwound as a failed
-/// start, and neither fill prints `INSTANT`: the next start would refuse each of them, and the cycle
-/// could not be judged. Beside both records each of the three prints its line.
+/// to: the writes record of the trip record's tenure, with the line of its held write, and the tenure
+/// record of its start. The same confirmed trip record stands in each row. Alone, beside a writes record
+/// of another tenure, and beside no tenure record, the held start prints no `HELD` and is unwound as a
+/// failed start, and neither fill prints `INSTANT`: the next start would refuse each of them, and the
+/// cycle could not be judged. Beside both records each of the three prints its line.
 #[test]
 fn a_line_of_a_hold_stands_only_beside_the_writes_record_and_the_tenure_record_of_its_start() {
-    let unwritten = "beside no cell-writes of its tenure";
     let rows = [
-        ("the trip record alone", false, None, Some(unwritten)),
+        (
+            "the trip record alone",
+            false,
+            None,
+            Some("no cell-writes stands"),
+        ),
         (
             "a writes record of another tenure",
             true,
             Some(false),
-            Some(unwritten),
+            Some("and the words name"),
         ),
         (
             "no tenure record",
             false,
             Some(true),
-            Some("beside no tenure record of that start"),
+            Some("its tenure record does not stand"),
         ),
         ("both records", true, Some(true), None),
     ];
@@ -2417,13 +2595,14 @@ fn a_line_of_a_hold_stands_only_beside_the_writes_record_and_the_tenure_record_o
             if entered {
                 entered_as(cycle, 1);
             }
+            sized_as(cycle, 1, SIZED);
             let own = written.map(|own| if own { instant } else { other });
             if let Some(instant) = own {
-                let header = Header {
+                let of = Header {
                     instant,
                     ..trip.of.clone()
                 };
-                std::fs::write(cycle.state.join(WRITES), header.line()).unwrap();
+                written_as(cycle, &Trip { of, ..trip.clone() });
             }
             published(cycle, trip);
         };
@@ -2659,10 +2838,11 @@ fn a_fill_s_line_comes_behind_the_sync_of_its_state_directory_and_a_failed_sync_
 }
 
 /// A trip record behind the limit does not win. Once the end of the fill's wait stands, the watcher reads
-/// the clock behind its read of the record and prints no line for a record it read at or behind that end,
-/// or under a clock that gives no reading. The clock's reading takes the record's entry away, so a look
-/// that read the clock ahead of the record would find none. A fill at a state of the open whose clock
-/// gives no reading prints no line either.
+/// the clock behind its read of the record and prints no line for a record it read at or behind that end.
+/// A clock that gives no reading behind the sync gives no line in any look, ahead of the wait's start as
+/// well: such a look is placed against no end. The clock's reading takes the record's entry away, so a
+/// look that read the clock ahead of the record would find none. A fill at a state of the open whose
+/// clock gives no reading prints no line either.
 #[test]
 fn a_trip_record_read_at_or_behind_the_end_of_the_fill_s_wait_prints_no_line() {
     const END: u64 = 1_000_000;
@@ -2673,9 +2853,10 @@ fn a_trip_record_read_at_or_behind_the_end_of_the_fill_s_wait_prints_no_line() {
     patterned_as(&cycle);
     let trip = trip_of(&cycle, (cycle.base().cycle, 1), held);
     let (base, dir) = (cycle.base(), cycle.state.as_path());
-    std::fs::write(dir.join(WRITES), trip.of.line()).unwrap();
+    written_as(&cycle, &trip);
     let rows = [
-        (None, None, true),
+        (None, Some(END), true),
+        (None, None, false),
         (Some(END), Some(END - 1), true),
         (Some(END), Some(END), false),
         (Some(END), Some(END + 1), false),
@@ -2689,14 +2870,21 @@ fn a_trip_record_read_at_or_behind_the_end_of_the_fill_s_wait_prints_no_line() {
             std::fs::remove_file(&entry).unwrap();
             reading
         };
-        let (done, word, limit) = (AtomicBool::new(true), OnceLock::new(), Mutex::new(end));
+        let (done, gate, limit) = (AtomicBool::new(true), Gate::default(), Mutex::new(end));
         let units = Mutex::new(shown(&cycle, 1, Some(true)));
-        let listing = || units.lock().unwrap().active("", 0);
+        let living = || {
+            let rows = units.lock().unwrap().active("", 0)?;
+            match own_row(&rows, &unit_name(&base, 1)) {
+                true => Ok(()),
+                false => Err("the unit does not run".to_owned()),
+            }
+        };
         let look = Look {
-            fill: Some(&listing),
+            fill: None,
+            live: Some(&living),
             sync: SYNCED,
             within: (&limit, &now),
-            word: Some(&word),
+            word: Some(&gate),
         };
         let mut out = Vec::new();
         let printed = watched((dir, (&base, 1), held), &done, &look, &mut out);
@@ -2760,7 +2948,7 @@ fn a_trip_record_explains_a_call_that_the_hold_ended_and_hides_no_other_failure_
         FAILED_SYNCS.set(u32::from(ends == Ends::Acked));
         let fill = filled(&cycle, &lines, (1, held), owner, (NOW, SYNCED));
         FAILED_SYNCS.set(0);
-        assert_eq!(fill.asked, requests(1), "{row}");
+        assert_eq!(fill.asked, requests(&cycle, 1), "{row}");
         match failed {
             None => assert_eq!(
                 (fill.result, fill.printed.as_str(), fill.lined),
@@ -2870,22 +3058,33 @@ fn worked(cycle: &mut Cycle, body: u64) {
 }
 
 /// `segment-*` names the write that was held. The hold of a segment state takes the tenure's first
-/// payload write, which is a later segment of the first fill's record only where that record is longer
-/// than one buffer of the shape, 16,384 bytes: a record that fits one buffer is one write command, which
-/// holds the header as well. The record of a class of 48 metadata bytes and `body` body bytes is 168
-/// bytes longer than its body here: the 48, the header's 108 fixed bytes and three table entries of 4
-/// bytes, for a payload of two windows of 8,192 bytes. So a body of 16,216 bytes gives a record of
-/// exactly one buffer. Under a segment state, and under a header state, which needs a fill of more than
-/// one write command, the start's rule refuses a workload whose record is one byte short of the buffer
-/// and one that fills it exactly, and takes one that is one byte longer. Under a suffix state, under a
-/// state of the open, under the control arm and with no state it takes each of them. Over the cases' own
-/// workload, of one class that fits a buffer and one that does not, a header state is reached, and a
-/// segment state where the pattern's first fill is of the longer class. The gated start holds its
-/// workload to the rule ahead of its launch.
+/// payload write, whichever fill issues it, which is a later segment of a fill's record only where that
+/// record is longer than one buffer of the shape, 16,384 bytes: a record that fits one buffer is one
+/// write command, which holds the header as well. The record of a class of 48 metadata bytes and `body`
+/// body bytes is 168 bytes longer than its body here: the 48, the header's 108 fixed bytes and three
+/// table entries of 4 bytes, for a payload of two windows of 8,192 bytes. So a body of 16,216 bytes gives
+/// a record of exactly one buffer. Under a segment state, and under a header state, which needs a fill of
+/// more than one write command, the start's rule refuses a workload whose record is one byte short of the
+/// buffer and one that fills it exactly, and takes one that is one byte longer. Under a suffix state,
+/// under a state of the open, under the control arm and with no state it takes each of them.
+///
+/// Under a segment state every class of the workload gives a record longer than the buffer. The cases'
+/// own workload holds one class that fits a buffer and one that does not: a header state is reached over
+/// it, and a segment state is refused whichever class the pattern's first fill is of, a first fill of
+/// the longer class among them.
+///
+/// The rule decides on what the start's owner gets, from bytes of the digest of the start's first read:
+/// a workload that changed behind that read is refused and not read as it then stands. The gated start
+/// holds its workload to the rule ahead of its launch.
 #[test]
 fn a_gated_start_refuses_a_state_of_a_fill_that_its_workload_cannot_reach() {
     const EDGE: u64 = 16_384 - 168;
     let refused = "one write command";
+    let held = |cycle: &Cycle| {
+        let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+        let digest = cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone();
+        reached(&cycle.var(), &exercise, &digest, &Given::default())
+    };
     for (arm, state, bound) in [
         (Some("event"), Some("segment-write"), true),
         (None, Some("segment-landed"), true),
@@ -2901,8 +3100,9 @@ fn a_gated_start_refuses_a_state_of_a_fill_that_its_workload_cannot_reach() {
             let mut cycle = Cycle::new();
             worded_as(&mut cycle, arm, state);
             worked(&mut cycle, body);
-            let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
-            let reached = reached(&cycle.var(), &exercise);
+            // The tenure's slot pool holds the acts of four keys of this one class.
+            cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+            let reached = held(&cycle);
             match !bound || body > EDGE {
                 true => assert_eq!(reached, Ok(()), "{row}"),
                 false => {
@@ -2913,22 +3113,94 @@ fn a_gated_start_refuses_a_state_of_a_fill_that_its_workload_cannot_reach() {
         }
     }
     let mut cycle = Cycle::new();
-    let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
-    let (pattern, _) = exercise.loaded().unwrap();
-    let fills = (pattern.acts().into_iter()).filter(|act| act.op == Op::Fill);
-    let first = fills.map(|act| pattern.class(act.key)).next();
-    let longer = first.map(|class| pattern.classes()[class].body == 200_000);
     worded_as(&mut cycle, None, Some("header-landed"));
-    assert_eq!(reached(&cycle.var(), &exercise), Ok(()), "a longer class");
-    worded_as(&mut cycle, None, Some("segment-write"));
-    let reaches = reached(&cycle.var(), &exercise).is_ok();
-    assert_eq!(Some(reaches), longer, "the first fill's class: {first:?}");
+    assert_eq!(held(&cycle), Ok(()), "a longer class, under a header state");
+    let mut firsts = std::collections::BTreeSet::new();
+    for seed in 0..32_u64 {
+        cycle.vars.insert(Reader::name("SEED"), seed.to_string());
+        let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+        let (pattern, _) = exercise.loaded().unwrap();
+        let fills = (pattern.acts().into_iter()).filter(|act| act.op == Op::Fill);
+        let first = fills.map(|act| pattern.class(act.key)).next();
+        let longer = first.map(|class| pattern.classes()[class].body == 200_000);
+        firsts.insert(longer);
+        for state in ["segment-write", "segment-landed"] {
+            worded_as(&mut cycle, None, Some(state));
+            let why = held(&cycle).expect_err("a class that fits one buffer");
+            let told = why.contains(refused) && why.contains("every class of the workload");
+            assert!(
+                told,
+                "seed {seed}, {state}, a longer first fill {longer:?}: {why}"
+            );
+        }
+    }
+    assert_eq!(
+        firsts.into_iter().collect::<Vec<_>>(),
+        [Some(false), Some(true)],
+        "premise: a first fill of each class among the seeds"
+    );
+    let mut cycle = Cycle::new();
+    worded_as(&mut cycle, None, Some("header-write"));
+    worked(&mut cycle, EDGE + 1);
+    cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+    assert_eq!(
+        held(&cycle),
+        Ok(()),
+        "premise: a class of more than one buffer"
+    );
+    let first = cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone();
+    worked(&mut cycle, EDGE + 2);
+    cycle.vars.insert(Reader::name("WORKLOAD_SHA256"), first);
+    let changed = held(&cycle).expect_err("a workload of another digest than the first read's");
+    assert!(
+        changed.contains("the workload changed behind its first read"),
+        "{changed}"
+    );
     let source = include_str!("commands.rs");
     let start = &source[source.find("\npub(crate) fn start_kinded<").unwrap()..];
     let start = &start[..start.find("\n}\n").unwrap()];
-    let rule = start.find("reached(var, exercise)");
+    let rule = start.find("reached(var, exercise, workload_sha256, &crash)");
     let launch = start.find("launch(exercise, held, manifest, units, binder, workload_sha256)");
     assert!(rule.is_some() && rule < launch, "{start}");
+    let rule = &source[source.find("\npub(super) fn reached(").unwrap()..];
+    let rule = &rule[..rule.find("\n}\n").unwrap()];
+    for read in ["admitted_workload(", "snapshot(", ".shaped("] {
+        assert!(
+            !rule.contains(read),
+            "the rule reads no workload of its own: {read}"
+        );
+    }
+    // `formed` states again the steps of `carried` up to the tenure's shape, which `carried` hands to no
+    // caller: the two texts are equal but for their spacing and the cut's counts, which the rule does
+    // not read.
+    let steps = |opens: &str, ends: &str| {
+        let body = &source[source.find(opens).unwrap()..];
+        let body = &body[body.find("    exercise.supported_under(").unwrap()..];
+        let body = &body[..body.find(ends).unwrap()];
+        body.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let carried = steps(
+        "\npub(crate) fn carried(",
+        "    let width = Workload::parse(",
+    );
+    let formed = steps("\nfn formed(", "    Ok((acts, shape))");
+    for step in [
+        "admitted_workload(exercise)?",
+        "exercise.shaped(&workload,cpus)?",
+    ] {
+        assert_eq!(
+            carried.matches(step).count(),
+            1,
+            "premise: {step}: {carried}"
+        );
+    }
+    let formed = formed.replace("let(shape,_)=", "let(shape,cut)=");
+    assert_eq!(
+        formed, carried,
+        "the steps `formed` states again and `carried`'s"
+    );
 }
 
 /// `INSTANT` is said of a live unit alone, as `HELD` is. The same hold stands in each row, with its three
@@ -2968,7 +3240,8 @@ fn a_fill_prints_its_line_only_where_a_listing_names_its_start_s_own_unit_behind
         let owner = (1, &hold as &dyn Fn(), Ends::Channel, patience);
         let lines = Mutex::new(Vec::new());
         let seams = (NOW, SYNCED);
-        let fill = filled_under(&cycle, &lines, (1, held), owner, seams, listed);
+        let over = sent(&cycle, listed);
+        let fill = filled_under(&cycle, &lines, (1, held), owner, seams, over);
         match refused {
             None => assert_eq!(
                 (fill.result, fill.printed.as_str()),
@@ -2982,4 +3255,1140 @@ fn a_fill_prints_its_line_only_where_a_listing_names_its_start_s_own_unit_behind
             }
         }
     }
+}
+
+/// ONE-EXERCISE at the start. A start whose word names a state of the write path arms the exercise of a
+/// held write and takes no other: beside a form of a takeover it ends with 2 ahead of its units and of its
+/// launch, with one line that names the takeover's variable, the form, the state and the instant's
+/// variable; beside a point it ends with 2 ahead of its launch, by what the words arm. The twins are told
+/// no such line: a form with no state, and a state with no form. The wrong form this turns away is a start
+/// that launches an owner under both, whose cycle neither check judges.
+#[test]
+fn a_start_at_a_state_of_the_write_path_takes_no_form_of_a_takeover_and_no_point() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_start_at_a_state_of_the_write_path_takes_no_form_of_a_takeover_and_no_point",
+        std::time::Duration::from_secs(120),
+        || {
+            let host = Host::system();
+            let started = |state: Option<&str>, point: Option<&str>, form: Option<&str>| {
+                let mut cycle = Cycle::new();
+                cycle.manifested();
+                worded_as(&mut cycle, Some("event"), state);
+                for (name, word) in [
+                    ("KESTRIKE_CELL_POINT", point),
+                    ("KESTRIKE_CELL_TAKEOVER", form),
+                ] {
+                    if let Some(word) = word {
+                        cycle.vars.insert(name.to_owned(), word.to_owned());
+                    }
+                }
+                let (made, launched) = (Cell::new(0), Cell::new(0));
+                let var = cycle.var();
+                let start = || {
+                    start_under(
+                        &var,
+                        (own_euid(), (0, &host)),
+                        |_| {
+                            made.set(made.get() + 1);
+                            lingering()
+                        },
+                        |_, _, _, _, _, _| {
+                            launched.set(launched.get() + 1);
+                            7
+                        },
+                    )
+                };
+                let (exit, told) = heard(start);
+                (exit, (made.get(), launched.get()), told)
+            };
+            let one = "a start takes no form of a takeover";
+            let namespaced = host.in_initial_pid_namespace().ok() == Some(true);
+            let states = Instant::ALL.into_iter();
+            for state in states.filter(|state| *state != Instant::RootSlotLanded) {
+                let name = state.name();
+                for form in ["self", "foreign", "refused"] {
+                    let row = format!("{name} beside the form {form}");
+                    let (exit, counts, told) = started(Some(name), None, Some(form));
+                    assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
+                    let line = format!(
+                        "KESTRIKE_CELL_TAKEOVER: {one} ({form}) beside the state {name} of \
+                         KESTRIKE_CELL_INSTANT: "
+                    );
+                    assert!(told.contains(&line), "{row}: {told}");
+                }
+                let row = format!("{name} beside a point");
+                let (exit, (_, launched), told) = started(Some(name), Some("segment-write"), None);
+                assert_eq!((exit, launched), (Some(2), 0), "{row}: {told}");
+                // What the words arm is read behind the cell's admission of the command's host.
+                if namespaced {
+                    let beside = "KESTRIKE_CELL_POINT: it admits no word beside a state of";
+                    assert!(told.contains(beside), "{row}: {told}");
+                }
+            }
+            for (state, form) in [(None, Some("self")), (Some("segment-write"), None)] {
+                let (_, _, told) = started(state, None, form);
+                assert!(!told.contains(one), "{state:?}, {form:?}: {told}");
+            }
+        },
+    );
+}
+
+/// ONE-EXERCISE at the fill. A fill at a state takes the cycle of a state of the write path and no other.
+/// Over a cycle whose last start was given a form of a takeover, and over one whose last start a crash's
+/// point armed, which its armed record states, each fill ends with 2 ahead of any record and of any act:
+/// the fill at the open lays no pattern record, and the fill of a state of a fill reaches no connection
+/// and makes no ledger. The hold's own records stand whole in each row, so the wrong form this turns away
+/// is a fill that prints its line behind them over a cycle that the gated check refuses.
+#[test]
+fn a_fill_at_a_state_exits_2_over_a_cycle_of_a_takeover_or_of_a_point_ahead_of_any_record_or_act() {
+    let (open, held) = (Instant::ActivationWrite, Instant::SegmentWrite);
+    let formed = |cycle: &Cycle| {
+        let form = super::takeover::Form::read(&|_| Some("self".into())).unwrap();
+        super::takeover::lodged(&cycle.base(), 1, form).unwrap();
+    };
+    let pointed = |cycle: &Cycle| {
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        let point = instants::pointed(&|_| Some("segment-write".into())).unwrap();
+        let given = Given {
+            instant: point.map(instants::Instant::Point),
+            ..Given::default()
+        };
+        instants::Armed::lodged(dir, &base, 1, &given).unwrap();
+    };
+    type Lay<'l> = &'l dyn Fn(&Cycle);
+    let rows: [(&str, Lay<'_>, &str); 2] = [
+        ("a form of a takeover", &formed, "cell-takeover.1"),
+        ("a start that a point armed", &pointed, "cell-armed.1"),
+    ];
+    for (row, lay, record) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        tripped(&cycle, (cycle.base().cycle, 1), open);
+        lay(&cycle);
+        assert!(
+            cycle.state.join(record).exists(),
+            "{row}: premise: {record}"
+        );
+        let lines = Mutex::new(Vec::new());
+        let ended = at_the_open(&cycle, &lines, open, (NOW, SYNCED));
+        assert_eq!(ended, (2, String::new()), "{row}: the fill at the open");
+        assert!(
+            !cycle.state.join(PATTERN).exists(),
+            "{row}: no pattern record"
+        );
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        opened_as(&cycle, 1);
+        tripped(&cycle, (cycle.base().cycle, 1), held);
+        lay(&cycle);
+        let reached = Cell::new(false);
+        let connect =
+            |_: &Exercise, _: &Pattern, _: &Opening| -> Result<Parking<'static>, String> {
+                reached.set(true);
+                Err("the case ends the fill at its connection".to_owned())
+            };
+        let (exercise, ..) = exercised(&cycle);
+        let (lines, mut units) = (Mutex::new(Vec::new()), shown(&cycle, 1, Some(true)));
+        let out = (&mut Lines(&lines), NOW);
+        let fill = (exercise, own_euid());
+        let exit = held_filled(fill, held, connect, out, (SYNCED, &mut units));
+        let left = (exit, reached.get(), cycle.state.join(LEDGER).exists());
+        assert_eq!(
+            left,
+            (2, false, false),
+            "{row}: the fill of a state of a fill"
+        );
+        assert_eq!(lines.lock().unwrap().as_slice(), b"", "{row}: no line");
+    }
+}
+
+/// The launch that the cases' open record states, and that a fill's read of a live owner then asks by.
+const LAUNCHED: &str = "0123456789abcdef0123456789abcdef";
+
+/// A line of a hold is said of a live owner: a unit that the listing shows under the start's own name as
+/// one that runs, and that the cell's read of its environment holds for this start. The same hold stands
+/// in each row, with its records whole. A held start and a fill of a state of a fill ask the cell's
+/// `shows` with the state directory their words name, the start's ordinal and the start's launch, which
+/// the fill takes from the open record with the device and inode of the directory it holds. A fill at a
+/// state of the open finds no record of the held start's launch and asks the cell's `launched_over` with
+/// that device and inode. A queued job, a row with no state and a unit of this name over another state
+/// directory give no line. The wrong form this turns away is a line behind any row that bears the unit's
+/// name.
+#[test]
+fn a_line_of_a_hold_is_said_of_a_unit_that_runs_and_that_the_cell_s_read_holds_for_its_start() {
+    let (open, held) = (Instant::RootSlotWrite, Instant::HeaderWrite);
+    type Shown = (Option<&'static str>, (bool, bool));
+    let rows: [(&str, Shown, bool); 4] = [
+        (
+            "a unit that runs, of this start",
+            (Some("active"), (true, true)),
+            true,
+        ),
+        (
+            "a queued job",
+            (Some("start waiting job"), (true, true)),
+            false,
+        ),
+        ("a row with no state", (None, (true, true)), false),
+        (
+            "a unit over another state directory",
+            (Some("active"), (false, false)),
+            false,
+        ),
+    ];
+    for (row, (state, own), lined) in rows {
+        let set = |units: &mut Listed| {
+            units.state = state.map(str::to_owned);
+            units.own = own;
+        };
+        // The held start.
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        tripped(&cycle, (cycle.base().cycle, 1), open);
+        let mut units = listed(&cycle, Some(true));
+        set(&mut units);
+        let (unopened, line, released, _) = held_start(&cycle, open, &mut units, SYNCED);
+        let ended = (unopened.is_ok(), line.as_str(), released);
+        // A start hands no device back while a unit that is not shown as its own may run.
+        let expected = match (lined, own.0) {
+            (true, _) => (true, "\nHELD root-slot-write\n", 0),
+            (false, true) => (false, "", 1),
+            (false, false) => (false, "", 0),
+        };
+        assert_eq!(ended, expected, "{row}: the held start");
+        let (base, dir) = (cycle.base(), cycle.state.clone());
+        if state == Some("active") {
+            let asked = (units.unit.clone(), dir.clone(), 1, base.launch.clone());
+            assert!(units.shown.contains(&asked), "{row}: {:?}", units.shown);
+        }
+        // The fill at the open.
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        tripped(&cycle, (cycle.base().cycle, 1), open);
+        let lines = Mutex::new(Vec::new());
+        let mut units = shown(&cycle, 1, Some(true));
+        set(&mut units);
+        let ended = at_the_open_with(&cycle, &lines, open, (NOW, SYNCED), &mut units);
+        let expected = match lined {
+            true => (0, "\nINSTANT root-slot-write\n".to_owned()),
+            false => (1, String::new()),
+        };
+        assert_eq!(ended, expected, "{row}: the fill at the open");
+        let entry = std::fs::metadata(&cycle.state).unwrap();
+        let over = match state == Some("active") {
+            true => vec![(units.unit.clone(), (entry.dev(), entry.ino()))],
+            false => Vec::new(),
+        };
+        assert_eq!((&units.over, units.shown.len()), (&over, 0), "{row}");
+        // The fill of a state of a fill.
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let hold = || drop(tripped(&cycle, (of, 1), held));
+        let patience = if lined { LONG } else { BRIEF };
+        let owner = (1, &hold as &dyn Fn(), Ends::Channel, patience);
+        let lines = Mutex::new(Vec::new());
+        let over = Sent {
+            units: &set,
+            ..sent(&cycle, Some(true))
+        };
+        let fill = filled_under(&cycle, &lines, (1, held), owner, (NOW, SYNCED), over);
+        let printed = if lined {
+            "\nINSTANT header-write\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            (fill.result.is_ok(), fill.printed.as_str()),
+            (lined, printed),
+            "{row}: the fill"
+        );
+        let entry = std::fs::metadata(&cycle.state).unwrap();
+        let launch = Launch {
+            id: LAUNCHED.to_owned(),
+            state: (entry.dev(), entry.ino()),
+        };
+        let asked = (
+            fill.units.unit.clone(),
+            cycle.state.clone(),
+            1,
+            Some(launch),
+        );
+        if state == Some("active") {
+            assert!(
+                fill.units.shown.contains(&asked),
+                "{row}: {:?}",
+                fill.units.shown
+            );
+        }
+        assert_eq!(
+            fill.units.over,
+            [],
+            "{row}: the open record states the launch"
+        );
+    }
+}
+
+/// A held start's wait leaves out of the cell's listing its own unit's row alone. Beside that row, which
+/// shows the unit live behind the hold's records, a row that names no unit stays in the listing: it is no
+/// proof of the start's own unit, the cell's wait goes on, and the start ends at its limit with no line.
+/// The wrong form this turns away is a wait that drops each row that may be the unit's.
+#[test]
+fn a_held_start_s_wait_leaves_out_its_own_unit_s_row_and_no_row_that_names_no_unit() {
+    let held = Instant::ActivationWrite;
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    tripped(&cycle, (cycle.base().cycle, 1), held);
+    let mut units = listed(&cycle, Some(true));
+    units.beside = true;
+    let (unopened, line, released, _) = held_start(&cycle, held, &mut units, SYNCED);
+    let reasons = unopened.expect_err("a row that names no unit beside the start's own");
+    let limit = "the open record did not stand inside the limit";
+    assert!(
+        reasons.iter().any(|told| told.contains(limit)),
+        "{reasons:?}"
+    );
+    assert_eq!((line.as_str(), released), ("", 1), "{reasons:?}");
+}
+
+/// The pattern record a fill's line stands beside is this cycle's, byte for byte: the text that the fill's
+/// own exercise and workload make, which the cell's check demands of an open it accepts. Over a hold whose
+/// records stand whole, a pattern record of another workload, seed or key count at the cycle's name gives
+/// no line, and neither does none. The wrong form this turns away is a look that asks only whether some
+/// pattern record stands.
+#[test]
+fn a_fill_s_line_stands_beside_the_pattern_record_of_its_own_exercise_alone() {
+    let held = Instant::HeaderWrite;
+    let (own, _) = patterned(&exercised(&Cycle::new()).0, custody::WORKLOAD).unwrap();
+    let rows = [
+        ("the fill's own text", Some(own.clone()), None),
+        (
+            "another workload's",
+            Some(own.replace(&sha256_of(custody::WORKLOAD), &sha256_of(b"other"))),
+            Some("names another workload, seed or key count"),
+        ),
+        (
+            "another seed's",
+            Some(own.replace("\"seed\":7", "\"seed\":8")),
+            Some("names another workload, seed or key count"),
+        ),
+        (
+            "none",
+            None,
+            Some("no cell-pattern stands beside cell-trip"),
+        ),
+    ];
+    for (row, standing, refused) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let hold = || {
+            match &standing {
+                Some(text) => state::publish(&cycle.state, PATTERN, text.as_bytes()).unwrap(),
+                None => std::fs::remove_file(cycle.state.join(PATTERN)).unwrap(),
+            }
+            tripped(&cycle, (of, 1), held);
+        };
+        let patience = refused.map_or(LONG, |_| BRIEF);
+        let owner = (1, &hold as &dyn Fn(), Ends::Channel, patience);
+        let lines = Mutex::new(Vec::new());
+        let fill = filled(&cycle, &lines, (1, held), owner, (NOW, SYNCED));
+        match refused {
+            None => assert_eq!(
+                (fill.result, fill.printed.as_str()),
+                (Ok(()), "\nINSTANT header-write\n"),
+                "{row}"
+            ),
+            Some(why) => {
+                let told = fill.result.expect_err(row);
+                assert!(told.contains(why), "{row}: {told}");
+                assert_eq!(fill.printed, "", "{row}: {told}");
+            }
+        }
+    }
+}
+
+/// A fill at a state of the open holds its seed and its key count to the held start's, as that start's
+/// own record states them: the gated record its owner writes ahead of its first device command. Over a
+/// hold whose records stand whole, a gated record of another seed or of another key count, and no gated
+/// record, each end the fill with 2, with no line and no pattern record laid; the fill's own pair prints
+/// the line. The wrong form this turns away is a fill that lays the pattern record of another pattern
+/// than the one the held owner sized its layout by.
+#[test]
+fn a_fill_at_a_state_of_the_open_holds_its_seed_and_its_keys_to_the_held_start_s() {
+    let held = Instant::ActivationWrite;
+    let rows = [
+        ("the fill's own seed and keys", Some(SIZED), 0),
+        ("another seed", Some((SIZED.0 + 1, SIZED.1)), 2),
+        ("another key count", Some((SIZED.0, SIZED.1 * 2)), 2),
+        ("no gated record", None, 2),
+    ];
+    for (row, stated, exit) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        tripped(&cycle, (cycle.base().cycle, 1), held);
+        let gated = cycle.state.join(record_name("gated", 1));
+        match stated {
+            Some(pattern) => sized_as(&cycle, 1, pattern),
+            None => std::fs::remove_file(&gated).unwrap(),
+        }
+        let lines = Mutex::new(Vec::new());
+        let ended = at_the_open(&cycle, &lines, held, (NOW, SYNCED));
+        let line = match exit {
+            0 => "\nINSTANT activation-write\n".to_owned(),
+            _ => String::new(),
+        };
+        assert_eq!(ended, (exit, line), "{row}");
+        let laid = cycle.state.join(PATTERN).exists();
+        assert_eq!(laid, exit == 0, "{row}: the pattern record");
+    }
+}
+
+/// `landed_as` lays the records of a landed hold of the start 1 of `cycle` at `instant`, as its owner
+/// leaves them: the tenure record, the gated record, the writes record with the line of the write whose
+/// completion the hold withheld, of the bytes `wrote`, and the hold's line behind it, and, last, the trip
+/// record, whose new image is of the bytes `held`.
+fn landed_as(cycle: &Cycle, instant: Instant, (wrote, held): (&[u8], &[u8])) -> Trip {
+    entered_as(cycle, 1);
+    sized_as(cycle, 1, SIZED);
+    let trip = Trip {
+        kept: false,
+        new: vec![sha256_of(held)],
+        prefixes: Trip::prefixes(held),
+        ..trip_of(cycle, (cycle.base().cycle, 1), instant)
+    };
+    let dir = cycle.state.as_path();
+    let write = super::reading_tests::write(0, trip.start, wrote);
+    let begun = format!(
+        "{}{}\n{write}\n",
+        trip.of.line(),
+        super::reading_tests::attach()
+    );
+    std::fs::write(dir.join(WRITES), begun).unwrap();
+    super::reading_tests::held_beside(dir, false, (trip.start, trip.len));
+    published(cycle, trip)
+}
+
+/// The last look asks the records what the cycle's next start and its check will ask of them, by their
+/// own functions. Each row lays a hold whose trip record is the start's own and stands confirmed, and
+/// spoils one record that the old look did not read: a writes record of its header alone, one whose last
+/// line states another hold than the trip record, a landed hold whose write's line states other bytes than
+/// the trip record, an owner's record above the last start, and a start record that does not read as a
+/// start's. The line's rule refuses each with the reason of the function that the check or the next start
+/// runs, and the fill prints no line. Whole records, kept and landed, give the line. The wrong form this
+/// turns away is a look that holds the trip record to the header of the writes record alone.
+#[test]
+fn a_line_stands_only_over_records_that_the_next_start_and_the_check_admit() {
+    let (open, landed) = (Instant::ActivationWrite, Instant::SegmentLanded);
+    let piece = |fill: u8| vec![fill; PIECE];
+    type Lay<'l> = &'l dyn Fn(&Cycle);
+    let whole: Lay<'_> = &|cycle| drop(tripped(cycle, (cycle.base().cycle, 1), open));
+    let header_alone: Lay<'_> = &|cycle| {
+        entered_as(cycle, 1);
+        sized_as(cycle, 1, SIZED);
+        let trip = trip_of(cycle, (cycle.base().cycle, 1), open);
+        std::fs::write(cycle.state.join(WRITES), trip.of.line()).unwrap();
+        published(cycle, trip);
+    };
+    let another_hold: Lay<'_> = &|cycle| {
+        entered_as(cycle, 1);
+        sized_as(cycle, 1, SIZED);
+        let trip = trip_of(cycle, (cycle.base().cycle, 1), open);
+        let other = Trip {
+            start: trip.start + PIECE as u64,
+            ..trip.clone()
+        };
+        written_as(cycle, &other);
+        published(cycle, trip);
+    };
+    let orphan: Lay<'_> = &|cycle| {
+        let record = tenure_record(&cycle.base(), 2);
+        let name = record_name("tenure", 2);
+        state::publish(&cycle.state, &name, record.as_bytes()).unwrap();
+        tripped(cycle, (cycle.base().cycle, 1), open);
+    };
+    let unstarted: Lay<'_> = &|cycle| {
+        let name = record_name("start", 1);
+        let start = state::read(&cycle.state, &name).unwrap().unwrap();
+        let spoiled = start.replace("\"boottime_us\":null", "\"boottime_us\":\"soon\"");
+        assert_ne!(start, spoiled, "premise: the start record's boot clock");
+        state::publish(&cycle.state, &name, spoiled.as_bytes()).unwrap();
+        tripped(cycle, (cycle.base().cycle, 1), open);
+    };
+    let landed_whole: Lay<'_> = &|cycle| drop(landed_as(cycle, landed, (&piece(7), &piece(7))));
+    let landed_other: Lay<'_> = &|cycle| drop(landed_as(cycle, landed, (&piece(7), &piece(9))));
+    let rows: [(&str, Instant, Lay<'_>, Option<&str>); 7] = [
+        ("a kept hold's records, whole", open, whole, None),
+        (
+            "a writes record of its header alone",
+            open,
+            header_alone,
+            Some("cell-trip states another hold than the last line of cell-writes"),
+        ),
+        (
+            "a writes record whose last line states another hold",
+            open,
+            another_hold,
+            Some("cell-trip states another hold than the last line of cell-writes"),
+        ),
+        (
+            "an owner's record above the last start",
+            open,
+            orphan,
+            Some("cell-tenure.2 stands above the last start 1"),
+        ),
+        (
+            "a start record that does not read as a start's",
+            open,
+            unstarted,
+            Some("the start record's clocks"),
+        ),
+        ("a landed hold's records, whole", landed, landed_whole, None),
+        (
+            "a landed hold whose write's line states other bytes",
+            landed,
+            landed_other,
+            Some("cell-trip states other bytes of the held write"),
+        ),
+    ];
+    for (row, state, lay, refused) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        lay(&cycle);
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        assert!(matches!(Trip::standing(dir), Ok(Some(_))), "{row}: premise");
+        let credited = super::point::credited(dir, (&base, 1), state);
+        match refused {
+            None => assert_eq!(credited, Ok(true), "{row}"),
+            Some(why) => {
+                let told = credited.expect_err(row);
+                assert!(told.contains(why), "{row}: {told}");
+            }
+        }
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let lines = Mutex::new(Vec::new());
+        let printed = match state.opens() {
+            true => {
+                lay(&cycle);
+                at_the_open(&cycle, &lines, state, (NOW, SYNCED)).1
+            }
+            false => {
+                let hold = || lay(&cycle);
+                let patience = refused.map_or(LONG, |_| BRIEF);
+                let owner = (1, &hold as &dyn Fn(), Ends::Channel, patience);
+                filled(&cycle, &lines, (1, state), owner, (NOW, SYNCED)).printed
+            }
+        };
+        let line = match refused {
+            None => format!("\nINSTANT {}\n", state.name()),
+            Some(_) => String::new(),
+        };
+        assert_eq!(printed, line, "{row}: the fill");
+    }
+}
+
+/// The last look reads the ledger again, read-only and with no lock of its own, as the ledger of this
+/// cycle whose rows are the acts that this fill wrote so far. The positive row takes its pattern record,
+/// its acts and its ledger from the one exercise of the cycle. A ledger under another header, which the
+/// fixture of the fill's first cases mixed with the cycle's pattern record, gives no line. Behind the
+/// fill's own rows, bytes of a row cut short, which an append in flight leaves, are no error and give the
+/// line; a whole row of another writer gives none. The wrong form this turns away is a look that reads no
+/// ledger, so that a line stands over rows the cycle's check will not take.
+#[test]
+fn a_fill_s_line_stands_beside_the_ledger_of_its_own_cycle_and_of_the_acts_it_wrote() {
+    use std::io::Write as _;
+    let held = Instant::SegmentWrite;
+    let line = "\nINSTANT segment-write\n";
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    let of = cycle.base().cycle;
+    let hold = || drop(tripped(&cycle, (of, 1), held));
+    let foreign = Sent {
+        ledger: super::commands_tests::header(),
+        acts: super::commands_tests::acts(),
+        ..sent(&cycle, Some(true))
+    };
+    assert_ne!(foreign.ledger, exercised(&cycle).0.header(), "premise");
+    let owner = (2, &hold as &dyn Fn(), Ends::Channel, BRIEF);
+    let lines = Mutex::new(Vec::new());
+    let fill = filled_under(&cycle, &lines, (1, held), owner, (NOW, SYNCED), foreign);
+    let told = fill.result.expect_err("a foreign ledger");
+    assert!(told.contains("the ledger"), "a foreign ledger: {told}");
+    assert_eq!(
+        (fill.printed.as_str(), fill.rows),
+        ("", 2),
+        "a foreign ledger"
+    );
+    let foreign_row = format!(
+        "{}\n",
+        serde_json::json!({"seq": 2, "op": "fill", "key": 0, "version": 9, "session": SESSION})
+    );
+    let rows: [(&str, &str, bool); 3] = [
+        ("the fill's own rows", "", true),
+        (
+            "a row cut short behind them",
+            "{\"seq\":2,\"op\":\"fi",
+            true,
+        ),
+        ("a whole row of another writer", &foreign_row, false),
+    ];
+    for (row, appended, lined) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let hold = || {
+            let ledger = cycle.state.join(LEDGER);
+            let mut ledger = std::fs::OpenOptions::new()
+                .append(true)
+                .open(ledger)
+                .unwrap();
+            ledger.write_all(appended.as_bytes()).unwrap();
+            tripped(&cycle, (of, 1), held);
+        };
+        let patience = if lined { LONG } else { BRIEF };
+        let owner = (2, &hold as &dyn Fn(), Ends::Channel, patience);
+        let lines = Mutex::new(Vec::new());
+        let fill = filled(&cycle, &lines, (1, held), owner, (NOW, SYNCED));
+        match lined {
+            true => assert_eq!(
+                (fill.result, fill.printed.as_str()),
+                (Ok(()), line),
+                "{row}"
+            ),
+            false => {
+                let told = fill.result.expect_err(row);
+                assert!(
+                    told.contains("row 2 of the ledger is not the act"),
+                    "{row}: {told}"
+                );
+                assert_eq!(fill.printed, "", "{row}: {told}");
+            }
+        }
+    }
+}
+
+/// A writer of a fill's line that a case holds at a gate: a write raises `entered` and waits for `open`,
+/// and then takes the bytes or, where `fails`, ends with an error.
+struct Gated<'g> {
+    lines: &'g Mutex<Vec<u8>>,
+    entered: &'g AtomicBool,
+    open: &'g AtomicBool,
+    fails: bool,
+}
+
+impl std::io::Write for Gated<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.entered.store(true, Ordering::Release);
+        while !self.open.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if self.fails {
+            return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+        }
+        self.lines.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A failed act and the line exclude each other. The owner's hold stands under the fill's second act, and
+/// the owner answers that act with an error, a failure that the hold does not explain.
+///
+/// Where the line's write is in flight when the act fails, the case holds the writer at a gate: the fill
+/// does not end while the gate is shut, the line is then whole, and the fill fails with the act's reason.
+/// Where that write itself fails, the fill tells both reasons, the act's and the write's. Where the act's
+/// failure is told first, with the watcher held in its sync, no line follows it. The wrong form this turns
+/// away is a fill that tells the look's failure alone and drops the reason of the act that failed.
+#[test]
+fn a_failed_act_and_the_line_exclude_each_other_and_both_failures_are_told() {
+    let held = Instant::SegmentWrite;
+    let waited = |flag: &AtomicBool| {
+        let begun = std::time::Instant::now();
+        while !flag.load(Ordering::Acquire) && begun.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    for fails in [false, true] {
+        let row = format!("a line in flight, a write that fails: {fails}");
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let lines = Mutex::new(Vec::new());
+        let (entered, open, ended) = (
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+            AtomicBool::new(false),
+        );
+        // The owner answers its error once the line's write is in flight.
+        let hold = || {
+            tripped(&cycle, (of, 1), held);
+            waited(&entered);
+        };
+        let owner = (1, &hold as &dyn Fn(), Ends::Error, BRIEF);
+        let mut out = Gated {
+            lines: &lines,
+            entered: &entered,
+            open: &open,
+            fails,
+        };
+        let (fill, early) = std::thread::scope(|scope| {
+            let opener = scope.spawn(|| {
+                waited(&entered);
+                std::thread::sleep(Duration::from_millis(300));
+                let early = ended.load(Ordering::Acquire);
+                open.store(true, Ordering::Release);
+                early
+            });
+            let over = sent(&cycle, Some(true));
+            let through = (&lines, &mut out);
+            let fill = filled_through(&cycle, through, (1, held), owner, (NOW, SYNCED), over);
+            ended.store(true, Ordering::Release);
+            (fill, opener.join().unwrap())
+        });
+        assert!(entered.load(Ordering::Acquire), "{row}: premise");
+        assert!(!early, "{row}: the fill ended while its line was in flight");
+        let told = fill.result.expect_err(&row);
+        assert!(told.contains("the owner answered Error"), "{row}: {told}");
+        match fails {
+            false => assert_eq!(fill.printed, "\nINSTANT segment-write\n", "{row}: {told}"),
+            true => {
+                assert!(
+                    told.contains("standard output: BrokenPipe"),
+                    "{row}: {told}"
+                );
+                assert_eq!(fill.printed, "", "{row}: {told}");
+            }
+        }
+    }
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    let of = cycle.base().cycle;
+    let (syncing, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+    // The owner answers its error while the watcher stands in its sync, ahead of the word.
+    let hold = || {
+        tripped(&cycle, (of, 1), held);
+        waited(&syncing);
+        answered.store(true, Ordering::Release);
+    };
+    let sync = |dir: &std::path::Path| {
+        syncing.store(true, Ordering::Release);
+        waited(&answered);
+        std::thread::sleep(Duration::from_millis(300));
+        state::sync_directory(dir)
+    };
+    let owner = (1, &hold as &dyn Fn(), Ends::Error, BRIEF);
+    let lines = Mutex::new(Vec::new());
+    let fill = filled(&cycle, &lines, (1, held), owner, (NOW, &sync));
+    let told = fill.result.expect_err("a failure told ahead of the line");
+    assert!(told.contains("the owner answered Error"), "{told}");
+    assert!(
+        told.ends_with("no line was written behind that failure"),
+        "{told}"
+    );
+    assert_eq!(
+        fill.printed, "",
+        "a failure told first leaves no line: {told}"
+    );
+}
+
+/// The fill at a state of the open takes the end of its wait at its entry, ahead of the workload and the
+/// ledger: under a clock that gives no reading it fails with 1 also where its workload's pattern would be
+/// refused with 2. The wrong form this turns away is a window taken behind the cell's steps, so that the
+/// time those steps take stands outside the one limit.
+#[test]
+fn a_fill_at_a_state_of_the_open_takes_the_end_of_its_wait_at_its_entry() {
+    let held = Instant::RootSlotWrite;
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    tripped(&cycle, (cycle.base().cycle, 1), held);
+    cycle.vars.insert(Reader::name("KEYS"), "0".to_owned());
+    let lines = Mutex::new(Vec::new());
+    let refused = at_the_open(&cycle, &lines, held, (NOW, SYNCED));
+    assert_eq!(
+        refused,
+        (2, String::new()),
+        "premise: a key count the pattern refuses"
+    );
+    let unread = at_the_open(&cycle, &lines, held, (&|| None, SYNCED));
+    assert_eq!(unread, (1, String::new()), "no reading at the fill's entry");
+}
+
+/// An act that the hold ended leaves the watcher one look more. The owner's hold stands under the fill's
+/// second act, and that act's call ends, with its channel or at its limit, while the watcher stands in
+/// its sync, ahead of the fill's word. The watcher then looks once more with the word still open, inside
+/// the one end of the fill's wait, one limit behind the end of its acts: it prints the line, and the fill
+/// passes. A look that reads its clock at or behind that end prints no line, and the fill then fails and
+/// says that no confirmed record was seen, with no word that the state was not reached. The wrong form
+/// this turns away is a fill that closes its word at the end of the call that the hold ended, so that a
+/// hold which the watcher was reading then gives no line.
+#[test]
+fn an_act_that_the_hold_ended_leaves_the_watcher_one_look_more_inside_the_wait_s_end() {
+    let held = Instant::SegmentWrite;
+    let waited = |flag: &AtomicBool| {
+        let begun = std::time::Instant::now();
+        while !flag.load(Ordering::Acquire) && begun.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let rows = [
+        ("the call ended at its limit", Ends::Limit, 300, true),
+        ("the call ended with its channel", Ends::Channel, 300, true),
+        ("a look behind the wait's end", Ends::Limit, 1_300, false),
+    ];
+    for (row, ends, slow_ms, lined) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let (syncing, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+        // The hold stands, and the call ends once the watcher stands in its sync.
+        let hold = || {
+            tripped(&cycle, (of, 1), held);
+            waited(&syncing);
+            ended.store(true, Ordering::Release);
+        };
+        let sync = |dir: &std::path::Path| {
+            syncing.store(true, Ordering::Release);
+            waited(&ended);
+            std::thread::sleep(Duration::from_millis(slow_ms));
+            state::sync_directory(dir)
+        };
+        let owner = (1, &hold as &dyn Fn(), ends, Duration::ZERO);
+        let lines = Mutex::new(Vec::new());
+        let fill = filled(&cycle, &lines, (1, held), owner, (NOW, &sync));
+        match lined {
+            true => assert_eq!(
+                (fill.result, fill.printed.as_str()),
+                (Ok(()), "\nINSTANT segment-write\n"),
+                "{row}"
+            ),
+            false => {
+                let told = fill.result.expect_err(row);
+                assert!(
+                    told.contains("at or behind the end of the fill's wait"),
+                    "{row}: {told}"
+                );
+                assert!(!told.contains("not reached"), "{row}: {told}");
+                assert_eq!(fill.printed, "", "{row}: {told}");
+            }
+        }
+    }
+}
+
+/// A fill whose watcher the system gives no thread fails with that reason and does not panic: it sends
+/// no act, writes no row and prints no line. The wrong form this turns away is a spawn that unwinds the
+/// fill, or a fill that sends its acts with no watcher to print the line.
+#[test]
+fn a_fill_whose_watcher_gets_no_thread_fails_with_its_reason_and_sends_no_act() {
+    let held = Instant::SegmentWrite;
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    let of = cycle.base().cycle;
+    let hold = || drop(tripped(&cycle, (of, 1), held));
+    let owner = (0, &hold as &dyn Fn(), Ends::Channel, BRIEF);
+    let over = Sent {
+        threads: false,
+        ..sent(&cycle, Some(true))
+    };
+    let lines = Mutex::new(Vec::new());
+    let fill = filled_under(&cycle, &lines, (1, held), owner, (NOW, SYNCED), over);
+    let told = fill.result.expect_err("no thread for the watcher");
+    assert_eq!(told, "the fill's watcher: no thread: WouldBlock");
+    assert_eq!(
+        (fill.asked.len(), fill.rows, fill.printed.as_str()),
+        (0, 0, "")
+    );
+}
+
+/// The held start's dispatch stands behind the road that the two disk kinds' starts share. Of four starts
+/// it gives one to the held launch, the start whose unit is handed a state of the open beside no writes
+/// record, and each other to the launch it was handed: a start at a state of a fill, a start with no
+/// state, and the successor's start, by the owner object that start wraps, which is given a form and so
+/// arms nothing, since a start at a state takes no form. Each launch is called once for its start and not
+/// for another. The network-disk start's command is the one `start_with`, which the local-disk start runs
+/// as well, and the dispatch stands in `hosted_over`, which every gated start passes. The wrong form this
+/// turns away is a dispatch that stands ahead of the shared road, in one kind's own command, so that the
+/// two kinds' starts no longer share one composition.
+#[test]
+fn a_held_start_alone_goes_to_the_held_launch_behind_the_road_both_disk_kinds_share() {
+    let cycle = Cycle::new();
+    let dir = cycle.state.as_path();
+    let owner = |armed: Armed, given: Given| {
+        let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+        let scripted = super::clock::Provider::Scripted;
+        Worded(Cased(binder, given), armed, None, scripted)
+    };
+    let form = super::takeover::Form::read(&|_| Some("self".into())).unwrap();
+    assert!(form.is_some(), "premise: a form of a takeover");
+    let taking = || Given {
+        takeover: form,
+        ..Given::default()
+    };
+    let open = Instant::ActivationWrite;
+    let rows = [
+        ("a held start", Armed::First(open), Given::default(), (1, 0)),
+        (
+            "a start at a state of a fill",
+            Armed::First(Instant::SegmentWrite),
+            Given::default(),
+            (0, 1),
+        ),
+        (
+            "a start with no state",
+            Armed::Nothing,
+            Given::default(),
+            (0, 1),
+        ),
+        ("the successor's start", Armed::Nothing, taking(), (0, 1)),
+    ];
+    for (row, armed, given, calls) in rows {
+        let (held, cell) = (Cell::new(0), Cell::new(0));
+        let exit = dispatched(
+            (&owner(armed, given), dir),
+            &mut (),
+            |_, instant| {
+                held.set(held.get() + 1);
+                assert_eq!(instant, open, "{row}");
+                5
+            },
+            |_| {
+                cell.set(cell.get() + 1);
+                7
+            },
+        );
+        let exits = if calls == (1, 0) { 5 } else { 7 };
+        assert_eq!(((held.get(), cell.get()), exit), (calls, exits), "{row}");
+    }
+    let event = words(Some("event"), Some(open.name()));
+    let refused = one_exercise(&event, &taking()).expect_err("a state beside a form");
+    assert!(refused.contains("takes no form of a takeover"), "{refused}");
+    assert_eq!(
+        one_exercise(&event, &Given::default()),
+        Ok(()),
+        "a state alone"
+    );
+    let source = include_str!("commands.rs");
+    let body = |opens: &str| {
+        let body = &source[source.find(opens).unwrap()..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let command = body("\nfn start_command(");
+    assert_eq!(
+        command.matches("    start_with(var, &networked)").count(),
+        1,
+        "{command}"
+    );
+    assert_eq!(
+        body("\npub(crate) fn start_with(")
+            .matches("    hosted(var, |")
+            .count(),
+        1
+    );
+    let hosted = body("\npub(super) fn hosted(");
+    let cell = "    hosted_over(var, start, &commands::launched)";
+    assert_eq!(hosted.matches(cell).count(), 1, "{hosted}");
+    let over = body("\npub(super) fn hosted_over<");
+    assert_eq!(over.matches("instant::launched(").count(), 1, "{over}");
+}
+
+/// The check's admission of a writes record moved into one function, `replayed` of `check.rs`, which the
+/// check's own reading and the line's rule both call, and the reading part of its witness moved into
+/// `unarmed_cycle`. Each answers as the conditions did that stood in the check ahead of the move, which
+/// this case states again by hand: the record replays for the start, its header states the instant the
+/// words name, no point armed it, and its writer's records stand as the next start demands them; and the
+/// cycle holds no form of a takeover up to its last start and no record of a crash exercise. The rows
+/// are records as the check's and the line's standing cases lay them: a kept and a landed hold, whole, a
+/// record of its header alone, one that a point armed, one whose writer left no tenure record, none, a
+/// form of a takeover and an armed record. Each row is asked under each instant and under three bounds of
+/// the exercise's bytes, and the two answers are equal in each; some rows are admitted and some refused.
+#[test]
+fn the_check_s_admission_of_a_cycle_s_records_answers_as_its_conditions_did_ahead_of_the_move() {
+    use super::check::{replayed, unarmed_cycle};
+    let (open, landed) = (Instant::ActivationWrite, Instant::SegmentLanded);
+    type Lay<'l> = &'l dyn Fn(&Cycle);
+    let kept: Lay<'_> = &|cycle| drop(tripped(cycle, (cycle.base().cycle, 1), open));
+    let withheld: Lay<'_> = &|cycle| {
+        let bytes = vec![7_u8; PIECE];
+        landed_as(cycle, landed, (&bytes, &bytes));
+    };
+    let header_alone: Lay<'_> = &|cycle| {
+        entered_as(cycle, 1);
+        let trip = trip_of(cycle, (cycle.base().cycle, 1), open);
+        std::fs::write(cycle.state.join(WRITES), trip.of.line()).unwrap();
+    };
+    let pointed: Lay<'_> = &|cycle| {
+        entered_as(cycle, 1);
+        let trip = trip_of(cycle, (cycle.base().cycle, 1), Instant::SegmentWrite);
+        let unit = PIECE as u64;
+        let armed = serde_json::json!({ "armed": {
+            "instant": "segment-write", "delta": 16 * unit, "payload": 16 * unit,
+            "behind": "publication",
+        } });
+        let attach = super::reading_tests::attach();
+        let record = format!("{}{armed}\n{attach}\n", trip.of.line());
+        std::fs::write(cycle.state.join(WRITES), record).unwrap();
+    };
+    let untenured: Lay<'_> = &|cycle| {
+        let trip = trip_of(cycle, (cycle.base().cycle, 1), open);
+        written_as(cycle, &trip);
+    };
+    let formed: Lay<'_> = &|cycle| {
+        tripped(cycle, (cycle.base().cycle, 1), open);
+        let form = super::takeover::Form::read(&|_| Some("foreign".into())).unwrap();
+        super::takeover::lodged(&cycle.base(), 1, form).unwrap();
+    };
+    let armed: Lay<'_> = &|cycle| {
+        tripped(cycle, (cycle.base().cycle, 1), open);
+        let point = instants::pointed(&|_| Some("header-write".into())).unwrap();
+        let given = Given {
+            instant: point.map(instants::Instant::Point),
+            ..Given::default()
+        };
+        instants::Armed::lodged(&cycle.state, &cycle.base(), 1, &given).unwrap();
+    };
+    let rows: [(&str, Lay<'_>); 8] = [
+        ("a kept hold, whole", kept),
+        ("a landed hold, whole", withheld),
+        ("a record of its header alone", header_alone),
+        ("a record that a point armed", pointed),
+        ("a writer with no tenure record", untenured),
+        ("no writes record", &|_| ()),
+        ("a form of a takeover", formed),
+        ("an armed record of a crash exercise", armed),
+    ];
+    let (mut admitted, mut refused, mut unarmed, mut armed_cycles) = (0, 0, 0, 0);
+    for (row, lay) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        lay(&cycle);
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        let by = Start {
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal: 2,
+        };
+        for instant in [open, landed, Instant::SegmentWrite] {
+            for cap in [u64::MAX, base.bytes, 1] {
+                let stood = reading::record(dir, &by, cap).ok().filter(|replay| {
+                    let writer = Armed::Later(instant, replay.header.ordinal);
+                    replay.header.instant == instant
+                        && !replay.pointed
+                        && super::commands::written(writer, &base).is_ok()
+                });
+                let moved = replayed(dir, &by, instant, cap).ok();
+                let digest = |replay: Option<reading::Replay>| replay.map(|replay| replay.sha256);
+                let (stood, moved) = (digest(stood), digest(moved));
+                assert_eq!(moved, stood, "{row}, {}, {cap} bytes", instant.name());
+                match moved {
+                    Some(_) => admitted += 1,
+                    None => refused += 1,
+                }
+            }
+        }
+        let stood = last_start(dir)
+            .map_err(|error| format!("the starts: {:?}", error.kind()))
+            .and_then(|start| {
+                super::takeover::judges(&base, start, None)?;
+                instants::crashless(dir).map(|()| start)
+            });
+        let moved = unarmed_cycle(&base);
+        assert_eq!(moved, stood, "{row}: the cycle's forms and crash records");
+        match moved {
+            Ok(_) => unarmed += 1,
+            Err(_) => armed_cycles += 1,
+        }
+    }
+    assert!(
+        admitted > 0 && refused > 0,
+        "{admitted} admitted, {refused} refused"
+    );
+    assert_eq!(
+        (unarmed, armed_cycles),
+        (6, 2),
+        "the cycles of the two last rows are refused"
+    );
+}
+
+/// The start's rule on a state of a fill decides on bytes of the digest of the start's first read and on
+/// no other. It opens the workload once more, and a workload whose bytes changed behind that first read
+/// is turned down there, ahead of the decision: the changed file holds a class that fits one buffer, so
+/// the rule, read over those bytes, would refuse it for its record's length, and it is refused as a
+/// changed workload. Through a start the same change, made behind the start's first read, ends the
+/// start with 2 and that sentence, ahead of its units' listing and of its launch. The wrong form this
+/// turns away is a rule that sizes the hold's write from a second read that nothing binds to the first.
+#[test]
+fn a_workload_that_changed_behind_the_start_s_first_read_is_turned_down_ahead_of_the_rule() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_workload_that_changed_behind_the_start_s_first_read_is_turned_down_ahead_of_the_rule",
+        std::time::Duration::from_secs(120),
+        || {
+            let changed = "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read";
+            let keyed = |cycle: &mut Cycle, body: u64| {
+                worked(cycle, body);
+                cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+                cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone()
+            };
+            let mut cycle = Cycle::new();
+            worded_as(&mut cycle, Some("event"), Some("header-write"));
+            let first = keyed(&mut cycle, 20_000);
+            let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+            let held = |cycle: &Cycle| reached(&cycle.var(), &exercise, &first, &Given::default());
+            assert_eq!(
+                held(&cycle),
+                Ok(()),
+                "premise: the workload of the first read"
+            );
+            let later = keyed(&mut cycle, 4_096);
+            assert_ne!(later, first, "premise: other bytes behind the first read");
+            assert_eq!(
+                held(&cycle),
+                Err(changed.to_owned()),
+                "the changed workload"
+            );
+            let own = reached(&cycle.var(), &exercise, &later, &Given::default());
+            let short = own.expect_err("premise: the changed bytes, read as they stand");
+            assert!(short.contains("one write command"), "{short}");
+            // Through a start: the cell's start reads the workload first, ahead of its units.
+            let host = Host::system();
+            if host.in_initial_pid_namespace().ok() != Some(true) {
+                eprintln!("skipped: the start's row needs the host's PID namespace");
+                return;
+            }
+            let mut cycle = Cycle::new();
+            cycle.manifested();
+            worded_as(&mut cycle, Some("event"), Some("header-write"));
+            keyed(&mut cycle, 20_000);
+            let path = cycle.vars[&Reader::name("WORKLOAD")].clone();
+            let (made, launched) = (Cell::new(0), Cell::new(0));
+            let var = cycle.var();
+            let start = || {
+                start_under(
+                    &var,
+                    (own_euid(), (0, &host)),
+                    |_| {
+                        // The bytes change behind the start's first read of them.
+                        let stood = std::fs::read_to_string(&path).unwrap();
+                        std::fs::write(&path, stood.replace("20000", "20001")).unwrap();
+                        made.set(made.get() + 1);
+                        lingering()
+                    },
+                    |_, _, _, _, _, _| {
+                        launched.set(launched.get() + 1);
+                        7
+                    },
+                )
+            };
+            let (exit, told) = heard(start);
+            assert_eq!((exit, launched.get()), (Some(2), 0), "{told}");
+            assert_eq!(
+                made.get(),
+                1,
+                "premise: the change came behind the first read"
+            );
+            assert!(told.contains(changed), "{told}");
+        },
+    );
 }

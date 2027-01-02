@@ -97,7 +97,7 @@ fn attach_at(number: u64) -> Value {
 }
 
 /// The line of the cases' writing attach as a record's first attach.
-fn attach() -> Value {
+pub(super) fn attach() -> Value {
     attach_at(0)
 }
 
@@ -148,7 +148,7 @@ fn qualified(start: u64, len: u64) -> bool {
 
 /// The line of the write numbered `number`, passed on by the cases' one attach, with the `qualified` that
 /// attach's profile gives for its range.
-fn write(number: u64, start: u64, bytes: &[u8]) -> Value {
+pub(super) fn write(number: u64, start: u64, bytes: &[u8]) -> Value {
     let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
     let qualified = qualified(start, bytes.len() as u64);
     json!({
@@ -8933,14 +8933,15 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
     }
 }
 
-/// The records that a line of a hold stands behind are there at each state's hold. A row for each of the
-/// nine states: at the park of its hold, the state directory holds the start's tenure record, which the
-/// owner publishes at its entry, the writes record, whose header the owner writes as it begins the
-/// record, ahead of its first driver, and the confirmed trip record, beside no mark of a pending publish.
-/// The line's own rule then passes that directory ([`super::point::credited`]), so no state holds its
-/// owner ahead of the records its line waits for.
+/// The records that the reading's own rig writes satisfy the look of a line of a hold. A row for each of
+/// the nine states: the rig runs a tenure to the park of that state's hold over the simulated disk, and
+/// the state directory it leaves holds the start's tenure record, the writes record with the line of its
+/// held write, and the confirmed trip record, beside no mark of a pending publish. The line's own rule
+/// then passes that directory ([`super::point::credited`]) under the bytes of the rig's medium. The case
+/// shows that the rule takes the records of this rig for each state. It claims nothing of the order in
+/// which a tenure publishes its records.
 #[test]
-fn each_state_s_hold_stands_behind_the_tenure_record_and_the_writes_record_of_its_start() {
+fn the_records_of_the_reading_s_rig_at_each_state_s_hold_satisfy_the_look_of_a_line() {
     for instant in Instant::ALL {
         let name = instant.name();
         let setup = owner_setup();
@@ -8970,7 +8971,11 @@ fn each_state_s_hold_stands_behind_the_tenure_record_and_the_writes_record_of_it
             Ok(header),
             "{name}: the writes record's header"
         );
-        let credited = super::point::credited(dir, (&base(dir), 1), instant);
+        let within = Base {
+            bytes: rig.media.borrow().len() as u64,
+            ..base(dir)
+        };
+        let credited = super::point::credited(dir, (&within, 1), instant);
         assert_eq!(credited, Ok(true), "{name}");
     }
 }
@@ -8996,7 +9001,7 @@ fn armed_beside(dir: &Path, (delta, payload): (u64, u64)) {
 /// A tenure that held states, behind its record's header, the regions its hold was armed by: where the
 /// record states none there, the line of [`PAYLOAD_AT_FILL`] is laid behind the header, under the
 /// header's instant, so the hold's line is then one line further on.
-fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
+pub(super) fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
     use std::io::{Read as _, Write as _};
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut record = (std::fs::OpenOptions::new().read(true).append(true))
