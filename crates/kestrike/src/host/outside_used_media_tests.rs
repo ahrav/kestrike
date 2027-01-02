@@ -229,8 +229,11 @@ fn history_of(
             Fetched::Complete if stored && *bytes == body(SECOND, key, LATER) => counts.own += 1,
             Fetched::Complete if stored && earlier => counts.replaced += 1,
             Fetched::Complete if earlier => counts.earlier += 1,
-            Fetched::Missing if !stored => {}
-            other => panic!("the GET of key {key} ended {other:?}"),
+            Fetched::Missing if !stored && bytes.is_empty() => {}
+            other => panic!(
+                "the GET of key {key} handed out {} bytes and ended {other:?}",
+                bytes.len()
+            ),
         }
     }
     counts

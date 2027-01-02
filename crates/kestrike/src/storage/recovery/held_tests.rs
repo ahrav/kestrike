@@ -6,11 +6,14 @@ use super::checkpoint_tests::{canonical, checkpoint, loaded, no_suffix, routing}
 use super::delta::*;
 use super::delta_replay::{Fate, Fold, PLANT, Plant, Seek};
 use super::delta_replay_oracle::{Report, bytes, judged, oracle_patch};
-use super::delta_tests::{SESSION, block, packed_at, packed_in, push, remove, short_body, wide};
-use super::held::{Bound, Placed, Table};
+use super::delta_tests::{SESSION, block, packed_at, packed_in, remove, wide};
+use super::held::{Bound, Table};
 use super::load_guard::LoadLimits;
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
-use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+use crate::bind::NvmeBinding;
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, MAX_CHAIN, Suffix};
+use crate::host::plan::sizing::Sizing;
+use crate::storage::AttachShape;
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
@@ -628,7 +631,8 @@ enum Act {
 }
 
 /// What an owner makes of its journal: `levels` tenures share `blocks` blocks, and each writes its changes in the
-/// order of `acts` until its suffix is full.
+/// order of `acts` until its suffix is full. `own` gives the entries of the checkpoint the first tenure's session,
+/// as where that tenure filled the pool ahead of its first checkpoint and opened its log at the cut.
 #[derive(Debug, Clone, Copy)]
 struct Mix {
     blocks: u64,
@@ -639,7 +643,25 @@ struct Mix {
     live_only: u64,
     scattered: bool,
     short: bool,
+    own: bool,
     acts: [Act; 4],
+}
+
+impl Mix {
+    fn entry(&self, slot: usize, serial: u32, session: u64) -> CaptureEntry {
+        CaptureEntry {
+            key: wide(serial as usize, 0, 1).key,
+            allocation: (slot as u64) << 32 | u64::from(serial),
+            session,
+            version: u64::from(serial),
+            ..wide(slot, (slot * self.extents) as u64, self.extents)
+        }
+    }
+
+    /// The entry of the checkpoint in `slot`, one of its first `checkpoint` slots.
+    fn saved(&self, slot: usize) -> CaptureEntry {
+        self.entry(slot, slot as u32 + 1, SESSION - u64::from(!self.own))
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -676,7 +698,7 @@ impl Owner {
             removed: 0,
         };
         for slot in 0..mix.checkpoint {
-            let entry = owner.entry(slot, SESSION - 1);
+            let entry = owner.entry(slot, SESSION - u64::from(!mix.own));
             owner.joins(&entry, false);
             owner.free.pop_front();
         }
@@ -687,13 +709,9 @@ impl Owner {
         self.serial += 1;
         let live_only = self.rng.below(100) < self.mix.live_only;
         CaptureEntry {
-            key: wide(self.serial as usize, 0, 1).key,
-            allocation: (slot as u64) << 32 | u64::from(self.serial),
-            session,
-            version: u64::from(self.serial),
             deadline_ns: if live_only { 0 } else { 1 << 50 },
             lifetime_ms: if live_only { 0 } else { 9_000 },
-            ..wide(slot, (slot * self.mix.extents) as u64, self.mix.extents)
+            ..self.mix.entry(slot, self.serial, session)
         }
     }
 
@@ -763,53 +781,8 @@ impl Owner {
         }
     }
 
-    fn fills_short(&mut self, level: Suffix, replay: &mut Replay) {
-        let (mut packer, mut lsn, mut seq) = (Packer::default(), level.start, 0);
-        for turn in 0.. {
-            let acts = self.mix.acts;
-            let chosen = self.chooses(acts[turn % acts.len()], lsn);
-            if chosen == (None, None) {
-                packer.seal();
-                replay.lands(&mut packer, &mut lsn, level.session);
-                continue;
-            }
-            let record = self.record(chosen, level.session);
-            let (new, body) = match &record {
-                Record::Insert(new) => (Some(new), record.body().expect("a shaped entry")),
-                Record::Replace { old, new, .. } => {
-                    (Some(new), short_name(old, level.session, Some(new)))
-                }
-                Record::Remove { identity, .. } => {
-                    (None, short_name(identity, level.session, None))
-                }
-                _ => unreachable!("an owner's record"),
-            };
-            let planned = Packer::plan(BlockWrite::Atomic, packer.open.len(), body.1.len());
-            let ends = lsn + planned.expect("a body of a few parts").0 as u64;
-            if ends >= level.end {
-                break;
-            }
-            push(&mut packer, seq, (body.0, &body.1));
-            seq += 1;
-            if let Some(slot) = chosen.0 {
-                self.leaves(slot, ends + 1);
-            }
-            if let Some(new) = new {
-                self.free.pop_front();
-                self.joins(new, true);
-            }
-            replay.lands(&mut packer, &mut lsn, level.session);
-        }
-        packer.seal();
-        replay.lands(&mut packer, &mut lsn, level.session);
-        assert_eq!(lsn, level.end, "{:?}", self.mix);
-    }
-
     fn fills(&mut self, level: Suffix, layout: &Layout, replay: &mut Replay) {
-        if self.mix.short {
-            return self.fills_short(level, replay);
-        }
-        let mut log = SuffixLog::default();
+        let mut log = SuffixLog::under(self.mix.short);
         let (shard, crc) = (block(0).shard, Crc32c::detect());
         let own = Suffix {
             certified: level.start,
@@ -826,7 +799,7 @@ impl Owner {
             }
             let record = self.record(chosen, level.session);
             match log.append(0, &record) {
-                Ok(_) => replay.takes(&record),
+                Ok(_) => {}
                 Err(SuffixRefusal::Reserved | SuffixRefusal::Exhausted) => break,
                 Err(refusal) => panic!("{refusal:?}: {:?}", self.mix),
             }
@@ -845,52 +818,21 @@ impl Owner {
     }
 }
 
-fn short_name(old: &Identity, own: u64, new: Option<&CaptureEntry>) -> (u8, Vec<u8>) {
-    let old = CaptureEntry {
-        allocation: old.allocation,
-        session: old.session,
-        ..CaptureEntry::default()
-    };
-    short_body(&old, Cause::Evict, own, new.map(|new| (new, None)))
-}
-
 type Short = (&'static str, fn(Bound) -> Bound);
 
+/// The blocks of one log, folded under its own bound and under each bound of `short`.
 struct Replay {
     fold: Fold,
-    short: Vec<(&'static str, Option<Table>)>,
+    short: Vec<(&'static str, Fold)>,
     unit: Box<[u8; UNIT_LEN]>,
 }
 
 impl Replay {
-    fn takes(&mut self, record: &Record) {
-        let (kind, body) = record.body().expect("the owner's record is well formed");
-        let (removed, inserted) = halves(kind, &body, 0).expect("the body decodes");
-        for (_, short) in &mut self.short {
-            let fits = short.as_mut().is_none_or(|table| {
-                removed.is_none_or(|(gone, _)| table.exclude(&gone, &mut 0))
-                    && inserted.is_none_or(|new| table.insert(&new, None) != Placed::Past)
-            });
-            if !fits {
-                *short = None;
-            }
-        }
-    }
-
-    fn lands(&mut self, packer: &mut Packer, lsn: &mut u64, session: u64) {
-        for payload in packer.sealed.drain(..) {
-            let block = Block {
-                session,
-                ..block(*lsn)
-            };
-            seal_into(Crc32c::detect(), block, &payload, &mut self.unit);
-            self.fold.take(*lsn, 1, &mut self.unit[..]);
-            *lsn += 1;
-        }
-    }
-
     fn drains(&mut self, log: &mut SuffixLog) {
         while let Some(lsn) = log.take(&mut self.unit) {
+            for (_, short) in &mut self.short {
+                short.take(lsn, 1, &mut self.unit.clone()[..]);
+            }
             self.fold.take(lsn, 1, &mut self.unit[..]);
             log.written(lsn);
         }
@@ -907,9 +849,18 @@ const ONE_EXTENT: Short = ("the extents", |bound| Bound {
     extents: 1,
     ..bound
 });
+/// The most exclusions that leave the bound short by what the table keeps of a short name, 20 bytes, for each entry
+/// of the checkpoint.
+const NO_NAME: Short = ("the short names", |bound| {
+    let bytes = |bound: &Bound| bound.bytes(READ_LEN).expect("the bound fits");
+    let most = bytes(&bound) - bound.entries * (size_of::<Name>() + size_of::<u32>());
+    let fewer = (0..bound.entries).map(|entries| Bound { entries, ..bound });
+    let fewer = fewer.take_while(|fewer| bytes(fewer) <= most).last();
+    fewer.expect("the exclusions are charged more than the names")
+});
 
-/// Replays the log of `mix`, asserts that its table stays below the bound, and returns the names of the bounds of
-/// `short` that the same records pass.
+/// Replays the log of `mix`, asserts that its table stays below the bound and that four entries of the checkpoint have
+/// the fate that the log gives them, and returns the names of the bounds of `short` that the same blocks pass.
 fn crowded(mix: Mix, seed: u64, short: &[Short]) -> Vec<&'static str> {
     let limits = LoadLimits {
         payload_end: (mix.slots * mix.extents) as u64 + 1,
@@ -934,16 +885,20 @@ fn crowded(mix: Mix, seed: u64, short: &[Short]) -> Vec<&'static str> {
         })
         .collect();
     let bound = Bound::of(&ancestry, 0, &layout, &limits).expect("the bound fits");
-    let fold = Fold::new(
-        (Crc32c::detect(), BlockWrite::Atomic),
-        (block(0).shard, READER),
-        (&layout, &limits),
-        (0, &ancestry),
-    );
+    let fold = || {
+        let fold = Fold::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            (block(0).shard, READER),
+            (&layout, &limits),
+            (0, &ancestry),
+        );
+        fold.expect("the limits are valid")
+    };
+    let short = short.iter();
     let mut replay = Replay {
-        fold: fold.expect("the limits are valid"),
-        short: (short.iter())
-            .map(|(name, cut)| (*name, Table::new(&cut(bound))))
+        fold: fold(),
+        short: short
+            .map(|(name, cut)| (*name, fold().under(&cut(bound))))
             .collect(),
         unit: Box::new([0; UNIT_LEN]),
     };
@@ -954,7 +909,7 @@ fn crowded(mix: Mix, seed: u64, short: &[Short]) -> Vec<&'static str> {
         }
         owner.fills(*level, &layout, &mut replay);
     }
-    let (live, report, ..) = replay.fold.finish();
+    let (live, report, patch, _) = replay.fold.finish();
     let what = format!("{mix:?}, seed {seed}");
     assert_eq!(report.crowded, None, "{what}");
     assert!(report.installable(), "{what}: {report:?}");
@@ -970,8 +925,20 @@ fn crowded(mix: Mix, seed: u64, short: &[Short]) -> Vec<&'static str> {
         (slots, standing - slots as u64, 0, owner.removed),
         "{what}"
     );
-    let crowds = replay.short.iter().filter(|short| short.1.is_none());
-    crowds.map(|short| short.0).collect()
+    // A start leaves a live-only member out with no record, so the log names no fate of one.
+    let asked = [0, 1, mix.checkpoint / 2, mix.checkpoint.saturating_sub(1)];
+    let asked = asked.into_iter().filter(|&slot| slot < mix.checkpoint);
+    for slot in asked.filter(|_| mix.live_only == 0) {
+        let (saved, member) = (mix.saved(slot), &owner.members[slot]);
+        let fate = match member.is_some_and(|member| !member.logged) {
+            true => Fate::Kept,
+            false => Fate::Excluded,
+        };
+        let found = patch.fate(&mut Seek::default(), &identity_of(&saved), &saved.extents);
+        assert_eq!(found, fate, "{what}: the checkpoint's entry in slot {slot}");
+    }
+    let passed = |(name, short): (_, Fold)| short.finish().1.crowded.map(|_| name);
+    replay.short.into_iter().filter_map(passed).collect()
 }
 
 const FILL: Mix = Mix {
@@ -983,6 +950,7 @@ const FILL: Mix = Mix {
     live_only: 0,
     scattered: false,
     short: false,
+    own: false,
     acts: [Act::Insert; 4],
 };
 
@@ -1089,6 +1057,75 @@ fn a_full_region_of_short_removals_stays_below_the_bound_at_65_536_and_at_262_14
     }
 }
 
+/// What the table counts for an entry that stands (`LIVE`) and for a short name in the fold (`FOLDED`) and in the lists
+/// (`NAMED`), read from its own verdicts. A record that removes by a short name and brings an entry pays one part header,
+/// the entry's, so its name has nine bytes of payload to be charged by. They cover what the lists hold of the name and
+/// not what the fold holds of it. The fold holds the rest in the room of the entry's `LIVE`, which nothing takes until
+/// the load copies the entry. With less room there than that, the fold would be the dearest moment of a log of such
+/// records, which its bound does not charge for, and a start could refuse a log that its owner wrote.
+#[test]
+fn a_standing_entry_leaves_the_fold_the_room_that_a_short_name_takes_there_beyond_the_lists() {
+    // The bound charges each payload byte of so few blocks as an extent's, 48 bytes for 8, whatever the slots.
+    const BLOCKS: usize = 500;
+    const POOL: usize = BLOCKS * 3_980 / 8 * 48;
+    let most = |slots: usize, admits: &dyn Fn(&Bound, usize) -> bool| {
+        let bound = Bound {
+            blocks: BLOCKS as u64,
+            levels: 1,
+            slots,
+            entries: 0,
+            extents: 1,
+            tails: false,
+        };
+        let counts: Vec<usize> = (1..1 << 20).collect();
+        counts.partition_point(|&count| admits(&bound, count))
+    };
+    let inserts = |bound: &Bound, count| Table::admits(bound, count, 0);
+    let names = |bound: &Bound, count| Table::admits(bound, 0, count);
+    let (all, folding) = (most(1 << 20, &inserts), POOL / most(0, &inserts));
+    let (entry, folded) = (POOL / all, POOL / most(0, &names));
+    // So few names beside so many entries cost the lists more than the fold.
+    let standing = all - 100;
+    let beside = |bound: &Bound, count| Table::admits(bound, standing, count);
+    let named = (POOL - standing * entry) / most(1 << 20, &beside);
+    let live = entry - folding;
+    assert!(
+        named < folded && live >= folded - named,
+        "an entry's {live} bytes hold no name of {folded} bytes in the fold and {named} in the lists"
+    );
+}
+
+/// A synthetic log over a region of a plan's size. The plan of an owner on `nvme` gives the blocks, the slots and the form
+/// of a removal, and the log's own appender writes the blocks. The appender's limits, the clock that stands still and the
+/// checkpoint that fills every slot but [`SPARE`] ahead of the first record are the case's own, so this is no trace of an
+/// owner. Each record excludes an entry of the checkpoint by the nine bytes of a name of its own session and brings an
+/// entry that stands, which takes the table near its bound. In a chain the later tenures name those entries by 17 bytes.
+/// The plan has a slot for each record of its region; a volume of 64 GiB or more would give the same keys four times the
+/// blocks. The reader holds no shared tail, as where the plan's engine budget has no room for their tables, and its bound
+/// is then the lower one.
+#[test]
+fn a_synthetic_log_of_short_names_over_an_nvme_plan_s_region_stays_below_the_bound_and_passes_one_short_by_them()
+ {
+    let drive = NvmeBinding::of_kind("nvme").expect("a kind of the product");
+    let sized = Sizing::on_kind(32 << 30, 2_462_000, 4_096, 1 << 40, None, Some(&drive));
+    let sized = sized.expect("the keys plan");
+    let (blocks, slots) = (sized.delta_blocks, sized.layout.entries as usize);
+    let most = records(blocks, PART_HEADER + SHORT_LEN + INSERT_FIXED + 8);
+    assert!(
+        slots <= most && most - slots < most / 100,
+        "premise: {slots} slots for the {most} records of {blocks} blocks"
+    );
+    let full = Mix {
+        blocks,
+        short: AttachShape::shortens_removals(drive.kind),
+        own: true,
+        ..replaced(slots)
+    };
+    assert_eq!(crowded(full, 0x695, &[NO_NAME]), [NO_NAME.0]);
+    let levels = MAX_CHAIN as u64;
+    crowded(Mix { levels, ..full }, 0x695, &[]);
+}
+
 fn mixed(seed: u64) -> Mix {
     let mut rng = SplitMix64::new(seed);
     let (levels, blocks) = (1 + rng.below(4), 8_192 + rng.below(16_384));
@@ -1104,6 +1141,7 @@ fn mixed(seed: u64) -> Mix {
         live_only: [0, 50, 100][rng.below(3) as usize],
         scattered: rng.below(2) == 0,
         short: false,
+        own: false,
         acts: [(); 4]
             .map(|()| [Act::Insert, Act::Insert, Act::Replace, Act::Remove][rng.below(4) as usize]),
     }

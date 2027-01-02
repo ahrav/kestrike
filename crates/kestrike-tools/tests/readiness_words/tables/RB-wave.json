@@ -2885,7 +2885,7 @@
   {"case": "a_committed_restart_of_the_reconciler_names_its_reads_its_lock_s_holders_and_the_stop_of_a_new_process",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"flat": true}],
-   "in": ["A reconciler process that the `unit` column gives to this unit and that is not the unit's main process, as the process of an earlier run that outlived the unit's stop: the unit's restart policy reads its main process alone, so stop it the same way, and where `sudo lsof {state_dir}` still lists it 300 s behind the signal, the unit's `TimeoutStopSec`, keep the unit stopped and escalate to `{escalation_owner}` with the listing."]},
+   "in": ["Where that read shows that the unit's own main process (`systemctl show -p MainPID kestrike-reconciler`) holds the lock, the service runs: start nothing and return to step 1. Where it stands in the listing without such a line, it is no such case."]},
   {"case": "a_committed_restart_of_the_reconciler_names_its_reads_its_lock_s_holders_and_the_stop_of_a_new_process",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "5", "field": "Action"}],
