@@ -279,8 +279,22 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
     );
     let other = directory("other", 0o700);
     let other = file(&other, "mappings", "format=3\nany text\n", 0o600);
-    // The walk refuses a path at or below `/proc` by its name. The judgment of the name stands ahead of the lookup's own answer, so a child of `/proc` that does not stand is refused as a proc entry, by the name alone, and not as a directory that names no entry.
+    // The walk refuses a path at or below `/proc` by its name, and two inputs hold it to that. A link of `/proc` that resolves, here to the directory the case runs in: a walk that judged the canonical path would take it for that directory. And a child of `/proc` that does not stand: the judgment of the name stands ahead of the lookup's own answer, so it is refused as a proc entry, by the name alone, and not as a directory that names no entry.
+    let linked = Path::new("/proc/self/cwd");
     let proc = Path::new("/proc/kestrike-absent");
+    // The premises of the two rows: the link resolves, and to a directory outside `/proc`; the child does not stand.
+    let resolved = std::fs::canonicalize(linked).expect("premise: the link of /proc resolves");
+    assert!(
+        !resolved.starts_with("/proc"),
+        "premise: the link of /proc resolves outside /proc: {resolved:?}"
+    );
+    let unlinked = std::fs::symlink_metadata(proc).map(drop);
+    let unlinked = unlinked.map_err(|error| error.kind());
+    let no_entry = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        unlinked, no_entry,
+        "premise: the child of /proc does not stand"
+    );
     let rows = [
         (
             "a directory that does not stand",
@@ -303,7 +317,15 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
             format!("the lock of {plain:?}: Not a directory (os error 20)"),
         ),
         (
-            "a path under /proc",
+            "a link of /proc that resolves",
+            refused(&linked.join("mappings")),
+            MappingsKind::Proc,
+            format!(
+                "the mappings' directory: {linked:?} is an entry of a proc file system, which names another directory to another process"
+            ),
+        ),
+        (
+            "a child of /proc that does not stand",
             refused(&proc.join("mappings")),
             MappingsKind::Proc,
             format!(
