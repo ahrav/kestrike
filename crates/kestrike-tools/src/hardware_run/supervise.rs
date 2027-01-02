@@ -65,10 +65,14 @@ pub struct Start<'c> {
     pub cwd: Option<&'c Path>,
     pub stdout: &'c Path,
     pub stderr: &'c Path,
-    /// The path of the case's readiness file. The start sets [`READY_FILE`] to it in the case's
-    /// environment, in the place of any value `environ` holds under that name, so the path the
-    /// case is named and the path the lane reads are one. The lane makes no file there and reads
-    /// what the case makes, as [`Search`] states.
+    /// The path of the case's readiness file, absolute. The start sets [`READY_FILE`] to it in
+    /// the case's environment, in the place of any value `environ` holds under that name, so
+    /// the path the case is named and the path the lane reads are one; [`Lane::supervise`]
+    /// refuses a relative path, which the case, in its own working directory, and the lane
+    /// would read as two places. The lane makes no file there and reads what the case makes, as
+    /// [`Search`] states. It neither looks at the path ahead of the start nor clears it, so the
+    /// caller names a path at which nothing stands, a new one for each start: what an earlier
+    /// start left there would read as this case's file.
     pub ready: &'c Path,
 }
 
@@ -198,7 +202,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// [`Supervised::ended`].
     ///
     /// A `ready` member present before the start refuses the entry before the sentinel: only this
-    /// start can establish readiness. The group's marker records the entry's `id` as its
+    /// start can establish readiness. A relative [`Start::ready`] refuses it there as well, with
+    /// code [`REJECTED`]. The group's marker records the entry's `id` as its
     /// `case`; an entry without `id` fails the marker, and the started case goes to the ending step
     /// unwatched. If the census or marker write fails, `supervise` keeps the sentinel. If the entry
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
@@ -237,6 +242,12 @@ impl<C: Clocks> Lane<'_, C> {
             return Err(Error::refused(text!(
                 &case.id,
                 "'s entry already holds readiness before its start"
+            )));
+        }
+        if !start.ready.is_absolute() {
+            return Err(Error::refused(text!(
+                &case.id,
+                "'s readiness file is named by a relative path"
             )));
         }
         let own = std::process::id();

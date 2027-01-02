@@ -3202,6 +3202,38 @@ fn the_last_free_descriptor_alone() {
     );
 }
 
+/// A relative path of the case's readiness file is refused ahead of the start. The case would
+/// resolve it in its own working directory and the lane in the lane's, so a case that made
+/// its file would be read from its transcripts. The refusal names the case, carries the code
+/// of a rejected start, writes no sentinel and starts no child: the role's directory holds no
+/// `ran`. A lane that starts such a case runs the role.
+#[test]
+fn a_relative_path_of_the_readiness_file_is_refused_ahead_of_the_start() {
+    let place = Place::new("run-ready-relative");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, System);
+    let start = Start {
+        ready: Path::new("case.ready"),
+        ..run.start(&place)
+    };
+    match lane.supervise(&case("60"), &mut entry(), &start) {
+        Err(Error::Refused { code, reason }) => {
+            assert_eq!(code, REJECTED);
+            let named = Text::from("'s readiness file is named by a relative path");
+            assert!(reason.ends_with(&named), "{reason}");
+        }
+        Err(error) => panic!("the refusal is another: {error}"),
+        Ok(supervised) => {
+            let _reaped = Reaped::new(supervised);
+            panic!("a relative path starts the case");
+        }
+    }
+    assert!(place.markers().is_empty(), "the refusal wrote a sentinel");
+    assert!(!run.ran(), "the refused case ran");
+}
+
 /// In a readiness file the string counts only where it opens a whole line, and a line that turns
 /// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
 /// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
