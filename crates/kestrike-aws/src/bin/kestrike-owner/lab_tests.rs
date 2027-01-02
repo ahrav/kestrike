@@ -1224,7 +1224,11 @@ pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
-/// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another.
+/// bound on [`INSTANCE`]. `keys` replaces the key file's path where a row names another. The configuration
+/// lists its own host, 7, as its one owner host: a seed is the lowest-numbered owner host's, so a file that
+/// listed a host below 7 would have every seed word of a case refused, and a case that needs a second owner
+/// host writes that host's line into its own copy of the file. The endpoint is 9, another number than the
+/// host's, so a seed word that took the owner from the endpoint names another host than the cases expect.
 pub(crate) fn lab_host(
     row: &str,
     keys: Option<&dyn Fn(&Path) -> PathBuf>,
@@ -1263,7 +1267,7 @@ pub(crate) fn lab_host(
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
          volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n\
          table=kestrike-lab\nregion=us-east-1\nhost=7\nstore_request_deadline_us=4000\n\
-         host.3=i-0123456789abcdef3\nhost.7={INSTANCE}\n",
+         host.7={INSTANCE}\n",
         state.display(),
         keys.display()
     );
