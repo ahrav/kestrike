@@ -243,10 +243,14 @@
 //! the log and the word in the receipt's directory consistently with the receipt can pass, and
 //! so can a receipt laid beside all the files of another run, that run's word among them,
 //! and given that run's events: the caller trusts both directories that far. The reads report
-//! a defect of three checks of a release last, after the role's end, and make the three within
+//! a defect of three checks of a release after the role's end, and make the three within
 //! the case's own checks: the order of the two lines within one
 //! transcript, the word, and the entry's events of the two names. So a receipt that an
-//! earlier read refuses is refused by that read's sentence. Of the recorded
+//! earlier read refuses is refused by that read's sentence, and behind the three stand the
+//! defects of the events of the release's entry that the order judge reads: a kill in a role
+//! that declares none, an event of another kind or case than its place, an event that the
+//! log does not hold within the case's run, and a kill that does not hold the run's word. Of
+//! the recorded
 //! `mappings.sha256`, which
 //! no file of a run that unlinked its record states apart from the two observations, one change
 //! in the receipt alone is
