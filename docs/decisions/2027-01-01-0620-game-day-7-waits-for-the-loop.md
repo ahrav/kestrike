@@ -131,7 +131,8 @@ makes no write" states the fence that these texts now follow.
 
 ## Superseded
 
-These are the former texts, whole, each with its place. Each is superseded by
+These are the former texts, each with its place. Each is quoted whole, but the
+part of `oracle.expected`, which is an extract. Each is superseded by
 the text that stands at that place now.
 
 - `verification/readiness/failover.json`, the `meaning` of
@@ -157,7 +158,8 @@ the text that stands at that place now.
   denied, the stopped host's standby takes each of its shards over"
 - The same package, a clause of its `hypothesis`: "with the reconciler stopped,
   the stopped host's standby takes each of its shards over"
-- The same package, a sentence of its `oracle.expected`: "in each phase every
+- The same package, an extract of its `oracle.expected`, from one semicolon to
+  the next: "in each phase every
   shard of a host not stopped keeps its owner, no volume is created, no
   generation changes, and each shard of the stopped host is served by its standby
   by the window's end, a shard its standby has not taken over by then being a
@@ -179,16 +181,21 @@ refuses `Unfenced` as well. A third case shows that:
 
 - `failover::takeover::tests::step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gone_entry`
 
-Where the fence of a shard's active volume already stands complete, or its last
-mark still lands, the named standby takes that shard over with no further act of
-the loop, and the two meanings ask for that takeover. A fourth case shows it:
+Where a standby can pass both the fence of the shard's active volume, which
+stands complete already or whose last mark still lands, and the takeover's other
+checks, it takes that shard over with no further act of the loop, and the two
+meanings ask for that takeover. A fourth case shows it behind a mark that stands,
+with the other checks passed:
 
 - `failover::takeover::tests::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair`
 
 That takeover makes one call to the control plane, its listing of the volume's
-attachments right ahead of its ownership write. A denied call holds it back in
-no case: the marks then decide (`Takeover::listing_refuses` in
-`crates/kestrike/src/failover/takeover.rs`).
+attachments right ahead of its ownership write. Where the control plane is
+denied, the takeover needs no successful call, and it makes that one all the
+same. A denied call holds it back in no case: the marks then decide. A listing
+that is answered refuses it where it shows another instance than the standby's
+own, the lost owner's among them, or leaves the standby's own out
+(`Takeover::listing_refuses` in `crates/kestrike/src/failover/takeover.rs`).
 
 What is lost against the former texts: while the deny stands or the reconciler
 is stopped, a user of a shard whose owner is lost and whose active volume's

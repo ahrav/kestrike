@@ -3,19 +3,30 @@
 Where an invalidate that waits unheard makes a WHO HOLDS due at an
 endpoint whose record reads up, and that endpoint holds the slot's route
 when it is read behind the attempt to send the question, the request
-driver shows each endpoint of the slot that then reads as not holding the
-route an unrouted refusal. One whose record reads up goes down, and its
-next opening falls due one opening time behind the showing at the latest, and
-no later than the silence deadline that the record held when it was shown, so a
-question puts off no opening that was due sooner.
-`Unrouted` itself changes no record that is down or opening, which is the rule
-of that signal and not of the slot. Where the shared route moves between the
-reads, an endpoint so shown can leave up as one that held the route, and the
-ordinary standby recovery then hastens the slot's other records
-(`Router::signal`, `recover`, `qualifies`). `Router::show_standbys` of
-`crates/kestrike/src/net/driver/router.rs` holds the rule. It asks the
-router's own test for the route, shows the signal that exists, and adds no
-timer, no schedule and no configuration field.
+driver reads each endpoint of the slot again. One that then reads as not
+holding the route, and whose record reads up, gets a silence deadline one
+opening time behind the question, or keeps a sooner one that it has. Its
+record goes on reading up, and the session policy's due tick opens it at
+that deadline, as it does for the silence of a get. A record that reads
+down or opening stays as it is.
+
+The question takes no record from up. So it begins no standby recovery,
+also where the shared route moves between its reads. The opening at the
+deadline is a leaving, as at any silence deadline: where no other endpoint
+reads up and holds the route at that tick, the slot's standby recovery
+begins there, and an endpoint that lost its session and still reads up
+then opens up to one opening time later than at its next refusal for no
+session.
+
+What the policy is shown behind the question acts on the record as with no
+question: a refusal for no session opens at once, a refusal for no route
+takes the record down for one opening time, a READY starts the next
+generation, and a datagram that the endpoint's client accepts clears the
+deadline. The next question sets it again. `Router::show_standbys` of
+`crates/kestrike/src/net/driver/router.rs` and `Record::questioned` of
+`crates/kestrike/src/net/driver/policy.rs` hold the rule. It asks the
+router's own test for the route, changes no signal and no decision of the
+policy, and adds no timer, no schedule and no configuration field.
 
 Reason: a client process that sent only invalidates could stay at an
 owner that was gone until the process restarted, changed its key or sent
@@ -36,11 +47,13 @@ For a caller:
   the successor's endpoint, where its record reads up, falls due within one
   question interval, one question's wait and one opening time of the first
   of them: 24, 9 and 25 ms under the program's values. The handshake comes
-  on top. The bound holds where no get and no put makes a question due
-  beside the purges: such a question shows nothing while the purge that
-  waits is younger than the first wait, and it starts the 24 ms anew. Turns
-  are punctual where the caller turns the driver at each time at which a
-  question or an opening falls due. The time that `Driver::turn` returns does
+  on top. The bound holds where the route holder reads up until then, the
+  client accepts no datagram of the successor's endpoint behind the question,
+  and no get and no put makes a question due beside the purges: such a question
+  sets nothing while the purge that waits is younger than the first wait, and it
+  starts the 24 ms anew. Turns are punctual where the caller turns the driver at
+  each time at which a question or an opening falls due. The time that
+  `Driver::turn` returns does
   not name the first question of an invalidate that the same turn sent: it is
   the earliest of the others, that invalidate's own deadline among them. So a
   caller that turns at returned times alone can come back at that deadline with
@@ -70,23 +83,35 @@ For a caller:
   questions' schedule, and what a get, a put and a cancel show the policy,
   stay as they were. The purge is sent once and ends `Acknowledged` on the
   owner's INVALIDATED alone.
+- A datagram that puts the opening off so is one of a few. Behind the route's
+  move the client refuses the replies of the session that the route has left, and
+  a HOLDER counts as no word of its sender. A WRONG OWNER answers a PROBE, which
+  the request driver does not send, and no owner sends a HEARTBEAT or a PROBE
+  REPLY. What is left is a copy of the session's own READY: an owner sends one for
+  each CONFIRM of its handshake that it takes, which is three at the most, and a
+  network can carry one twice.
 - A client with no purge out, and with no opening left by one, sends
   nothing more than it did.
 
 The price stands beside a live owner whose page write takes longer than
-the question's first wait. Where such questions fall due 24 ms apart, both
-opening ticks run on time and the READY of a standby that answers at a lower
-tenure leaves it up at the second question behind the one that opened it,
-every second question opens it: its openings start 48 ms apart under the
+the question's first wait. Where such questions fall due 24 ms apart, the
+standby has no earlier deadline at the first of them, both opening ticks
+run on time and the READY of a standby that answers at a lower tenure
+leaves it up at the second question behind the one that opened it, every
+second question opens it: its openings start 48 ms apart under the
 program's values, and a handshake follows each. Questions further apart can
-each open it. An opening that stands scheduled goes on behind the last
-purge. A standby that answers none is tried again inside the policy's
+each open it. A deadline that stands at the end of the last purge stands
+on. A standby that answers none is tried again inside the policy's
 backoff from there on, which waits at most 100 ms from a failed opening to
 the next under the program's values, as any listed address with no owner
 process is, also while the client is idle.
 
-Two other roads were not taken:
+Three other roads were not taken:
 
+- **An unrouted refusal shown to the standby.** It takes the record down, and
+  each opening that a record which reads up still owes goes with it: a silence
+  deadline that a get had set sooner, also where the route moves between the
+  question's reads, and the opening at once behind a refusal for no session.
 - **An expired invalidate counted as silence.** A purge at a live owner
   waits for the write of its coverage page and can expire ahead of it. An
   expiry that showed silence would open a session beside the good one, and
@@ -104,11 +129,12 @@ or for a datagram it drew, schedules no opening by its wait.
 
 ## Superseded
 
-These are former sentences of the header, of the guides and of one source
-comment, each with its place.
-The text that stands at that place now supersedes them. A figure that a run read
-is left out, as [the decision on run figures](2026-12-31-0915-run-figures.md)
-asks, and `[...]` marks its place.
+These are former sentences of the header, of the guides and of two source
+comments, each with its place. Each is quoted whole, but where its line calls it
+an extract. The text that stands at that place now supersedes them. A figure that
+a run read is left out, as
+[the decision on run figures](2026-12-31-0915-run-figures.md) asks, and `[...]`
+marks its place.
 
 ### What a get that a cancel ends shows
 
@@ -153,7 +179,8 @@ owner in place, and the client waits for a later request to show the silence.
 ### What a waiting purge meets at a takeover
 
 All of them stood in `docs/agents/hosted-client.md`, under "A service that only
-invalidates", in the paragraph on a successor on another host:
+invalidates", in the paragraph on a successor on another host. The second and the
+third are extracts, which leave out a count and the example behind the colon:
 
 - "A purge whose deadline is still open at the READY ends `Failed` in that turn,
   and every other ends `Expired` at its deadline."
@@ -183,10 +210,10 @@ or a first submit behind it as done. It reads each purge's own ending.
 
 ### The time that a turn returns
 
-- `crates/kestrike/src/net/driver/mod.rs`, the comment of `Driver::turn`, a
-  member of the list in the sentence that opens "Returns the earliest time the
-  driver knows a turn has work that no arriving datagram brings": "the time at
-  which an endpoint's next question is due while its record reads up"
+- `crates/kestrike/src/net/driver/mod.rs`, the comment of `Driver::turn`, an
+  extract, one member of the list in the sentence that opens "Returns the earliest
+  time the driver knows a turn has work that no arriving datagram brings": "the
+  time at which an endpoint's next question is due while its record reads up"
 
 It is false of an invalidate that the same turn sent, since the turn's step reads
 the requests that wait ahead of the turn's offers. No case reads that returned
@@ -205,9 +232,10 @@ Both stood in `docs/agents/hosted-client.md`:
   purge." This one still stands, and the sentence at the end of its item now
   excepts a service that only invalidates.
 - Under "A service that only invalidates", in the paragraph on a successor on
-  another host: "It counts a key as unresolved from its first ending other than
-  `Acknowledged`, and submits it again once the endpoint's row shows a new
-  READY", with a link to the section named above.
+  another host, an extract without the link at the sentence's end, which goes to
+  the section named above: "It counts a key as unresolved from its first ending
+  other than `Acknowledged`, and submits it again once the endpoint's row shows a
+  new READY"
 
 For such a service they can wait for a READY that nothing brings: a purge that
 ended with no question due need not have scheduled an opening, and the wait of a
@@ -244,13 +272,21 @@ questions open the standby:
 
 - `net::driver_tests::owners::a_standby_beside_a_live_owners_slow_page_write_is_opened_by_every_other_question_of_a_purge`
 
-The case holds the openings while the purges wait. Such an opening falls due one
-opening time behind its question, and the session policy's due tick reads the
-time alone (`decide` of `crates/kestrike/src/net/driver/policy.rs`). So it can
-also come behind the purge's end, with its retries.
+The case holds the openings while the purges wait. The deadline that the last
+question set stands behind the last purge's end as well, until it comes due or a
+datagram of that endpoint clears it (`decide` of
+`crates/kestrike/src/net/driver/policy.rs`).
 
 Reason: the cure of a client that only invalidates needs an opening that no
 refused request asks for.
 
-What a user pays against the former sentences: handshakes to a standby, also
-while the client is idle.
+What a user pays against the former sentences: an opening that falls due behind
+the last purge, with the retries that any unanswered opening has, and no more.
+
+### The time of a planted tree
+
+- `crates/kestrike/src/net/world_tests/suffix/tests.rs`, the comment of
+  `planted`: "Trees with one hanging, panicking or dying node under a two-second
+  watchdog: that node's loss is the only problem and its subtree reports no
+  leaf." A tree that is not planted to hang keeps the sample's watchdog now, so
+  one that hangs by a new fault ends after 600 seconds and not after two.
