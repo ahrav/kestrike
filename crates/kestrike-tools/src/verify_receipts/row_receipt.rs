@@ -20,17 +20,24 @@
 //! nor a directory above it up to the root has the device and
 //! the inode of one of those closed directories, so a second mount of a closed tree under
 //! another name, which shows the tree's own device and inode as a bind mount does, holds no
-//! receipt. The place lies in a directory that the caller alone controls: no directory in which the
+//! receipt. An identity has three answers: it is read, no entry stands there, or the read
+//! fails. An entry that does not stand, as a place that holds no file yet or a closed
+//! directory that was not made, is passed over; a read that fails says nothing of what holds
+//! the place, so the run ends there as a fault of the system that names the path, ahead of
+//! every removal and every write. The place lies in a directory that the caller alone controls: no directory in which the
 //! resolution of the supplied path looks a name up, and none from the root to the receipt's
 //! own, is one that another user owns or can write, as the run's start reads them. The run
-//! holds the receipt's directory open from that reading to the write. It removes an earlier
+//! opens the receipt's directory ahead of its reading of the closed directories, reads the
+//! identities of the place's side through that open directory, and holds it open to the
+//! write. It removes an earlier
 //! file and writes the receipt by the file's name in the open directory, with no link followed
 //! at the name and no write bit for the group or for others, and a receipt stands only where,
 //! ahead of the write and behind it, the held directory and the supplied path both still
 //! resolve to the directory that the placement checked: a directory that was moved, with a
 //! link to it left at its old name, takes no receipt, and neither does a place that one of
 //! the closed directories, resolved again at the write, has come to hold. A run that ends without a receipt leaves no file at a place it
-//! took, and a place it refuses is left as it stood.
+//! took, but for a receipt that it wrote and could not remove again: its refusal then says
+//! that a receipt can stand there and names the path. A place it refuses is left as it stood.
 //!
 //! Limits: the receipt is written in a directory of the run's own inside the receipt's
 //! directory, `.receipt-` and eight letters, and moved to its name from there; a run that the
@@ -47,6 +54,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions, Permissions};
+use std::io;
 use std::ops::Deref;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -55,6 +63,7 @@ use std::path::{Path, PathBuf};
 use super::fault::Fault;
 use super::pointer_sides::through;
 use super::report::TOOL;
+use super::shared::system;
 use crate::json::{self, Object, Text, Value};
 use crate::ownership::{PathError, shared_directories, traversed};
 use crate::paths::realpath;
@@ -132,29 +141,26 @@ pub(super) fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
     fs::metadata(path).map(|found| (found.dev(), found.ino()))
 }
 
-/// `above` is the identity, by `read`, of `place`, of its directory and of each directory above
-/// it up to the root: what a closed directory is told by, whatever name leads to it. An entry
-/// that `read` cannot read, as a place where no file stands yet, has none.
-fn above(place: &Path, read: Identity) -> Vec<(u64, u64)> {
-    place.ancestors().filter_map(|at| read(at).ok()).collect()
+/// `told` is the identity, by `read`, of the entry that `at` leads to, in its three answers:
+/// `Some` where it was read, `None` where no entry stands there, and the fault of the
+/// system's error with `named`, the path by which a report names the entry, for every other
+/// failure of the read. A read that failed says nothing of the entry, so it is neither answer.
+fn told(at: &Path, named: &Path, read: Identity) -> Result<Option<(u64, u64)>, Fault> {
+    match read(at) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Fault::system(named, &error)),
+    }
 }
 
-/// `holds` says whether the directory `inside` holds a place with the identities `above`: its
-/// own identity, by `read`, is one of them. It compares no name, so a closed directory that a
-/// second mount shows under another name holds the places below that name as well. The
-/// callers give it a closed directory's resolved name: a name that no reading takes, as the
-/// empty path by which the library's entry names the checkout, is then read as the directory
-/// it resolves to. A directory that `read` cannot read holds nothing by its identity; its
-/// resolved name, which the callers compare beside it, still does.
-fn holds(inside: &Path, above: &[(u64, u64)], read: Identity) -> bool {
-    read(inside).is_ok_and(|inside| above.contains(&inside))
-}
+/// The close of a refusal behind which no file of the run stands at the receipt's name.
+const NO_RECEIPT: &str = ", so the run leaves no receipt";
 
 /// A receipt's place that a run took: the receipt's path, by which a report names it, the path
 /// as the command's words name it, the receipt's directory as the placement resolved and
-/// checked it, and that directory, open since the place's check.
+/// checked it, and that directory, which the placement opened ahead of the place's check.
 /// The run reaches the receipt's name through that open directory alone, so a path that
-/// changes behind the check leads no removal and no write elsewhere.
+/// changes behind the open leads no removal and no write elsewhere.
 #[derive(Debug)]
 pub(super) struct Place {
     path: PathBuf,
@@ -205,33 +211,105 @@ impl Place {
     fn moved(&self) -> Fault {
         let shown = self.supplied.display();
         refusal(format!(
-            "--receipt {shown} names a place that moved during the run: its directory no longer stands where the run checked it, or the path no longer leads there, so the run leaves no receipt"
+            "--receipt {shown} names a place that moved during the run: its directory no longer stands where the run checked it, or the path no longer leads there{NO_RECEIPT}"
         ))
     }
 
+    /// `above` is the identity, by the placement's reading, of the entry at the receipt's
+    /// name, of the held directory and of each directory above it up to the root: what a
+    /// closed directory is told by, whatever name leads to it. Each is read through the held
+    /// directory, by the receipt's name in it, by the directory itself and by one `..` more
+    /// for each directory above, so no name is resolved again behind the open. An entry that
+    /// does not stand, as a place that holds no file yet, has none.
+    ///
+    /// # Errors
+    ///
+    /// A read that fails though an entry stands there, by [`told`]: the fault names the
+    /// entry by its path in the checked directory or above it.
+    fn above(&self) -> Result<Vec<(u64, u64)>, Fault> {
+        let mut at = self.file();
+        let mut found = Vec::new();
+        for (level, named) in self.path.ancestors().enumerate() {
+            found.extend(told(&at, named, self.read)?);
+            at = match level {
+                0 => self.entry(OsStr::new(".")),
+                _ => at.join(".."),
+            };
+        }
+        Ok(found)
+    }
+
+    /// `holder` is the closed directory that holds the receipt's place at the time of the
+    /// call, as the name under which the placement read it and the name that one resolves to
+    /// by now: the first whose resolved name opens the place's, and with none such the first
+    /// whose identity, read of its resolved name, is one of [`Place::above`]. The identity
+    /// compares no name, so a closed directory that a second mount shows under another name
+    /// holds the places below that name as well, and a name that no reading takes, as the
+    /// empty path by which the library's entry names the checkout, is read as the directory
+    /// it resolves to. Every name is compared ahead of the first identity, so a place under
+    /// a closed directory's own name is told whatever can be read. A closed directory at
+    /// whose resolved name no entry stands holds no place by its identity.
+    ///
+    /// # Errors
+    ///
+    /// A closed directory's name does not resolve; or an identity of the place's side or of
+    /// a closed directory cannot be read though an entry stands there, by [`told`].
+    fn holder(&self) -> Result<Option<(&Path, PathBuf)>, Fault> {
+        let mut closed = Vec::new();
+        for inside in &self.closed {
+            let resolved = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
+            if self.path.starts_with(&resolved) {
+                return Ok(Some((inside.as_path(), resolved)));
+            }
+            closed.push((inside.as_path(), resolved));
+        }
+        let above = self.above()?;
+        for (inside, resolved) in closed {
+            let own = told(&resolved, &resolved, self.read)?;
+            if own.is_some_and(|own| above.contains(&own)) {
+                return Ok(Some((inside, resolved)));
+            }
+        }
+        Ok(None)
+    }
+
     /// `enclosed` refuses a place that lies, at the time of the call, inside one of the closed
-    /// directories, each resolved again from the name under which the placement read it: its
-    /// resolved name opens the place's, or the identity of the directory at that resolved
-    /// name is one above the place, as [`holds`] tells it. A name that came to lead, behind the placement, to
+    /// directories, each resolved again from the name under which the placement read it, as
+    /// [`Place::holder`] tells it. A name that came to lead, behind the placement, to
     /// a directory that holds the receipt's place makes the receipt a file of the tree, of a
-    /// Git directory or of the evidence. A closed directory that no longer resolves holds no
-    /// place.
+    /// Git directory or of the evidence.
+    ///
+    /// # Errors
+    ///
+    /// A closed directory holds the place, where the refusal names it; or the faults of
+    /// [`Place::holder`], behind which nothing is known of what holds the place.
     fn enclosed(&self) -> Result<(), Fault> {
-        let above = above(&self.path, self.read);
-        let held = |inside: &&PathBuf| {
-            realpath(inside.as_path()).is_ok_and(|inside| {
-                self.path.starts_with(&inside) || holds(&inside, &above, self.read)
-            })
-        };
-        match self.closed.iter().find(held) {
+        match self.holder()? {
             None => Ok(()),
-            Some(inside) => {
+            Some((inside, _)) => {
                 let (shown, inside) = (self.supplied.display(), inside.display());
                 Err(refusal(format!(
-                    "--receipt {shown} lies inside {inside} at the run's end: a receipt is written outside the tree, its Git directories and the lane's evidence, so the run leaves no receipt"
+                    "--receipt {shown} lies inside {inside} at the run's end: a receipt is written outside the tree, its Git directories and the lane's evidence{NO_RECEIPT}"
                 )))
             }
         }
+    }
+
+    /// `kept` is the end of a run that `fault` ended behind the receipt's move to its name and
+    /// whose removal of the file at that name failed by `error`: the fault's class and its
+    /// reason, without the words that the run leaves no receipt, and that a receipt can stand
+    /// at the place, which it names.
+    fn kept(&self, fault: &Fault, error: &io::Error) -> Fault {
+        let reason = fault.reason().to_string();
+        let reason = reason.strip_suffix(NO_RECEIPT).unwrap_or(&reason);
+        let place = Text::from_os(self.path.as_os_str()).repr();
+        let failed = system(error, None);
+        Fault::new(
+            fault.class(),
+            format!(
+                "{reason}; the file at the receipt's name was not removed ({failed}), so a receipt can stand at {place}"
+            ),
+        )
     }
 
     /// `cleared` removes a regular file that stands under the receipt's name in the held
@@ -264,6 +342,8 @@ impl Place {
 
 /// `placed` resolves the path of a receipt to write, opens its directory and removes a regular
 /// file that stands there, so that behind the run a file at the place is the run's own receipt.
+/// The directory is opened ahead of every judgment of the place and judged as opened: the
+/// closed directories are held against it behind the open, and the removal goes through it.
 ///
 /// # Errors
 ///
@@ -271,18 +351,19 @@ impl Place {
 /// it is given, so that no `..` behind a name that does not stand resolves to another place;
 /// its last component, read of the path's bytes as they are given, is empty, `.` or `..`, a
 /// spelling the system opens as a directory alone and which names no file to remove;
+/// the directory cannot be opened, or the supplied path leads to another by then;
 /// its place lies inside one of
 /// `closed`, the checkout's top, its Git directories and the lane's evidence, where a closed
 /// directory's resolved name opens the place's or its device and its inode are those of the
-/// place, of its directory or of a directory above it, as [`holds`] tells it, so that a
+/// place, of its directory or of a directory above it, as [`Place::holder`] tells it, so that a
 /// place below a closed directory under another name, as a second mount gives it, is refused
-/// as one under its own; another user
+/// as one under its own; an identity of the place's side or of a closed directory cannot be
+/// read though an entry stands there, which is a fault of the system with the path; another user
 /// owns or can write the place's directory or a directory above it, by
 /// [`shared_directories`] over the resolved directory, the rule the command holds its
 /// temporary directory to, which holds for a place under a plain `/tmp`, or a directory in
 /// which the resolution of the supplied path looks a name up, by [`traversed`], where such a
-/// user can put a link that leads to a directory of the caller's; the directory cannot be
-/// opened, or the supplied path leads to another by then; or an entry that
+/// user can put a link that leads to a directory of the caller's; or an entry that
 /// is no regular file stands there, by [`Place::cleared`]. A
 /// refused path is not removed.
 pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<Place, Fault> {
@@ -297,8 +378,7 @@ pub(super) fn placed(receipt: &Path, closed: &[PathBuf]) -> Result<Place, Fault>
 ///
 /// # Errors
 ///
-/// The refusals of [`placed`], and a `shared` that fails. A closed directory that `read`
-/// cannot read holds a place by its resolved name alone.
+/// The refusals of [`placed`], and a `shared` that fails.
 pub(super) fn placed_by(
     receipt: &Path,
     closed: &[PathBuf],
@@ -320,30 +400,9 @@ pub(super) fn placed_by(
         return Err(unplaced());
     }
     let parent = realpath(given).map_err(|_| unplaced())?;
-    let place = parent.join(receipt.file_name().ok_or_else(unplaced)?);
+    let path = parent.join(receipt.file_name().ok_or_else(unplaced)?);
     if !parent.is_dir() {
         return Err(unplaced());
-    }
-    let identities = above(&place, read);
-    for inside in closed {
-        let resolved = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
-        if place.starts_with(&resolved) || holds(&resolved, &identities, read) {
-            let inside = resolved.display();
-            return Err(refusal(format!(
-                "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
-            )));
-        }
-    }
-    let unread = |unread: PathError| Fault::system(unread.path(), unread.error());
-    let supplied = std::path::absolute(receipt).map_err(|_| unplaced())?;
-    let passed = traversed(&supplied).map_err(unread)?;
-    for directory in [&parent].into_iter().chain(&passed) {
-        if let Some(directory) = shared(directory).map_err(unread)?.first() {
-            let directory = directory.display();
-            return Err(refusal(format!(
-                "--receipt {shown} names a file under {directory}, which another user owns or can write, and so can put another entry in the place of the receipt or of a directory above it; name a file in a directory only you control"
-            )));
-        }
     }
     let mut opening = OpenOptions::new();
     opening
@@ -353,7 +412,7 @@ pub(super) fn placed_by(
         .open(&parent)
         .map_err(|error| Fault::system(&parent, &error))?;
     let place = Place {
-        path: place,
+        path,
         supplied: receipt.to_path_buf(),
         parent,
         closed: closed.to_vec(),
@@ -362,6 +421,23 @@ pub(super) fn placed_by(
     };
     if !place.led() {
         return Err(unplaced());
+    }
+    if let Some((_, inside)) = place.holder()? {
+        let inside = inside.display();
+        return Err(refusal(format!(
+            "--receipt {shown} lies inside {inside}: a receipt is written outside the tree, its Git directories and the lane's evidence"
+        )));
+    }
+    let unread = |unread: PathError| Fault::system(unread.path(), unread.error());
+    let supplied = std::path::absolute(receipt).map_err(|_| unplaced())?;
+    let passed = traversed(&supplied).map_err(unread)?;
+    for directory in [&place.parent].into_iter().chain(&passed) {
+        if let Some(directory) = shared(directory).map_err(unread)?.first() {
+            let directory = directory.display();
+            return Err(refusal(format!(
+                "--receipt {shown} names a file under {directory}, which another user owns or can write, and so can put another entry in the place of the receipt or of a directory above it; name a file in a directory only you control"
+            )));
+        }
     }
     place.cleared()?;
     Ok(place)
@@ -437,8 +513,11 @@ pub(super) struct Receipt<'a> {
 /// held directory no longer stands where the placement checked it, or the supplied path no
 /// longer leads there, where the refusal names the place as
 /// moved during the run; or a closed directory, resolved again by [`Place::enclosed`], has
-/// come to hold the place, where the refusal names that directory. Each leaves no receipt in the held directory, and none of them
-/// writes where the supplied path leads by then.
+/// come to hold the place, where the refusal names that directory, or cannot be told, by the
+/// faults of [`Place::holder`]. Each leaves no receipt in the held directory, but for one
+/// whose removal fails behind the move: the error is then [`Place::kept`]'s, which says that
+/// a receipt can stand at the place. None of them writes where the supplied path leads by
+/// then.
 pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault> {
     let digest = judges::digest("verify_receipts").expect("the build hashes the verifier");
     let tool = [
@@ -508,8 +587,11 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
         true => place.enclosed(),
         false => Err(place.moved()),
     });
-    if ended.is_err() {
-        let _ = fs::remove_file(place.file());
+    let Err(fault) = ended else {
+        return Ok(());
+    };
+    match fs::remove_file(place.file()) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(place.kept(&fault, &error)),
+        _ => Err(fault),
     }
-    ended
 }

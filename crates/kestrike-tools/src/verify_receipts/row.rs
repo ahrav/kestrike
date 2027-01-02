@@ -25,7 +25,8 @@
 //! the row is of; the one write of a run is the receipt at the place `--receipt`
 //! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
-//! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
+//! signal ends as incomplete where its closing comparison of the checkout did not pass, but
+//! for a receipt that the run wrote and could not remove again, which its refusal names. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
 //! the run, and the words that [`asked`] refuses, by their form, by the job's fit to a module
 //! and by a value that names an absolute path, stand ahead of the command's reading of the
@@ -1137,7 +1138,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// command's words: words that [`asked`] refuses reach no place, so no file is touched and a
 /// receipt of an earlier run stays where it stood, as for the words that the tool's argument
 /// reader refuses. A run that takes the place and ends at a later step leaves no file
-/// there; a place that [`placed`] refuses is left as it stood. The tool's argument reader
+/// there, but for a receipt it wrote and could not remove again, which its refusal names, by
+/// [`written`]; a place that [`placed`] refuses is left as it stood. The tool's argument reader
 /// stands ahead of this function: words that it refuses, an option of another command, an
 /// unknown option, an ambiguous prefix and an option with no operand among them, reach no step
 /// here, so no place is
@@ -1554,7 +1556,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
 
 /// `row_command` judges the row `values` name and returns its [`report`]. Exit 0 is credited,
 /// 1 a mismatch, 3 an incomplete run and 2 a tool failure. A request the command refuses and a
-/// fault of the judgment end as a crash document of one line, exit 2, and write no receipt;
+/// fault of the judgment end as a crash document of one line, exit 2;
 /// [`ran`] states what such a run leaves at the receipt's place.
 pub(super) fn row_command(top: &Path, values: &Values, environ: &Environ) -> Output {
     ran(top, values, environ).unwrap_or_else(|fault| {
