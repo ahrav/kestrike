@@ -309,7 +309,7 @@ it, which runs in both forms.
 `cell/shipped_tests.rs` stands whole in the macro, the case of the checks' node with it,
 which reads `near` of `cell/shipped.rs`.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-`cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, two in
+`cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, three in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
 `cell/commands_tests/replaced.rs`, one in `cell/composition_tests.rs`, one in `cell/counted.rs`, one in
 `cell/counted/sealed.rs`, one in `cell/counted/sealed_tests.rs`, one in
@@ -317,7 +317,7 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
 `cell/loads_tests.rs`, three in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
 `cell/measure_tests.rs`, one in `cell/medium.rs`, one in
-`cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
+`cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`, one in `cell/owner.rs`,
 ten in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
 one in `cell/owners.rs`, one in `cell/owners_tests.rs`, one in `cell/peer.rs`, one in `cell/peer_tests.rs`, one
 in `cell/phases.rs`, seven in `cell/phases_tests.rs`, two in `cell/plan_tests/composed/fragments_tests.rs`,
