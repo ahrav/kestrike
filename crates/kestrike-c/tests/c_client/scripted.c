@@ -5,7 +5,7 @@
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
  * again, and `unlinkat`, its call for each removal, and `fstatat`, its call
- * for a look at an entry. A case builds it under
+ * for a look at an entry, and `flock`, its call for a lock. A case builds it under
  * the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
@@ -51,10 +51,14 @@
  * `absent` for an entry that does not stand, and `failed` for an open or an
  * ask that failed otherwise. Its `fstatat` asks the same way ahead of a look
  * at the entry `end` and writes `scripted: look end lock=<met>`. The start
- * writes `scripted: start lock=<met>` for the directory of the last removal. A
+ * writes `scripted: start lock=<met>` for the directory of the last removal.
+ * Each of the three lines ends with ` taken=<count>`, the service's takings
+ * of that lock so far: the stand-in's own `flock` counts each call that took
+ * a lock on a descriptor whose entry the kernel names `bind.lock`. A
  * service that holds the lock from ahead of its look at `end` reads `held`
  * there and at each removal, and one that gave it back ahead of its start
- * reads `free` there.
+ * reads `free` there. A service that gave the lock back between two of
+ * those lines and took it again reads a count above one.
  *
  * The rows' call answers by the header's rule for the count its script
  * gives, with the rows of ROWS: with no script, a count of zero, as a runtime
@@ -149,6 +153,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -482,7 +487,7 @@ static int removals = -1;
 static const char *lock_met(int directory)
 {
 	int lock = openat(directory, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-	int took = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0;
+	int took = lock >= 0 && syscall(SYS_flock, lock, LOCK_EX | LOCK_NB) == 0;
 	const char *met = took ? "free" :
 			  lock < 0 && errno == ENOENT ? "absent" :
 			  lock >= 0 && errno == EWOULDBLOCK ? "held" : "failed";
@@ -500,6 +505,33 @@ static int lock_told(void)
 	return script != NULL && strcmp(script, "told") == 0;
 }
 
+/* The service's takings of the hosted program's lock: the calls of `flock` that took a lock of an entry `bind.lock`. */
+static int takings;
+
+/*
+ * The C library's `flock`, by the kernel's call, which the service calls
+ * for each lock it takes. It counts each call that took a lock on a
+ * descriptor whose entry the kernel names `bind.lock` under
+ * `/proc/self/fd`: a service that took the hosted program's lock once and
+ * holds it counts one, and one that gave it back and took it again counts
+ * more. The stand-in's own ask goes to the kernel past this function and is
+ * not counted.
+ */
+int flock(int file, int how)
+{
+	int took = (int)syscall(SYS_flock, file, how);
+	char link[32], name[PATH_MAX];
+	ssize_t length;
+
+	if (took == 0 && (how & LOCK_UN) == 0) {
+		snprintf(link, sizeof link, "/proc/self/fd/%d", file);
+		length = readlink(link, name, sizeof name);
+		if (length >= 10 && memcmp(name + length - 10, "/bind.lock", 10) == 0)
+			takings++;
+	}
+	return took;
+}
+
 /*
  * The C library's `unlinkat`, by the kernel's call, which the service calls
  * for each removal. Under the script of KESTRIKE_SCRIPT_LOCK it first writes
@@ -510,7 +542,8 @@ int unlinkat(int directory, const char *name, int flags)
 {
 	if (lock_told()) {
 		removals = directory;
-		dprintf(STDERR_FILENO, "scripted: removal %s lock=%s\n", name, lock_met(directory));
+		dprintf(STDERR_FILENO, "scripted: removal %s lock=%s taken=%d\n", name,
+			lock_met(directory), takings);
 	}
 	return (int)syscall(SYS_unlinkat, directory, name, flags);
 }
@@ -526,7 +559,8 @@ int unlinkat(int directory, const char *name, int flags)
 int fstatat(int directory, const char *restrict name, struct stat *restrict entry, int flags)
 {
 	if (lock_told() && strcmp(name, "end") == 0)
-		dprintf(STDERR_FILENO, "scripted: look end lock=%s\n", lock_met(directory));
+		dprintf(STDERR_FILENO, "scripted: look end lock=%s taken=%d\n", lock_met(directory),
+			takings);
 	return (int)syscall(SYS_newfstatat, directory, name, entry, flags);
 }
 
@@ -537,7 +571,8 @@ int32_t kestrike_start(const kestrike_config *config,
 	const char *acts = getenv("KESTRIKE_SCRIPT_OWNER");
 
 	if (lock_told())
-		dprintf(STDERR_FILENO, "scripted: start lock=%s\n", lock_met(removals));
+		dprintf(STDERR_FILENO, "scripted: start lock=%s taken=%d\n", lock_met(removals),
+			takings);
 	if (script != NULL && strcmp(script, "told") == 0)
 		told(config);
 	if (acts != NULL)

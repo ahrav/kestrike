@@ -1363,15 +1363,21 @@ mod program {
     /// start's whole `end` record stand: the stand-in asks for the lock
     /// itself, through an open of its own and without a wait, ahead of the
     /// look at `end`, ahead of each removal and at the start, and says what
-    /// the ask met. At the look at `end` and at the removals
+    /// the ask met, and it counts the service's takings of that lock, each
+    /// call that took a lock on a descriptor of that entry, and says the
+    /// count beside it. At the look at `end` and at the removals
     /// of `end`, of `ready` and of the socket, in that order, another open
-    /// holds the lock, which is the service's, and at the start it is free.
+    /// holds the lock, which is the service's, and at the start it is free;
+    /// at each of the five the service has taken the lock once.
     ///
     /// The case rejects a look that gives the lock back at once: a hosted
     /// start can then take the lock between the look and a removal and
     /// publish an `end` record, which the removal takes unread. It rejects
-    /// a start that gives the lock back, reads `end` with no lock and takes
-    /// the lock again ahead of its removals, and a start that keeps the
+    /// a start that gives the lock back ahead of its look at `end`, or
+    /// behind that look and ahead of the record's read, reads `end` with no
+    /// lock and takes the lock again ahead of its removals: the first reads
+    /// free at the look, and each counts a second taking at the removals.
+    /// It rejects a start that keeps the
     /// lock past its last removal, which the library's start would find
     /// held where the mappings stand in the state directory.
     #[test]
@@ -1384,11 +1390,11 @@ mod program {
         let said = asked(&scene, &scene.words(&scene.key), &service, &script, &[]).1;
         let met: Vec<&str> = said.lines().take(5).collect();
         let expected = [
-            "scripted: look end lock=held",
-            "scripted: removal end lock=held",
-            "scripted: removal ready lock=held",
-            "scripted: removal requests lock=held",
-            "scripted: start lock=free",
+            "scripted: look end lock=held taken=1",
+            "scripted: removal end lock=held taken=1",
+            "scripted: removal ready lock=held taken=1",
+            "scripted: removal requests lock=held taken=1",
+            "scripted: start lock=free taken=1",
         ];
         assert_eq!(met, expected);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
@@ -1403,9 +1409,11 @@ mod program {
     /// from outside takes the lock of `bind.lock` while the program is
     /// still up. The case then reads the pipe: the program ends at 1 with
     /// its line, and the state directory holds what stood and the
-    /// program's own lock's entry. The rows are the refusals a case can
-    /// arrange behind the look: an entry `requests` that is no socket, an
+    /// program's own lock's entry. The case has three rows, each a refusal
+    /// behind the look: an entry `requests` that is no socket, an
     /// `end` entry that does not read, and a record that names a held stage.
+    /// The refusals over the program's own lock, over the kernel's identity
+    /// and over a removal that fails have no row.
     ///
     /// The case rejects a refusal that writes its line with the lock held:
     /// a reader that stalls the error stream then keeps every start of the

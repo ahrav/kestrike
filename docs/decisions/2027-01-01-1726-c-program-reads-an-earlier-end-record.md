@@ -168,9 +168,11 @@ run of `stop` ends at 0 only on a host with a free hugepage of the record's
 pool, so on a host with none the rows at the record's bound are held to
 their lines alone. The lock's case reads the lock from the stand-in for the
 library, whose own `fstatat` and `unlinkat` ask for it ahead of the look at
-`end` and ahead of each removal and whose start asks again: it shows the
-lock held at the look and at the three removals and free at
-the start, and runs no start of the hosted client beside the program. The
+`end` and ahead of each removal, whose start asks again and whose own `flock`
+counts the program's takings of it: it shows the lock held at the look and at
+the three removals, free at the start and taken once by then, so given back
+nowhere between the look and the last removal, and runs no start of the
+hosted client beside the program. The
 refusal's case asks for the lock from outside while a refused start's line
 stands on an error stream with no room, for three refusals; the refusals
 over the program's own lock, over the kernel's identity and over a removal
