@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-function-leaves-at-each-address-of-one-record-in-the-binder-model",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "quint/binder.qnt",
+    "function": "depart"
+  },
+  "defect": "`depart` guards by the address, so one function can leave at each address that a record names, and both functions of one record of this boot can be gone; the clause speaks of the model's `depart`, and the model never had that bound.",
+  "property": {
+    "text": "a function leaves only while no call names its address, and once under one record of this boot",
+    "place": "obligation",
+    "pointer": "binder-rollback-only-moved-model"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The clause stands word for word in the `invariant` of `binder-two-owner-record-authority-model` and of `binder-unlink-only-after-restores-model` as well, each time among the premises of the model and beside its kill and its reboot. The guide `quint/README.md` and the comment of `depart` say it with the tail \"that names the address\", and the guard of `depart` keeps that reading: a second departure at one address waits while a record of this boot names the address with another serial. Read as one departure under one record, the clause is not kept: the free search of the unchanged model reaches a release of a record of this boot at its record's removal with the function gone from each of the two addresses that the record names. A case named `binder-reach-unlink-with-both-functions-gone` stated that witness, `not(st.pc.nth(a) == 35 and not(st.earlier.nth(a)) and left(a, 0) and left(a, 1))`, and ended in its violation; the tree holds no such case, and no case reaches for that state by name. The searches of the passing cases of the binder family cover those states. The row stays open until the three records and the guide say one bound and the model keeps it."
+}

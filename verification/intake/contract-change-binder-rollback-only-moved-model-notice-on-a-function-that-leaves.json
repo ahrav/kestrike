@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-binder-rollback-only-moved-model-notice-on-a-function-that-leaves",
-  "kind": "contract-change",
-  "changed": "The invariant of binder-rollback-only-moved-model in verification/obligations.json. Its words on a function that leaves, that it leaves only while no call names its address, and once under one record of this boot, stay as they were: a notice was added directly behind them, and no word of the old text left. The notice says that the model does not keep the second half of those words: depart of quint/binder.qnt guards by the address, so one function can leave at each address that the record names, and both functions of one record can be gone; the search covers those states, RollbackOnlyMoved holds in them, and the case binder-reach-unlink-with-both-functions-gone reaches one. quint/binder.qnt is unchanged.",
-  "property_action": {
-    "action": "none",
-    "reason": "The notice adds no property and changes none. It states what depart of the unchanged model admits, which the search of RollbackOnlyMoved has covered since the model took a departure."
-  }
-}
