@@ -468,8 +468,7 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for about one get in 64, each drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk and to the get's own, under either word; the capture arm of the io2 measure holds it
-to the first chunk's alone;
+the read's first chunk and to the get's own, under either word;
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on the other gets: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
@@ -538,9 +537,9 @@ reads the whole restart span; where the restart's reader alone is untrusted, the
 clock and the open falls back the same way.
 The provider reads trusted on a host whose bounded-clock daemon writes the segment: on AArch64 the daemon of
 crates/kestrike/clock-daemon, installed as /usr/local/bin/kestrike-clockbound under the units
-kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50; on
-x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe with the reader's arguments (--scale
-utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000) shows
+kestrike-clock.service and kestrike-clock-record.service, with /dev/vmclock0 and chrony's maxclockerror 50;
+on x86-64 the vendor's clockbound daemon. kestrike-inspect clock-probe with the reader's arguments
+(--scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000) shows
 that it stands: it prints a reading of trust=trusted and exits 0, on AArch64 with writer=admitted.
 Each open of RECORD states under label the label that the open stood under: shared where the tenure holds the
 shared reach's session alone, else committed or pending by the enrolled record's label, or unlabeled; a

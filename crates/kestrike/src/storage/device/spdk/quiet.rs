@@ -5,12 +5,12 @@
 //! | Step | Read or write | Refused where |
 //! |---|---|---|
 //! | 1 | the function opened by its `config` alone | the open fails |
-//! | 2 | the function's shape: no function-level reset | the bit reads set, a function that shows no PCI Express capability (it lists none, or its capability list does not read to its end), a failed read |
+//! | 2 | the function's shape, by one reading of its whole capability list: no function-level reset, read in a PCI Express capability whose place [`Shown`] keeps | the bit reads set, a function that shows no PCI Express capability (it lists none, or its capability list does not read to its end), a status word of all ones, a second PCI Express capability in the list, a capability whose Device Capabilities or Device Status do not lie whole below `0x100`, another entry of the list that begins in the span of bytes that holds them, a failed read |
 //! | 3 | the function's device file, opened through its group | a busy group, a refused request |
 //! | 4 | the command register | all zeroes, all ones, memory decoding clear, bus mastering set, a failed read |
 //! | 5 | the low word of the controller's capabilities, which holds its timeout, and its configuration and status | all ones, a failed read, a capabilities' low word with no queue size |
 //! | 6 | where the enable bit reads set: ready awaited where it reads clear, the bit written clear, the status polled until ready reads clear | a timeout that leaves a wait no read, a wait passes its count of reads, an invalid or failed read, a failed write |
-//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register, then Transactions Pending read clear | a mismatch, an invalid or failed read, Transactions Pending set through its wait |
+//! | 7 | the certificate: configuration and status by [`disable_proven`], then the command register, then the function's shape as step 2 read it, Transactions Pending read clear in that capability, and the shape once more | a mismatch, an invalid or failed read, a shape that step 2 would refuse or whose capability stands at another place, in either reading, Transactions Pending set through its wait |
 //! | 8 | every descriptor of the function closed | a close fails |
 //! | 9 | the mark removed by the caller's `lift`, which takes the [`Certificate`] by value | the removal fails |
 //!
@@ -27,9 +27,11 @@
 //! - That a write the controller sent ahead of the certificate's reads has reached memory when those reads return rests on the bus's ordering of a read's completion behind writes the same function sent earlier. No step reads it, and this tree does not check it.
 //! - Of the controller's status the waits and the certificate read the ready bit alone. The fatal status bit is not read: a controller that reads disabled and not ready is certified whatever that bit reads.
 //! - `Ok` of step 8's closes shows that this process gave up its descriptors of the function. A child process started meanwhile that holds a copy of one keeps the group busy, and the driver's attach then refuses.
-//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel resets the function, is not made on it.
+//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel may attempt a reset of the function, is not made on it. Step 2 takes the bit for clear only behind one reading of the function's whole capability list, each read of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set, the list's pointers and ids from that sample on to the list's end, each place read once, one PCI Express capability among the entries and no second, that capability at an offset that leaves its Device Capabilities, at its offset plus 4 to 7, and its Device Status, the word at plus `0x0a` to `0x0b` in which step 7 reads Transactions Pending, whole below `0x100`, where the bytes a capability list spans end, no other entry of the list, ahead of the capability or behind it, beginning in the span from the capability's offset plus 2 to plus `0x0b`, and Device Capabilities with bit 28 clear. A value of all ones, which a read returns that did not reach the function, is refused as a value; a read that fails is refused as its error. Each refusal of the step says what it read: a status word of all ones, both places of two PCI Express capabilities, the place of a capability whose registers do not lie so, and both places where another entry begins inside the span; a function that lists no capability, or whose list does not read to its end, at a pointer or an id of all ones, at a pointer into the header or at a place the reading has read already, is refused as one that shows no PCI Express capability. The reads show these values at these offsets and nothing of where the bytes came from. They are separate reads of a live function: a list that changes and changes back between two of them is not seen, and no read here can see it. [`Shown`] reads the shape so, and the controller's path alone reads through it: this proof and the route's hardware case.
+//! - Step 7 goes on only where the function's list led to the word it reads ahead of the wait and behind it. [`Shown`] keeps the place of the capability that step 2 judged. Behind the command register step 7 makes step 2's reading again, since the kernel's acts at step 3's open stand between the two steps, and asks for the same answer: the capability at that place, and the reset bit clear. It then waits on Device Status there, and behind the read that shows Transactions Pending clear it makes the reading a last time and asks for the same answer once more. A reading that step 2 would refuse, a capability at another place and a reset bit that reads set each end the proof at the certificate, in words that say what was read, and the proof never goes on at another place than the one step 2 judged. Another link of the list that reads otherwise than at step 2, with the capability where it stood, is no reason to refuse. Asked with no capability judged, [`Shown`] gives an error and no pass. The claim is no wider than that: what the list led to between two of these readings is not read.
 //! - The proof is built for a function with no IOMMU behind it. The device file's module refuses a group in an IOMMU's domain at step 3.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::time::Duration;
@@ -38,7 +40,7 @@ use spdk_sys as sys;
 
 use super::certify::disable_proven;
 use crate::bind::{Host, Kernel};
-use crate::native::{Command, DeviceFile, Unopened, nothing_pending, quiet_command};
+use crate::native::{Command, DeviceFile, Express, Unopened, nothing_pending, quiet_command};
 
 /// Controller Capabilities, whose low word holds the timeout field, at [`TIMEOUT_SHIFT`].
 const CAPABILITIES: u64 = 0x00;
@@ -56,6 +58,11 @@ const STATUS: u64 = 0x1c;
 const READS: u32 = 1_000;
 /// The pause ahead of each read of a wait.
 const INTERVAL: Duration = Duration::from_millis(10);
+
+/// What a refusal says of a function whose reset bit reads set, at step 2 and at each reading of step 7.
+const RESETTABLE: &str = "the function-level-reset bit reads set";
+/// What a refusal says of a function that shows no PCI Express capability, at step 2 and at each reading of step 7.
+const UNSHOWN: &str = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
 
 /// The steps of the proof, by their numbers in the module's table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +159,7 @@ pub(crate) trait Controller {
 
 /// The function's configuration space, read alone: the proof writes nothing to it. A refusal of steps 2 to 7 drops the handle with no call of `close`.
 pub(crate) trait Config {
-    /// Whether the function advertises function-level reset, with `InvalidData` for a function that shows no PCI Express capability and so shows neither answer: one that lists none, and one whose capability list does not read to its end.
+    /// Whether the function advertises function-level reset, with `InvalidData` for a function that shows no PCI Express capability and so shows neither answer: one that lists none, and one whose capability list does not read to its end. A shape that is refused for another reason is an error of another kind that says in its own words what was read, and step 2's refusal gives those words.
     fn flr(&self) -> io::Result<bool>;
     /// The command register, with `InvalidData` for a register of all zeroes.
     fn command(&self) -> io::Result<u16>;
@@ -188,12 +195,10 @@ pub(crate) fn admitted<C: Controller>(
     match config.flr() {
         Ok(false) => {}
         Ok(true) => {
-            let why = "the function-level-reset bit reads set";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, RESETTABLE));
         }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, UNSHOWN));
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),
     }
@@ -304,16 +309,78 @@ pub(crate) struct OnHost<'a, K> {
     pub(crate) bdf: &'a str,
 }
 
+/// The function's `config` on the controller's path, which this proof and the route's hardware case read: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], one strict reading of the function's whole capability list. It answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, a list that reads to its end with one PCI Express capability in it, that capability's Device Capabilities and Device Status whole below `0x100`, and no other entry of the list beginning in the span of bytes that holds them. It keeps the place of the capability that reading judged and answers step 7 there, between two further readings of the shape, each of which has to lead to that place with the reset bit clear. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
+pub(crate) struct Shown {
+    command: Command,
+    /// The capability that the last read of the shape judged: `None` until one has answered, and again behind one that was refused.
+    express: Cell<Option<Express>>,
+}
+
+impl Shown {
+    /// `command` with no shape read of it.
+    fn over(command: Command) -> Self {
+        let express = Cell::new(None);
+        Self { command, express }
+    }
+
+    /// One more reading of the whole shape for step 7, which goes on only at the answer that step 2 had: the capability at the place `judged`, and the reset bit clear. A reading that step 2 would refuse is an error in the words of that refusal, a capability at another place in words that name both places, and a set bit in the words of step 2. Another link of the list that reads otherwise than before, with the capability where it stood, is no error.
+    fn read_again(&self, judged: Express) -> io::Result<()> {
+        let shown = self.command.flr_shown();
+        let (express, flr) = shown.map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidData => io::Error::other(UNSHOWN),
+            _ => error,
+        })?;
+        if express != judged {
+            let why = format!(
+                "the capability list leads to a PCI Express capability at {express}, where the function's shape read it at {judged}"
+            );
+            return Err(io::Error::other(why));
+        }
+        match flr {
+            true => Err(io::Error::other(RESETTABLE)),
+            false => Ok(()),
+        }
+    }
+}
+
 impl<K: Kernel> Controller for OnHost<'_, K> {
-    type Config = Command;
+    type Config = Shown;
     type Registers = DeviceFile;
 
-    fn config(&self) -> io::Result<Command> {
-        Command::open(self.host, self.bdf)
+    fn config(&self) -> io::Result<Shown> {
+        Command::open(self.host, self.bdf).map(Shown::over)
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {
         DeviceFile::open(self.host, self.kernel, self.bdf)
+    }
+}
+
+impl Config for Shown {
+    fn flr(&self) -> io::Result<bool> {
+        let shown = self.command.flr_shown();
+        self.express
+            .set(shown.as_ref().ok().map(|(express, _)| *express));
+        shown.map(|(_, flr)| flr)
+    }
+
+    fn command(&self) -> io::Result<u16> {
+        self.command.command()
+    }
+
+    /// The wait for Transactions Pending in the capability that [`Config::flr`] judged, between two further readings of the shape: the function's list has to lead to that capability, with its reset bit clear, ahead of the wait and behind it. Asked with no capability judged it is an error and makes no read: nothing here finds a capability of its own, and it goes on at no other place than the judged one.
+    fn no_request_pending(&self) -> io::Result<()> {
+        let Some(judged) = self.express.get() else {
+            let why = "the function's shape judged no PCI Express capability to read it in";
+            return Err(io::Error::other(why));
+        };
+        self.read_again(judged)?;
+        self.command.no_request_pending_in(judged)?;
+        self.read_again(judged)
+    }
+
+    fn close(self) -> io::Result<()> {
+        self.command.close()
     }
 }
 

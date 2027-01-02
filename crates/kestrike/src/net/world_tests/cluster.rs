@@ -3213,8 +3213,8 @@ impl Cell for Part<'_, '_> {
             out.push(candidate(OWNER_POLL, cell, 0, 0, 0, 0));
         }
         let clients = self.clients.borrow();
-        for client in 0..CLIENTS {
-            for (at, get) in self.gets[client].iter().enumerate() {
+        for (client, gets) in self.gets.iter().enumerate() {
+            for (at, get) in gets.iter().enumerate() {
                 if clients.decided(client, get.id) {
                     out.push(candidate(READ, cell, client, at as u32, 0, 0));
                 }
@@ -3556,8 +3556,8 @@ impl Cell for Part<'_, '_> {
 
     fn retired(&mut self) -> bool {
         let clients = self.clients.borrow();
-        for client in 0..CLIENTS {
-            self.retiring[client].retain(|&id| !clients.retired(client, id));
+        for (client, retiring) in self.retiring.iter_mut().enumerate() {
+            retiring.retain(|&id| !clients.retired(client, id));
         }
         self.retiring.iter().all(Vec::is_empty)
     }

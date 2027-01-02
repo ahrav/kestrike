@@ -3240,12 +3240,13 @@ const FAILOVER: Split = Split {
 };
 
 /// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
-/// `host` to that target, and no module of `host` keeps its tests in the library's target.
+/// `host` to that target, and the one module of `host` that keeps its tests in the library's target is one that the
+/// Loom build alone compiles.
 const HOST: Split = Split {
     module: "host",
     target: "failover_unit",
-    library: &[],
-    loom: &[],
+    library: &[("link_model.rs", "host::link::link_model::")],
+    loom: &["link_model.rs"],
     inner: &[],
     commands: false,
 };
@@ -4493,11 +4494,12 @@ impl Split {
         }
     }
 
-    /// `loom_alone` is true where `name` stands in this tree and [`Self::built`] gives no target that
-    /// builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
-    /// `exact` is false, each test below the module `name`.
+    /// `loom_alone` is true where `name` stands below this tree's module and [`Self::built`] gives no target
+    /// that builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
+    /// `exact` is false, each test below the module `name`. It is false for the tree's own module, which
+    /// holds tests of the tree's own target.
     fn loom_alone(&self, name: &Text, exact: bool) -> bool {
-        if !text!(name, "::").starts_with(&self.prefixes().module) {
+        if !name.starts_with(&self.prefixes().module) {
             return false;
         }
         let built = self.built(name, exact);
@@ -5312,9 +5314,10 @@ fn entry_problems(target: &str, routing: &Routing, builds: impl Fn(&Text) -> boo
 }
 
 /// [`Split::routing`] holds `host`, the second tree of `failover_unit`, to that target as it holds
-/// `failover` to it, with no keeper: `host/mod.rs` hands its tests to `failover_unit_test!` by one
-/// `unit_test!` ahead of its module declarations, no file of `host` defines a `unit_test!` of its
-/// own, and `failover_unit`'s entry of the committed inventory lists each test of `host` that a
+/// `failover` to it: `host/mod.rs` hands its tests to `failover_unit_test!` by one
+/// `unit_test!` ahead of its module declarations, the one file of `host` that defines a `unit_test!` of its
+/// own is a model that the Loom build alone compiles, and `failover_unit`'s entry of the committed
+/// inventory lists each test of `host` that a
 /// record of the workspace job cites. The rule refuses a test of `host` among the names of
 /// [`library_placed`], in a registry row that binds it to the library's target and in the
 /// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two

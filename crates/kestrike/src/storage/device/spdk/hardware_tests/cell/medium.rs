@@ -7,6 +7,7 @@
 //!   to rest inside the rig's patience is contained with its driver, and the stop is then unproven.
 //! - ONE-COMMAND: a command is submitted behind the terminal of the one ahead of it, so a command that did not end
 //!   is the medium's last.
+//!   Under reservation limits the table's depth is one above their commands, since a table refuses a depth they reach.
 
 use std::time::Instant;
 
@@ -37,7 +38,11 @@ impl<'r, 'a, R: CellRig<'a>> Medium<'r, 'a, R> {
     pub(crate) fn over(rig: &'r mut R) -> Result<Self, Cut> {
         let disk = rig.driver().map_err(Cut::from)?;
         let arena = rig.arena();
-        let table = match CommandTable::new(disk, arena, 2, &mut EngineBudget::new(usize::MAX)) {
+        let depth = disk.reservation_limits().map_or(2, |limits| {
+            u16::try_from(limits.commands().saturating_add(1)).unwrap_or(u16::MAX)
+        });
+        let table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX));
+        let table = match table {
             Ok(table) => table,
             Err((error, disk)) => {
                 return Err(Cut::new(format!("table {error:?}")).behind(rig.stop_driver(disk)));
@@ -163,7 +168,9 @@ impl<'r, 'a, R: CellRig<'a>> Medium<'r, 'a, R> {
             Ok(disk) => return rig.stop_driver(disk),
             Err(table) => table,
         };
-        let mut out = Vec::new();
+        // Room for the terminal of the one command that can be out: with none the table makes no pick and delivers no
+        // record of a stopped driver, so it never comes to rest.
+        let mut out = Vec::with_capacity(1);
         waited::<R, _>(|| {
             rig.service();
             out.clear();

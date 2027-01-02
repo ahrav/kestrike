@@ -639,7 +639,7 @@ Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 
 ```sh
-bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
+CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
 ```
 
 `PROOF` is the plant's `proof`. A proof that builds in another test target of
@@ -668,7 +668,10 @@ target its proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
-applies, before it builds the plant's archive. Both reruns start the
+applies, before it builds the plant's archive. It sets the command's
+`CARGO_PROFILE_DEV_OPT_LEVEL=1` over any level its caller sets: at the dev
+profile's own level 0 a test program of `kestrike` holds more code than one
+aarch64 call reaches. Both reruns start the
 runner's own image as that tool, which a patch of the tree leaves as it is,
 and the runner reads the verdict by its own texts. The tool gives Cargo
 `--locked`, so a rerun in a tree that holds the run's `Cargo.lock`, where
@@ -1603,8 +1606,8 @@ The rows list construction sites of the non-test build only, so an
 the simulated device or store.
 The record is evidence about that run of the simulated environment only. An `unreached` row is a record of reach, not a
 finding. A drop of a `reached` row fails no sweep; the required-event table
-stays the sweep's gate. The 50 roots of each profile, the seven days,
-the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
+stays the sweep's gate. The seven days are the age of an `unmeasured` row at
+which the maintainer measures again. The 50 roots of each profile, the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
 positive integer) and of 1800 seconds for each start of the tool
 `reach-measure` (`TOOL_SECONDS`) are working values until the lead of a ticket

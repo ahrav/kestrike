@@ -530,8 +530,8 @@ impl Shell<'_> {
                     } => self.start(incarnation, ended, unsettled)?,
                     // HAND-OVER-BY-THE-KEEPER: the keeper says which status the publish carries, and a
                     // publish it names none for is a refused try. A cell refuses a publication only while
-                    // its other side holds it for a take, so the thread yields behind a refused try, ahead
-                    // of the next one the core asks for.
+                    // its other side holds the status's slot for a take, so the thread yields behind a refused
+                    // try, ahead of the next one the core asks for.
                     Output::Publish { incarnation } => {
                         let kept = self.keeper.status(incarnation);
                         let accepted = kept.is_some_and(|status| self.cell.publish(*status));
