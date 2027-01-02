@@ -346,7 +346,11 @@
 //!   stopped, and a witness with no mark starts one that is refused with no write and no device
 //!   command, so a run cannot tell from its records which of the two that wait took first; what the
 //!   nomination does is the designation, the witness and the fence.
-//! - The report line of `nominate`, `nominate volume=V incarnation=N serving_us=T witness=G.H.E`.
+//! - The report line of `nominate`,
+//!   `nominate volume=V incarnation=N serving_us=T witness=G.H.E fence=F`, with `witness=none` where
+//!   the call wrote no witness. Its last field says what this call did with the fence's mark:
+//!   `written` where it wrote the mark, `standing` where it found the mark standing and wrote none,
+//!   and `none` where it found the shard's record naming this host owner and wrote no mark.
 //! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
 //!   the line its owner printed at its last accepted open,
 //!   `registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>`, with the digests of the pair
@@ -8894,7 +8898,8 @@ fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_ch
 #[test]
 fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the_stop() {
     let waits = "start volume=vol-0a incarnation=1 standby_us=1100";
-    let nominated = "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=3.11.5";
+    let nominated =
+        "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=3.11.5 fence=written";
     let child_of = |volume: &str, n: u64, phase: &str| {
         format!(
             "start volume={volume} incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n\
@@ -8921,9 +8926,12 @@ fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the
     assert_eq!(look(&serves, false), Ok(()));
     let stopped = format!("{serves}{}", end(2, "exit=0"));
     assert_eq!(look(&stopped, true), Ok(()));
-    // The report with the field that the word adds at its end reads as the report without it.
-    for fence in ["written", "standing", "none"] {
-        let fenced = format!("{nominated} fence={fence}");
+    // The report is read by its words: with each other value of the field at its end, and with no
+    // such field, the two looks read the same child.
+    let unfenced = nominated.strip_suffix(" fence=written");
+    let unfenced = unfenced.expect("the field at the report's end");
+    for fence in [" fence=standing", " fence=none", ""] {
+        let fenced = format!("{unfenced}{fence}");
         let runs = |record: &str| Ok(crate::bind::supervise::runs(record.as_bytes()));
         let ahead = served_through(runs(&serves), (waits, &fenced), false, &|_| true);
         let stopped = served_through(runs(&stopped), (waits, &fenced), true, &|_| true);
@@ -8969,10 +8977,7 @@ fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the
     }
 
     // A takeover counts only behind a report of a mark that this call wrote and of a witness.
-    assert_eq!(
-        takeover_counted(&format!("{nominated} fence=written")),
-        Ok(())
-    );
+    assert_eq!(takeover_counted(nominated), Ok(()));
     let uncounted = |report: &str, fence: &str, witness: &str| {
         let line = format!(
             "takeover not counted: the report of nominate says {fence} and {witness}, and a \
@@ -8982,9 +8987,9 @@ fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the
     };
     let witness = "witness=3.11.5";
     for fence in ["fence=standing", "fence=none", "fence=written2"] {
-        uncounted(&format!("{nominated} {fence}"), fence, witness);
+        uncounted(&format!("{unfenced} {fence}"), fence, witness);
     }
-    uncounted(nominated, "no field fence=", witness);
+    uncounted(unfenced, "no field fence=", witness);
     let bare = "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=none fence=written";
     uncounted(bare, "fence=written", "witness=none");
     let short = "nominate volume=vol-0a incarnation=2 serving_us=1150 fence=written";
