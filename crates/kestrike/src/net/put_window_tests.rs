@@ -185,7 +185,7 @@ fn a_window_that_comes_with_its_begin_and_its_prepare_publishes_with_no_second_c
             let at = (PEER, request(1, 1), NAME);
             let sent = window(&mut scene, at, &object, (first, 3));
             send_whole(&mut scene, &sent);
-            OFFERED_PIECES.take();
+            OFFERED_PIECES.set(Some(Vec::new()));
             scene.polls(2);
             let replies = scene.replies(PEER);
             assert_eq!(

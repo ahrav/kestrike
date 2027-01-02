@@ -1212,14 +1212,14 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
         scene.owner.lend_ahead(true);
         let object = payload(45_000, 4214);
         let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
-        OFFERED_PIECES.take();
+        OFFERED_PIECES.set(Some(Vec::new()));
         for index in 0..4 {
             let (header, body) = piece(&mut scene, upload, &object, index);
             scene.inject_edited(PEER, &header, &body, |_| {});
         }
         scene.turns(2);
         assert_eq!(
-            OFFERED_PIECES.take(),
+            OFFERED_PIECES.take().expect("the burst's record"),
             [3],
             "the first fragment is lent alone and the three behind it in one offer"
         );
@@ -2292,7 +2292,7 @@ fn a_body_s_fragments_of_one_batch_are_lent_in_one_offer() {
         let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
         assert_eq!(count, 32, "premise: the body is two windows of sixteen");
         for (batch, pieces) in [(0..10, 9), (10..20, 10), (20..32, 12)] {
-            OFFERED_PIECES.take();
+            OFFERED_PIECES.set(Some(Vec::new()));
             inject(&mut scene, upload, &object, batch);
             record();
             scene.turns(1);
@@ -2384,7 +2384,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
                 .map(|((body, name), slot)| ready(&mut scene, OTHER, request(slot, 1), *name, body))
                 .collect();
             let handled = scene.owner.report().handled;
-            OFFERED_PIECES.take();
+            OFFERED_PIECES.set(Some(Vec::new()));
             ask_too(&mut scene, beside_a_get);
             for (of, index, other) in &row.sent {
                 let (upload, object) = (uploads[*of].0, &bodies[*of].0);
@@ -3064,7 +3064,7 @@ fn the_turn_that_checks_a_segment_takes_the_fragment_that_waited_behind_it() {
         let object = payload(45_000, 4322);
         let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
         let before = written(&scene);
-        OFFERED_PIECES.take();
+        OFFERED_PIECES.set(Some(Vec::new()));
         let held = Held::hold();
         send(&mut scene, upload, &object, 0..5);
         assert_eq!(
