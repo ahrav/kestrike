@@ -34,10 +34,14 @@
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. NOT KEPT on the input that
 //!   `host::provision::tests::an_empty_store_directory_under_another_name_tells_nothing_and_its_reset_removes_the_key_file`
-//!   plays, which gives the directory its second name by a rename and makes no mount. Another
+//!   plays and on the input that
+//!   `host::provision::tests::a_store_directory_whose_entries_carry_no_record_s_name_tells_nothing_and_its_reset_removes_the_key_file`
+//!   plays; each case gives the directory its second name by a rename and makes no mount. Another
 //!   configuration's store directory that holds no entry, as one whose open ended ahead of its first record
-//!   or one that a reset emptied is, is told under another name by nothing: a file in it is admitted, `init`
-//!   writes a key file there, and that configuration's reset removes it.
+//!   or one that a reset emptied is, and one whose entries carry no name that a store gives, is told under
+//!   another name by nothing: a file in it is admitted, `init` writes a key file there, and that
+//!   configuration's reset, which removes each regular file of its store directory whatever its name,
+//!   removes it.
 //!   The places are judged once, here: the admission holds the state
 //!   directory and, where one stands, the store directory by a descriptor each, and a reset compares the
 //!   directory under the store's name with the held one ahead of its first removal: where a store directory
@@ -89,9 +93,11 @@
 //!   ahead of this configuration's next command, which is the first to refuse the place. Another
 //!   configuration's store directory is told in two ways, where the own one is told by identity: at or
 //!   below it by its name beside that configuration's lock file, and under whatever name a path or a mount
-//!   shows it by what the store laid in it. The file's own directory is listed once, through the descriptor
+//!   shows it by an entry that carries a name a store gives, and by nothing else. The file's own directory
+//!   is listed once, through the descriptor
 //!   the walk left of it, and an entry under a record's name by the store's own rule of names
-//!   (`store_record` of the soak module: the keyed records, the label record and the watermark) or under
+//!   (`store_record` of the soak module: the keyed records, the label record and the watermark), in any
+//!   ASCII case, or under
 //!   such a record's staging name refuses the place ([`laid`]), as a listing that fails does; a private
 //!   directory that holds a file under such a name beside the key file is refused with it. No directory
 //!   above the file's own is listed: a file below a store directory that a mount shows under another name
@@ -693,8 +699,9 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// holds each entry of the store directory it empties against both files by identity, whenever that
 /// directory was made.
 /// Another configuration's store directory is told by its name beside that configuration's lock file,
-/// and under whatever name shows it by an entry that a store laid in the file's own directory
-/// ([`laid`]), read in one listing through the held descriptor; a listing that fails refuses the place.
+/// and under whatever name shows it by an entry of the file's own directory that carries a name a store
+/// gives, in any ASCII case ([`laid`]), and by nothing else: the entries are read in one listing through
+/// the held descriptor, and a listing that fails refuses the place.
 /// The
 /// lock's own name, in any ASCII case, is refused in every directory but the state directory, where it is an
 /// entry of the owner's: an entry under it tells a state directory, so a file admitted under it would

@@ -3497,7 +3497,7 @@ fn a_directory_that_holds_a_store_s_records_is_refused_under_whatever_name_shows
     }
 }
 
-/// NOT KEPT of PLACES-BEFORE-LOCK, the one case: another configuration's store directory that holds no
+/// NOT KEPT of PLACES-BEFORE-LOCK, the first input: another configuration's store directory that holds no
 /// entry, as one whose open ended ahead of its first record or one that a reset emptied, under a second
 /// name. Nothing stands there that a store laid, so nothing tells the directory: the key file is admitted,
 /// `init` writes it, and that configuration's reset removes it.
@@ -3689,4 +3689,29 @@ fn a_store_s_record_under_another_ascii_spelling_of_its_name_tells_the_store_dir
         fs::remove_file(apart.path(record)).unwrap();
         assert_eq!(refused(), None, "{record} removed");
     }
+}
+
+/// NOT KEPT of PLACES-BEFORE-LOCK, the second input: another configuration's store directory whose
+/// entries carry no name that a store gives, `notes.txt` alone, under a second name. A reset removes each
+/// regular file of its store directory, whatever its name, and nothing in the directory tells a store: the
+/// key file is admitted, `init` writes it, and that configuration's reset removes it with the other file.
+#[test]
+fn a_store_directory_whose_entries_carry_no_record_s_name_tells_nothing_and_its_reset_removes_the_key_file()
+ {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let store = other.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("notes.txt"), b"no record of a store").unwrap();
+    let (theirs, _) = other.provision();
+    let shown = rig.files.path("shown");
+    fs::rename(&store, &shown).unwrap();
+    let keys = shown.join("principals.1");
+    let (path, config) = rig.configured("owner.conf", &keys, &[]);
+    let provision = Provision::admitted(&path, &config, &Host::system());
+    let provision = provision.expect("no entry carries a name that a store gives");
+    assert_eq!(provision.written(&rig.lock(), HOST, draws()), Ok([true; 3]));
+    assert!(fs::exists(&keys).unwrap(), "init wrote the key file");
+    fs::rename(&shown, &store).unwrap();
+    assert_eq!(theirs.reset(&mut other.lock()), Ok(2));
+    assert_eq!(listed(&store), [], "that reset removed both files");
 }
