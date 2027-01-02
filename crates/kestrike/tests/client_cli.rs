@@ -24,17 +24,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[path = "../src/scratch.rs"]
-#[allow(
-    dead_code,
-    reason = "the program admits a private base alone, so this target makes its directories under the base `scratch()` prepares"
-)]
 mod scratch;
 
 #[path = "../src/bind/local_fs.rs"]
-#[allow(
-    dead_code,
-    reason = "`scratch` reads the file system type only in the base walks, which this target leaves unused"
-)]
 mod local_fs;
 
 #[path = "support/file_size_limit.rs"]
