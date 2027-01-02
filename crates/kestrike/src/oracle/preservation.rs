@@ -165,22 +165,22 @@ pub(crate) struct Preserved {
 ///
 /// # Errors
 ///
-/// The verdict of `check` when it is not a pass; then a `Restart` violation
+/// The violation of `check`; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
-/// excused, in any activation; then `UnknownExclusion` naming the first
-/// captured entry that is a member in some orders of its key alone.
+/// excused, in any activation; then the reason of a `check` that said neither; then
+/// `UnknownExclusion` naming the first
+/// captured entry that is a member in some orders of its key alone, that only effects of
+/// unknown outcome took out, or that damage excuses in one reading of a restore alone.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
 /// an unserved member, and an entry that a fact row settles ([`last_read`])
 /// is no unknown one.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let (verdict, joined) = check_keeping(history);
-    // A key that passes and fails in another reading of its rows leaves the other entries
-    // judged: one that was never served is a failure all the same.
+    // Where the check says neither, the members of each key that stands are judged all the same:
+    // one that was never served is a failure, whatever the reason is.
     let (mut unknown, joined) = match (verdict, joined) {
         (Verdict::Pass(_), Some(joined)) => (None, joined),
-        (Verdict::Inconclusive(reason), Some(joined)) if joined.doubts(reason) => {
-            (Some(reason), joined)
-        }
+        (Verdict::Inconclusive(reason), Some(joined)) => (Some(reason), joined),
         (verdict, _) => return Err(verdict),
     };
     let all = in_order(history.rows().iter());
@@ -252,13 +252,13 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if excused((entry, &members, true)) {
+            } else if excused((entry, &members, false)) {
                 if first {
                     account.excused.push(named);
                 }
                 // A restore can have read the damaged unit or another one. Where the damage
                 // is no excuse if it read the damaged one, nothing says which word is due.
-                if !excused((entry, &captured, false)) {
+                if !excused((entry, &captured, true)) {
                     unknown = unknown.or(Some(left(entry.op)));
                 }
             } else {
@@ -469,14 +469,14 @@ fn served_by<'r>(
 }
 
 /// Whether a damage row excuses unserved `entry`, as the module states, where `refused` holds the activation's
-/// [`refusals`]. `held` are the captures that answer for a restore, and damage that a refusal names excuses each of
-/// them where `siblings`.
+/// [`refusals`]. `held` are the captures that answer for a restore, and `surely` asks whether the excuse stands also
+/// where what nobody can tell speaks against it.
 fn excused_by_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     refused: &[&Row],
-    (entry, held, siblings): (&Row, &[&Row], bool),
+    (entry, held, surely): (&Row, &[&Row], bool),
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
     let replied = |row: &Row| {
@@ -500,7 +500,7 @@ fn excused_by_damage(
                 refused,
                 row,
                 &named,
-                (entry, held, siblings),
+                (entry, held, surely),
             )
         },
     )

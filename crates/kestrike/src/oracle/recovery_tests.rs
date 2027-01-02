@@ -1581,7 +1581,9 @@ enum UnitStep {
 /// after the tenure's eviction of the entry. A row
 /// unit is a unit of its cut's checkpoint, so another cut's restore reads another unit, and captures on two payload
 /// units leave open which one was read. A capture that bears one number twice is that of a fill which the load replays
-/// from the journal: the number is its payload unit's, and a restore read the journal's record.
+/// from the journal: the number is its payload unit's, and a restore read the journal's record. Where the restore may
+/// have read that record or a damaged row unit of the cut, the excuse stands in one run and not in the other, and the
+/// judgment says neither.
 ///
 /// The controls stand last. Each has a read that retires the excuse of at least one capture, so the entry reads lost.
 /// Each names a rule that doubts too much and excuses the loss. The first rejects a rule that reads captures up to the
@@ -1602,6 +1604,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
     let (third, fourth) = (CutId(3), CutId(4));
     let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
     let excused = || Ok(vec![(K, A)]);
+    let neither = || Err(None);
     let lost = || {
         Err(Some((
             Obligation::Restart,
@@ -1802,7 +1805,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Activated(cut),
                 Restored(cut),
             ],
-            excused(),
+            neither(),
         ),
         (
             "control: a capture of the judged cut between the activation and the restore that read the damaged unit",
@@ -3148,29 +3151,35 @@ fn a_delivery_or_a_bound_that_nothing_places_leaves_the_damage_in_force() {
         s.finish()
     };
     let lost = "a retained entry outside every damage set was lost on host loss";
+    let excused = || Ok(vec![(K, A)]);
+    let fails = |rule| Err(Some((Obligation::Restart, rule)));
     for (name, history, at, due) in [
-        ("an eviction across the lookup", evicted(false), 1, None),
-        ("an eviction ahead of it", evicted(true), 1, Some(lost)),
+        (
+            "an eviction across the lookup",
+            evicted(false),
+            1,
+            excused(),
+        ),
+        ("an eviction ahead of it", evicted(true), 1, fails(lost)),
+        // Its second says that the delivery came behind the damage, and nothing holds it to
+        // the live ones. So nobody can tell.
         (
             "a recovered miss of an earlier second",
             sampled(true),
             1,
-            None,
+            Err(None),
         ),
         (
             "a live miss of an earlier second",
             sampled(false),
             1,
-            Some(lost),
+            fails(lost),
         ),
-        ("a lookup of another key", looked_up(J), 0, None),
-        ("a lookup of the key", looked_up(K), 0, Some(NEVER_SERVED)),
+        ("a lookup of another key", looked_up(J), 0, excused()),
+        ("a lookup of the key", looked_up(K), 0, fails(NEVER_SERVED)),
     ] {
         let judged = preserved(&history).map(|accounts| accounts[at].excused.clone());
         let judged = judged.map_err(|verdict| verdict.violated());
-        let due = due.map_or(Ok(vec![(K, A)]), |rule| {
-            Err(Some((Obligation::Restart, rule)))
-        });
         assert_eq!(judged, due, "{name}");
     }
 }

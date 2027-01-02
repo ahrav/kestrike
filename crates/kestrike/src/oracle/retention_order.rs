@@ -38,8 +38,8 @@ pub(super) struct Claim<'r> {
     /// recorded damage accounts for its loss beside every capture of the cut.
     pub(super) restored: bool,
     pub(super) excused: bool,
-    /// Whether the damage accounts for it also where the activation is held to every capture
-    /// and a refusal excuses no sibling ([`Doubt::Read`]).
+    /// Whether the damage accounts for it also where what nobody can tell speaks against the
+    /// excuse ([`Doubt::Read`]).
     pub(super) surely: bool,
 }
 
@@ -52,7 +52,8 @@ pub(super) enum Doubt {
     /// An end by expiry read no sample that was still open at its answer, and none that no
     /// row places.
     Beside,
-    /// A restore that can have read a damaged row unit or another one read the damaged one.
+    /// A restore that can have read a damaged row unit or another one read the damaged one,
+    /// and the sample of a recovered lookup orders a delivery behind the damage.
     Read,
     /// Each sample that two tenures could hold was read wherever an end asks for it, and keeps
     /// no attempt from landing. Every order that some place of the samples allows is one here.
@@ -785,9 +786,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         .partition(|other| held & (1 << other.capture) != 0);
         let held: Vec<&Row> = held.iter().map(|of| of.claim.entry).collect();
         let activation = &self.log.activations()[index];
-        let read = self.doubt == Some(Doubt::Read);
+        let surely = self.doubt == Some(Doubt::Read);
         let excused = |held| excused(self.rows, self.log, activation, of.claim.entry, held);
-        self.accounted(of) || (!out.is_empty() && excused((&held, !read)))
+        self.accounted(of) || (!out.is_empty() && excused((&held, surely)))
     }
 
     /// Whether damage accounts for the loss of a claim beside every capture of its cut.

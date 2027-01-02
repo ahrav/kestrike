@@ -733,8 +733,9 @@ fn a_search_that_stops_is_named_ahead_of_a_sample_of_either_tenure() {
 
 /// Damage of the whole volume behind the first capture still excuses it where a
 /// restore read its row unit, so the restore may have read that unit and retires no
-/// damage. The whole-volume row alone excuses the capture, also where the capture's
-/// own unit took no damage. The account of preservation reads no damage of the whole
+/// damage. It may have read the other capture's as well, whole, and then nothing excuses
+/// that one. So the check says neither. The whole-volume row alone excuses the first capture,
+/// also where its own unit took no damage. The account of preservation reads no damage of the whole
 /// volume, so the restore retires the rows on the entry's units there and the entry is
 /// owed a witness.
 #[test]
@@ -764,7 +765,7 @@ fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_re
         let defined = definition(history.rows(), K).map(|fault| fault.text);
         assert_eq!(defined, due);
         let said = match check(&history) {
-            Verdict::Pass(_) => None,
+            Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }) => None,
             Verdict::Violation(failed) => Some(failed.rule.text()),
             verdict => panic!("{verdict:?}"),
         };
@@ -878,10 +879,19 @@ fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() 
     let landed = "B3? B4? A1w? A2? 0<A 0<B T<0 rA T<0 rA";
     assert_eq!(word(&steps(landed)), Ok(None));
     assert_eq!(word(&steps(&format!("{landed} {wide}"))), Err(stopped));
+    // The other key's entry is a member that nothing served, and that is a failure.
     let restored = covered("", "rA rC");
-    assert_eq!(word(&restored), Ok(None));
-    let account = preserved(&stored(&rows(&restored).expect("a script")));
-    assert_eq!(account, Err(Verdict::Inconclusive(stopped)));
+    let alone = steps(&format!("A1? A2? 0<A {wide} T<0 rA"));
+    for (restored, due) in [
+        (restored, Some((Obligation::Restart, NEVER_SERVED))),
+        (alone, None),
+    ] {
+        assert_eq!(word(&restored), Ok(None));
+        let account = preserved(&stored(&rows(&restored).expect("a script")));
+        let account = account.expect_err("a search that stops");
+        assert_eq!(account.violated(), due);
+        assert!(due.is_some() || account == Verdict::Inconclusive(stopped));
+    }
 }
 
 /// A tenure that starts from a cut that no row recorded fails at its activation, and

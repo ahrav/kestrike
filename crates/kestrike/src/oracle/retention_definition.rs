@@ -753,9 +753,14 @@ impl<'r> Judge<'r> {
                 && first.is_none_or(|first| instant(row) < first)
                 && refusals.iter().any(named)
         };
+        let surely = self.doubt == Some(Doubt::Read);
         let struck = |unit: u32, behind: u32| {
             (damage.iter()).any(|row| {
-                behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
+                let of_it = match row.damaged_unit {
+                    Some(damaged) => damaged == unit,
+                    None => !surely,
+                };
+                behind < instant(row) && of_it
             })
         };
         let retires = |restore: &Row, unit: u32, damaged: u32| {
@@ -773,9 +778,15 @@ impl<'r> Judge<'r> {
                         && other.units.is_some_and(|(row_unit, payload_unit)| {
                             record((row_unit, payload_unit)) == read
                                 && !struck(row_unit, other.at.max(start))
-                                && !struck(payload_unit, other.at)
-                                && (self.doubt == Some(Doubt::Read)
-                                    || !damage.iter().any(|row| of_refusal(row, other.at)))
+                                && !struck(
+                                    payload_unit,
+                                    if surely && row_unit == payload_unit {
+                                        other.at.max(start)
+                                    } else {
+                                        other.at
+                                    },
+                                )
+                                && (surely || !damage.iter().any(|row| of_refusal(row, other.at)))
                         })
                 })
             };

@@ -134,7 +134,9 @@
 //!   answered ahead of the end's own answer bears the second out.
 //! - A restore that can have read a damaged row unit or another one read the damaged one,
 //!   whole. Then each capture that the cut held answers for its unit, one that an end took
-//!   out among them, and no refusal of the load excuses a sibling.
+//!   out among them. Only damage of its own units excuses a sibling, and a fill of one number
+//!   was read by the restore. The sample of a recovered lookup orders a delivery against the
+//!   damage there.
 //!
 //! An entry that only effects of unknown outcome took out is an unknown exclusion of the
 //! account, also where another row proves that such an effect landed
@@ -248,8 +250,20 @@ pub(super) fn precedes(
     segment: Tenure,
     log: &ActivationLog,
 ) -> bool {
+    ordered(rows, (first, last), segment, log, false)
+}
+
+/// What [`precedes`] says, with the samples of recovered lookups counted where `recovered`.
+fn ordered(
+    rows: &[&Row],
+    (first, last): (&Row, &Row),
+    segment: Tenure,
+    log: &ActivationLog,
+    recovered: bool,
+) -> bool {
     let by_time = |a: &Row, b: &Row| a.interval().1 < b.interval().0;
-    let sample = |row: &Row| row.sample().filter(|_| !row.evidence.is_recovery());
+    let counts = |row: &Row| recovered || !row.evidence.is_recovery();
+    let sample = |row: &Row| row.sample().filter(|_| counts(row));
     let by_clock = |a: &Row, b: &Row| sample(a).zip(sample(b)).is_some_and(|(a, b)| a < b);
     by_time(first, last)
         || by_clock(first, last)
@@ -423,7 +437,7 @@ pub(super) fn damages(
     refused: &[&Row],
     damage: &Row,
     bounded: &[&Row],
-    (entry, held, siblings): (&Row, &[&Row], bool),
+    (entry, held, surely): (&Row, &[&Row], bool),
 ) -> bool {
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
         return false;
@@ -458,7 +472,8 @@ pub(super) fn damages(
         opened.map_or_else(Vec::new, captures_at)
     };
     // Whether `first` comes before `lookup` in its tenure's order.
-    let before = |first: &Row, lookup: &Row| precedes(rows, first, lookup, log.tag(lookup), log);
+    let before =
+        |first: &Row, lookup: &Row| ordered(rows, (first, lookup), log.tag(lookup), log, surely);
     // The payload unit that `captured` name, where each of them names it.
     let named = |captured: Vec<&Row>| {
         let payload_of = |row: &Row| row.captured_units.map(|(_, payload)| payload);
@@ -516,15 +531,16 @@ pub(super) fn damages(
                 })
         })
     };
-    // Whether a damage row still excuses `capture` if `restore` read the capture's row unit.
+    // Whether a damage row still excuses `capture` if `restore` read the capture's row unit. Where the excuse has
+    // to stand `surely`, damage of its units alone does, and a fill of one number was read by the restore.
     let stays = |capture: &Row, restore: &Row| {
         let (row_unit, payload) = capture.captured_units.unzip();
+        let one_number = row_unit == payload;
         bounded.iter().any(|row| {
-            let on_payload = row.damaged_unit == payload;
+            let on_payload = row.damaged_unit == payload && !(surely && one_number);
             let on_row = row.damaged_unit == row_unit && !on_payload;
             row.responded > capture.responded
-                && ((siblings && of_refusal(row))
-                    || row.damaged_unit.is_none()
+                && ((!surely && (of_refusal(row) || row.damaged_unit.is_none()))
                     || (on_row && began(restore) < row.responded)
                     || (on_payload && !payload_read(row)))
         })
@@ -1164,8 +1180,8 @@ fn claims<'r>(
                 activation: index,
                 entry,
                 restored,
-                excused: excused(rows, log, activation, entry, (&captured, true)),
-                surely: excused(rows, log, activation, entry, (&captured, false)),
+                excused: excused(rows, log, activation, entry, (&captured, false)),
+                surely: excused(rows, log, activation, entry, (&captured, true)),
             });
         }
     }
@@ -1174,14 +1190,14 @@ fn claims<'r>(
 
 /// Whether damage accounts for the loss of `entry` where `activation` is held to the
 /// captures `held` of its cut. Fewer captures witness for fewer reads, so what is
-/// excused beside some captures is excused beside a part of them. Damage that a refusal names
-/// keeps the excuse of each of them where `siblings`.
+/// excused beside some captures is excused beside a part of them. `surely` asks whether
+/// the excuse stands also where what nobody can tell speaks against it ([`Doubt::Read`]).
 pub(super) fn excused(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-    (held, siblings): (&[&Row], bool),
+    (held, surely): (&[&Row], bool),
 ) -> bool {
     let refused = refusals(rows, log, activation);
     let answered = answered_by(log, activation);
@@ -1200,7 +1216,7 @@ pub(super) fn excused(
                     &refused,
                     row,
                     all,
-                    (entry, held, siblings),
+                    (entry, held, surely),
                 )
         },
     )
