@@ -31,6 +31,8 @@
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
 //! the host report once per period and nominates the local standby process.
+//! [`report_writer`] is the road of those sealed reports to the zone's store: a place for one seal behind the
+//! agent's report seam, and the writer that hands the newest seal on as the host's one report record.
 //! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
 //! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
 //! final status and the stop, and holds STARTING-ORDER's supervisor side.
@@ -155,6 +157,7 @@ pub mod range_tenure;
 pub mod ranges;
 pub mod recover;
 pub mod renewal;
+pub mod report_writer;
 pub mod serve;
 pub mod several;
 pub mod several_start;
