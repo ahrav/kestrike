@@ -22,21 +22,21 @@
       "storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings"
     ],
     "inputs": {
-      "crates/kestrike/src/storage/volume/warm_sim_tests.rs": "f69a9603d0b32b0e019087b51eeda0e01b77000d8f8b3a876d6cd262cd9356fe"
+      "crates/kestrike/src/storage/volume/warm_sim_tests.rs": "66f993484277b3c752411536767332ff5980462d4bc9b4e5259803bdf65c93d4"
     },
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings ... ok"
+    "detail": "kestrike storage_unit: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings ... ok"
   },
   "run": {
-    "started": "2026-12-31T16:18:01Z",
-    "seconds": 23.122,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:24:56Z",
+    "seconds": 22.753,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
   }
 }

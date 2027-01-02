@@ -9,7 +9,7 @@ scope:
 out_of_scope:
   - the production driver, an EBS volume and every native or hardware lane
   - the AWS fault-injection lanes and the owner's simulation hosts, their units and their bucket
-  - code no swept profile runs, such as bind and failover
+  - code that no profile or history of a scenario row runs, such as the binder and the zone loop of failover
   - cache behavior, performance and workflow files, which no unit of this contract changes
 differs_from_production:
   - A reach count is evidence about the simulated environment only: it shows that a passing run of the named profile reached the event on this build at these counts, and it shows neither that a check judged the event nor that production reaches it.
