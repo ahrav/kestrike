@@ -1020,7 +1020,9 @@ impl AttachShape {
 
     /// Whether an owner of a local drive writes tail pages that several objects share. The attach
     /// permits it by this constant and the deploy gate's format table declares it, so no owner writes a form that its
-    /// build does not declare.
+    /// build does not declare. Ahead of `true`, a log of removals of objects whose INSERT still waits has to stay
+    /// inside the replay's memory bound
+    /// (`docs/decisions/2027-01-02-0410-removal-of-a-waiting-insert-is-recorded.md`).
     pub(crate) const SHARES_TAILS: bool = false;
 
     pub(crate) const fn shares_tails(kind: DeviceKind) -> bool {

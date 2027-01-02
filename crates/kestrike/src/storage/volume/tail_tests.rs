@@ -18,8 +18,11 @@ use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
+use super::super::recovery::CaptureEntry;
+use super::super::recovery::delta::{Cause, Record};
 use super::super::recovery::session_at;
 use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort};
+use super::super::remove::RemoveError;
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -29,13 +32,14 @@ use super::super::volume_fixture::{
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{
-    CaptureError, ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError,
-    Storage, WritableFill,
+    CaptureError, ExtentLease, FillPublishError, FillReserveError, InvalidateError, ReadStatus,
+    ReceiveError, Storage, WritableFill,
 };
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout, regioned,
-    storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
+    SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout, range_records,
+    regioned, storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with,
+    warm_device,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
@@ -1490,7 +1494,7 @@ fn an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_i
 }
 
 #[test]
-fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot() {
+fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_insert_and_keeps_its_slot() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let (storage, arena) = (answering(64), buffers());
     let mut dev = tenure(&storage, &arena, 8);
@@ -1498,18 +1502,228 @@ fn an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its
     let id = answered(&storage, &mut dev, 1).unwrap();
     assert!(invalidate(&storage, 1));
     serve(&storage);
-    assert_eq!((records(&storage), found(&storage, 1)), (before, None));
+    assert_eq!(
+        (records(&storage), found(&storage, 1)),
+        (before + 1, None),
+        "its REMOVE"
+    );
     assert!(
         storage.identity_is_current(id),
         "the slot waits for the page"
     );
     end_pages(&mut dev);
-    assert_eq!(records(&storage), before, "the dropped INSERT stays out");
+    assert_eq!(
+        records(&storage),
+        before + 1,
+        "the dropped INSERT stays out"
+    );
+    assert!(settle(&storage, &mut dev), "premise: the REMOVE is durable");
     serve(&storage);
     assert_eq!(
         (storage.identity_is_current(id), free(&storage)),
         (false, whole)
     );
+}
+
+/// The ways by which an object leaves the index under a record of its own, each with that record's cause. A fill
+/// that takes the key names `Evict`, whether its own row waits for a page or it has none.
+const LEAVES: [(&str, Cause); 5] = [
+    ("invalidated", Cause::Invalidate),
+    ("evicted", Cause::Evict),
+    ("expired", Cause::Expire),
+    ("replaced", Cause::Evict),
+    ("replaced by a fill with no row", Cause::Evict),
+];
+
+/// Takes the object `id` of `key(n)` out of the index in `way`. An error says whether the log refused the record.
+fn leaves<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    (n, id): (u8, AllocationId),
+    way: &str,
+) -> Result<(), bool> {
+    let budget = &mut WorkBudget::new(1 << 20);
+    let replaced = |published: Result<(), FillPublishError>| {
+        published.map_err(|refused| matches!(refused, FillPublishError::History(_)))
+    };
+    match way {
+        "invalidated" => (storage.invalidate(&key(n), 4, budget))
+            .map(|done| assert_eq!(done.removed.map(|gone| gone.0), Some(id)))
+            .map_err(|refused| refused == InvalidateError::History),
+        "evicted" | "expired" => {
+            let print = storage.fingerprint_of(&key(n)).unwrap().2;
+            let step = (way == "evicted", None, None, 0);
+            (storage.remove_exact(print, id, step, 1, budget))
+                .map(|left| {
+                    left.record();
+                })
+                .map_err(|refused| refused == RemoveError::History)
+        }
+        "replaced" => replaced(answered(storage, dev, n).map(drop)),
+        _ => {
+            const ALONE: usize = 3_000;
+            let mut fill = reserve(storage, &key(n), 0, ALONE).unwrap();
+            let body = bytes(ALONE, u64::from(n));
+            let taken = fill.receive(&mut dev.volume, &body, &mut ample_io());
+            assert_eq!(taken, Ok(ALONE));
+            dev.volume.flush_writes();
+            drive(&mut dev.volume, &dev.control);
+            replaced(publish(dev, fill))
+        }
+    }
+}
+
+/// What the durable blocks of the tenure's journal hold of `id`, in their order: `None` for its INSERT and the cause
+/// for its removal.
+fn journaled(dev: &Device<'_, '_>, id: AllocationId) -> Vec<Option<Cause>> {
+    let session = dev.volume.session();
+    let durable = dev.volume.journal_words.prefix.load(Ordering::Acquire);
+    let is = |name: (u64, u64)| name == (id.record_tag(), session);
+    let gone = |name, cause| is(name).then_some(Some(cause));
+    let came = |new: &CaptureEntry| is((new.allocation, new.session)).then_some(None);
+    let media = dev.control.shared_media();
+    let records = range_records(&media.borrow(), session, 0..durable);
+    let halves = records.iter().flat_map(|record| match record {
+        Record::Insert(new) => [None, came(new)],
+        Record::Remove { identity, cause } => {
+            [gone((identity.allocation, identity.session), *cause), None]
+        }
+        Record::Replace { old, cause, new } => {
+            [gone((old.allocation, old.session), *cause), came(new)]
+        }
+        Record::Short { old, cause, new } => {
+            let name = (old.allocation, old.session.unwrap_or(session));
+            [gone(name, *cause), new.as_ref().and_then(came)]
+        }
+        Record::Move(_) => [None, None],
+    });
+    halves.flatten().collect()
+}
+
+#[test]
+fn a_removal_of_an_object_whose_insert_waits_is_recorded_and_its_insert_never_is() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let seen = LEAVES.map(|(way, _)| {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let before = records(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        assert_eq!(
+            (
+                records(&storage),
+                storage.pool().tail_places().pends(id.slot_index())
+            ),
+            (before, true),
+            "{way}: premise: its INSERT waits"
+        );
+        assert_eq!(leaves(&storage, &mut dev, (1, id), way), Ok(()), "{way}");
+        let appended = records(&storage) - before;
+        assert!(settle(&storage, &mut dev), "{way}: premise: it is durable");
+        let ahead = journaled(&dev, id);
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{way}: premise: all is durable");
+        assert_eq!(judged(&storage), Ok(()), "{way}");
+        (way, appended, ahead, journaled(&dev, id))
+    });
+    let expected = LEAVES.map(|(way, cause)| (way, 1, vec![Some(cause)], vec![Some(cause)]));
+    assert_eq!(
+        seen, expected,
+        "(way, records of the step, the journal on the object ahead of its page's end, and behind it)"
+    );
+}
+
+#[test]
+fn a_removal_that_the_log_refuses_leaves_the_waiting_object_a_hit_and_its_insert_to_come() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for (way, _) in LEAVES {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 1);
+        answered(&storage, &mut dev, 2).unwrap();
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{way}: premise: the one block");
+        dev.volume.page_waits(true);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        let pends = || storage.pool().tail_places().pends(id.slot_index());
+        let state = || (records(&storage), found(&storage, 1), pends());
+        let before = state();
+        assert_eq!(before, (1, Some(id), true), "{way}: premise: it waits");
+        let left = leaves(&storage, &mut dev, (1, id), way);
+        assert_eq!(left, Err(true), "{way}: the log's refusal");
+        assert_eq!(state(), before, "{way}: nothing moved");
+        storage.with_suffix(|log| log.extend(8)).unwrap();
+        end_pages(&mut dev);
+        assert!(settle(&storage, &mut dev), "{way}: premise: all is durable");
+        assert_eq!(journaled(&dev, id), [None], "{way}: its INSERT alone");
+        assert_eq!(found(&storage, 1), Some(id), "{way}");
+        assert!(is_member(&storage, id), "{way}");
+        assert_eq!(judged(&storage), Ok(()), "{way}");
+    }
+}
+
+#[test]
+fn a_log_that_never_opened_refuses_a_waiting_object_s_removal_where_it_is_required_and_takes_no_record_elsewhere()
+ {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for ((way, _), required) in LEAVES
+        .into_iter()
+        .flat_map(|way| [(way, false), (way, true)])
+    {
+        let case = format!("{way}, required: {required}");
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = cold(&storage, &arena);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        if required {
+            storage.require_suffix().unwrap();
+        }
+        let left = leaves(&storage, &mut dev, (1, id), way);
+        assert_eq!(left, if required { Err(true) } else { Ok(()) }, "{case}");
+        assert_eq!(found(&storage, 1) == Some(id), required, "{case}: a hit");
+        assert_eq!(records(&storage), 0, "{case}");
+    }
+}
+
+/// Key 2 waits and leaves, key 3 was recorded ahead of it on a page of its own and key 4 waits beside key 2 on one
+/// page. A cut takes key 4 with its row in both histories. The start reads the INSERT of key 3, and behind the
+/// durable REMOVE that record as well.
+#[test]
+fn a_start_ahead_of_or_behind_the_durable_removal_of_a_waiting_object_misses_it_and_reads_its_neighbors()
+ {
+    for ((way, cause), durable) in LEAVES
+        .into_iter()
+        .flat_map(|way| [(way, false), (way, true)])
+    {
+        let case = format!("{way}, the REMOVE durable: {durable}");
+        let a = first_tenure();
+        let (suffix, read) = {
+            let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+            let (storage, arena) = (answering(64), buffers());
+            let mut dev = second(&storage, &arena, &a);
+            let beside = answered(&storage, &mut dev, 3).unwrap();
+            end_pages(&mut dev);
+            assert!(settle(&storage, &mut dev), "{case}: premise");
+            dev.volume.page_waits(true);
+            let id = answered(&storage, &mut dev, 2).unwrap();
+            answered(&storage, &mut dev, 4).unwrap();
+            assert_eq!(leaves(&storage, &mut dev, (2, id), way), Ok(()), "{case}");
+            if durable {
+                assert!(settle(&storage, &mut dev), "{case}: premise");
+            }
+            let suffix = recorded(&storage);
+            dev.control.cut(0);
+            (suffix, [beside, id].map(|id| journaled(&dev, id)))
+        };
+        let removal = if durable { vec![Some(cause)] } else { vec![] };
+        assert_eq!(read, [vec![None], removal], "{case}: what the start reads");
+        // The fill with no row is recorded in the removal's own record, so a start behind it finds key 2 again.
+        let again = durable && way == "replaced by a fill with no row";
+        let keys: &[u8] = if again { &[3, 4] } else { &[3, 4, 2] };
+        let found = third(&a, suffix, (true, keys), &case);
+        assert_eq!(
+            found,
+            [true, false, false][..keys.len()],
+            "{case}: {keys:?}"
+        );
+    }
 }
 
 #[test]
@@ -1591,13 +1805,13 @@ fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded(
     let third = answered(&storage, &mut dev, 1).unwrap();
     assert_eq!(
         records(&storage),
-        before + 1,
-        "nothing for a pending version"
+        before + 2,
+        "the REMOVE of the pending second"
     );
     end_pages(&mut dev);
     assert_eq!(
         records(&storage),
-        before + 2,
+        before + 3,
         "the INSERT of the third alone"
     );
     let members = [first, second, third].map(|id| is_member(&storage, id));
@@ -2019,18 +2233,31 @@ fn an_insert_that_meets_a_busy_mutex_is_tried_again() {
 #[test]
 fn an_answered_object_whose_insert_stays_refused_leaves_the_index_at_its_bound() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
-    let (storage, arena) = (answering(64), buffers());
-    let mut dev = tenure(&storage, &arena, 8);
-    let before = records(&storage);
-    let id = answered(&storage, &mut dev, 1).unwrap();
-    storage.with_suffix(|log| log.close()).unwrap();
-    end_pages(&mut dev);
-    land_with(&mut dev, 49_999);
-    assert_eq!((found(&storage, 1), refs(&storage, id)), (Some(id), 2));
-    land_with(&mut dev, 50_000);
-    assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
-    assert_eq!(records(&storage), before);
-    assert!(!dev.volume.pages_stand());
+    for closes in [true, false] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, if closes { 8 } else { 1 });
+        if !closes {
+            answered(&storage, &mut dev, 2).unwrap();
+            end_pages(&mut dev);
+            assert!(settle(&storage, &mut dev), "premise: the one block");
+            dev.volume.page_waits(true);
+        }
+        let before = records(&storage);
+        let id = answered(&storage, &mut dev, 1).unwrap();
+        if closes {
+            storage.with_suffix(|log| log.close()).unwrap();
+        }
+        end_pages(&mut dev);
+        land_with(&mut dev, 49_999);
+        assert_eq!((found(&storage, 1), refs(&storage, id)), (Some(id), 2));
+        land_with(&mut dev, 50_000);
+        assert_eq!((found(&storage, 1), refs(&storage, id)), (None, 1));
+        assert_eq!(records(&storage), before);
+        assert!(!dev.volume.pages_stand());
+        storage.with_suffix(|log| log.extend(8)).unwrap();
+        poll(&mut dev);
+        assert_eq!(records(&storage), before, "no INSERT and no REMOVE");
+    }
 }
 
 #[test]
@@ -2135,6 +2362,7 @@ fn a_stop_that_counts_in_the_turn_of_a_page_s_terminal_counts_the_objects_in_the
         }
         serve(&storage);
         assert_eq!(u64::from(found(&storage, 1).is_some()), expected, "{way}");
+        assert!(settle(&storage, &mut dev), "{way}: premise: the journal");
         dev.control.clear_capture();
         dev.volume.page_waits(false);
         poll(&mut dev);
@@ -2438,7 +2666,7 @@ mod sealed {
         a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page,
         a_hit_checks_the_bytes_it_read_by_the_row_that_the_volume_holds,
         an_object_that_leaves_ahead_of_its_page_lends_its_row_to_no_later_object_of_its_slot,
-        an_answered_object_that_leaves_ahead_of_its_page_gets_no_record_and_keeps_its_slot,
+        an_answered_object_that_leaves_ahead_of_its_page_gets_no_insert_and_keeps_its_slot,
         a_capture_pass_during_which_an_answered_object_s_page_lands_ends_publishable,
         a_page_lands_for_its_answered_object_where_each_other_upload_of_it_was_refused,
         a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded,

@@ -134,8 +134,7 @@ fn leave_index<P: Platform>(
         return true;
     };
     let mut budget = WorkBudget::new(LEAVE_WORK);
-    let step = (false, None, None, 0);
-    match storage.remove_exact(*fingerprint, right.id(), step, 1, &mut budget) {
+    match storage.remove_given_up(*fingerprint, right.id(), 1, &mut budget) {
         Ok(retirement) => {
             retirement.record();
             *dropped += 1;

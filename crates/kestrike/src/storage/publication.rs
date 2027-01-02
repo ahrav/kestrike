@@ -658,9 +658,8 @@ fn install<'s, P: Platform>(
         let incumbent = placement.incumbent;
         let saving = (incumbent.map(|id| id.slot_index()))
             .filter(|&slot| capture.needs_save(pool.capture_step(&capture, slot), slot));
-        let removes = |old: AllocationId| !pool.tail_places().pends(old.slot_index());
         let required = capture.suffix.required();
-        let recording = required && (!paged || incumbent.is_some_and(removes));
+        let recording = required && (!paged || incumbent.is_some());
         if saving.is_none() && !required {
             return Ok((capture, None, None));
         }
@@ -671,9 +670,10 @@ fn install<'s, P: Platform>(
         // row, at the load. A set past the cap fits no checkpoint slot and no warm load admits it, so a
         // publication whose bound lies past the cap is refused before any change (REFUSE-BEFORE-ACK).
         let member = |id: AllocationId| pool.capture_step(&capture, id.slot_index()) != 0;
+        let waits = |id: AllocationId| pool.tail_places().pends(id.slot_index());
         let rows = || {
             let leaving = incumbent
-                .filter(|&old| member(old) || !removes(old))
+                .filter(|&old| member(old) || waits(old))
                 .map_or(0, |old| pool.capture_rows(old.slot_index()));
             #[cfg(test)]
             if MEMBER_COUNT.with(std::cell::Cell::get) {
@@ -707,8 +707,7 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            let old = incumbent.filter(|&old| removes(old));
-            let old = old.map(|old| pool.capture_identity(&tables, old));
+            let old = incumbent.map(|old| pool.capture_identity(&tables, old));
             copied.map(|captured| Some((captured, old)))
         } else {
             Ok(None)

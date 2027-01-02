@@ -1122,3 +1122,58 @@ fn random_logs_of_an_owner_stay_below_the_bound_and_some_pass_one_that_is_short_
     }
     assert_eq!(passed.len(), short.len(), "{passed:?}");
 }
+
+/// A REMOVE of an object that leaves while its INSERT waits names no INSERT and no row, so its name stays in the
+/// table, whose bound charges one such name for each entry of the checkpoint. No owner of this build writes such a
+/// log, and the change that lets an owner write one has to keep this start warm.
+#[test]
+fn a_log_of_removals_that_name_no_entry_passes_the_bound_and_installs_nothing() {
+    const SLOTS: usize = 1_024;
+    const REMOVALS: usize = 300_256;
+    let mut packer = Packer::default();
+    for at in 0..REMOVALS {
+        let waited = CaptureEntry {
+            allocation: ((at % SLOTS) as u64) << 32 | (1 + at / SLOTS) as u64,
+            session: SESSION,
+            ..CaptureEntry::default()
+        };
+        let (kind, body) = short_body(&waited, Cause::Evict, SESSION, None);
+        push(&mut packer, at as u64, (kind, &body));
+    }
+    packer.seal();
+    let end = packer.sealed.len() as u64;
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: end,
+        end,
+    };
+    let limits = LoadLimits {
+        slot_count: SLOTS,
+        n_max: SLOTS,
+        extents: 1,
+        ..limits()
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + end,
+        ..no_suffix()
+    };
+    let fold = Fold::new(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        (block(0).shard, READER),
+        (&layout, &limits),
+        (0, &[suffix]),
+    );
+    let mut replay = Replay {
+        fold: fold.expect("the limits are valid"),
+        short: Vec::new(),
+        unit: Box::new([0; UNIT_LEN]),
+    };
+    replay.lands(&mut packer, &mut 0, SESSION);
+    let (_, report, ..) = replay.fold.finish();
+    assert_eq!(
+        (end, report.excluded, report.crowded, report.installable()),
+        (1_897, REMOVALS as u64, Some(1_469), false),
+        "(blocks, removals, the block past the bound, installable)"
+    );
+}

@@ -275,39 +275,45 @@ enum Step<'k> {
     /// a walk that misses it found a malformed table, and the hold fails
     /// closed.
     Required,
+    /// The volume gave up the INSERT that the pair's object waited for. Only
+    /// an ended mapping moves the sequence, and the suffix gets no record:
+    /// no INSERT comes any more, and the log that refused it would hold the
+    /// object in the index by refusing its removal.
+    GivenUp,
 }
 
 impl<'k> Step<'k> {
     /// The cause the suffix records for a removal under this step: an invalidation's, an eviction's (which refuses
     /// a replacing key), an expiry's (whose incumbent can never serve, so it refuses none); `None` for the close's
-    /// drain, which ends a mapping without excluding its entry from the recoverable set.
+    /// drain, which ends a mapping without excluding its entry from the recoverable set, and for an object whose
+    /// INSERT was given up, which the recoverable set never held.
     fn cause(self) -> Option<Cause> {
         match self {
             Self::Always { .. } => Some(Cause::Invalidate),
             Self::OnlyIfFound { refuse: true, .. } => Some(Cause::Evict),
             Self::OnlyIfFound { refuse: false, .. } => Some(Cause::Expire),
-            Self::Required => None,
+            Self::Required | Self::GivenUp => None,
         }
     }
 
     fn at(self) -> Option<u64> {
         match self {
             Self::OnlyIfFound { at, .. } => at,
-            Self::Always { .. } | Self::Required => None,
+            Self::Always { .. } | Self::Required | Self::GivenUp => None,
         }
     }
 
     fn named(self) -> Option<&'k Identity> {
         match self {
             Self::OnlyIfFound { named, .. } => named,
-            Self::Always { .. } | Self::Required => None,
+            Self::Always { .. } | Self::Required | Self::GivenUp => None,
         }
     }
 
     fn granted(self) -> Option<u64> {
         match self {
             Self::OnlyIfFound { granted, .. } => Some(granted),
-            Self::Always { .. } | Self::Required => None,
+            Self::Always { .. } | Self::Required | Self::GivenUp => None,
         }
     }
 }
@@ -362,6 +368,43 @@ impl<P: Platform> Storage<P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
+        let step = Step::OnlyIfFound {
+            refuse: refuse_replacing,
+            at,
+            named,
+            granted,
+        };
+        self.remove_by(fingerprint, id, step, tries, budget)
+    }
+
+    /// [`remove_exact`](Self::remove_exact) for an object whose INSERT the volume gave up, with no fill-table check.
+    /// No INSERT waits any more, so the suffix gets no record and the object leaves the index under a log that
+    /// refuses every record too.
+    ///
+    /// # Errors
+    ///
+    /// As [`remove_exact`](Self::remove_exact), but never `Replacing` and never `History`.
+    pub(super) fn remove_given_up(
+        &self,
+        fingerprint: u64,
+        id: AllocationId,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Retirement<'_, P>, RemoveError> {
+        self.remove_by(fingerprint, id, Step::GivenUp, tries, budget)
+    }
+
+    /// Always inlined: each of the two callers hands over a step of its own kind, and the hold drops the arms of the
+    /// others.
+    #[inline(always)]
+    fn remove_by(
+        &self,
+        fingerprint: u64,
+        id: AllocationId,
+        step: Step<'_>,
+        tries: usize,
+        budget: &mut WorkBudget,
+    ) -> Result<Retirement<'_, P>, RemoveError> {
         let index = self.index().ok_or(Ending::NoIndex)?;
         // The walk reads the base bucket first and a found pair's clearing
         // stores into its bucket; the derivation prefetches both of its
@@ -370,21 +413,10 @@ impl<P: Platform> Storage<P> {
             .hasher
             .reroute_prefetching(fingerprint, &index.geometry, budget, index.prefetch(true))
             .map_err(Ending::from)?;
-        let ended = self.end_mapping(
-            &route,
-            tries,
-            budget,
-            Step::OnlyIfFound {
-                refuse: refuse_replacing,
-                at,
-                named,
-                granted,
-            },
-            |candidate, budget| {
-                budget.debit(WorkKind::Comparison)?;
-                Ok(candidate == id)
-            },
-        );
+        let ended = self.end_mapping(&route, tries, budget, step, |candidate, budget| {
+            budget.debit(WorkKind::Comparison)?;
+            Ok(candidate == id)
+        });
         // Matched in place rather than moved through `?`: see `settle`.
         match ended {
             Ok(Ended {
@@ -838,7 +870,7 @@ fn settle<P: Platform>(guard: GateGuard<'_>, ended: &Result<Ended<'_, P>, Ending
     }
 }
 
-/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK).
+/// Runs [`clear`] under capture serialization when `found` names a member. The caller holds the shard gate while `clear_member` tries the pool gate if capture needs the member's entry, or a required suffix an identity that the step does not carry; a hold taken for the identity alone ends before the clear. With the suffix required, the removal's REMOVE record is appended at a sample of `now` inside the bracket, after every check and before any store, so a refused append, `History`, removes nothing (REFUSE-BEFORE-ACK). An object whose own INSERT still waits gets that record as well, and its INSERT is then never appended.
 #[inline(always)]
 fn clear_member(
     (pool, now): (&Pool, impl FnOnce() -> Option<u64>),
@@ -856,7 +888,7 @@ fn clear_member(
     let member = pool.capture_step(&capture, slot);
     let saving = capture.needs_save(member, slot);
     let pending = member == 0 && pool.tail_places().pends(slot);
-    let cause = (step.cause()).filter(|_| capture.suffix.required() && !pending);
+    let cause = (step.cause()).filter(|_| capture.suffix.required());
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.
     let named = step.named();
     let mut access = ((saving || (cause.is_some() && named.is_none()))
@@ -899,7 +931,7 @@ fn clear_member(
         pool.tail_places().unpend(slot);
     }
     // The drain keeps the entry in the recoverable set, so a later pass's cut would omit it.
-    if removed.is_some() && step.cause().is_none() {
+    if removed.is_some() && matches!(step, Step::Required) {
         walk.0.drained();
     }
     match (removed, access) {
@@ -967,7 +999,7 @@ fn carried_chain_holds(
 /// pair, unlinks and recycles its overflow bucket when it emptied, lowers
 /// `V`, revokes the attempt `joint` names, and moves the sequence. In a
 /// terminal shard the stores happen without a bracket. Without a found pair
-/// and with `Step::OnlyIfFound` nothing changes; `Step::Required` never
+/// and with `Step::OnlyIfFound` or `Step::GivenUp` nothing changes; `Step::Required` never
 /// arrives without one. Every check precedes the bracket except two late
 /// decisions inside it: the invalidation's cutoff read, and then, for a found
 /// pair, `append`, the suffix record, before any mapping or revocation store.
