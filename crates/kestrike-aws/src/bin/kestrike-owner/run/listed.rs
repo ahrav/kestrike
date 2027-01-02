@@ -5,7 +5,7 @@
 //! Invariants this file keeps:
 //!
 //! - FILE-CHOOSES: the configuration alone chooses the list ([`Chosen::of`]), and each list a run builds comes
-//!   from that choice: the sequences' list, the serving owner's list and the lists of each owner of
+//!   from that choice: the sequences' list ([`told`]), the serving owner's list and the lists of each owner of
 //!   a range ([`plane`]). No reading changes the choice. A provider that gives no answer gives no list
 //!   (`Unlisted`), and the configured listing stands in for it at no time, so a takeover behind such a read
 //!   goes on by the fence's marks alone and a serving owner's poll observes no list.
@@ -15,16 +15,32 @@
 //!   reconciler's clients do, and the configuration holds none.
 //! - NO-CALL-AT-BUILD: building a list sends no request. The client fetches its credentials at its first
 //!   call.
+//! - TAKEOVER-TOLD: a takeover's read of its list offers two lines to the handoff in front of standard
+//!   error, each with the shard, the attempt of the tenure the takeover would take and the instant, in
+//!   microseconds of UTC since 1970: `takeover-begun` ahead of the call, with the host of the owner the
+//!   records name, and `takeover-list` behind it, with the instances the list holds or, where no list was
+//!   read, the reason this file can tell. The takeover asks for its list directly ahead of its
+//!   compare-and-swap and directly behind the vetting of the record that write conditions on, which is where
+//!   the lines take the shard, the attempt and the host from ([`Begun::of`]). The lines report the call and
+//!   decide nothing: the takeover's own rule reads the list (`listing_refuses` of `failover::takeover`), and
+//!   a list that returned later than that rule's bound counts there as none. A read of any other sequence
+//!   offers no line. Each line is offered once and without a wait (LINES-NEVER-WAIT of `tenure`).
 
+use std::cell::Cell;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Host, ShardRecord, VolumeId};
 use kestrike::host::config::Config;
 use kestrike::host::lane::Plane;
+use kestrike::host::recover::Role;
+use kestrike::native::Handoff;
+use kestrike::net::ownership::Shard;
 use kestrike_aws::ec2::Volumes;
 use kestrike_aws::{Client, EC2, Https, Role as Credentials, Service, SystemClock};
+
+use super::lines::said;
 
 /// Which list a configuration names (FILE-CHOOSES).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +59,15 @@ impl<'c> Chosen<'c> {
                 region,
                 deadline_us: config.periods.listing_deadline_us(),
             },
+        }
+    }
+
+    /// The deadline of one call of the provider's client, `None` for the configured listing, which makes no
+    /// call.
+    fn deadline_us(self) -> Option<u64> {
+        match self {
+            Self::Configured(_) => None,
+            Self::Provider { deadline_us, .. } => Some(deadline_us),
         }
     }
 }
@@ -113,5 +138,147 @@ pub(crate) fn plane(config: &Config, volume: VolumeId) -> Plane {
             });
             Plane(Box::new(Provided(client.and_then(Volumes::new))))
         }
+    }
+}
+
+/// What a takeover's lines name of the record its compare-and-swap conditions on (TAKEOVER-TOLD).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Begun {
+    shard: Shard,
+    /// The host the record names owner, which the takeover would depose.
+    owner: Host,
+    /// The attempt of the tenure the takeover would take: the record's, raised by one.
+    attempt: u32,
+}
+
+impl Begun {
+    /// What the vetting of `shard` under `role` shows of a takeover: `Some` for a standby's vetting, which
+    /// the takeover runs directly ahead of its list, and `None` for every other role, whose sequences' reads
+    /// offer no line.
+    pub(crate) fn of(role: Role, shard: &ShardRecord) -> Option<Self> {
+        matches!(role, Role::Standby { .. }).then(|| Self {
+            shard: shard.shard,
+            owner: shard.owner,
+            attempt: shard.attempts.saturating_add(1),
+        })
+    }
+}
+
+/// The sequences' list: the list the configuration names, which offers a takeover's two lines around the
+/// takeover's read of it (TAKEOVER-TOLD).
+pub(crate) struct Told<'t> {
+    pub(super) plane: Plane,
+    /// The deadline of one call of the provider's client, `None` under the configured listing.
+    pub(super) deadline_us: Option<u64>,
+    /// What the last vetting showed of a takeover.
+    pub(super) begun: &'t Cell<Option<Begun>>,
+    pub(super) err: &'t Handoff,
+    /// The instant a line states, in microseconds of UTC since 1970.
+    pub(super) utc_us: fn() -> u64,
+}
+
+/// The sequences' list of `volume` under `config`, whose takeover lines name what `begun` holds at the read
+/// and go to `err`.
+pub(crate) fn told<'t>(
+    config: &Config,
+    volume: VolumeId,
+    begun: &'t Cell<Option<Begun>>,
+    err: &'t Handoff,
+) -> Told<'t> {
+    Told {
+        plane: plane(config, volume),
+        deadline_us: Chosen::of(config).deadline_us(),
+        begun,
+        err,
+        utc_us,
+    }
+}
+
+/// The host's realtime clock in microseconds since 1970, and zero for a clock that reads ahead of 1970.
+fn utc_us() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_micros()).unwrap_or(u64::MAX)
+    })
+}
+
+/// The instances of `listed` as a line names them: each record's ID, `unread` for a record whose ID the client
+/// could not read, and `none` for a list of no record.
+fn named(listed: &[String]) -> String {
+    let ids = listed.iter().map(|id| match id.is_empty() {
+        true => "unread",
+        false => id.as_str(),
+    });
+    match listed.is_empty() {
+        true => "none".to_owned(),
+        false => ids.collect::<Vec<&str>>().join(","),
+    }
+}
+
+impl ControlPlane for Told<'_> {
+    fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let Some(Begun {
+            shard,
+            owner,
+            attempt,
+        }) = self.begun.get()
+        else {
+            return self.plane.attachments(volume);
+        };
+        let (shard, owner) = (shard.get(), owner.get());
+        said(
+            self.err,
+            format_args!(
+                "takeover-begun shard={shard} attempt={attempt} at_us={} lost_owner={owner}: the takeover \
+                 asks for its list, ahead of its compare-and-swap",
+                (self.utc_us)()
+            ),
+        );
+        let asked = Instant::now();
+        let listed = self.plane.attachments(volume);
+        let head = format!(
+            "takeover-list shard={shard} attempt={attempt} at_us={}",
+            (self.utc_us)()
+        );
+        match (&listed, self.deadline_us) {
+            (Ok(listed), Some(_)) => said(
+                self.err,
+                format_args!("{head} listed={}: the provider's list", named(listed)),
+            ),
+            (Ok(listed), None) => said(
+                self.err,
+                format_args!(
+                    "{head} listed={}: the configured list, and no provider was asked",
+                    named(listed)
+                ),
+            ),
+            (Err(Unlisted), Some(deadline_us))
+                if asked.elapsed() >= Duration::from_micros(deadline_us) =>
+            {
+                said(
+                    self.err,
+                    format_args!(
+                        "{head} unlisted=deadline: no list was read, since the provider gave no answer \
+                         inside listing_deadline_us={deadline_us}; the takeover goes on by the fence's marks"
+                    ),
+                );
+            }
+            (Err(Unlisted), Some(_)) => said(
+                self.err,
+                format_args!(
+                    "{head} unlisted=answer: no list was read, since the call ended inside its deadline \
+                     with a fault or with a reply that is no whole list of the volume; the takeover goes on \
+                     by the fence's marks"
+                ),
+            ),
+            (Err(Unlisted), None) => said(
+                self.err,
+                format_args!(
+                    "{head} unlisted=volume: no list was read, since the configured list names another \
+                     volume; the takeover goes on by the fence's marks"
+                ),
+            ),
+        }
+        listed
     }
 }

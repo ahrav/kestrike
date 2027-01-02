@@ -31,7 +31,7 @@ use super::exits::End;
 
 /// Lines a handoff holds at a time. An incarnation offers one open line, one recovery line, one clock
 /// line and one line of its connect's wait, each recovery of its port the lines of its driver's reset log,
-/// and a run a few lines of its own.
+/// each takeover's read of its list two lines, and a run a few lines of its own.
 const LINES: usize = 16;
 /// The longest line a handoff takes, in bytes: a pipe takes a line of this length whole or not at all.
 const LINE_BYTES: usize = 4096;

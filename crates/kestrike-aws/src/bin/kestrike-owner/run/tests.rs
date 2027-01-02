@@ -45,7 +45,9 @@ use kestrike::bind::{
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
-use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
+use kestrike::failover::records::{
+    Ancestry, CoveragePage, Layout, NamedCheckpoint, Namespace, Reach, ShardRecord, VolumeId,
+};
 use kestrike::failover::report::Ended as Label;
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
@@ -53,6 +55,7 @@ use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
 use kestrike::host::lab::LabStop;
+use kestrike::host::lane::Plane;
 use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
@@ -79,7 +82,7 @@ use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
     tell_passes,
 };
-use super::listed::{Chosen, plane, service};
+use super::listed::{Begun, Chosen, Told, plane, service};
 use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
@@ -5006,4 +5009,122 @@ fn a_region_the_client_refuses_reads_no_list_and_no_configured_one() {
         "the list of the volume's attachments is the provider's, whose client takes no region \"EU\" under \
          listing_deadline_us=6000: every read gives no list"
     );
+}
+
+/// A list that answers from a script and counts its reads.
+struct Scripted(Vec<Result<Vec<String>, Unlisted>>, Arc<Mutex<usize>>);
+
+impl ControlPlane for Scripted {
+    fn attachments(&mut self, _: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        let mut asked = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        *asked += 1;
+        self.0.remove(0)
+    }
+}
+
+/// TAKEOVER-TOLD: a takeover's read offers two lines, `takeover-begun` ahead of the call and
+/// `takeover-list` behind it, each with the shard, the attempt of the tenure the takeover would take, one
+/// above the record's, and the instant. The second names the instances the list holds, or that no list was
+/// read and why: the call ended at its deadline, or inside it with no whole list. A read with no takeover
+/// vetted, as a fresh start's, and a read behind the vetting of another role offer no line, and each read asks
+/// its list once. A wrapper that named the record's own attempt, that printed for every read or that kept an
+/// answer fails here.
+#[test]
+fn a_takeover_s_read_offers_its_two_lines_with_the_shard_the_attempt_and_the_instant() {
+    let (own, lost) = ("i-0123456789abcdef0", "i-0fedcba9876543210");
+    let record = ShardRecord {
+        shard: Shard::new(7).expect("a shard"),
+        generation: ShardGeneration::new(3).expect("a generation"),
+        active: listed_volume(),
+        owner: kestrike::failover::records::Host::new(41).expect("a host"),
+        attempts: 3,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: std::num::NonZeroU16::MIN,
+        page_cap: std::num::NonZeroU32::new(4096).expect("a page cap"),
+        namespace: Namespace::new([1; 16]).expect("a namespace"),
+        ancestry: Ancestry::default(),
+        standby: kestrike::failover::records::Host::new(42),
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    };
+    let standby = Role::Standby {
+        target: Target::of(&record),
+    };
+    let script = vec![
+        Ok(vec![own.to_owned()]),
+        Ok(vec![lost.to_owned(), own.to_owned()]),
+        Err(Unlisted),
+        Err(Unlisted),
+        Ok(Vec::new()),
+        Ok(vec![String::new(), own.to_owned()]),
+        Ok(vec![own.to_owned()]),
+        Ok(vec![own.to_owned()]),
+    ];
+    let asked = Arc::new(Mutex::new(0));
+    let (out, err) = (Kept::default(), Kept::default());
+    let lines = patient(out, err.clone()).expect("the handoffs");
+    let begun = Cell::new(None::<Begun>);
+    let mut told = Told {
+        plane: Plane(Box::new(Scripted(script, Arc::clone(&asked)))),
+        deadline_us: Some(u64::MAX),
+        begun: &begun,
+        err: &lines.err,
+        utc_us: || 1_798_862_640_000_001,
+    };
+    let volume = listed_volume();
+    // A fresh start's read: no takeover was vetted.
+    assert_eq!(told.attachments(&volume), Ok(vec![own.to_owned()]));
+    begun.set(Begun::of(standby, &record));
+    assert_eq!(
+        told.attachments(&volume),
+        Ok(vec![lost.to_owned(), own.to_owned()])
+    );
+    assert_eq!(told.attachments(&volume), Err(Unlisted));
+    told.deadline_us = Some(0);
+    assert_eq!(told.attachments(&volume), Err(Unlisted));
+    assert_eq!(told.attachments(&volume), Ok(Vec::new()));
+    assert_eq!(
+        told.attachments(&volume),
+        Ok(vec![String::new(), own.to_owned()])
+    );
+    told.deadline_us = None;
+    assert_eq!(told.attachments(&volume), Ok(vec![own.to_owned()]));
+    begun.set(Begun::of(Role::Fresh, &record));
+    assert_eq!(told.attachments(&volume), Ok(vec![own.to_owned()]));
+    assert_eq!(
+        *asked.lock().expect("the count"),
+        8,
+        "one read of the list a call"
+    );
+    drop(told);
+    lines.finish();
+    let head = "kestrike-owner: run: takeover-begun shard=7 attempt=4 at_us=1798862640000001 lost_owner=41: \
+                the takeover asks for its list, ahead of its compare-and-swap";
+    let list = "kestrike-owner: run: takeover-list shard=7 attempt=4 at_us=1798862640000001";
+    let marks = "the takeover goes on by the fence's marks";
+    let expected = [
+        head.to_owned(),
+        format!("{list} listed={lost},{own}: the provider's list"),
+        head.to_owned(),
+        format!(
+            "{list} unlisted=answer: no list was read, since the call ended inside its deadline with a fault \
+             or with a reply that is no whole list of the volume; {marks}"
+        ),
+        head.to_owned(),
+        format!(
+            "{list} unlisted=deadline: no list was read, since the provider gave no answer inside \
+             listing_deadline_us=0; {marks}"
+        ),
+        head.to_owned(),
+        format!("{list} listed=none: the provider's list"),
+        head.to_owned(),
+        format!("{list} listed=unread,{own}: the provider's list"),
+        head.to_owned(),
+        format!("{list} listed={own}: the configured list, and no provider was asked"),
+    ];
+    let written = err.text();
+    assert_eq!(written.lines().collect::<Vec<&str>>(), expected);
 }

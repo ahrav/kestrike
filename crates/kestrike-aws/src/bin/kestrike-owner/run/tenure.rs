@@ -54,7 +54,8 @@
 //!   stand: where it did, a stopped end of the incarnation or of its park reads as the clock's fault, and a
 //!   stop that stood ahead of the failure stays a stop.
 //! - LINES-NEVER-WAIT: the open line goes to the handoff in front of standard output, and the recovery line,
-//!   the clock line, the line of the connect's wait and each line of the port's reset log to the one in
+//!   the clock line, the line of the connect's wait, each line of the port's reset log and the two lines
+//!   of a takeover's read of its list (`listed`) to the one in
 //!   front of standard error, which the
 //!   start lends the bring-up for its port. The reset log is what DPDK's log stream took while the driver's
 //!   re-initialization ran, captured in memory, whichever library wrote a line of it; each of its lines is
@@ -163,7 +164,7 @@ use kestrike::storage::{
 use super::clock::Clocks;
 use super::hold::Unproven;
 use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
-use super::listed;
+use super::listed::{self, Begun};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -740,7 +741,11 @@ where
     let volume = inputs.holder().volume;
     let link = Link::default();
     let unbound = |_: Host| None::<InstanceId>;
-    let (mut listing, mut refusals) = (listed::plane(config, volume), Refusals::default());
+    let begun = Cell::new(None::<Begun>);
+    let (mut listing, mut refusals) = (
+        listed::told(config, volume, &begun, err),
+        Refusals::default(),
+    );
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
     // body. A process starts once, so the clock is allocated once and stays for the process's life.
@@ -752,6 +757,7 @@ where
     let vet =
         |client: &mut Client<S, L>, named: Role, volume: &VolumeRecord, shard: &ShardRecord| {
             role.set(Some(named));
+            begun.set(Begun::of(named, shard));
             kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
         };
     let late = Cell::new(None::<String>);
