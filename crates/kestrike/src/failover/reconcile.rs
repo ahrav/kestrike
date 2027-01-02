@@ -2722,9 +2722,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// is the awaited standby. On a volume whose record names another shard that names it active, the fence that
     /// the write can complete is that shard's: its owner and its standby, as `Reconciler::entry_exits` read them,
     /// decide the wait in the place of `record`'s and of `awaited`, and no reading of the caller's ends it. There
-    /// the call does not read the stored record of `record`'s shard, also where the write can complete the fence,
-    /// so it refuses neither `Conflict` nor `SingleReach` for what that record holds by then; the census read of
-    /// `Reconciler::entry_exits`, the two settled listings and the last listing stand as on every such volume.
+    /// too the call reads the stored record of `record`'s shard where the write can complete the fence, and
+    /// refuses `Conflict` or `SingleReach` for what that record holds by then, or returns the error of that read,
+    /// each ahead of the last listing; the census read of `Reconciler::entry_exits`, the two settled listings and
+    /// the last listing stand as on every such volume.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2786,10 +2787,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let open: BTreeSet<Host> = hosts
             .filter(|&other| other != witness.host && !held.fenced(other))
             .collect();
-        let fence = other.filter(|other| other.active == witness.volume);
-        let (owner, standby) = if let Some(fence) = fence {
-            (fence.owner, fence.standby)
-        } else if open.len() < 2 {
+        let own = if open.len() < 2 {
             let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
             reclaims(current.value(), witness.volume)?;
             let named = current.value().standby;
@@ -2802,6 +2800,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         } else {
             (record.owner, awaited)
         };
+        let fence = other.filter(|other| other.active == witness.volume);
+        let (owner, standby) = fence.map_or(own, |fence| (fence.owner, fence.standby));
         let waits = fence_waits(held, owner, witness.host);
         if foreign(held, record.shard) || waits {
             let later = if first.at > second.at { first } else { second };

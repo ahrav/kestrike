@@ -16987,6 +16987,33 @@ fn stand_beside(store: &Shared, row: Beside) {
     }
 }
 
+/// A recording store that answers a read of its key, where it holds one, as unavailable.
+struct Unread(crate::storage::store::sim::Recorder, Option<Key>);
+
+impl crate::storage::store::Store for Unread {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        match self.1 == Some(*key) {
+            true => Err(crate::storage::store::Unavailable),
+            false => self.0.read(key),
+        }
+    }
+
+    fn write(&mut self, key: &Key, write: &crate::storage::store::Write) -> Outcome {
+        self.0.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
+}
+
 /// The exit under HOLD-UNDER-NAMED-SHARD at the steps on an attach entry. Shard 7's record names the volume
 /// active, a third host's entry of it stands live, ended or gone, each state made over a record that names no
 /// shard, and the volume's record then takes the name of the shard after shard 7. Each judged call runs through
@@ -17021,29 +17048,7 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
 {
     use crate::failover::reconcile::Judged;
     use crate::storage::store::sim::{Recorder, Request};
-    use crate::storage::store::{Item, Store, Unavailable, Write};
-    /// A recording store that answers a read of its key, where it holds one, as unavailable.
-    struct Unread(Recorder, Option<Key>);
-    impl Store for Unread {
-        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-            match self.1 == Some(*key) {
-                true => Err(Unavailable),
-                false => self.0.read(key),
-            }
-        }
-
-        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-            self.0.write(key, write)
-        }
-
-        fn namespace(&self) -> crate::failover::records::Namespace {
-            self.0.namespace()
-        }
-
-        fn request_us(&self) -> Option<u64> {
-            self.0.request_us()
-        }
-    }
+    use crate::storage::store::{Store, Write};
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let third = host(SPARE);
@@ -17483,6 +17488,67 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     let released = release(&store, &clean, Ok(Vec::new()));
     let row = "the named shard names another volume active, its standby omitted last";
     assert_eq!(released, (Ok(()), 1, 1, true), "{row}");
+    // The asking shard's stored record is read where the write can complete the fence, whichever record gives
+    // the roles: under the named shard's roles too, one that names another volume active by then refuses, and
+    // a failed read of its key ends the call, each ahead of the last listing and with no write.
+    elsewhere.set(active);
+    let flipped = Err(ReconcileError::Conflict);
+    let unread = Err(ReconcileError::Store(StoreError::Unavailable));
+    for (row, fails, expected) in [
+        (
+            "the asking shard's stored record names another volume active",
+            false,
+            flipped,
+        ),
+        (
+            "the read of the asking shard's stored record fails",
+            true,
+            unread,
+        ),
+    ] {
+        let store = world(another_shard());
+        let surveyed = shard_held(&store);
+        let key = Key::Shard(sid());
+        if !fails {
+            let (expect, held) = stored(&store);
+            let moved = ShardRecord {
+                active: vol("vol-0e"),
+                ..held
+            };
+            let value = moved.encode();
+            let write = crate::storage::store::Write::Exact { expect, value };
+            let written = crate::storage::store::Store::write(&mut store.clone(), &key, &write);
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        }
+        let recorder = crate::storage::store::sim::Recorder::new(&store);
+        let failing = Unread(recorder, fails.then_some(key));
+        let opened = Client::open(AsReconciler(failing), MemLog::default()).unwrap();
+        let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let timed = [400, 700].map(|at| Listing {
+            at,
+            instances: &clean,
+        });
+        let before = commits(&store, Key::Volume(active));
+        let mut listed = 0;
+        let newest = || {
+            listed += 1;
+            Ok(clean.clone())
+        };
+        let released = Reconciler::new(opened).release_attach(
+            gate,
+            &surveyed,
+            surveyed.standby,
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            newest,
+        );
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        assert_eq!((released, listed, wrote), (expected, 0, 0), "{row}");
+    }
 }
 
 #[test]
