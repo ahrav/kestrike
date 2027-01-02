@@ -575,8 +575,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_576 + 2048 * 184, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_328 + 2048 * 184));
+    assert_eq!(charged, (4096, 325_600 + 2048 * 184, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_352 + 2048 * 184));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -602,9 +602,12 @@ fn the_serving_gate_admits_the_shape_of_the_lab_configurations_plan() {
     assert_eq!(admitted, Ok(()));
 }
 
-/// The bytes of the journal's queue in a warm start's terms: one unit for each block of the plan's queue bound.
+/// The bytes of the journal's queue in a warm start's terms: one unit for each block of the plan's queue bound, and
+/// the words of the log's table of the removals under way.
 fn queue_bytes(plan: &Plan) -> usize {
-    plan.suffix.limits.queue_blocks * IO_UNIT
+    let queue = plan.suffix.limits.queue_blocks;
+    let short = plan.storage.volume().short_removals;
+    queue * IO_UNIT + super::remove_places(queue, short) * size_of::<u64>()
 }
 
 fn planned_on(config: &Config, kind: DeviceKind) -> Result<Plan, Refused> {
@@ -11748,7 +11751,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971696 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971720 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -11757,15 +11760,15 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
     assert_eq!(most.budgets(), 2_533_401_153 + lane);
-    let plan = keyed(1_835_008, 303_971_696).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_696);
+    let plan = keyed(1_835_008, 303_971_720).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_720);
     let start = plan.allowance() as u64;
     assert!(start > 1 << 30, "{start}");
-    assert_eq!(plan.budgets(), 303_971_696 + (1 << 30) + start);
-    let under = keyed(1_835_008, 303_971_695).expect_err("one byte under the charge");
+    assert_eq!(plan.budgets(), 303_971_720 + (1 << 30) + start);
+    let under = keyed(1_835_008, 303_971_719).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971695, used: 0, requested: 303971696 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971719, used: 0, requested: 303971720 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(
@@ -11799,7 +11802,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     let lane = if cfg!(target_arch = "x86_64") { 8 } else { 0 };
     assert_eq!(
         found,
-        [1_191_118_273, 1_185_072_414, 1_180_583_734, 1_180_583_734].map(|start| start + lane)
+        [1_191_135_169, 1_185_089_310, 1_180_600_630, 1_180_600_630].map(|start| start + lane)
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
@@ -14290,7 +14293,7 @@ fn an_absent_engine_budget_grows_by_the_tables_of_shared_pages_and_keeps_each_pl
     };
     let rows = [
         (64, 480_000, None),
-        (64, 978_469, Some(775_474)),
+        (64, 978_469, Some(775_473)),
         (128, 1_000_000, Some(737_796)),
         (256, 1_000_000, Some(702_529)),
         (512, 1_000_000, Some(632_053)),

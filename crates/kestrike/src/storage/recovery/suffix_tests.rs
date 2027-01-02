@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::capture::CaptureEntry;
 use super::delta::{
     BlockHole, COMMAND_BLOCKS, Cause, Identity, Record, UNIT_LEN, command, decode, identity_of,
-    room, verifies,
+    removals_written_a_block, room, verifies,
 };
 use super::delta_replay::{PLANT, Plant};
 use super::delta_replay_oracle::{SuffixLoad, replay};
@@ -4577,4 +4577,239 @@ fn a_record_that_leaves_the_published_state_moves_no_published_word() {
     }
     assert!(stood > 1_000, "{stood} records left the state");
     assert!(alone.iter().all(|moved| *moved > 0), "{alone:?}");
+}
+
+/// The key whose four little-endian words are `words`.
+fn words_key(words: [u64; 4]) -> [u8; 32] {
+    let mut key = [0; 32];
+    for (at, word) in words.iter().enumerate() {
+        key[8 * at..8 * at + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    key
+}
+
+/// A REMOVE of an entry of `key`.
+fn removal_of(key: [u8; 32]) -> Record {
+    let mut identity = identity_of(&wide(1, 8, 1));
+    identity.key = key;
+    Record::Remove {
+        identity,
+        cause: Cause::Evict,
+    }
+}
+
+/// What the table of removals under way answers a FILL of `key`.
+fn asked(log: &SuffixLog, key: &[u8; 32]) -> Option<u64> {
+    log.removes(SuffixLog::key_hash(key))
+}
+
+/// Seals the open block and takes its persisted write.
+fn land(log: &mut SuffixLog) -> u64 {
+    log.seal_cut();
+    write_next(log)
+}
+
+/// REMOVALS-UNDER-WAY, the empty table: a log with no removal answers no key, also at LSN 0, where its durable end
+/// is 0 and a place that held a bare block number would read its zero as block 0, which is not durable. A log that
+/// never opened holds no place and answers none.
+#[test]
+fn a_log_with_no_removal_answers_no_key_at_its_first_block_and_one_that_never_opened_answers_none()
+{
+    for start in [0, 7] {
+        let log = open_at(start, start + 10);
+        for at in 0..20_000u64 {
+            let key = words_key([at, !at, at.wrapping_mul(3), 7]);
+            assert_eq!(asked(&log, &key), None, "start {start}, key {at}");
+        }
+    }
+    let unopened = SuffixLog::default();
+    assert_eq!(asked(&unopened, &words_key([1, 2, 3, 4])), None);
+    assert_eq!(unopened.removes(0), None);
+}
+
+/// REMOVALS-UNDER-WAY, the durable end: a removal answers its key with its record's last block while that block is
+/// appended, sealed and submitted, and stops once the block is written. The first record of a log lies in its first
+/// block, and a REPLACE whose new entry names 600 extents spans two blocks from an empty one, so its old key waits
+/// for the second. A form that reads a block at the durable end as durable stops one write early.
+#[test]
+fn a_removal_answers_its_key_with_its_last_block_until_that_block_is_written() {
+    for start in [0, 7] {
+        let mut log = open_at(start, start + 10);
+        let (key, other) = (words_key([1, 2, 3, 4]), words_key([5, 6, 7, 8]));
+        let position = log.append(5, &removal_of(key)).unwrap();
+        assert_eq!(position >> LSN_SHIFT, start, "premise: the first block");
+        assert_eq!(
+            (asked(&log, &key), asked(&log, &other), log.durable()),
+            (Some(start), None, start),
+            "start {start}: the appended removal stands for its key alone"
+        );
+        log.seal_cut();
+        let (lsn, _) = take(&mut log).expect("the sealed block");
+        assert_eq!(
+            (lsn, asked(&log, &key)),
+            (start, Some(start)),
+            "start {start}: a submitted block is not durable"
+        );
+        log.written(lsn);
+        assert_eq!(
+            (log.durable(), asked(&log, &key)),
+            (start + 1, None),
+            "start {start}: the written block ends the answer"
+        );
+
+        let former = wide(0, 0, 1);
+        let old = former.key;
+        let replace = Record::Replace {
+            old: identity_of(&former),
+            cause: Cause::Evict,
+            new: wide(1, 100, 600),
+        };
+        let position = log.append(6, &replace).unwrap();
+        let last = start + 2;
+        assert_eq!(position >> LSN_SHIFT, last, "premise: two blocks");
+        log.seal_cut();
+        assert_eq!(write_next(&mut log), start + 1);
+        assert_eq!(
+            asked(&log, &old),
+            Some(last),
+            "start {start}: the record's first block is not its last"
+        );
+        assert_eq!(write_next(&mut log), last);
+        assert_eq!(asked(&log, &old), None, "start {start}");
+    }
+}
+
+/// REMOVALS-UNDER-WAY, two keys of one place: a removal stored over a place whose block is not durable keeps the
+/// older key's answer, at the later block, and answers every key of the place until that block is written. A form
+/// that stores the later key's tag alone forgets the older removal while its block is not durable. Behind both
+/// writes the place answers nobody, and a later removal alone answers its own key alone.
+#[test]
+fn a_removal_stored_over_a_place_whose_block_is_not_durable_keeps_the_older_key_s_answer() {
+    let places = remove_places(LIMITS.queue_blocks, false) as u64;
+    let place = |key: &[u8; 32]| SuffixLog::key_hash(key) & (places - 1);
+    let tag = |key: &[u8; 32]| SuffixLog::key_hash(key) >> 48;
+    let first = words_key([1, 0, 0, 0]);
+    let mut shared = (2..)
+        .map(|at| words_key([at, 0, 0, 0]))
+        .filter(|key| place(key) == place(&first));
+    let second = shared.find(|key| tag(key) != tag(&first)).unwrap();
+    let third = shared
+        .find(|key| tag(key) != tag(&first) && tag(key) != tag(&second))
+        .unwrap();
+
+    let mut log = open_at(0, 10);
+    log.append(5, &removal_of(first)).unwrap();
+    log.seal_cut();
+    assert_eq!((asked(&log, &first), asked(&log, &second)), (Some(0), None));
+    log.append(6, &removal_of(second)).unwrap();
+    assert_eq!(
+        [&first, &second, &third].map(|key| asked(&log, key)),
+        [Some(1); 3],
+        "the place answers its older key, its newer key and every other key of it with the later block"
+    );
+    assert_eq!(write_next(&mut log), 0);
+    assert_eq!(
+        [&first, &second, &third].map(|key| asked(&log, key)),
+        [Some(1); 3],
+        "the older block's write leaves the later block's answer"
+    );
+    assert_eq!(land(&mut log), 1);
+    assert_eq!(
+        [&first, &second, &third].map(|key| asked(&log, key)),
+        [None; 3]
+    );
+    log.append(7, &removal_of(second)).unwrap();
+    assert_eq!(
+        [&first, &second, &third].map(|key| asked(&log, key)),
+        [None, Some(2), None],
+        "a removal over a place whose block is durable answers its own key alone"
+    );
+}
+
+/// REMOVALS-UNDER-WAY, keys that share one hash: the hash folds the key's four words as
+/// `w0 ^ w1.rotate_left(16) ^ w2.rotate_left(32) ^ w3.rotate_left(48)`, so a key that differs by `x` in its first
+/// word and by `x.rotate_right(16)` in its second has the same hash. Such a key is answered as its twin is, for as
+/// long as the twin's removal is not durable and no longer: the answer delays a FILL and is no miss of a removal.
+#[test]
+fn a_key_chosen_to_share_the_hash_of_a_removed_key_is_answered_until_that_removal_is_written() {
+    let (x, words) = (0x1234_5678_9abc_def0u64, [11u64, 12, 13, 14]);
+    let removed = words_key(words);
+    let twin = words_key([
+        words[0] ^ x,
+        words[1] ^ x.rotate_right(16),
+        words[2],
+        words[3],
+    ]);
+    assert_ne!(removed, twin);
+    assert_eq!(
+        SuffixLog::key_hash(&removed),
+        SuffixLog::key_hash(&twin),
+        "premise: the two keys fold to one hash"
+    );
+    let mut log = open_at(0, 10);
+    log.append(5, &removal_of(removed)).unwrap();
+    assert_eq!(
+        (asked(&log, &removed), asked(&log, &twin)),
+        (Some(0), Some(0))
+    );
+    assert_eq!(land(&mut log), 0);
+    assert_eq!((asked(&log, &removed), asked(&log, &twin)), (None, None));
+}
+
+/// REMOVALS-UNDER-WAY and REFUSE-BEFORE-ACK: a removal that the log refuses stores no place, at the reserved end
+/// and behind a close alike.
+#[test]
+fn a_refused_removal_answers_no_key() {
+    let key = words_key([1, 2, 3, 4]);
+    let mut log = open(0, 0, 10);
+    refused(&mut log, 5, &removal_of(key), SuffixRefusal::Reserved);
+    assert_eq!(asked(&log, &key), None);
+    let mut log = open_at(0, 10);
+    log.close();
+    refused(&mut log, 5, &removal_of(key), SuffixRefusal::Closed);
+    assert_eq!(asked(&log, &key), None);
+}
+
+/// REMOVALS-UNDER-WAY behind a close: a sealed block keeps draining, so its removal answers until its write; a
+/// removal whose record the close dropped with the open block never reaches the device, and it answers its key
+/// for the rest of the log's life, since a loss of the host would bring its entry back.
+#[test]
+fn a_close_keeps_the_answer_of_a_sealed_removal_until_its_write_and_of_a_dropped_one_for_good() {
+    let (sealed, dropped) = (words_key([1, 2, 3, 4]), words_key([5, 6, 7, 8]));
+    let mut log = open_at(0, 10);
+    log.append(5, &removal_of(sealed)).unwrap();
+    log.seal_cut();
+    log.append(6, &removal_of(dropped)).unwrap();
+    log.close();
+    assert_eq!(
+        (asked(&log, &sealed), asked(&log, &dropped)),
+        (Some(0), Some(1))
+    );
+    assert_eq!(write_next(&mut log), 0);
+    assert_eq!(take(&mut log), None, "the close dropped the open block");
+    assert_eq!(
+        (asked(&log, &sealed), asked(&log, &dropped)),
+        (None, Some(1))
+    );
+}
+
+/// The table holds the least power of two of places that is four or more for each removal that the queue's blocks
+/// can hold, in the form the log writes its removals in. A queue of any length holds 2^20 places at the most, and
+/// one of no block holds one.
+#[test]
+fn the_table_holds_the_least_power_of_two_of_four_places_a_removal_of_a_full_queue() {
+    for short in [false, true] {
+        for queue in [1, 8, 32, 128, 1_100] {
+            let places = remove_places(queue, short) as u64;
+            let removals = queue as u64 * removals_written_a_block(short);
+            assert!(
+                places.is_power_of_two() && places >= 4 * removals && places < 8 * removals,
+                "a queue of {queue} blocks, short {short}: {places} places for {removals} removals"
+            );
+        }
+    }
+    assert_eq!(
+        [0, usize::MAX].map(|queue| remove_places(queue, true)),
+        [1, 1 << 20]
+    );
 }

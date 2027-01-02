@@ -6,6 +6,8 @@
 //! An unwind after the even store and before settlement makes the shard terminal, since the mapping is coherent but the claims are not.
 //! Success clears the place word and the first lease takes the publisher's credit. A refusal under the hold on intact tables refunds the place there and returns the credits; a refusal before custody names the credits returns them through a drop guard, and the service pass that releases the departed record refunds its place.
 //!
+//! NO-RESURRECTION: a publication with no incumbent makes its key readable where no entry of it was. While a record that removes an entry of that key stands in a block of the suffix log that is not durable (REMOVALS-UNDER-WAY of `recovery::suffix`), a loss of the host would leave that entry's INSERT on the device alone, and the next start would install it behind a reader of this one. Such a publication asks the log under the capture mutex, which the record of every removal holds, and on "yes" records nothing, moves no word and sends that block ahead of its gathering time. `publish_keeping` then returns the fill with `History(SuffixShort::Room)`, and `publish`, which keeps no fill, refuses with that word. A publication that replaces an incumbent asks nothing.
+//!
 //! After storing the odd sequence, the publisher checks serving authority and classifies `Closed` before `ClockUnavailable` and `Expired`. It takes one object-expiry sample and one serving-clock sample.
 //! Visibility of the slot record rests on the even store and the anchor's release sequence, never on a sample; the object's bytes are on the device, and a reader reaches them only through a lease.
 
@@ -289,6 +291,14 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Runs once in a publication that a removal's block keeps, behind its holds and ahead of its return, so a test
+    /// can change the log between the question and the caller's next step.
+    pub(crate) static KEPT_FOR_REMOVAL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
     pub(super) static INTERPOSE_BEFORE_INHIBITION: std::cell::Cell<Option<fn(&std::sync::atomic::AtomicBool)>> =
         const { std::cell::Cell::new(None) };
 }
@@ -316,13 +326,13 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         let (mut fill, mut kept) = (self, Kept::Nothing);
         let published =
             fill.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
-        if kept == Kept::Fill {
-            fill.refuse(FillPublishError::Contended);
+        if let (Kept::Fill, Err(error)) = (kept, &published) {
+            fill.refuse(*error);
         }
         published
     }
 
-    /// If the pool gate, shard gate, or capture mutex stays busy through all attempts, `publish_keeping` returns `Contended` and leaves the fill in `kept` for retry.
+    /// If the pool gate, shard gate, or capture mutex stays busy through all attempts, `publish_keeping` returns `Contended` and leaves the fill in `kept` for retry. It returns `History(SuffixShort::Room)` and leaves the fill in `kept` where the key has no entry and a record that removes an entry of it stands in a block of the suffix log that is not durable: the call hastened that block, and a retry publishes once the block is durable.
     ///
     /// `publish_keeping` uses `turn` to check the age of the volume's provider reading. With `turn` at `None`, the call samples the monotonic clock for that check. It checks the fill's expiry with a separate sample inside the visibility bracket.
     ///
@@ -640,6 +650,9 @@ fn install<'s, P: Platform>(
         }
     };
     custody.incumbent(placement.incumbent);
+    // NO-RESURRECTION: the hash reads no log, so it is taken here, ahead of the capture mutex.
+    let removal = (placement.incumbent.is_none()).then(|| SuffixLog::key_hash(&record.key));
+    let mut awaited = false;
     // Custody names every claim from here, so the candidate's destructor is suppressed: on success its block is the mapping's and the owner is never dropped; a refusal re-arms it before custody settles and drops it after the gate release.
     let candidate = ManuallyDrop::new(candidate);
     cut(Cut::DisarmedPreInhibition);
@@ -649,10 +662,17 @@ fn install<'s, P: Platform>(
     }
     // Membership changes serialize against capture start and progress on this mutex. The hold starts after the index walk and lasts through the commit, so a pass cuts at one publication step while the walk leaves the pool-wide mutex free. The mutex and the pool gate get the same `tries` paid attempts as the shard gate.
     let mut capture_membership = || {
-        let capture = (attempts(|| pool.capture_membership_guard(), tries, budget).0)
+        let mut capture = (attempts(|| pool.capture_membership_guard(), tries, budget).0)
             .map_err(lock_refusal)?;
         if pool.insert_step.load(Ordering::Relaxed) == u64::MAX {
             return Err(Some(FillPublishError::Closed));
+        }
+        // NO-RESURRECTION: the block goes ahead of its gathering time, and the fill leaves as one that a busy gate keeps, with nothing recorded and no word moved.
+        if let Some(block) = removal.and_then(|hash| capture.suffix.removes(hash)) {
+            capture.suffix.hasten(block);
+            pool.suffix_wake(&capture.suffix);
+            awaited = true;
+            return Err(None);
         }
         // Gate contention refuses publication when capture.needs_save selects the incumbent for snapshot capture, or a required suffix needs the publication's record.
         let incumbent = placement.incumbent;
@@ -738,7 +758,14 @@ fn install<'s, P: Platform>(
             custody.release();
             guard.release();
             *busy = held as u8;
-            return Err(FillPublishError::Contended);
+            #[cfg(test)]
+            if awaited && let Some(hook) = KEPT_FOR_REMOVAL.with(|hook| hook.borrow_mut().take()) {
+                hook();
+            }
+            return Err(match awaited {
+                true => FillPublishError::History(SuffixShort::Room),
+                false => FillPublishError::Contended,
+            });
         }
     };
     let busy = Busy::begin(&control.sequence, placement.stable);

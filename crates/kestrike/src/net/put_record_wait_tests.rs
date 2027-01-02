@@ -40,7 +40,7 @@ pub(super) fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, se
     scene.turns(10);
 }
 
-fn ended(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
+pub(super) fn ended(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
     let replies = scene.replies(peer);
     replies
         .iter()
@@ -49,7 +49,7 @@ fn ended(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> 
         .collect()
 }
 
-fn held(scene: &Scene<'_, '_>) -> (u64, usize) {
+pub(super) fn held(scene: &Scene<'_, '_>) -> (u64, usize) {
     let domain = scene.storage.domain_report().expect("a live storage");
     (domain.free_units, domain.filling_slots)
 }

@@ -33,6 +33,17 @@ pub(crate) use super::volume_fixture::{
     read_back, writes,
 };
 
+/// Whether a publication of a fill of `key` with no entry would be kept for a removal's block: a record that
+/// removes an entry of the key stands in a block of the suffix log that is not durable. The call sends that block
+/// ahead of its flush interval, as the kept publication does. A helper that publishes through a caller that keeps
+/// no fill asks this behind its fill's writes and steps its owner while it answers, so its fill waits as an upload
+/// over the wire does.
+pub(crate) fn awaits_removal(storage: &Storage<TestPlatform>, key: &[u8; 32]) -> bool {
+    let hash = super::SuffixLog::key_hash(key);
+    let waits = storage.with_suffix(|log| log.removes(hash).map(|block| log.hasten(block)));
+    matches!(waits, Ok(Some(())))
+}
+
 /// A storage of eight slots with four read operation records, whose objects hold up to three buffers of body and 64 bytes of metadata, each with up to `object_rights` rights.
 pub(crate) fn storage(object_rights: usize) -> Storage<TestPlatform> {
     storage_with(object_rights, CHUNK_LEN)

@@ -41,6 +41,16 @@
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
+//! - REMOVALS-UNDER-WAY: while the last block of a record that removes an entry of a key is not durable,
+//!   [`removes`](SuffixLog::removes) answers that key's hash with that block or a later one. The table holds one word
+//!   a place, one past the block above a tag of 16 bits, and a word of zero is an empty place. The hash of a key
+//!   ([`key_hash`](SuffixLog::key_hash)) gives the place and the tag. [`record`](SuffixLog::record) stores the place
+//!   behind its last refusal, so a refused append stores nothing, and positions only grow, so a later store at a
+//!   place holds a later block. A store over a word whose block is not durable and whose tag differs keeps the answer
+//!   for the older key under [`EVERY_TAG`], which answers every key of the place. The table so answers for a key with
+//!   no removal under way where another key's removal shares its place and its tag, or where two such removals
+//!   share the place: that answer delays a FILL and loses nothing. No write of a block stores a word: a place whose
+//!   block is durable reads as an empty one.
 
 use std::collections::VecDeque;
 
@@ -61,7 +71,7 @@ use super::super::record::Crc32c;
 use super::delta::Record;
 use super::delta::{
     Block, COMMAND_BLOCKS, Cause, Change, Frame, Packer, UNIT_LEN, blocks, first_seq, name,
-    replace_len, seal_under,
+    removals_written_a_block, replace_len, seal_under,
 };
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
@@ -113,6 +123,25 @@ fn kept(j: u64) -> u64 {
 pub const BOUND_VERSION: u32 = 2;
 
 const SPARE: u64 = 4;
+
+/// The tag of a place that answers every key of that place (REMOVALS-UNDER-WAY).
+const EVERY_TAG: u64 = 0xFFFF;
+
+/// The most places of the table of removals under way: 8 MiB of words.
+const PLACES_MOST: usize = 1 << 20;
+
+/// The places of the table of removals under way for a queue of `queue_blocks` blocks of a log that writes its
+/// removals in short form when `short` is true: four for each REMOVE that those blocks hold, rounded up to a power
+/// of two, and [`PLACES_MOST`] at the most. The count sets how often the table answers for a key with no removal
+/// under way, and never whether it answers for one that has.
+pub const fn remove_places(queue_blocks: usize, short: bool) -> usize {
+    let removes = queue_blocks.saturating_mul(4 * removals_written_a_block(short) as usize);
+    if removes >= PLACES_MOST {
+        PLACES_MOST
+    } else {
+        removes.next_power_of_two()
+    }
+}
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
@@ -271,6 +300,9 @@ pub struct SuffixLog {
     /// `invalidates` is true while the open block holds the REMOVE records of INVALIDATEs alone.
     invalidates: bool,
     short_form: bool,
+    /// The table of REMOVALS-UNDER-WAY: [`remove_places`] words from the open on, and none in a log that never
+    /// opened.
+    removes: Vec<u64>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -296,7 +328,8 @@ impl SuffixLog {
     /// block, a stall bound at or below the flush interval, a suffix of session 0, one certified past its start,
     /// whose blocks this log never wrote, or one that starts below `floor`, whose first blocks no replay from that
     /// floor reads, place the log at `suffix.start` with admission closed and leave it unopened, still required when
-    /// it was. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
+    /// it was, and so does an open that finds no memory for the table of removals under way, the one allocation
+    /// of an open. If `suffix.start` exceeds `LSN_LIMIT`, the highest LSN a tenure's journal issues, the log sets its head to
     /// `suffix.start` and stays closed (LSN-WITHIN-LIMIT). A used log is unchanged.
     pub fn open(
         &mut self,
@@ -315,7 +348,10 @@ impl SuffixLog {
             && suffix.certified == suffix.start
             && suffix.start >= floor
             && suffix.start <= LSN_LIMIT;
+        let places = remove_places(limits.queue_blocks, self.short_form);
+        let valid = valid && self.removes.try_reserve_exact(places).is_ok();
         if valid {
+            self.removes.resize(places, 0);
             self.open = Some((limits, j));
             (self.required, self.held) = (true, false);
             self.session = suffix.session;
@@ -497,6 +533,37 @@ impl SuffixLog {
     /// Every block of the tenure below this LSN is durable.
     pub fn durable(&self) -> u64 {
         self.durable
+    }
+
+    /// The hash of `key` that [`removes`](Self::removes) takes. It reads no log, so a caller takes it ahead of the
+    /// capture mutex.
+    pub fn key_hash(key: &[u8; 32]) -> u64 {
+        super::load_guard::fingerprint(key)
+    }
+
+    /// The block that has to be durable ahead of a FILL of the key whose [`key_hash`](Self::key_hash) is `hash`,
+    /// where that key has no entry: `Some` while the last block of a record that removes an entry of the key is not
+    /// durable, and for the keys that REMOVALS-UNDER-WAY names beside it. A caller that waits for the block
+    /// [hastens](Self::hasten) it.
+    pub fn removes(&self, hash: u64) -> Option<u64> {
+        let places = self.removes.len();
+        let word = *self.removes.get(hash as usize & places.wrapping_sub(1))?;
+        if word >> 16 <= self.durable {
+            return None;
+        }
+        let tag = word & EVERY_TAG;
+        (tag == hash >> 48 || tag == EVERY_TAG).then(|| (word >> 16) - 1)
+    }
+
+    /// Stores that a record whose last block is `last` removes an entry of the key whose hash is `hash`
+    /// (REMOVALS-UNDER-WAY). The log is open, so the table holds its places.
+    fn removing(&mut self, hash: u64, last: u64) {
+        let durable = self.durable;
+        let place = hash as usize & (self.removes.len() - 1);
+        let (word, tag) = (self.removes[place], hash >> 48);
+        let shared = word >> 16 > durable && word & EVERY_TAG != tag;
+        let tag = if shared { EVERY_TAG } else { tag };
+        self.removes[place] = (last + 1) << 16 | tag;
     }
 
     /// With admission open, the pending blocks (including the open block), the `queue_blocks` limit, and the oldest
@@ -929,6 +996,9 @@ impl SuffixLog {
         self.packer
             .push(self.seq, (kind, len), |out| change.write(short, out));
         self.seq += 1;
+        if let Some((removed, _)) = change.removed {
+            self.removing(Self::key_hash(&removed.key), last);
+        }
         self.collect(now);
         let alone = first || self.invalidates || self.head > head;
         let invalidates = matches!(change.removed, Some((_, Cause::Invalidate)));

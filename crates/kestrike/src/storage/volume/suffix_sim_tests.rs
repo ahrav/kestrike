@@ -10346,5 +10346,417 @@ fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blo
     assert_eq!(log_ends(&storage), (16, 16));
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
 }
+
+/// How the entry of the refill history leaves and where its removal's block stands when its key is filled again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refilled {
+    /// The entry is evicted, and the device holds the write of the REMOVE's block through the refill and the loss.
+    OffDevice,
+    /// The entry is evicted, and the REMOVE's block persists ahead of the refill.
+    Durable,
+    /// The entry is evicted, and the device holds the write of the REMOVE's block while the refill's publication
+    /// asks. The publication keeps the fill, the block then persists, and the same fill is published again.
+    InTheWait,
+}
+
+/// What one refill history showed, in plain values that the tests judge once the fixtures are gone.
+#[derive(Debug)]
+struct RefillSeen {
+    /// Whether the eviction's victim was the entry.
+    evicted: bool,
+    /// The refusal of the refill's publication, `None` where it published.
+    refused: Option<FillPublishError>,
+    /// What a reader of the tenure read of the key behind the refill and ahead of the loss.
+    ahead: Option<Vec<u8>>,
+    /// At the loss: whether the REMOVE's block was the one command the device held, and whether the media's unit
+    /// of that block held zero bytes alone, as fresh media do.
+    held: bool,
+    absent: bool,
+    /// What the successor's read of the key answered behind its warm load.
+    behind: Option<Vec<u8>>,
+    /// The bytes of the entry's first version and of the refill.
+    older: Vec<u8>,
+    newer: Vec<u8>,
+}
+
+/// The refill history. Its rule: no read behind a loss of the host answers a version older than one that a client
+/// could read ahead of it, where the older one left by a removal that is not on the device. The model
+/// `quint/preserve.qnt` keeps the rule by refusing a fill of a key whose evicted entry has a pending tombstone, and
+/// the trace `refillNeitherLanded` of `quint/suffix.qnt` is this history below the volume.
+///
+/// 1. A tenure over an open suffix publishes a checkpoint of a bystander through the store double, then publishes
+///    the entry with its first bytes. The entry's INSERT block persists.
+/// 2. The entry is evicted. Under `OffDevice` the write of the REMOVE's block is submitted and held at the
+///    device, so the removal is a record in the journal's memory alone; under `Durable` the block persists.
+///    A read of the key misses.
+/// 3. A client fills the key again with other bytes under a later version. The history keeps what the publication
+///    answered.
+/// 4. A reader of the tenure reads the key.
+/// 5. The host is lost: the device is dropped with no quiesce, so a held write never lands.
+/// 6. The standby takes the volume over, loads warm from the store double's record and reads the key.
+fn refill_history(road: Refilled) -> RefillSeen {
+    use super::super::super::evict::Commit;
+    use super::super::super::evict_tests::generous;
+    use super::super::super::publication::Kept;
+    use super::super::super::publication_tests::{admit, payload};
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::volume_fixture::receive_all;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    let turns = |dev: &mut Device<'_, '_>| (0..4).for_each(|_| tick(&mut dev.volume, &dev.control));
+
+    // Step 1.
+    let _resident = publish(&storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    let (older, newer) = ([ENTRY; 40], [OTHER; 40]);
+    let lease = publish(&storage, &mut dev, &key(ENTRY), &older).unwrap();
+    let id = lease.id();
+    drop(lease);
+    drop(publish(&storage, &mut dev, &key(NEWEST), &[NEWEST; 40]).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let lsn = log(&storage).1;
+
+    // Step 2.
+    let victim = (0..4).find_map(|_| {
+        match storage
+            .evict_step(&mut generous(), |_, _| true)
+            .unwrap()
+            .commit
+        {
+            Some(Commit::Evicted { victim, .. }) => Some(victim),
+            _ => None,
+        }
+    });
+    let token = match road {
+        Refilled::OffDevice | Refilled::InTheWait => {
+            let token = first_write(&mut dev, lsn);
+            if let Some(token) = token {
+                dev.control.hold(token);
+            }
+            token
+        }
+        Refilled::Durable => {
+            settle(&storage, &mut dev.volume, &dev.control);
+            None
+        }
+    };
+    serve(&storage);
+    turns(&mut dev);
+    assert_eq!(
+        served(&storage, &mut dev.volume, &dev.control, &key(ENTRY)),
+        None,
+        "premise: behind the eviction the key misses"
+    );
+
+    // Step 3. The held write stays outstanding through the refill, so the volume's ticks drive the fill's write
+    // to its terminal.
+    let attempt = storage
+        .begin_fill(&key(ENTRY), CacheVersion(1), TRIES, &mut budget())
+        .expect("premise: the fill of the evicted key begins");
+    let admitted = admit(&storage, 4, newer.len());
+    let mut fill = attempt
+        .reserve_storage(admitted, Some(4), Some(newer.len()), TRIES, &mut budget())
+        .expect("premise: the fill reserves");
+    let stream = payload(&key(ENTRY), &newer);
+    receive_all(&mut fill, &mut dev.volume, &dev.control, &stream, 4096);
+    turns(&mut dev);
+    let refused = match road {
+        Refilled::InTheWait => {
+            let (mut kept, expiry) = (Kept::Nothing, (u64::MAX, None));
+            let waits = fill
+                .publish_keeping(&mut dev.volume, expiry, TRIES, &mut budget(), &mut kept)
+                .err();
+            assert_eq!(
+                (waits, kept == Kept::Fill),
+                (Some(FillPublishError::History(SuffixShort::Room)), true),
+                "while the REMOVE's block is not durable, the publication keeps the fill with a record's refusal"
+            );
+            assert_eq!(
+                served(&storage, &mut dev.volume, &dev.control, &key(ENTRY)),
+                None,
+                "a kept fill is readable by nobody"
+            );
+            dev.control
+                .release(token.expect("premise: the REMOVE's block was submitted"));
+            settle(&storage, &mut dev.volume, &dev.control);
+            fill.publish_keeping(&mut dev.volume, expiry, TRIES, &mut budget(), &mut kept)
+                .err()
+        }
+        Refilled::OffDevice | Refilled::Durable => fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .err(),
+    };
+    serve(&storage);
+    if road != Refilled::OffDevice {
+        settle(&storage, &mut dev.volume, &dev.control);
+    } else {
+        turns(&mut dev);
+    }
+
+    // Step 4.
+    let ahead = served(&storage, &mut dev.volume, &dev.control, &key(ENTRY));
+
+    // Step 5.
+    let held = match dev.control.held()[..] {
+        [command] => Some(command.token) == token && !command.moved,
+        _ => false,
+    };
+    drop(dev);
+    let absent = {
+        let media = media.borrow();
+        let block = (DELTA + lsn) as usize * IO_UNIT;
+        media[block..block + IO_UNIT].iter().all(|byte| *byte == 0)
+    };
+
+    // Step 6.
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let behind = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            read_or_miss(&mut reader, volume, control, &key(ENTRY))
+        },
+    );
+    RefillSeen {
+        evicted: victim == Some(id),
+        refused,
+        ahead,
+        held,
+        absent,
+        behind,
+        older: bytes(&key(ENTRY), &older),
+        newer: bytes(&key(ENTRY), &newer),
+    }
+}
+
+/// The eviction's REMOVE is not on the device when its key is filled again and the host is lost. Whatever the
+/// fill's publication answered, a reader that read the refill ahead of the loss is not answered the evicted
+/// version behind it. A fill that did not publish left the key a miss ahead of the loss.
+#[test]
+fn no_read_behind_a_lost_host_answers_the_version_an_eviction_not_on_the_device_removed_once_a_reader_read_its_refill()
+ {
+    let seen = refill_history(Refilled::OffDevice);
+    assert!(
+        seen.evicted && seen.held && seen.absent,
+        "premise: the entry was evicted, and at the loss its REMOVE's block is the one command the device holds \
+         and is not on the media: {seen:?}"
+    );
+    match seen.refused {
+        None => assert_eq!(
+            seen.ahead.as_ref(),
+            Some(&seen.newer),
+            "a published refill is what the tenure's reader reads: {seen:?}"
+        ),
+        Some(_) => assert_eq!(
+            seen.ahead, None,
+            "a refill that did not publish leaves the key a miss: {seen:?}"
+        ),
+    }
+    assert!(
+        !(seen.ahead.as_ref() == Some(&seen.newer) && seen.behind.as_ref() == Some(&seen.older)),
+        "a reader read the refill ahead of the loss of the host, and the read behind it answers the version that \
+         the eviction removed: {seen:?}"
+    );
+}
+
+/// The sibling with the fault left out: the REMOVE's block persists ahead of the refill, so nothing holds the fill
+/// back. It publishes, its record persists, and the readers ahead of the loss and behind it read the refill.
+#[test]
+fn a_fill_behind_an_eviction_whose_block_is_durable_publishes_and_its_readers_read_it_ahead_of_the_loss_and_behind_it()
+ {
+    let seen = refill_history(Refilled::Durable);
+    assert!(
+        seen.evicted && !seen.held && !seen.absent,
+        "premise: the entry was evicted and its REMOVE's block is on the media: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused, None,
+        "a fill whose key's former entry has a durable removal is held back by nothing: {seen:?}"
+    );
+    assert_eq!(
+        (seen.ahead.as_ref(), seen.behind.as_ref()),
+        (Some(&seen.newer), Some(&seen.newer)),
+        "{seen:?}"
+    );
+}
+
+/// The wait between the two: the REMOVE's block is not durable when the publication of the refill asks, so the
+/// publication keeps the fill and no reader reads it. Once the block persists, the same fill publishes, its record
+/// persists, and the readers ahead of the loss and behind it read the refill. A cure that refuses the fill, or one
+/// whose kept fill cannot publish behind the block, fails here.
+#[test]
+fn a_fill_kept_for_an_eviction_whose_block_is_not_durable_publishes_once_the_block_persists_and_its_readers_read_it_ahead_of_the_loss_and_behind_it()
+ {
+    let seen = refill_history(Refilled::InTheWait);
+    assert!(
+        seen.evicted && !seen.held && !seen.absent,
+        "premise: the entry was evicted and its REMOVE's block is on the media at the loss: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused, None,
+        "the kept fill publishes once its key's removal is durable: {seen:?}"
+    );
+    assert_eq!(
+        (seen.ahead.as_ref(), seen.behind.as_ref()),
+        (Some(&seen.newer), Some(&seen.newer)),
+        "{seen:?}"
+    );
+}
+
+/// The history of
+/// `no_read_behind_a_lost_host_answers_the_version_an_eviction_not_on_the_device_removed_once_a_reader_read_its_refill`
+/// by another road: `Storage::invalidate` removes the entry, and no coverage write of it is committed, so the
+/// INVALIDATE was not acknowledged. Returns what a reader of the tenure read of the key ahead of the loss and what
+/// the successor's read answered, and the bytes of the former version and of the newer one.
+fn fill_behind_an_unacknowledged_invalidate() -> ([Option<Vec<u8>>; 2], [Vec<u8>; 2]) {
+    use super::super::super::publication_tests::{admit, payload};
+    use super::super::super::publish_tests::{TRIES, budget};
+    use super::super::super::volume_fixture::receive_all;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    let turns = |dev: &mut Device<'_, '_>| (0..4).for_each(|_| tick(&mut dev.volume, &dev.control));
+
+    let _resident = publish(&storage, &mut dev, &key(BYSTANDER), &[BYSTANDER; 40]).unwrap();
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, Own::of(read.value()), Some(named())),
+        (session, counter),
+    );
+    let older = [ENTRY; 40];
+    drop(publish(&storage, &mut dev, &key(ENTRY), &older).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    let lsn = log(&storage).1;
+
+    let removed = storage.invalidate(&key(ENTRY), 4, &mut WorkBudget::new(1 << 20));
+    assert!(
+        removed.unwrap().removed.is_some(),
+        "premise: the invalidation removes the entry"
+    );
+    let token = first_write(&mut dev, lsn).expect("premise: the REMOVE's block is submitted");
+    dev.control.hold(token);
+    serve(&storage);
+    turns(&mut dev);
+    assert_eq!(
+        served(&storage, &mut dev.volume, &dev.control, &key(ENTRY)),
+        None,
+        "premise: behind the invalidation the key misses"
+    );
+
+    let newer = [OTHER; 40];
+    let attempt = storage
+        .begin_fill(&key(ENTRY), CacheVersion(1), TRIES, &mut budget())
+        .expect("premise: the fill of a version above the interval is admitted");
+    let admitted = admit(&storage, 4, newer.len());
+    let mut fill = attempt
+        .reserve_storage(admitted, Some(4), Some(newer.len()), TRIES, &mut budget())
+        .expect("premise: the fill reserves");
+    let stream = payload(&key(ENTRY), &newer);
+    receive_all(&mut fill, &mut dev.volume, &dev.control, &stream, 4096);
+    turns(&mut dev);
+    drop(fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget()));
+    serve(&storage);
+    turns(&mut dev);
+
+    let ahead = served(&storage, &mut dev.volume, &dev.control, &key(ENTRY));
+    let readable = ahead == Some(bytes(&key(ENTRY), &newer));
+
+    let durable = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+    let held = match dev.control.held()[..] {
+        [command] => command.token == token && !command.moved,
+        _ => false,
+    };
+    assert!(
+        !readable || (held && durable <= lsn),
+        "premise: where the newer bytes were readable, at the loss the removal's block is the one command the \
+         device holds, and the durable prefix {durable} ends at or below its LSN {lsn}"
+    );
+    drop(dev);
+    {
+        let media = media.borrow();
+        let block = (DELTA + lsn) as usize * IO_UNIT;
+        assert!(
+            !readable || media[block..block + IO_UNIT].iter().all(|byte| *byte == 0),
+            "premise: the removal's block is not on the media"
+        );
+    }
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let behind = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            read_or_miss(&mut reader, volume, control, &key(ENTRY))
+        },
+    );
+    (
+        [ahead, behind],
+        [bytes(&key(ENTRY), &older), bytes(&key(ENTRY), &newer)],
+    )
+}
+
+#[test]
+fn no_read_behind_a_lost_host_answers_the_version_an_unacknowledged_invalidate_not_on_the_device_removed_once_a_reader_read_its_refill()
+ {
+    let ([ahead, behind], [older, newer]) = fill_behind_an_unacknowledged_invalidate();
+    assert!(
+        !(ahead == Some(newer) && behind == Some(older)),
+        "a reader read the refill ahead of the loss of the host, and the read behind it answers the version that \
+         the invalidation removed"
+    );
+}
 #[path = "cut_identity_tests.rs"]
 mod cut_identity;

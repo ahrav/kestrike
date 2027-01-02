@@ -461,6 +461,10 @@ fn fill_sized<'w, D: crate::storage::Disk>(
         }
         return None;
     }
+    // As `fill` of the step cases: a written fill waits while a removal of its key is not durable.
+    if crate::storage::owner_fixture::awaits_removal(storage, &object_key(n)) {
+        return None;
+    }
     let (fill, _) = filling.take()?;
     let mut budget = WorkBudget::new(1024);
     Some(owner.publish_fill(fill, u64::MAX, 2, &mut budget).map(drop))
@@ -4473,7 +4477,7 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let chain = chained(CHAIN_COUNTS, "7cee8b740057d7c9");
+    let chain = chained(CHAIN_COUNTS, "cbd1a445d0098b13");
     for reached in stated(INSTANCE_COUNTS).into_iter().chain([chain]) {
         assert!(
             line.contains(&reached),
@@ -4493,7 +4497,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let chain = chained(CHAIN_COUNTS, "cd1e5827e7c09ccd");
+    let chain = chained(CHAIN_COUNTS, "b3b97c3c1abbda57");
     for reached in stated(ATTACHED_COUNTS).into_iter().chain([chain]) {
         assert!(
             line.contains(&reached),

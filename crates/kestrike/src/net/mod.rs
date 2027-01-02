@@ -430,6 +430,8 @@ test_module! { mod put_receipt_base_tests; }
 #[cfg(test)]
 mod put_record_wait_tests;
 #[cfg(test)]
+mod put_removal_wait_tests;
+#[cfg(test)]
 test_module! { mod put_replay_tests; }
 #[cfg(test)]
 mod put_resend_key_tests;

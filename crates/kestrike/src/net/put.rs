@@ -10,7 +10,7 @@
 //! - Suffix log: a PUT's first PREPARE, the one that gives the PUT its shape, reads the tenure's suffix log once, ahead of any claim of the storage, under one try of the capture mutex ([`Storage::admits_prepare`](crate::storage::Storage::admits_prepare)). The read first holds the one verdict of the log on the widest record for the PUT's count of extents, a REPLACE, that no store step and no wait of the tenure clears, the tenure's bound: a record that would end at or past it ends the PUT in that turn `ObjectPressure`, before its READY and before any payload write. A required log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing there: the log's open clears the first and a store step raises the others, and the journal's room, below, reads each of them as short and waits for it. The read then gives that room. A placement of several extents asks the storage again ahead of its shard hold, which grants the upload ([`Storage::admits_fill_record`](crate::storage::Storage::admits_fill_record)): there each of those states refuses as the bound does, a required log that never opened and a reserved or certified end below the capacity `Contended` and the capacity `ObjectPressure`, and the refused placement returns what it placed. The record asked about is the widest for the count of extents, so a PUT whose narrower record would fit can be refused. Neither question reads anything else of the log: a full queue, a stalled block, a membership whose projected replay bound exceeds the log's entry cap and a record whose body the log refuses stay with the publication, which refuses such a PUT behind its payload write, also where the cause stood at the PREPARE. A log closed behind its open leaves the journal short of room at a PREPARE, as one that never opened does, and the shard hold asks nothing of it: a placement whose log closed behind its PREPARE is granted and refused at its publication. The answer reserves nothing. Where the log is required and has never opened, as one that came to be required behind the answer or one that a lost try left unread, and where the log is open and short of room that can still come, the PUT keeps its place at its publication, as the point on the journal's room states. A PUT whose wait ends under a log that never opened ends `Contended`, as a PUT that the reservation turns back under that log ends. In every other state in which the log does not take the record, the publication refuses the fill and the PUT ends `ObjectPressure` (`SuffixLog::shortage`). A PUT of one extent whose claim waits is asked for the journal's room again at each claim that asks for it. Where the log closed behind its open or stands at its bound with less than one widest record left, that claim ends the PUT `ObjectPressure`. A volume that is closed or withdrawn ends the PUT `Closed` at that read, ahead of the bound and of the journal's room, and at each claim of a progress pass, where the claim refuses it with no room asked ([`Storage::closed_to_fills`](crate::storage::Storage::closed_to_fills)). A volume still coming up is not asked for the bound: where the journal has room, the claim or the hold behind the read refuses the PUT `Contended`, so that cause outranks the bound. A pressure cause does not: the claim alone reads it, so at the bound the PUT ends under the log's cause whatever the claim would have found. The read is one try of the capture mutex at that first PREPARE, each claim that asks for the journal's room takes one and each shard hold takes one, and a PREPARE sent again asks nothing; each try is a fixed allowance beside the reservation's work bound, which it does not debit, and a lost try refuses nothing.
 //! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only the ranks of waiting and stalled PUTs and of the journal's line and visits those PUTs in rank order, a stalled PUT only while the volume's write room is above zero, and a PUT of the line only until the journal refuses one. One pass grants at most [`GRANTS`] uploads, and the uploads it leaves come first in the next pass. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A one-extent PREPARE that arrives while `report.run_waiters` is at least one and below `config.run_waiters` registers as a run waiter instead, and claims on later progress passes. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
-//! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT, beside the blocks that the suffix keeps for INVALIDATEs. At its first claim the pass reads how many PUTs hold a grant, and it adds one for each grant it makes. After a journal refusal, a single-extent PUT leaves the waiting set for the journal's line, and that refusal answers every later claim until the journal can have gained room: `journal_word` changes, or a grant-holding PUT ends. The next pass then asks for the line's PUTs in rank order, up to the first refusal. A multi-extent PUT ends at PREPARE; a single-extent waiter ends `run_wait_us` behind its client's last PREPARE if the journal's latest answer was a shortage, and 3 ms ahead of its own deadline at the latest, and the wait for a free run behind that room is `run_wait_us` long. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Filling::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT [`ANSWER_WAY_US`] ahead of its deadline, with `Contended` while the log has never opened and with `ObjectPressure` otherwise.
+//! - Journal room: At PREPARE, the read of the suffix log above, and at each claim in a progress pass, [`journal_admits`], check for one widest-body suffix record per grant-holding PUT plus one for the requesting PUT, beside the blocks that the suffix keeps for INVALIDATEs. At its first claim the pass reads how many PUTs hold a grant, and it adds one for each grant it makes. After a journal refusal, a single-extent PUT leaves the waiting set for the journal's line, and that refusal answers every later claim until the journal can have gained room: `journal_word` changes, or a grant-holding PUT ends. The next pass then asks for the line's PUTs in rank order, up to the first refusal. A multi-extent PUT ends at PREPARE; a single-extent waiter ends `run_wait_us` behind its client's last PREPARE if the journal's latest answer was a shortage, and 3 ms ahead of its own deadline at the latest, and the wait for a free run behind that room is `run_wait_us` long. Both refusals precede the grant and return `Contended` if the tenure requires a log that has never opened, or `ObjectPressure` otherwise. BEGIN grants zero bytes. A publication first calls [`Storage::suffix_short`](crate::storage::Storage::suffix_short). While that call returns a room stamp, the PUT keeps `Filling::Ready` and its fill, leaves the waiting set, and counts in [`PutReport::record_waiters`]. When [`Storage::suffix_room`](crate::storage::Storage::suffix_room) changes, `record` calls `publish` for each such PUT in rank order and stops at the first that still waits. A PUT that reaches `publish` while `record_waiters` is nonzero joins them. `tick` ends a waiting PUT [`ANSWER_WAY_US`] ahead of its deadline, with `Contended` while the log has never opened and with `ObjectPressure` otherwise. A publication that `publish_keeping` keeps with `History` waits for a removal's block: its key has no entry, and a record that removes an entry of it stands in a block of the suffix log that is not durable. That PUT keeps `Filling::Ready` and its fill, is parked, and counts in [`PutReport::removal_waiters`] alone, so `record` passes it and a new fill asks as if it were absent. `publish` reads `Storage::suffix_room` ahead of the publication's question; when that stamp moves, `removals` calls `publish` for each such PUT, and `tick` ends one [`ANSWER_WAY_US`] ahead of its deadline with `ObjectPressure`.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
 //! - Repeated PREPARE: a PREPARE that arrives again for a live PUT offers its answer in its turn. In `Filling::Ready` it offers PUT READY while the receipt base is zero and an owed PUT ACK above it. A PUT whose window `prepare` or the end of its hold shut draws both above a base of zero, until a fragment past the window shows that its client read PUT READY. A PUT that `Ahead::taken` names draws PUT READY and, above a base of zero or while its lane holds a fragment of a longer body, a PUT ACK behind it, also for a BEGIN that arrives again. In `Stage::Claiming`, `Stage::Placing` and `Filling::Priming` it is PUT AUTHORITY with the PUT's serial, which changes nothing of the PUT. The client restarts its resend count on each of the three, so that count runs out only against an owner whose answers stop arriving.
 
@@ -64,6 +64,9 @@ const GRANTS: u32 = 32;
 
 /// The PUT reserves up to `ANSWER_WAY_US` of its deadline budget to send an error if the journal-room wait times out.
 const ANSWER_WAY_US: u64 = FetchConfig::DEFAULT_RETRY_US;
+
+/// A reading of `PutCore::removal_at` that equals no room stamp, so the next progress pass asks again for each PUT that waits for a removal's block.
+const ASK_AGAIN: u64 = u64::MAX;
 
 /// The body of a PUT DATA datagram the turn authenticated: its bytes behind the header, the header tag and the pad.
 fn body_of(datagram: &[u8]) -> &[u8] {
@@ -351,6 +354,8 @@ pub struct Put<'s, 'a, P: Platform> {
     /// clears this.
     staged: bool,
     recording: bool,
+    /// Whether the fill's publication was kept for a removal's block: the key had no entry, and a record that removes an entry of it stood in a block of the suffix log that was not durable. Such a PUT is parked, keeps `Filling::Ready` and its fill, and counts in [`PutReport::removal_waiters`] and in no other line.
+    removal: bool,
     told: bool,
     ack_refused: bool,
     /// Stores the `SuffixShort` reported at PREPARE or at the latest claim check. `None` means the check admitted the PUT, including when the capture mutex was busy.
@@ -366,7 +371,7 @@ impl<P: Platform> Put<'_, '_, P> {
         matches!(&self.stage, Some(Stage::Claiming(attempt, ..)) if attempt.revoked())
     }
     fn record_revoked(&self) -> bool {
-        self.recording
+        (self.recording || self.removal)
             && matches!(&self.stage, Some(Stage::Filling(Filling::Ready, fill)) if fill.revoked())
     }
     fn draining(&self) -> bool {
@@ -900,6 +905,10 @@ pub struct PutReport {
     pub room_waits: u64,
     pub record_waits: u64,
     pub record_waiters: u32,
+    /// `removal_waits` counts the PUTs whose publication began to wait for a removal's block.
+    pub removal_waits: u64,
+    /// `removal_waiters` counts the PUTs whose publication waits for a removal's block now. None of them counts in `record_waiters`.
+    pub removal_waiters: u32,
     /// `record_refused` counts waits for the journal behind a written body that ended at their bound with no room; each also increments `failed_publish`.
     pub record_refused: u64,
     pub run_wait_refused: u64,
@@ -1004,6 +1013,8 @@ pub(super) struct PutCore<'m> {
     room_again: bool,
     fills: bool,
     recorded_at: u64,
+    /// The room stamp that the PUTs of [`PutReport::removal_waiters`] wait behind, read ahead of the oldest question that one of them still waits on, or [`ASK_AGAIN`].
+    removal_at: u64,
     window_resting: bool,
     /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy.
     wait_floor: u64,
@@ -1224,6 +1235,7 @@ impl<'m> PutCore<'m> {
             room_again: false,
             fills: true,
             recorded_at: 0,
+            removal_at: 0,
             window_resting: false,
             wait_floor: u64::MAX,
             floor_stale: false,
@@ -2077,7 +2089,7 @@ impl<'m> PutCore<'m> {
             let checks = lane.owed.iter().any(|word| *word != 0);
             let writes = fill.outstanding_commands(volume) > 0 || volume.tells_end(at);
             let found = match self.is_parked(at) {
-                true => put.recording || writes,
+                true => put.recording || put.removal || writes,
                 false => {
                     let empty = put.held == 0 && !put.staged && !writes;
                     checks || (empty && put.consumed < put.count())
@@ -2110,7 +2122,10 @@ impl<'m> PutCore<'m> {
             return Ok(());
         }
         let waits = (self.pending, self.stalled, self.parked_count);
-        let lines = (self.journal_waiters, self.report.record_waiters);
+        let lines = (
+            self.journal_waiters,
+            self.report.record_waiters + self.report.removal_waiters,
+        );
         let due = (self.deadlines.len(), self.ahead_deadlines.len());
         let left = (self.ended_unwritten, volume.rests_of_uploads());
         let found = (
@@ -2439,6 +2454,7 @@ impl<'m> PutCore<'m> {
             quiet: 0,
             staged: false,
             recording: false,
+            removal: false,
             told: true,
             ack_refused: false,
             journal: None,
@@ -3712,6 +3728,9 @@ impl<'m> PutCore<'m> {
         if std::mem::take(&mut put.recording) {
             self.report.record_waiters -= 1;
         }
+        if std::mem::take(&mut put.removal) {
+            self.report.removal_waiters -= 1;
+        }
         self.journal_again |= put.stage.as_ref().is_none_or(Stage::holds_grant);
         match put.stage.take() {
             Some(Stage::Authority(attempt)) => drop(attempt),
@@ -3842,6 +3861,10 @@ impl<'m> PutCore<'m> {
                     let short = SuffixShort::of_stamp(self.recorded_at);
                     publish_status(FillPublishError::History(short))
                 }
+                Some(Stage::Filling(Filling::Ready, _)) if put.removal => {
+                    self.report.failed_publish += 1;
+                    publish_status(FillPublishError::History(SuffixShort::Room))
+                }
                 Some(Stage::Filling(Filling::Ready, fill)) if fill.returned() => {
                     self.report.failed_publish += 1;
                     publish_status(FillPublishError::Contended)
@@ -3925,6 +3948,12 @@ impl<'m> PutCore<'m> {
                 self.record(requests, serve, volume, coverage, now_us);
             }
         }
+        if self.report.removal_waiters != 0 {
+            let storage = volume.storage();
+            if storage.suffix_room() != self.removal_at || storage.is_closed() {
+                self.removals(requests, serve, volume, coverage, now_us);
+            }
+        }
         let waits = self.report.room_waiters != 0;
         if waits != self.fills {
             self.fills = waits;
@@ -3932,7 +3961,8 @@ impl<'m> PutCore<'m> {
         }
         let woken = waits && (std::mem::take(&mut self.room_again) || volume.storage().take_room());
         let stalled_due = self.stalled != 0 && volume.write_room() != 0;
-        let waiters = self.journal_waiters + self.report.record_waiters;
+        let waiters =
+            self.journal_waiters + self.report.record_waiters + self.report.removal_waiters;
         if std::mem::take(&mut self.revoked) && waiters != 0 {
             self.end_revoked_waiters(requests, serve, now_us);
         }
@@ -3975,6 +4005,35 @@ impl<'m> PutCore<'m> {
             self.publish(requests, serve, volume, table, coverage, (true, now_us));
             if (requests.live_put(slot)).is_some_and(|(_, put)| put.recording) {
                 break;
+            }
+        }
+    }
+
+    /// Asks again for each PUT whose publication waits for a removal's block, in rank order. Each waits for the
+    /// block of its own key, so one that still waits stops no other.
+    #[inline(never)]
+    fn removals<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        coverage: Option<&Fencing>,
+        now_us: u64,
+    ) {
+        // The stamp is read ahead of every question of this walk, so a block that lands behind one of them moves it.
+        self.removal_at = volume.storage().suffix_room();
+        let held = (self.next_rank as usize).div_ceil(u64::BITS as usize);
+        let mut from = 0;
+        while let Some(rank) = next_set(&self.ranked_live[..held], from) {
+            from = rank + 1;
+            let slot = self.ranked[rank as usize];
+            if !self.is_parked(slot as u16) {
+                continue;
+            }
+            if let Some((table, put)) = requests.live_put(slot)
+                && put.removal
+            {
+                self.publish(requests, serve, volume, table, coverage, (true, now_us));
             }
         }
     }
@@ -5062,9 +5121,18 @@ impl<'m> PutCore<'m> {
                 false => Some(Some(self.recorded_at)),
             };
             match short {
-                None => return,
+                // The capture mutex is busy, so a PUT that waits for a removal's block is asked again in the next turn.
+                None => {
+                    if put.removal {
+                        self.removal_at = ASK_AGAIN;
+                    }
+                    return;
+                }
                 Some(Some(stamp)) => {
                     self.recorded_at = stamp;
+                    if std::mem::take(&mut put.removal) {
+                        self.report.removal_waiters -= 1;
+                    }
                     if !put.recording {
                         put.recording = true;
                         self.report.record_waiters += 1;
@@ -5081,6 +5149,8 @@ impl<'m> PutCore<'m> {
         if std::mem::take(&mut put.recording) {
             self.report.record_waiters -= 1;
         }
+        let waited = std::mem::take(&mut put.removal);
+        self.report.removal_waiters -= u32::from(waited);
         let expires_at = u64::from(put.expires_s) * NANOS;
         let lent = Lent(&mut put.stage);
         let Some(Stage::Filling(Filling::Ready, fill)) = &mut *lent.0 else {
@@ -5097,6 +5167,8 @@ impl<'m> PutCore<'m> {
         }
         let mut kept = Kept::Nothing;
         let turn = sample_of_turn(&mut self.turn_ticks, volume.storage());
+        // Read ahead of the publication's question: a removal's block that lands behind a question that kept the fill moves the stamp away from this reading, and the next progress pass asks again.
+        let ahead = volume.storage().suffix_room();
         let published = fill.publish_keeping(
             volume,
             (expires_at, turn),
@@ -5119,6 +5191,22 @@ impl<'m> PutCore<'m> {
             }
             Err(error) => {
                 match kept {
+                    // The fill waits for a removal's block (NO-RESURRECTION of the publication). It joins no line that `record` walks and that `publish` reads for a new fill, so it holds back no fill of another key.
+                    Kept::Fill if matches!(error, FillPublishError::History(_)) => {
+                        self.departed.retract(departed);
+                        if self.report.removal_waiters == 0 {
+                            self.removal_at = ahead;
+                        }
+                        put.removal = true;
+                        self.report.removal_waiters += 1;
+                        if !waited {
+                            self.report.removal_waits += 1;
+                            let until_us = put.deadline_us.saturating_sub(ANSWER_WAY_US);
+                            self.deadlines.lower(table.slot(), until_us);
+                        }
+                        self.park(table.slot());
+                        return;
+                    }
                     Kept::Fill => {
                         self.departed.retract(departed);
                         self.wait(table.slot());

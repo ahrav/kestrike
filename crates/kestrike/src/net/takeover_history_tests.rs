@@ -3502,6 +3502,14 @@ impl<'w> Serving<'w> {
         if !self.owner.fill_progress(&fill).is_ready() {
             return false;
         }
+        // A publication keeps a fill back while a record that removes an entry of its key stands in a block that
+        // is not durable. `publish_fill` keeps no fill, so the fill waits here as an upload over the wire does.
+        for _ in 0..400 {
+            if !crate::storage::owner_fixture::awaits_removal(self.storage, &object_key(n)) {
+                break;
+            }
+            step(self, world);
+        }
         let mut budget = crate::storage::WorkBudget::new(1024);
         let published = self
             .owner

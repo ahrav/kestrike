@@ -1726,6 +1726,10 @@ fn an_upload_begun_behind_a_refused_invalidate_at_a_version_that_it_names_is_end
             (vec![], vec![], None, 0),
             "the door opens on no upload, and nothing is published"
         );
+        // The scene's volume writes no block of the log, and a fill waits while a removal of its key is not durable.
+        // The case writes the copy's REMOVE as an owner's volume does, so the upload above the interval waits for
+        // nothing.
+        super::put_removal_wait_tests::land_all(scene.storage);
         let above = request(0, 1);
         let serial = prepare_at(scene, 1, above, 9);
         scene.polls(2);

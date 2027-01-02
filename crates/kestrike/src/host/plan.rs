@@ -205,6 +205,7 @@ use crate::net::{
 use crate::storage::begin_most;
 use crate::storage::checkpoint::{
     PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, removals_written_a_block,
+    remove_places,
 };
 use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
@@ -1807,7 +1808,11 @@ impl Plan {
         let guard = storage.volume().recovery.input_bytes;
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
-        let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
+        // The suffix log's queue of blocks, and the words of its table of the removals under way, which its open
+        // allocates.
+        let places = remove_places(suffix.limits.queue_blocks, storage.volume().short_removals);
+        let queue = (suffix.limits.queue_blocks.saturating_mul(IO_UNIT))
+            .saturating_add(places * size_of::<u64>());
         let fixed = (side.used(), backing, storage.place_bytes(), queue);
         let terms = warm_terms(
             &layout,

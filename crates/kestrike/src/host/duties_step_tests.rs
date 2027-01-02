@@ -75,8 +75,9 @@ pub(crate) const NEVER: u64 = 1 << 60;
 /// The fixture's step period, half the view period.
 pub(super) const STEP_US: u64 = VIEW_US / 2;
 
-/// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, and `None` with
-/// `filling` left empty when the storage refused the fill's begin or its reservation.
+/// Feeds and publishes one FILL of object `n` with `payload`. `None` while the fill is pending, a written fill that
+/// waits for a removal of its key to be durable among them, and `None` with `filling` left empty when the storage
+/// refused the fill's begin or its reservation.
 pub(crate) fn fill<'w>(
     owner: &mut TestOwner<'w>,
     storage: &'w Storage<TestPlatform>,
@@ -95,6 +96,11 @@ pub(crate) fn fill<'w>(
         {
             *taken += more;
         }
+        return None;
+    }
+    // A publication keeps a fill back while a record that removes an entry of its key stands in a block that is not
+    // durable. `publish_fill` keeps no fill, so the helper waits as an upload over the wire does.
+    if crate::storage::owner_fixture::awaits_removal(storage, &object_key(n)) {
         return None;
     }
     let (fill, _) = filling.take()?;
