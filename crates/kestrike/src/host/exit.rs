@@ -64,6 +64,13 @@ impl Exit {
     /// once per view period, and leaves with [`Rerun::RoleChanged`] when the role changed, with
     /// [`Rerun::Records`] when a role read fails on a withdrawn store client, with [`Rerun::Unwound`] when a role
     /// read unwinds, and with [`Exit::Stopped`] on its stop request.
+    /// That is not kept yet in one case: a park over a live attachment entry of its own holds its caller's
+    /// controller and port, each stopped and still attached, until the park ends.
+    /// A park whose role read shows the process's own attachment entry ended or gone leaves with
+    /// [`Rerun::RoleChanged`] as well, ahead of the role's judgment, and the release behind it detaches what the
+    /// stop proved stopped (ENDED-HOLDS-NOTHING in `unattached`). A restart's or a single-reach sequence's
+    /// refusal of such an entry (`Local::Ended`) asks for a park by its kind, and the incarnation's driver runs
+    /// none behind it: the process ends behind its proven stop (`unattached::refused`).
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] ask for one; every other kind ends the process.
     /// An incarnation parks behind such an exit only behind a stop that is proven and with its store client, and
     /// its result says whether a park ran (`incarnation::Ending::left`). The proof is the `Ok` of the caller's
@@ -138,6 +145,10 @@ pub enum Rerun {
     /// A park behind a shared-reach restart's refusal of a shard record that no host can complete on ends with
     /// `RoleChanged` as well, at a read of the same restart role over a record that passes the checks of
     /// `restart::completable`: the role stands and the record changed, and the next incarnation runs the restart.
+    /// Under the driver [`incarnate`](super::incarnation::incarnate) a park ends with `RoleChanged` as well at
+    /// a role read whose volume record shows the process's own attachment entry ended or gone, whatever role
+    /// that read names, and a start that waits with no device ends with it at the read that gives its host a
+    /// live entry or a tenure (ENDED-HOLDS-NOTHING in `unattached`).
     RoleChanged,
     /// A process whose run began unsettled read a role that ends its wait or park.
     RoleUnsettled,
@@ -147,6 +158,8 @@ pub enum Rerun {
     /// with `Records` when its host-local record is unreadable. A parked or waiting process ends with `Records` when a
     /// role read fails on a withdrawn store client, so the next incarnation reopens one from the durable watermark. If
     /// the client remains usable, the process stays parked or waiting. The next incarnation rereads the records.
+    /// A start that waits with no device ends with `Records` as well at the read behind which its client's
+    /// tally names an end of its store cycle (`unattached::wait`).
     Records,
     /// The serving tenure's authority withdrew or closed and `serve::ended` names no other exit for it: it requested
     /// no flip, observed no later tenure, and its cause is neither a planned exit nor a recorded holder nor, while

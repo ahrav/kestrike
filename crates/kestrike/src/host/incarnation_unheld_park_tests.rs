@@ -327,10 +327,17 @@ fn unheld_under_a_standby() -> World {
     world
 }
 
-fn suffix_only() -> World {
-    use crate::failover::records::{Ancestry, Suffix};
+pub(super) fn suffix_only() -> World {
     let world = World::warm(false);
-    rewrite(&world.store, |record| {
+    suffixes_alone(&world.store);
+    world
+}
+
+/// Leaves the shard record of `store` with one suffix and no checkpoint, which a restart refuses `SuffixOnly`
+/// at its first read of the two records, with no flip and no hold.
+pub(super) fn suffixes_alone(store: &Shared) {
+    use crate::failover::records::{Ancestry, Suffix};
+    rewrite(store, |record| {
         let suffix = Suffix {
             session: crate::net::ownership::session_of(record.generation.get() as u32, 4),
             start: 0,
@@ -344,7 +351,6 @@ fn suffix_only() -> World {
             ..record
         }
     });
-    world
 }
 
 fn single_reach() -> World {
@@ -392,7 +398,7 @@ fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_
         refused: Some(SpdkAttachError::Connect),
         ..drive
     };
-    let rows: [ParkRow; 10] = [
+    let rows: [ParkRow; 9] = [
         (
             "nobody holding",
             unheld_under_a_standby,
@@ -406,13 +412,6 @@ fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_
             named_behind_the_report,
             "Unheld",
             UnheldParked,
-        ),
-        (
-            "an ended attach",
-            ended_attach,
-            plain,
-            "Local(Ended)",
-            StartingAlone,
         ),
         (
             "a suffix-only record",

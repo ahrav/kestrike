@@ -1693,6 +1693,9 @@ pub struct Ending<S, L, Z, T> {
     /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
     /// client ([`Ending::client`] reads `None`), so no role could be read. That last end publishes no parked
     /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
+    /// `None` as well behind a sequence's refusal of the process's own attachment entry that reads ended or
+    /// gone (`unattached::refused`): that exit asks for a park by its kind and the driver runs none, behind the
+    /// caller's stop as ahead of every park (ENDED-HOLDS-NOTHING in `unattached`).
     pub left: Option<Exit>,
     pub open: Opening,
     /// The counters of a tenure's volume and of its PUTs, read by its owner's shutdown, behind the last publication and
@@ -2534,7 +2537,10 @@ where
     });
     let mut unpublished = unpublished;
     let left = match (client.as_mut(), parking) {
-        (Some(client), Some(role)) if exit.parks() && proven => {
+        // ENDED-HOLDS-NOTHING: no park holds the process over its own ended attachment entry.
+        (Some(client), Some(role))
+            if exit.parks() && proven && !super::unattached::refused(&exit) =>
+        {
             let status = parks_on.map(|status| status.parked(&exit));
             let named = parks_named.map(|status| status.parked(&exit));
             let publishing = (inputs, cell, status, named);
@@ -2637,7 +2643,9 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// the paragraph on `named` says what it may take later),
 /// to `cell` as the park begins and again ahead of each call of `park`, since
 /// the agent reads it for no longer than its staleness bound; and waits in
-/// [`wait_seen`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
+/// [`wait_seen`] in `role`, the role the incarnation's outcome implies. That publication is not kept where the
+/// park ends over the process's own ended attachment entry, as the sentences on ENDED-HOLDS-NOTHING below
+/// state. A view period of the wait is waited out in
 /// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
 /// set between two calls ends the period. The park's first role read comes ahead of its first
 /// period. From the first read onward, a read of `role` or a retired role keeps the park unless
@@ -2647,6 +2655,12 @@ impl<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> Unstopped<'s, 'a, 'm, 'l, P,
 /// role reads alone. A role read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on
 /// a usable client is read again a period later, and a role read that unwinds, the first or a later one, ends
 /// it [`Rerun::Unwound`].
+/// ENDED-HOLDS-NOTHING (`unattached`): each role read of the park looks at the process's own attachment entry as
+/// well, ahead of every other judgment of that read, and a read whose volume record shows the entry ended or
+/// gone (`VolumeRecord::ended`) ends the park [`Rerun::RoleChanged`], whichever exit asked for the park and
+/// whatever role that read names, so the caller's release follows and the process holds no device over an
+/// entry that grants nothing. A parked status of the park stands as it stood: it comes back with the park's
+/// end, for the hand-over where the cell took it at no publication, and nobody states it behind that.
 /// If the park stored `named` on its first read or started with both `status` and `named`, it clears the parked status and ends with [`Rerun::RoleChanged`] on the first subsequent successful role read for which
 /// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)`, regardless of the returned role.
 ///
@@ -2715,6 +2729,12 @@ fn parked<S: Store, L: WatermarkLog>(
     // Once `took` is set, the first successful read whose `volume_state` differs from `Err(VolumeMismatch::ForeignShard)` ends the park.
     let mut took = status.get().is_some() && named.take().is_some();
     let seen = |read: &Surveyed| {
+        // ENDED-HOLDS-NOTHING: each role read of the park looks at the process's own attachment entry ahead of
+        // every other judgment, and a read that shows it ended or gone ends the park, whichever exit asked for
+        // it and whatever role the read names. The park's status stays as it stood for the hand-over.
+        if matches!(read, Ok((_, volume, _)) if volume.ended(holder.host)) {
+            return true;
+        }
         // The wake of a park on a record that no host can complete on: a read of the park's role over a record
         // that passes the checks of `restart::completable` ends the park, which hands back no parked status,
         // as the end on a name that left does below.

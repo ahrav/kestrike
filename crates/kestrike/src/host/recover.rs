@@ -59,7 +59,13 @@
 //!   acquisition acquired no tenure and built no serving authority, so its entry names neither and holds no flip
 //!   flag; a bring-up's entry names the tenure its own sequence acquired. The entry's recovery part is dated at
 //!   one reading of the turn clock, as the status is built, and the park publishes that status as it stands
-//!   (ONE-EXIT in `incarnation`), so the part's age stays at that reading for as long as the park lasts. What
+//!   (ONE-EXIT in `incarnation`), so the part's age stays at that reading for as long as the park lasts. That
+//!   publication is not kept where the park ends over the process's own ended attachment entry
+//!   (ENDED-HOLDS-NOTHING in `unattached`): the cell holds the status once behind that end, the start that
+//!   follows waits with no device and states no request, and a request is stated again only by the sequence
+//!   that next acquires the shard, a new owner's behind its takeover (`short_request_status`) or this host's
+//!   behind a new attachment entry (`fresh_request_status`, `short_request_status`); the case
+//!   `a_park_of_each_kind_ends_at_the_role_read_that_shows_its_own_entry_ended` of `incarnation` holds it. What
 //!   the agent seals of the status and counts for it is the agent's rule for a parked status, which this end
 //!   leaves as it is: a report carries the entry only while the agent's last receipt of the status is within
 //!   `STALE_US`, no later status of the volume has replaced it and the entry fits under the report's cap of 128
