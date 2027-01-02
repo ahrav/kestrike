@@ -61,7 +61,11 @@
 //!   the entry `cell-trip-pending` durable, its file and its directory's entry, replaces `cell-trip` in
 //!   one synced act ([`Trip`]), and takes the mark away once that act returned: the trip record is
 //!   renamed into place only behind the durable mark, and where the mark is not proven durable no trip
-//!   record is installed. A trip record is taken as a hold's only beside no mark ([`Trip::confirmed`]):
+//!   record is installed. Behind a publish that is confirmed, the mark's removal having returned, and
+//!   ahead of the park, the owner of a state's hold says once on its standard output that the hold
+//!   stands ([`Trip::said`]): a line made from the trip record ahead of the publish, which judges
+//!   nothing and which no command of this tree reads. An owner whose standard output does not take the
+//!   line parks all the same, and a point's hold says none. A trip record is taken as a hold's only beside no mark ([`Trip::confirmed`]):
 //!   the start, the owner's admission, the reading and the check refuse one beside the mark, beside
 //!   the mark that a removal moved aside and can still return, or beside a
 //!   mark's name that does not read. No step promotes a trip record that a failed publish left, and the
@@ -109,6 +113,7 @@ use super::super::cell::commands::{LIFECYCLE, told};
 use super::super::cell::exercise::{
     OWNED, OWNER_LOCK, SCAN_ENTRIES, budgeted, entered, ordinals, record_name,
 };
+use super::super::cell::holds::Lined;
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
@@ -617,7 +622,8 @@ impl Writes {
     /// stands, a landed write that waits for its completion included, and ended as it ended. A record that
     /// was begun in no directory names no trip record, arms nothing and returns `None`. A layout whose
     /// regions are no bytes of a device ([`regions`]) arms nothing either: the call spends the record's one
-    /// arming and returns `None`.
+    /// arming and returns `None`. The hold's line of the owner goes to the owner's standard output
+    /// ([`printed`]).
     pub(crate) fn arm(&mut self, layout: &Layout, park: Box<dyn FnMut()>) -> Option<&mut Hold> {
         if self.attaches > 0 {
             return None;
@@ -636,6 +642,7 @@ impl Writes {
             behind: self.pointed.then(Behind::default),
             turn: Box::new(std::hint::spin_loop),
             park,
+            print: Box::new(printed),
         }));
         self.hold.as_deref_mut()
     }
@@ -786,6 +793,9 @@ struct Probe {
 
 /// The name of the trip record in the state directory.
 pub(crate) const TRIP: &str = "cell-trip";
+/// The first word of the line in which an owner says that its hold stands ([`Trip::said`]). No other
+/// line of the tree begins with it.
+pub(crate) const HOLDS: &str = "HOLDS";
 /// The form of the trip record.
 const TRIP_FORM: u64 = 2;
 /// Device commands address whole sectors ([`DeviceRange::new`]).
@@ -909,6 +919,27 @@ impl Trip {
             value["removed"] = self.removed.iter().map(removed).collect();
         }
         format!("{value}\n")
+    }
+
+    /// `said` is the line in which an owner says on its own standard output that the hold this record
+    /// states stands: a line feed, [`HOLDS`], one JSON object and the line's end. The object holds the
+    /// five members by which the record names its tenure, under the record's names and with the
+    /// record's values: `run`, `cycle`, `ordinal`, the start's number, `started`, the SHA-256 of that
+    /// start's record, whose bytes are one launch's own, and `instant`, the state's name. No value of
+    /// it comes from elsewhere than the record, so the line states what the owner published and
+    /// nothing of what a later command finds. The text's only line feeds are its first byte and its
+    /// last: a part of it that a cut write left holds no line's end, and a reader takes the line only
+    /// with that end.
+    pub(crate) fn said(&self) -> String {
+        let of = &self.of;
+        let value = json!({
+            "run": of.run,
+            "cycle": of.cycle,
+            "ordinal": of.ordinal,
+            "started": of.started,
+            "instant": of.instant.name(),
+        });
+        format!("\n{HOLDS} {value}\n")
     }
 
     /// Each `(offset, len)` identifies a piece prefix recorded for a landed hold of `held` bytes. Each
@@ -1211,10 +1242,24 @@ fn marked(dir: &Path, of: &Header) -> bool {
     }
 }
 
+/// What the removal of the pending mark gave behind a publish of the trip record that returned
+/// ([`unmarked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unmarked {
+    /// The removal returned, by the directory's sync: the publish is confirmed, and the owner parks.
+    Confirmed,
+    /// The removal did not return and no entry is seen at the mark's name: a reader may take the
+    /// record, so the owner parks behind it. Its publish is not confirmed.
+    Unseen,
+    /// The removal did not return and an entry stands at the mark's name: the owner does not park.
+    Standing,
+}
+
 /// `unmarked` takes the mark of a pending publish away from `dir`, behind a publish of the trip record
-/// that returned, and returns whether the owner parks behind that record. It removes the entry only
+/// that returned, and returns what that removal gave, by which the owner parks behind that record or
+/// does not. It removes the entry only
 /// where it is the file [`marked`] installed in this process. Behind a removal that returned, by the
-/// directory's sync, the owner parks.
+/// directory's sync, the owner parks, and the publish is confirmed.
 ///
 /// Behind a removal that did not return it looks at the mark's name, the first fact a reader takes a
 /// trip record by ([`Trip::confirmed`]): the cell's removal moves the entry from its name ahead of the
@@ -1230,9 +1275,9 @@ fn marked(dir: &Path, of: &Header) -> bool {
 /// then stands beside its mark again, and every reader refuses it.
 /// Either way the owner says at once, past a deferral of its lines, which of the two it found: where it
 /// parks, here; where it does not, behind the withdrawal ([`withdrawn`]).
-fn unmarked(dir: &Path) -> bool {
+fn unmarked(dir: &Path) -> Unmarked {
     let Err(error) = state::remove_own(dir, PENDING) else {
-        return true;
+        return Unmarked::Confirmed;
     };
     let kind = error.kind();
     match pending(dir) {
@@ -1241,7 +1286,7 @@ fn unmarked(dir: &Path) -> bool {
                 "{PENDING} did not come away behind the publish of {TRIP}: {kind:?}; an entry stands \
                  at the mark's name, so the owner does not park"
             ));
-            false
+            Unmarked::Standing
         }
         seen => {
             said::written(&format_args!(
@@ -1249,7 +1294,7 @@ fn unmarked(dir: &Path) -> bool {
                  no entry is seen at the mark's name ({seen:?}), so a reader may take the trip \
                  record and the owner parks behind it"
             ));
-            true
+            Unmarked::Unseen
         }
     }
 }
@@ -1444,6 +1489,46 @@ pub(crate) struct Hold {
     pub(crate) turn: Box<dyn Fn()>,
     /// Runs once the trip record stands. A unit's never returns.
     park: Box<dyn FnMut()>,
+    /// Takes the owner's line of the hold ([`Trip::said`]), once, behind a publish that is confirmed
+    /// and ahead of the park. An arming gives the owner's own ([`printed`]), and a case hands its own.
+    /// The wrapper drops what it returns: an owner that cannot write its line parks all the same.
+    pub(crate) print: Box<dyn FnMut(&[u8]) -> io::Result<()>>,
+}
+
+/// `written_once` hands `line` to `out` in one write, and returns `Ok` only where that write took
+/// every byte. It makes no second write behind a short count: the bytes of one call stand together on
+/// the stream, and a part that a cut write left is followed by no rest, so no byte of another writer
+/// of the stream stands inside a line that left whole.
+///
+/// # Errors
+///
+/// The write's error, and `WriteZero` for a write that took a part of the line or no byte.
+pub(crate) fn written_once(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
+    match out.write(line)? {
+        wrote if wrote == line.len() => Ok(()),
+        _ => Err(io::ErrorKind::WriteZero.into()),
+    }
+}
+
+/// `printed` writes `line` to the owner's standard output in one write ([`written_once`]) through the
+/// cell's writer of a fill's line, with no wait ([`Lined`]): the descriptor is polled once, and written
+/// to only where that poll shows it ready, so a standard output that takes no byte holds the owner at
+/// no write. The write is the descriptor's own: nothing of the line is kept in the process, so there is
+/// nothing to flush, and the call asks for no memory. The line is far shorter than `PIPE_BUF`, a run's
+/// name being 64 bytes at the most, so a pipe takes it whole or not at all. In a harness the bytes go
+/// to the calling case's capture.
+///
+/// The write itself is bounded by nothing: where another writer of the descriptor takes the room the
+/// poll showed, a blocking descriptor holds the owner in the write, ahead of its park and behind its
+/// confirmed record. The hold stands there by its records as it does at the park, and no byte of the
+/// line is on the stream until the write returns.
+///
+/// # Errors
+///
+/// The error of the poll or of the write, `TimedOut` for a descriptor that is not ready and as
+/// [`written_once`]. A part of the line may then stand on the stream, with no line's end.
+fn printed(line: &[u8]) -> io::Result<()> {
+    written_once(&mut Lined(0), line)
 }
 
 /// Whether the range `(start, len)` is the shape of the write the state `instant` names, as far as the
@@ -1512,6 +1597,7 @@ impl Hold {
             behind,
             turn: Box::new(|| {}),
             park: Box::new(|| {}),
+            print: Box::new(|_| Ok(())),
         }
     }
 
@@ -2218,6 +2304,14 @@ impl<D: Disk> HoldAt<D> {
     /// start ([`STRANDED`]). It says so at once, past a deferral of the owner's lines: the cell's owner
     /// queues its lines until its tenure returns, and an owner that is ended inside its tenure prints no
     /// queued line.
+    ///
+    /// Between the confirmed publish and the park the owner says that its hold stands: the hold's
+    /// printer takes the line of `trip` ([`Trip::said`]) once, only behind a removal of the mark that
+    /// returned. The line is made ahead of the hold's line and of the publish, so nothing behind the
+    /// publish asks for memory. A publish that failed, a record that was withdrawn and a mark whose
+    /// removal did not return leave no line, also where the owner parks behind the last of them. A
+    /// point's hold says none: the relay of a crash exercise's fill says that instant. The park is
+    /// called whatever the printer returns.
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -2226,7 +2320,8 @@ impl<D: Disk> HoldAt<D> {
             "len": trip.len,
             "status": withheld.map(status),
         } });
-        {
+        let said = hold.behind.is_none().then(|| trip.said());
+        let confirmed = {
             let mut writes = self.writes.borrow_mut();
             if !writes.line(&line) {
                 return;
@@ -2243,11 +2338,16 @@ impl<D: Disk> HoldAt<D> {
             }
             // The withdrawal of this record acts on the file this publish installed, and on no other.
             let installed = published(&hold.dir);
-            if !unmarked(&hold.dir) {
+            let unmarked = unmarked(&hold.dir);
+            if unmarked == Unmarked::Standing {
                 withdrawn(&hold.dir, &installed);
                 return;
             }
             writes.parked = true;
+            unmarked == Unmarked::Confirmed
+        };
+        if let Some(said) = said.filter(|_| confirmed) {
+            let _parks_where_unwritten = (hold.print)(said.as_bytes());
         }
         (hold.park)();
     }

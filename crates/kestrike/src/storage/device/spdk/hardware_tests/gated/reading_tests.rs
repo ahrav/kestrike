@@ -8558,11 +8558,21 @@ fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung
     hung_by(setup, rig, instant, (armed, false))
 }
 
-fn hung_by(
+fn hung_by(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: (bool, bool)) -> Hung {
+    hung_saying(setup, rig, instant, armed, None)
+}
+
+/// The printer of a case's hold: it takes the owner's line of the hold.
+type Printer = Box<dyn FnMut(&[u8]) -> io::Result<()>>;
+
+/// [`hung_by`] with the hold's printer: `print` takes the owner's line of the hold, and `None` leaves
+/// the printer an arming gives, the owner's own.
+fn hung_saying(
     setup: &Setup,
     rig: &mut Sim<'_>,
     instant: Instant,
     (armed, pointed): (bool, bool),
+    print: Option<Printer>,
 ) -> Hung {
     let acts = acts();
     let sized = sizing::sized(&widened(&shape()), counted(&acts), &BOUNDS).unwrap();
@@ -8607,6 +8617,9 @@ fn hung_by(
         hold.turn = Box::new(move || {
             (ticked.borrow().iter()).for_each(|device| device.tick(u32::MAX));
         });
+        if let Some(print) = print {
+            hold.print = print;
+        }
         assert!(writes.regioned(), "the line of the hold's regions");
     }
     let mut recording = Recording::new(Doubled::new(), writes);
@@ -8930,6 +8943,218 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let (result, tags) = checked_at(&dir, instant, &cell);
         assert_eq!(verdict(&result), (true, "opened cold"), "{cell}");
         assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    }
+}
+
+/// What an entry of a state directory is to an owner that ends: a file with its bytes, the socket of
+/// the owner's endpoint, which an owner that ends leaves with no listener behind it, or another entry,
+/// as a directory, which is named and not read.
+enum Entry {
+    File(Vec<u8>),
+    Socket,
+    Other,
+}
+
+/// What an owner that ends at one place leaves behind: each entry of its state directory, and its
+/// medium.
+struct Left {
+    entries: Vec<(String, Entry)>,
+    medium: Vec<u8>,
+}
+
+impl Left {
+    fn of(dir: &Path, medium: &[u8]) -> Self {
+        use std::os::unix::fs::FileTypeExt;
+        let read = |name: String| {
+            let path = dir.join(&name);
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            let entry = match std::fs::read(&path) {
+                Ok(bytes) if kind.is_file() => Entry::File(bytes),
+                _ if kind.is_socket() => Entry::Socket,
+                _ => Entry::Other,
+            };
+            (name, entry)
+        };
+        Self {
+            entries: entries_of(dir).into_iter().map(read).collect(),
+            medium: medium.to_vec(),
+        }
+    }
+
+    /// Lays `dir` back to these entries: an entry that came later is removed, a file whose bytes
+    /// changed holds its bytes again, and a socket that left its name stands there again with no
+    /// listener, as the socket of an owner that ended. The directory is then what an owner that ended
+    /// at the place of this look left.
+    fn laid_back(&self, dir: &Path) {
+        let stood = |name: &String| self.entries.iter().any(|(entry, _)| entry == name);
+        for later in entries_of(dir).iter().filter(|name| !stood(name)) {
+            let path = dir.join(later);
+            match path.is_dir() {
+                true => std::fs::remove_dir_all(path).unwrap(),
+                false => std::fs::remove_file(path).unwrap(),
+            }
+        }
+        for (name, entry) in &self.entries {
+            let path = dir.join(name);
+            match entry {
+                Entry::File(bytes) if std::fs::read(&path).ok().as_ref() != Some(bytes) => {
+                    std::fs::write(&path, bytes).unwrap();
+                }
+                Entry::Socket if !path.exists() => {
+                    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+                }
+                Entry::File(_) | Entry::Socket | Entry::Other => {}
+            }
+        }
+        let names: Vec<&String> = self.entries.iter().map(|(name, _)| name).collect();
+        assert_eq!(entries_of(dir).iter().collect::<Vec<_>>(), names);
+    }
+}
+
+/// What a case's printer was handed and what stood in the act of that write: the bytes it took, the
+/// trip record as a reader takes it, and what the owner would leave if it ended there.
+struct Said {
+    bytes: Vec<u8>,
+    taken: Result<Option<Trip>, String>,
+    left: Left,
+}
+
+/// A printer of the hold of a tenure over `rig` in `dir`, and what it was handed. It keeps the bytes
+/// of each line where `takes`; where not, it takes no byte and refuses, as a standard output that is
+/// not ready.
+fn hearing(dir: &Path, rig: &Sim<'_>, takes: bool) -> (Printer, Rc<RefCell<Vec<Said>>>) {
+    let heard: Rc<RefCell<Vec<Said>>> = Rc::default();
+    let (kept, dir, media) = (Rc::clone(&heard), dir.to_path_buf(), Rc::clone(&rig.media));
+    let print = Box::new(move |line: &[u8]| {
+        kept.borrow_mut().push(Said {
+            bytes: if takes { line.to_vec() } else { Vec::new() },
+            taken: Trip::standing(&dir),
+            left: Left::of(&dir, &media.borrow()),
+        });
+        match takes {
+            true => Ok(()),
+            false => Err(io::ErrorKind::TimedOut.into()),
+        }
+    });
+    (print, heard)
+}
+
+/// The owner says its hold itself, in its own composition: a row for each of the nine states. The
+/// tenure runs recorded over the simulated disk to the park of that state's hold, a kept write's
+/// through the submit and a landed write's through its completion, and its hold's printer is handed
+/// one line, once a tenure, also behind a park that returns. In the act of that write a reader takes
+/// the trip record that the park then finds, and between the line and the park nothing moves: the
+/// park finds the entries of the state directory and the medium as they stood at the line. The line
+/// is a line feed, `HOLDS`, one JSON object of five members and the line's end: the run, the cycle,
+/// the start's number, the digest of that start's record and the state's name, each as the rig's own
+/// header states it and as the trip record does.
+///
+/// The wrong forms this turns away: a line ahead of the publish, a line for each write or each pick,
+/// and a line whose values come from elsewhere than the tenure's trip record.
+#[test]
+fn each_state_s_owner_says_its_hold_once_in_one_line_with_the_values_of_its_trip_record() {
+    let _memory = crate::host::plan::tests::holding_mib(690);
+    for instant in Instant::ALL {
+        let name = instant.name();
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (print, heard) = hearing(&setup.state, &rig, true);
+        let hung = hung_saying(&setup, &mut rig, instant, (true, false), Some(print));
+        let at_park = (hung.at_park).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
+        let trip = at_park.trip.clone().expect("the trip record at the park");
+        let heard = heard.borrow();
+        let [said] = heard.as_slice() else {
+            panic!("{name}: one line a tenure: {} lines", heard.len());
+        };
+        assert_eq!(said.taken, Ok(Some(trip.clone())), "{name}: in the act");
+        let stood: Vec<&String> = said.left.entries.iter().map(|(entry, _)| entry).collect();
+        let found: Vec<&String> = at_park.entries.iter().collect();
+        assert_eq!(
+            stood, found,
+            "{name}: the entries at the line and at the park"
+        );
+        assert!(said.left.medium == at_park.medium, "{name}: the medium");
+        let text = std::str::from_utf8(&said.bytes).unwrap();
+        let line = text.strip_prefix("\nHOLDS ");
+        let line = line.and_then(|line| line.strip_suffix('\n'));
+        let line = line.unwrap_or_else(|| panic!("{name}: {text:?}"));
+        assert!(!line.contains('\n'), "{name}: one line: {text:?}");
+        let stated: Value = serde_json::from_str(line).unwrap();
+        let tenure = header(1);
+        let own = json!({
+            "run": RUN,
+            "cycle": CYCLE,
+            "ordinal": 1,
+            "started": tenure.started,
+            "instant": name,
+        });
+        assert_eq!(stated, own, "{name}: the rig's own tenure");
+        let record: Value = serde_json::from_str(trip.line().trim_end()).unwrap();
+        for member in ["run", "cycle", "ordinal", "started", "instant"] {
+            assert_eq!(stated[member], record[member], "{name}: {member}");
+        }
+    }
+}
+
+/// The owner's line is no judgment, and the check reads none of it. For a kept and for a landed
+/// state, two cycles run to the hold: in one the hold's printer takes the line, and in the other it
+/// takes no byte, as a standard output that is not ready. The hold stands alike in both: a reader
+/// takes the trip record in the act of the write and behind the park. Behind the case's park, which
+/// returns, with no second start, the check gives no pass in either cycle: a cycle behind the line
+/// can still give no result. The owner then ends at the place of its line and not at its park: the
+/// state directory is laid back to the entries that stood in the act of the write, and the device is
+/// the medium as it stood there. Over what that owner left, the check still gives no pass with no
+/// second start, and behind the second start's reading it judges both cycles as it judges a held
+/// cycle at this tree, a pass with the unit read as its hold requires, with the same lines for both.
+///
+/// The wrong forms this turns away: a check whose answer changes with the owner's line, a line that
+/// stands for a pass, and an owner whose hold does not stand where its line did not leave.
+#[test]
+fn the_check_reads_no_line_of_the_owner_and_judges_a_cycle_behind_the_line_as_one_without_it() {
+    let _memory = crate::host::plan::tests::holding_mib(690);
+    for instant in [Instant::SuffixWrite, Instant::SegmentLanded] {
+        let name = instant.name();
+        let mut answers = Vec::new();
+        for takes in [true, false] {
+            let row = format!("{name}, a printer that takes the line: {takes}");
+            let setup = owner_setup();
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let (print, heard) = hearing(&setup.state, &rig, takes);
+            let hung = hung_saying(&setup, &mut rig, instant, (true, false), Some(print));
+            let dir = setup.state.as_path();
+            let at_park = (hung.at_park).unwrap_or_else(|| panic!("{row}: {:?}", hung.tenured));
+            let trip = at_park.trip.clone().expect("the trip record at the park");
+            let mut heard = heard.borrow_mut();
+            assert_eq!(heard.len(), 1, "{row}: the printer is asked once");
+            let said = heard.remove(0);
+            let handed = (!said.bytes.is_empty(), said.taken);
+            assert_eq!(handed, (takes, Ok(Some(trip.clone()))), "{row}");
+            assert_eq!(Trip::standing(dir), Ok(Some(trip)), "{row}: the hold");
+            let cell = passing_cell();
+            let unjudged = |place: &str| {
+                let (result, _) = checked_at(dir, instant, &cell);
+                let (ok, reason) = verdict(&result);
+                assert!(
+                    !ok,
+                    "{row}: {place}, no second start, and no pass: {reason}"
+                );
+                reason.to_owned()
+            };
+            let returned = unjudged("behind the park that returned");
+            said.left.laid_back(dir);
+            let ended = unjudged("ended at the place of its line");
+            restarted(dir);
+            let scratch = Scratch::new();
+            let host = hosted(&scratch);
+            let node = prebind(&host, &said.left.medium, Fault::None);
+            bound(&setup, &scratch, &host, Some(node));
+            let (result, tags) = checked_at(dir, instant, &cell);
+            assert_eq!(verdict(&result), (true, "Warm"), "{row}: as at this tree");
+            answers.push((returned, ended, tags));
+        }
+        assert_eq!(answers[0], answers[1], "{name}: with the line and without");
     }
 }
 

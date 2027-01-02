@@ -15,15 +15,15 @@ use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::commands::{
-    Cased, Worded, admitted, arms, carried, earlier, one_exercise, owner_under, reached, recorded,
-    start_under, worded,
+    Cased, Worded, admitted, arms, carried, earlier, holding, one_exercise, owner_under, reached,
+    recorded, start_under, worded,
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
-use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
+use super::hold::{self, Armed, Arming, Header, TRIP, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named, observed};
 use super::instants::{self, Given};
-use super::owner_tests::{Doubled, Run, rig, shape};
+use super::owner_tests::{Doubled, Run, rig, shape, widened};
 use super::reading::{Observed, READING, Report, Road, Start, launched};
 use super::reading_tests::By;
 use crate::bind::authority_tests::owner_setup;
@@ -1949,4 +1949,58 @@ fn a_workload_that_changed_behind_the_start_s_first_read_is_turned_down_ahead_of
             assert!(told.contains(changed), "{told}");
         },
     );
+}
+
+/// A control cycle arms no hold, so its owner has no line of a hold to say. Under the control arm a
+/// state's word arms nothing, the owner's own composition begins no record and arms no hold, and its
+/// tenure over the simulated disk opens, fills nothing of a record and stops clean: no writes record
+/// and no trip record stand behind it, and no wrapper of a hold ran. The twin under the event arm
+/// begins the record, whose first line behind its header states the regions of an armed hold.
+///
+/// The wrong form this turns away: a control cycle whose owner holds a write, or says that it does.
+#[test]
+fn a_control_cycle_arms_no_hold_and_its_owner_has_no_line_to_say() {
+    let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("no hold stands")) };
+    for (arm, held) in [(Some("control"), false), (Some("event"), true)] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let base = Base {
+            run: RUN.to_owned(),
+            cycle: CYCLE,
+            ..super::authority::based(setup.state.clone())
+        };
+        let word = words(arm, Some("segment-write"));
+        let armed = arms(&word, &base.state, (&base.run, base.cycle)).unwrap();
+        let named = held.then_some(Instant::SegmentWrite);
+        assert_eq!(armed, named.map_or(Armed::Nothing, Armed::First), "{arm:?}");
+        let start = start_record(&base, 1, "boot", (1, None, None), true);
+        state::publish(&base.state, &record_name("start", 1), start.as_bytes()).unwrap();
+        let arming = recorded(&base, 1, armed).unwrap();
+        let pattern = Run::of(1).pattern;
+        let arming = holding(arming, &widened(&shape()), pattern, unparked());
+        let (writes, trip) = (base.state.join(WRITES), base.state.join(TRIP));
+        if held {
+            assert!(matches!(arming, Arming::Recorded(_)), "{arm:?}");
+            let text = std::fs::read_to_string(&writes).unwrap();
+            let regions = text.lines().nth(1).expect("a line behind the header");
+            assert!(regions.starts_with("{\"armed\":"), "{arm:?}: {regions}");
+            continue;
+        }
+        assert!(
+            matches!(arming, Arming::Plain),
+            "{arm:?}: no record, no hold"
+        );
+        let run = By(&setup, Run::of(1));
+        let (tenured, latched) = hold::tenured(&mut rig, Doubled::new(), arming, run);
+        assert_eq!(
+            (tenured.open, &tenured.stopped, latched),
+            (Opened::Cold, &Stopped::Clean, false),
+            "{tenured:?}"
+        );
+        assert!(
+            !writes.exists() && !trip.exists(),
+            "{arm:?}: no record of a hold"
+        );
+    }
 }

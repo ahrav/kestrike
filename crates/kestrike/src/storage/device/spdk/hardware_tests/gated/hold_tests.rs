@@ -16,8 +16,8 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes,
-    pending, standing,
+    HOLDS, Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES,
+    Writes, pending, standing, written_once,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -5126,5 +5126,657 @@ fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_w
         ]
         .map(|(owner, kind)| first[owner].get(&record_name(kind, 1)).copied());
         assert_eq!(stood, [Some(true); 6], "{first:?}");
+    });
+}
+
+/// What a case's printer was handed, with what stood in the act of the write: the trip record as a
+/// reader takes it, and the count of the park's calls.
+struct Said {
+    bytes: Vec<u8>,
+    taken: Result<Option<Trip>, String>,
+    parks: u32,
+}
+
+/// The printer of a case's hold.
+type Printer = Box<dyn FnMut(&[u8]) -> io::Result<()>>;
+
+/// A [`Holding`] armed as [`holding`] arms it, or as a point's where `point`, whose hold hands its
+/// owner's line to the printer that `print` makes of the case's directory and of the count of the
+/// park's calls. The hold's turn ticks the device.
+fn printing(
+    instant: Instant,
+    point: bool,
+    print: impl FnOnce(&Path, &Rc<Cell<u32>>) -> Printer,
+) -> Holding {
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    if point {
+        writes.pointed();
+    }
+    let (disk, control) = attached(config_for(29));
+    let parks = Rc::new(Cell::new(0_u32));
+    let (parked, device) = (Rc::clone(&parks), control.clone());
+    let park = Box::new(move || parked.set(parked.get() + 1));
+    let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+    hold.turn = Box::new(move || device.tick(64));
+    hold.print = print(scratch.path(), &parks);
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let writes = Rc::new(RefCell::new(writes));
+    let held = HoldAt::new(disk, Rc::clone(&writes));
+    Holding {
+        scratch,
+        writes,
+        held,
+        control,
+        parks,
+    }
+}
+
+/// A [`Holding`] whose printer keeps each line it is handed ([`Said`]): a state's hold, or a point's
+/// where `point`.
+fn saying_as(instant: Instant, point: bool) -> (Holding, Rc<RefCell<Vec<Said>>>) {
+    let said: Rc<RefCell<Vec<Said>>> = Rc::default();
+    let heard = Rc::clone(&said);
+    let case = printing(instant, point, move |dir, parks| {
+        let (dir, parks) = (dir.to_path_buf(), Rc::clone(parks));
+        Box::new(move |line| {
+            heard.borrow_mut().push(Said {
+                bytes: line.to_vec(),
+                taken: Trip::standing(&dir),
+                parks: parks.get(),
+            });
+            Ok(())
+        })
+    });
+    (case, said)
+}
+
+/// [`saying_as`] for a state's hold.
+fn saying(instant: Instant) -> (Holding, Rc<RefCell<Vec<Said>>>) {
+    saying_as(instant, false)
+}
+
+/// The five members that the line `text` states behind [`HOLDS`], where `text` is that one line: a
+/// line feed, the word, one JSON object of exactly those members and the line's end, with no line
+/// feed between.
+fn said_of(text: &[u8]) -> Option<(String, u64, u64, String, String)> {
+    let text = std::str::from_utf8(text).ok()?;
+    let line = text.strip_prefix('\n')?.strip_suffix('\n')?;
+    let stated = line.strip_prefix(HOLDS)?.strip_prefix(' ')?;
+    let value: Value = serde_json::from_str(stated).ok()?;
+    let whole = !line.contains('\n') && value.as_object()?.len() == 5;
+    whole.then_some(())?;
+    Some((
+        value["run"].as_str()?.to_owned(),
+        value["cycle"].as_u64()?,
+        value["ordinal"].as_u64()?,
+        value["started"].as_str()?.to_owned(),
+        value["instant"].as_str()?.to_owned(),
+    ))
+}
+
+/// The five members a line of the cases' own tenure states under `instant`, by the cases' header.
+fn said_under(instant: Instant) -> (String, u64, u64, String, String) {
+    (
+        super::super::cell::sim::RUN.to_owned(),
+        super::super::cell::sim::CYCLE,
+        1,
+        sha256_of(b"the record of the start 1"),
+        instant.name().to_owned(),
+    )
+}
+
+/// THE-LINE at the hold. The owner says that its hold stands in one line, once, behind a publish that
+/// is confirmed and ahead of the park. Over the steps of the standing case of the publish's order:
+/// where each step passes, the printer is handed one line, and in the act of that write a reader
+/// takes the trip record, so no mark stands, and the park has not been called; the line states the
+/// run, the cycle, the start, the start record's digest and the state of the cases' tenure. Where the
+/// mark is not proven durable, where a step of the trip record's own publish fails, where the entry
+/// is stranded behind a failed publish, and where another writer's entry stands at the mark's name at
+/// the removal, the printer is handed nothing and no park is called. Where a step of the mark's
+/// removal fails behind the mark's leaving its name, the owner parks as it did and says no line: its
+/// publish is not confirmed. A hold's line that does not append leaves no line of the owner either.
+///
+/// The wrong forms this turns away: a line ahead of the publish, which the look in the act of the
+/// write finds with no record; a line behind a publish that failed; and a line behind a removal of
+/// the mark that did not return.
+#[test]
+fn the_owner_says_its_hold_in_one_line_only_behind_a_confirmed_publish_and_ahead_of_the_park() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Row {
+        Whole,
+        Step(usize),
+        Stranded,
+        Replaced,
+        Unappended,
+    }
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    let (sync, unlink) = (RecordStep::DirectorySync, RecordStep::Unlink);
+    let steps = [
+        sync,
+        RecordStep::FileSync,
+        RecordStep::Rename,
+        sync,
+        unlink,
+        sync,
+    ];
+    let rows = [Row::Whole]
+        .into_iter()
+        .chain((0..steps.len()).map(Row::Step))
+        .chain([Row::Stranded, Row::Replaced, Row::Unappended]);
+    for row in rows {
+        let held = Instant::ActivationWrite;
+        let (mut case, said) = saying(held);
+        let dir = case.scratch.path().to_path_buf();
+        let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
+        let outcomes = match row {
+            Row::Step(at) => {
+                let ahead = steps[..at].iter().filter(|step| **step == steps[at]);
+                let passes = ahead.map(|step| (*step, Scripted::Pass));
+                passes.chain([(steps[at], eio)]).collect()
+            }
+            // The publish fails at its directory's sync, and the removal of the entry at its unlink.
+            Row::Stranded => vec![(sync, Scripted::Pass), (sync, eio), (unlink, eio)],
+            Row::Whole | Row::Replaced | Row::Unappended => Vec::new(),
+        };
+        let replaced = Cell::new(row != Row::Replaced);
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                // Behind the trip record's own publish another writer's file takes the mark's name.
+                if step == sync && trip.exists() && !replaced.replace(true) {
+                    std::fs::remove_file(&mark).unwrap();
+                    std::fs::write(&mark, b"another writer's\n").unwrap();
+                }
+            }),
+        }));
+        if row == Row::Unappended {
+            std::fs::rename(dir.join(WRITES), dir.join("moved")).unwrap();
+        }
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "{row:?}: the write is kept");
+        let said = said.borrow();
+        let parked = match row {
+            Row::Whole => true,
+            // A step of the mark's removal fails behind the mark's leaving its name.
+            Row::Step(at) => at > 3,
+            Row::Stranded | Row::Replaced | Row::Unappended => false,
+        };
+        let stood = (true, parked, u32::from(parked));
+        assert_eq!(case.stands(), stood, "{row:?}: premise: {reached:?}");
+        if row != Row::Whole {
+            assert!(
+                said.is_empty(),
+                "{row:?}: no line of the owner: {reached:?}"
+            );
+            case.stopped();
+            continue;
+        }
+        assert_eq!(said.len(), 1, "one line, once");
+        let line = &said[0];
+        assert_eq!(said_of(&line.bytes), Some(said_under(held)), "the line");
+        // The line's members are the record's own. Each name the line states is one that the trip
+        // record, read from its name, states, with the record's value; the record's other members
+        // are the ones that state the held write and the record's form, by name, so a member that
+        // the record gains is weighed against the line here.
+        let record = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        let record: Value = serde_json::from_str(record.trim_end()).unwrap();
+        let text = std::str::from_utf8(&line.bytes).unwrap();
+        let stated: Value = serde_json::from_str(&text[HOLDS.len() + 2..]).unwrap();
+        let (record, stated) = (record.as_object().unwrap(), stated.as_object().unwrap());
+        for (name, value) in stated {
+            assert_eq!(record.get(name), Some(value), "{name}: the record's member");
+        }
+        let mut beside: Vec<&str> = (record.keys())
+            .filter(|name| !stated.contains_key(*name))
+            .map(String::as_str)
+            .collect();
+        beside.sort_unstable();
+        let write = [
+            "authority",
+            "coverage",
+            "form",
+            "kept",
+            "len",
+            "new",
+            "old",
+            "prefixes",
+            "record",
+            "start",
+        ];
+        assert_eq!(beside, write, "the members the line leaves to the record");
+        let taken = line.taken.as_ref().map(|trip| trip.is_some());
+        assert_eq!(
+            (taken, line.parks),
+            (Ok(true), 0),
+            "in the act of the write: a confirmed record and no park yet"
+        );
+        assert_eq!(pending(&dir), Ok(false), "no mark behind the line");
+        case.stopped();
+    }
+}
+
+/// THE-LINE leaves only the owner whose own hold of a state stands. An arming that ended says no
+/// line: a read at the hold that the driver refuses, and a landed write whose completion states no
+/// whole transfer, each leave their `unheld` line, no trip record, no park and no line of the owner.
+/// The twin of each row, with no fault, holds and says its one line. A point's hold stands, parks and
+/// says no line, for a kept and for a landed point and for a point that is no state of the nine: the
+/// relay of a crash exercise's fill says that instant.
+///
+/// The wrong forms this turns away: a line for an arming that ended, and a line of the owner beside
+/// the crash relay's own.
+#[test]
+fn an_arming_that_ended_and_a_point_s_hold_say_no_line() {
+    let failed = DeviceStatus::Kernel(-5);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let arena = arena_with(4, 10);
+    let buffers: Vec<_> = (0..10_u8)
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].fill(number + 1);
+            buffer
+        })
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for (instant, ended) in [
+        (Instant::ActivationWrite, true),
+        (Instant::ActivationWrite, false),
+        (Instant::SegmentLanded, true),
+        (Instant::SegmentLanded, false),
+    ] {
+        let row = format!("{}, its arming ended: {ended}", instant.name());
+        let (mut case, said) = saying(instant);
+        let unit = if instant.keeps() { 8 } else { 40 };
+        if ended && instant.keeps() {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let _ = unsafe { case.held.submit_write(token(1), units(unit, 1), memory(0)) };
+        if ended && !instant.keeps() {
+            case.control.fault(token(1), Fault::Status(failed));
+        }
+        let _ = case.completions();
+        let lines = case.lines();
+        let (unheld, held) = (stated(&lines, "unheld"), stated(&lines, "held"));
+        let stands = (case.trip().is_some(), case.stands().2);
+        match ended {
+            true => {
+                assert_eq!((unheld.len(), held.len()), (1, 0), "{row}: {lines:?}");
+                assert_eq!(stands, (false, 0), "{row}");
+                assert!(said.borrow().is_empty(), "{row}: no line of the owner");
+            }
+            false => {
+                assert_eq!((unheld.len(), held.len()), (0, 1), "{row}: {lines:?}");
+                assert_eq!(stands, (true, 1), "{row}");
+                let said = said.borrow();
+                let lines: Vec<_> = said.iter().map(|line| said_of(&line.bytes)).collect();
+                assert_eq!(lines, [Some(said_under(instant))], "{row}: one line");
+            }
+        }
+        case.stopped();
+    }
+    // The writes of the standing case of the points, in its order, and the write each point holds.
+    let order = [8_u64, 0, 9, 40, 21, 13, 44, 36, 22, 23];
+    for (instant, at) in [
+        (Instant::SegmentWrite, 6),
+        (Instant::HeaderLanded, 7),
+        (Instant::SuffixLanded, 8),
+        (Instant::CheckpointWrite, 5),
+    ] {
+        let name = instant.name();
+        let (mut case, said) = saying_as(instant, true);
+        for (number, unit) in order.iter().enumerate() {
+            // SAFETY: as above.
+            let _ = unsafe {
+                let token = token(number as u64 + 1);
+                case.held
+                    .submit_write(token, units(*unit, 1), memory(number))
+            };
+            let _ = case.picked();
+        }
+        let _ = case.picked();
+        let held = case.trip().map(|trip| trip.start);
+        assert_eq!(held, Some(order[at] * UNIT), "{name}: premise: the hold");
+        assert_eq!(case.stands(), (true, true, 1), "{name}: premise: the park");
+        assert!(
+            said.borrow().is_empty(),
+            "{name}: a point's hold says no line"
+        );
+        case.stopped();
+    }
+}
+
+/// THE-LINE states the trip record's own values. For a trip record of each of two launches of one
+/// unit name, the same run, cycle and start behind a wipe, whose start records differ, the line
+/// states the five members by which the record names its tenure, each with the value the record's
+/// own line states under that name, and nothing else: the two lines differ in `started` alone, so a
+/// reader of a journal that holds both tells the earlier launch's line from the later one's. The text
+/// holds two line feeds, its first byte and its last, so no part of it that a cut write left ends a
+/// line. The state is the record's: a record of another state than the one the process's word of the
+/// instant names gives its own state's name.
+///
+/// The wrong form this turns away: a line whose state, or another member, comes from elsewhere than
+/// the trip record, such as the word the arming read.
+#[test]
+fn the_line_states_the_trip_record_s_own_values_and_no_word_of_the_arming() {
+    let digest = sha256_of(&[0x5a; IO_UNIT]);
+    let launched = |record: &[u8], instant: Instant| {
+        let kept = instant.keeps();
+        Trip {
+            of: Header {
+                started: sha256_of(record),
+                instant,
+                ..header()
+            },
+            kept,
+            start: 40 * UNIT,
+            len: UNIT as u32,
+            old: vec![digest.clone()],
+            new: vec![digest.clone()],
+            prefixes: match kept {
+                true => Vec::new(),
+                false => Trip::prefixes(&[0x5a; IO_UNIT]),
+            },
+            removed: Vec::new(),
+        }
+    };
+    let members = ["run", "cycle", "ordinal", "started", "instant"];
+    let stated = |trip: &Trip| -> Vec<Value> {
+        let record: Value = serde_json::from_str(trip.line().trim_end()).unwrap();
+        members.map(|member| record[member].clone()).to_vec()
+    };
+    let said = |trip: &Trip| -> Vec<Value> {
+        let text = trip.said();
+        assert_eq!(text.matches('\n').count(), 2, "{text:?}");
+        assert!(
+            text.starts_with("\nHOLDS {") && text.ends_with("}\n"),
+            "{text:?}"
+        );
+        let value: Value = serde_json::from_str(&text[HOLDS.len() + 2..]).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), members.len(), "{text:?}");
+        members.map(|member| value[member].clone()).to_vec()
+    };
+    for instant in Instant::ALL {
+        let name = instant.name();
+        let earlier = launched(b"the record of the start 1, ahead of the wipe", instant);
+        let later = launched(b"the record of the start 1, behind the wipe", instant);
+        let (first, second) = (said(&earlier), said(&later));
+        assert_eq!(first, stated(&earlier), "{name}: the earlier launch");
+        assert_eq!(second, stated(&later), "{name}: the later launch");
+        assert_eq!(second[4], json!(name), "{name}: the record's state");
+        let differing: Vec<_> = (0..members.len())
+            .filter(|at| first[*at] != second[*at])
+            .map(|at| members[at])
+            .collect();
+        assert_eq!(differing, ["started"], "{name}");
+    }
+}
+
+/// A writer that takes `room` bytes and then refuses every write.
+struct Cut {
+    taken: Vec<u8>,
+    room: usize,
+    writes: u32,
+}
+
+impl io::Write for Cut {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        let part = bytes.len().min(self.room);
+        if part == 0 {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.taken.extend_from_slice(&bytes[..part]);
+        self.room -= part;
+        Ok(part)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A line that is cut short is not there to be read as whole, and its owner parks all the same. The
+/// hold's printer hands the line, by the owner's own one write ([`written_once`]), to a writer that
+/// takes a part of it: no byte, the line feed ahead of the word, a part of the object, and all but the
+/// line's end. The writer is asked once: behind a short count no second write follows, so the bytes
+/// of a line that left stand together and no rest follows a part. What the writer
+/// took ends no line, since the text's only line feed behind its first byte is its last, so a reader
+/// that takes a line with its end takes none. The hold stands in each row: the trip record is
+/// confirmed, the record is latched and the park is called once. The twin, a writer with room for the
+/// whole text, takes the line with its end.
+///
+/// The wrong forms this turns away: an owner that does not park, or that withdraws its hold, where its
+/// line does not leave whole, and a line whose rest is sent behind a part, with room between the two
+/// for another writer's bytes.
+#[test]
+fn a_line_that_is_cut_short_has_no_line_s_end_and_its_owner_parks() {
+    let held = Instant::ActivationWrite;
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let whole = Trip {
+        of: Header {
+            instant: held,
+            ..header()
+        },
+        kept: true,
+        start: 8 * UNIT,
+        len: UNIT as u32,
+        old: Vec::new(),
+        new: Vec::new(),
+        prefixes: Vec::new(),
+        removed: Vec::new(),
+    }
+    .said()
+    .len();
+    for room in [0, 1, 40, whole - 1, whole] {
+        let taken: Rc<RefCell<(Vec<u8>, u32)>> = Rc::default();
+        let kept = Rc::clone(&taken);
+        let mut case = printing(held, false, move |_, _| {
+            Box::new(move |line| {
+                let mut out = Cut {
+                    taken: Vec::new(),
+                    room,
+                    writes: 0,
+                };
+                let wrote = written_once(&mut out, line);
+                *kept.borrow_mut() = (out.taken, out.writes);
+                wrote
+            })
+        });
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        assert!(kept.is_err(), "a room of {room}: the write is kept");
+        assert_eq!(case.stands(), (true, true, 1), "a room of {room}: the hold");
+        assert!(case.trip().is_some(), "a room of {room}: the trip record");
+        let (taken, writes) = &*taken.borrow();
+        assert_eq!(
+            (taken.len(), *writes),
+            (room, 1),
+            "a room of {room}: one write"
+        );
+        let ended = taken.len() > 1 && taken.ends_with(b"\n");
+        assert_eq!(ended, room == whole, "a room of {room}: a line's end");
+        let line = (room == whole).then(|| said_under(held));
+        assert_eq!(said_of(taken), line, "a room of {room}");
+        case.stopped();
+    }
+}
+
+/// `topped_up` fills the pipe of the write end `out` until a write of one byte would wait, through an
+/// open of its own that does not block, and returns the count of the bytes it added.
+fn topped_up(out: &std::io::PipeWriter) -> usize {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let again = format!("/proc/self/fd/{}", out.as_raw_fd());
+    let mut filling = std::fs::OpenOptions::new();
+    let mut filling = (filling.write(true).custom_flags(libc::O_NONBLOCK))
+        .open(again)
+        .unwrap();
+    let mut wrote = 0;
+    for block in [&[0_u8; 4096][..], &[0_u8]] {
+        loop {
+            match filling.write(block) {
+                Ok(some) => wrote += some,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe's filling: {:?}", error.kind()),
+            }
+        }
+    }
+    wrote
+}
+
+/// An owner whose standard output does not take its line parks all the same and keeps its hold. The
+/// child runs the real hold with the printer an arming gives, the owner's own, over its own
+/// descriptor 1, which each row sets: a pipe with room, a full pipe whose reader stays open, a pipe
+/// whose reader is gone, a device with no room and a closed descriptor. In each row the write is
+/// kept, the trip record stands confirmed, the record is latched and the park is called once. The
+/// pipe with room holds the whole line once and no other byte. The full pipe holds, once it is
+/// drained behind the park, the bytes that filled it and no byte of the line: the owner made no
+/// second try and waited on no reader. Beside another writer of descriptor 1, a thread that writes
+/// bytes with no line feed while the owner reaches its hold, the line begins at its own line feed
+/// inside that writer's bytes and stands together to its end: it left in one write, and a reader
+/// takes it whole.
+///
+/// The wrong forms this turns away: an owner that waits on its standard output in the place of its
+/// park, one that ends or withdraws its record where the write fails, a line that leaves later, and a
+/// line that a reader cannot tell from the text it began in.
+#[test]
+fn an_owner_whose_standard_output_takes_no_byte_parks_all_the_same_and_keeps_its_hold() {
+    use std::io::Read;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Row {
+        Room,
+        Full,
+        Gone,
+        NoSpace,
+        Closed,
+    }
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::gated::hold_tests::",
+        "an_owner_whose_standard_output_takes_no_byte_parks_all_the_same_and_keeps_its_hold",
+    );
+    crate::exact_child::run(id, Duration::from_secs(120), || {
+        let held = Instant::ActivationWrite;
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let first = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+        for row in [Row::Room, Row::Full, Row::Gone, Row::NoSpace, Row::Closed] {
+            let mut case = holding(held);
+            let (pipe, out) = std::io::pipe().unwrap();
+            let filled = match row {
+                Row::Full => topped_up(&out),
+                _ => 0,
+            };
+            let mut pipe = (row != Row::Gone).then_some(pipe);
+            let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+            let full = full.unwrap();
+            let set = match row {
+                Row::Room | Row::Full | Row::Gone => out.as_raw_fd(),
+                Row::NoSpace | Row::Closed => full.as_raw_fd(),
+            };
+            // SAFETY: Both descriptors are open across the call, and `dup2` changes the descriptor
+            // table alone. The child runs this one case, so no other thread writes descriptor 1.
+            assert_eq!(unsafe { libc::dup2(set, 1) }, 1, "{row:?}");
+            if row == Row::Closed {
+                // SAFETY: Descriptor 1 is this case's own, and no other thread of the child uses it.
+                assert_eq!(unsafe { libc::close(1) }, 0, "{row:?}");
+            }
+            drop((out, full));
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+            let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+            // SAFETY: As above; descriptor 1 names the case's first standard output again.
+            assert_eq!(unsafe { libc::dup2(first.as_raw_fd(), 1) }, 1, "{row:?}");
+            assert!(kept.is_err(), "{row:?}: the write is kept");
+            assert_eq!(case.stands(), (true, true, 1), "{row:?}: the hold");
+            assert!(case.trip().is_some(), "{row:?}: the trip record");
+            // Descriptor 1 was the pipe's last write end, so the read ends at what the pipe holds.
+            let mut left = Vec::new();
+            if let Some(pipe) = pipe.as_mut() {
+                pipe.read_to_end(&mut left).unwrap();
+            }
+            match row {
+                Row::Room => assert_eq!(said_of(&left), Some(said_under(held)), "{row:?}"),
+                Row::Full => {
+                    let untouched = left.len() == filled && left.iter().all(|byte| *byte == 0);
+                    assert!(untouched, "{row:?}: {} bytes of {filled}", left.len());
+                }
+                Row::Gone | Row::NoSpace | Row::Closed => assert!(left.is_empty(), "{row:?}"),
+            }
+            case.stopped();
+        }
+        // Another writer of descriptor 1: a thread that writes bytes with no line feed, a small
+        // write at a time, while the owner reaches its hold. Its bytes stay below a pipe's least
+        // room, so the poll finds the descriptor ready.
+        let mut case = holding(held);
+        let (mut pipe, out) = std::io::pipe().unwrap();
+        // SAFETY: As above.
+        assert_eq!(unsafe { libc::dup2(out.as_raw_fd(), 1) }, 1, "beside");
+        drop(out);
+        let (ended, wrote) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let kept = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let noise = [b'x'; 64];
+                while !ended.load(Ordering::Acquire) && wrote.load(Ordering::Acquire) < 16 << 10 {
+                    // SAFETY: `noise` is readable for its length through the call.
+                    let took = unsafe { libc::write(1, noise.as_ptr().cast(), noise.len()) };
+                    assert_eq!(took, noise.len() as isize, "the other writer's write");
+                    wrote.fetch_add(noise.len(), Ordering::AcqRel);
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            while wrote.load(Ordering::Acquire) == 0 {
+                std::thread::yield_now();
+            }
+            // SAFETY: as in the rows above.
+            let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+            ended.store(true, Ordering::Release);
+            kept
+        });
+        // SAFETY: As above; descriptor 1 names the case's first standard output again.
+        assert_eq!(unsafe { libc::dup2(first.as_raw_fd(), 1) }, 1, "beside");
+        assert!(kept.is_err(), "beside: the write is kept");
+        assert_eq!(case.stands(), (true, true, 1), "beside: the hold");
+        let mut left = Vec::new();
+        pipe.read_to_end(&mut left).unwrap();
+        let feeds: Vec<usize> = (0..left.len()).filter(|at| left[*at] == b'\n').collect();
+        let [from, to] = feeds[..] else {
+            panic!("beside: the line's two line feeds and no other: {feeds:?}");
+        };
+        assert!(
+            from > 0,
+            "beside: the line begins inside the other writer's bytes"
+        );
+        let line = said_of(&left[from..=to]);
+        assert_eq!(
+            line,
+            Some(said_under(held)),
+            "beside: the line stands together"
+        );
+        let other = left[..from].iter().chain(&left[to + 1..]);
+        assert!(
+            other.clone().all(|byte| *byte == b'x'),
+            "beside: the other bytes"
+        );
+        assert_eq!(other.count(), wrote.load(Ordering::Acquire), "beside");
+        case.stopped();
     });
 }
