@@ -5014,21 +5014,24 @@ fn a_takeover_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind_its_co
     );
 }
 
-/// The page count across a rerun. C's takeover runs over a record that a writer outside the product lowers from
-/// two pages to one at Report #2, as in the case above, and whatever that takeover returned, the record then
-/// stands at C's tenure with one page, C's pair holds, and the second page stands above its first version, with
-/// a fence of the predecessor's session and one entry that one write laid. C's same-host restart has that count alone. It finds its
-/// own pair holding, bumps, preempts itself and fences the one page the record counts, and its fence then reads
-/// the key one past the count and refuses: `Coverage` of `Malformed` at page 1, held at the bumped tenure with no
-/// flip. The second page keeps its bytes, and the first carries the refused tenure's fence.
+/// NOT KEPT: the page count across a rerun, on a host that kept no record. C's takeover runs over a record that
+/// a writer outside the product lowers from two pages to one at Report #2, as in the case above, and whatever
+/// that takeover returned, the record then stands at C's tenure with one page, C's pair holds, and the second
+/// page stands above its first version, with a fence of the predecessor's session and one entry that one write
+/// laid. C's same-host restart runs here under a store client that kept nothing, so it has that count alone. It
+/// finds its own pair holding, bumps, preempts itself, fences the one page the record counts and completes at the
+/// bumped tenure with a coverage of one page. The second page keeps its bytes under no fence of that tenure.
 ///
-/// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
-/// completes the restart over one page and fails the `expect_err`: the invalidation on the second page is then in
-/// no coverage the tenure asks.
+/// What is lost: an invalidation acknowledged on the second page, for which the fixture's entry stands, is in no
+/// coverage that the completed tenure asks. A start of the host that kept the committed record is turned down
+/// ahead of this (`starts_tests`); this case is the start that kept none.
+///
+/// The assertion that turns once a coverage page names the count it was written under: the `expect` of a
+/// completed restart becomes an `expect_err`. The fence under a count of one reads page 0, which was written
+/// under two pages, and hands no coverage out; the unit that brings the page's count names that refusal.
 #[test]
-fn the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence() {
-    use crate::failover::restart::{Check as Restarting, Refused as Held};
-    use crate::storage::page_coverage::Withdraw;
+fn not_kept_the_restart_behind_a_takeover_over_a_lowered_page_count_completes_over_one_page_on_a_host_that_kept_nothing()
+ {
     use crate::storage::store_tests::page;
     let store = restart_tests::store(shard_record(), with_c());
     fence_owner(&store);
@@ -5051,19 +5054,19 @@ fn the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence(
     );
 
     let mut restarting = Card::new(c_pair(), &reservation);
-    let refused = restart_tests::restart_of(shard(), holder_of(c_host()))
+    let restarted = restart_tests::restart_of(shard(), holder_of(c_host()))
         .run(&mut client(&store), &stored_c(), &mut restarting)
-        .expect_err("the restart does not complete over the lowered count");
+        .expect("a start that kept nothing completes over the lowered count");
     let bumped = Target {
         attempts: own_target().attempts + 1,
         ..own_target()
     };
-    let held = Held {
-        check: Restarting::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
-        flip: None,
-        recovery: Some(bumped),
-    };
-    assert_eq!(refused, held);
+    assert_eq!(restarted.session().target(), bumped);
+    assert_eq!(
+        restarted.fencing().pages().get(),
+        1,
+        "the coverage counts the one page of the lowered record"
+    );
     assert_eq!(
         restarting.log, FULL,
         "the restart preempted itself ahead of its fence"
@@ -5076,7 +5079,7 @@ fn the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence(
     assert_eq!(
         page(&store, 0).fence,
         restart_tests::session_at_attempt(&shard_record(), bumped.attempts),
-        "the page below the count carries the refused tenure's fence"
+        "the page below the count carries the completed tenure's fence"
     );
 }
 

@@ -741,20 +741,26 @@ fn a_lineage_restart_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind
     );
 }
 
-/// The page count across the arm's rerun. The handoff target's restart runs over a record that a writer outside
-/// the product lowers from two pages to one once the lineage preempt completes, as in the case above, and
-/// whatever that restart returned, the record then stands at the bumped tenure with one page, the own pair
-/// holds, and the second page stands above its first version, with a fence of an earlier session and one entry
-/// that one write laid. The rerun has that count alone. It finds its own pair holding, bumps, preempts itself and fences
-/// the one page the record counts, and its fence then reads the key one past the count and refuses: `Coverage` of
-/// `Malformed` at page 1, held at the next tenure with no flip. The second page keeps its bytes, and the first
-/// carries the refused tenure's fence.
+/// NOT KEPT: the page count across the arm's rerun, on a host that kept no record. The handoff target's restart
+/// runs over a record that a writer outside the product lowers from two pages to one once the lineage preempt
+/// completes, as in the case above, and whatever that restart returned, the record then stands at the bumped
+/// tenure with one page, the own pair holds, and the second page stands above its first version, with a fence of
+/// an earlier session and one entry that one write laid. The rerun runs here under a store client that kept
+/// nothing, so it has that count alone. It finds its own pair holding, bumps, preempts itself, fences the one
+/// page the record counts and completes at the next tenure with a coverage of one page. The second page keeps
+/// its bytes under no fence of that tenure.
 ///
-/// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
-/// completes the rerun over one page and fails the `expect_err`.
+/// What is lost: an invalidation acknowledged on the second page, for which the fixture's entry stands, is in no
+/// coverage that the completed tenure asks. A rerun of the host that kept the committed record is turned down
+/// ahead of this (`the_start_behind_a_lineage_restart_turned_down_over_a_lowered_page_count_holds_with_no_bump`);
+/// this case is the rerun that kept none.
+///
+/// The assertion that turns once a coverage page names the count it was written under: the `expect` of a
+/// completed rerun becomes an `expect_err`. The fence under a count of one reads page 0, which was written
+/// under two pages, and hands no coverage out; the unit that brings the page's count names that refusal.
 #[test]
-fn the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_refuses_at_its_fence() {
-    use crate::storage::page_coverage::Withdraw;
+fn not_kept_the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_completes_over_one_page_on_a_host_that_kept_nothing()
+ {
     use crate::storage::store_tests::page;
     let store = seeded(named(), handed());
     invalidated_on_the_last_page(&store, session_at_attempt(&named(), 4));
@@ -775,15 +781,19 @@ fn the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_refuses_at_its_f
 
     let mut again = Card::new();
     again.entries = card.entries.clone();
-    let refused = restart()
+    let restarted = restart()
         .run(&mut client(&store), &sample(), &mut again)
-        .expect_err("the rerun does not complete over the lowered count");
-    let held = Refused {
-        check: Check::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
-        flip: None,
-        recovery: Some(Target::of(&shard_record(7))),
-    };
-    assert_eq!(refused, held);
+        .expect("a rerun that kept nothing completes over the lowered count");
+    assert_eq!(
+        restarted.session().target(),
+        Target::of(&shard_record(7)),
+        "the rerun completes one attempt on"
+    );
+    assert_eq!(
+        restarted.fencing().pages().get(),
+        1,
+        "the coverage counts the one page of the lowered record"
+    );
     assert_eq!(
         again.log, FULL,
         "the rerun preempted itself ahead of its fence"
@@ -796,7 +806,7 @@ fn the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_refuses_at_its_f
     assert_eq!(
         page(&store, 0).fence,
         session_at_attempt(&named(), 7),
-        "the page below the count carries the refused tenure's fence"
+        "the page below the count carries the completed tenure's fence"
     );
 }
 
@@ -1839,8 +1849,8 @@ fn registered_into_a_full_table() -> (Shared, Card) {
 /// device command and both pages at the bytes they held, and it reads `records` of the store class `successor`
 /// with the next step `hold`.
 ///
-/// A start that judges the record by itself alone bumps, preempts itself and is refused only where its fence
-/// reads the key one past the count, one `E` on: it fails the assertion of the tenure it holds at.
+/// A start that judges the record by itself alone bumps, preempts itself, fences the one page and completes over
+/// the lowered count, one `E` on: it fails the `expect_err` of the hold.
 #[test]
 fn the_start_behind_a_lineage_restart_turned_down_over_a_lowered_page_count_holds_with_no_bump() {
     use crate::failover::records::SuccessorRule;

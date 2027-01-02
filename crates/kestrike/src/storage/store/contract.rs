@@ -26,8 +26,7 @@ use crate::net::ownership::Shard;
 pub enum Key {
     Shard(Shard),
     Volume(VolumeId),
-    /// Coverage page `i` of the shard, `i < B`; and `i = B`, the key one past the page count, which a fence reads
-    /// and no tenure writes (PAGE-COUNT in `storage::cache::coverage`).
+    /// Coverage page `i` of the shard, `i < B`.
     Page(Shard, u16),
     /// The standby census of the AZ.
     Standbys(Zone),

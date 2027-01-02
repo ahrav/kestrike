@@ -179,8 +179,10 @@
 //!   stands, and a keep that no try made durable or that its process did not live to make. Such a start meets
 //!   no kept record, and its first read is judged alone: no first read of it compares a suffix, a cut, a page
 //!   count or a page cap with an earlier record; the client's read under it holds a checkpoint to the mark that
-//!   its host's log kept, as for the takeover's own last read, and the fence behind the restart's bump refuses a
-//!   lowered count at the key one past it and a raised one only where a key below it holds no page.
+//!   its host's log kept, as for the takeover's own last read. No step of such a start refuses a page count: no
+//!   stored item names the count that a shard's pages were written under, so a start that kept nothing fences the
+//!   pages that a lowered count names and completes over it (the cases named `not_kept` in `takeover::tests` and
+//!   `restart::lineage_tests`), and a page above that count then stands in no coverage the tenure asks.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the

@@ -66,11 +66,6 @@
 //! model admits the page fences ahead of the `fence` and in either order, and the traces take the code's: the
 //! preempt, both reads, then both writes. No owner serves the first tenure. No trace takes a `fallback`, a `reread`,
 //! a second successor or a second INVALIDATE.
-//!
-//! Behind its last page write the takeover's fence reads the key one past the record's page count. The model holds
-//! the pages of the count and takes no step for that read, so the coverage driver passes over it where the key holds
-//! no record or the empty page at its first version. A page count lowered below a page that a tenure wrote is
-//! outside the model.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -183,14 +178,6 @@ enum Driver {
     ReplacedEarly,
     /// `Owner::replaced` is not called.
     ReplacedDropped,
-    /// The takeover reads the key two past the record's page count behind its read of the key one past it.
-    FurtherRead,
-    /// The store holds, under the key one past the record's page count, a page that the first tenure fenced.
-    PastFenced,
-    /// The takeover reads the key one past the record's page count ahead of its first page read.
-    EarlyRead,
-    /// The takeover reads the key one past the record's page count a second time, behind its first read of it.
-    SecondRead,
 }
 
 /// The pair that holds the shared reservation.
@@ -209,8 +196,6 @@ struct Reading<S> {
     holder: Option<Pair>,
     reservation: Rc<RefCell<Reservation>>,
     early: Rc<Cell<bool>>,
-    /// The page count of the shard record, whose key the fence reads behind its last page write.
-    pages: u16,
 }
 
 impl<S: Store> Store for Reading<S> {
@@ -222,9 +207,6 @@ impl<S: Store> Store for Reading<S> {
             self.early.set(true);
             return Err(Unavailable);
         }
-        if let (Driver::EarlyRead, Key::Page(shard, 0)) = (self.driver, key) {
-            self.store.read(&Key::Page(*shard, self.pages))?;
-        }
         let mut item = self.store.read(key)?;
         if self.driver == Driver::CoverUnread
             && let (Key::Page(..), Some(item)) = (key, &mut item)
@@ -234,15 +216,6 @@ impl<S: Store> Store for Reading<S> {
             self.held.insert(*key, cover);
             page.saturated = false;
             item.value = page.encode();
-        }
-        if let Key::Page(shard, page) = key
-            && *page == self.pages
-        {
-            match self.driver {
-                Driver::FurtherRead => drop(self.store.read(&Key::Page(*shard, page + 1))?),
-                Driver::SecondRead => drop(self.store.read(key)?),
-                _ => {}
-            }
         }
         Ok(item)
     }
@@ -399,18 +372,6 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
         let acts: Vec<String> = match own {
             Step::Takeover => {
                 coverage.advance()?;
-                if driver == Driver::PastFenced {
-                    let past = Key::Page(record.shard, record.pages.get());
-                    let fenced = CoveragePage {
-                        fence: first.get(),
-                        ..CoveragePage::default()
-                    };
-                    let created = preserve
-                        .records()
-                        .clone()
-                        .write(&past, &Write::Create(fenced.encode()));
-                    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
-                }
                 let early = Rc::new(Cell::new(false));
                 let (ended, within) = coverage.within(|store| {
                     preserve.take_over(after, |world| Reading {
@@ -420,7 +381,6 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
                         holder: holder(&world.reservation),
                         reservation: Rc::clone(&world.reservation),
                         early: Rc::clone(&early),
-                        pages: record.pages.get(),
                     })
                 });
                 if early.get() {
@@ -720,44 +680,6 @@ fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
-}
-
-/// The driver passes over one read that the trace does not take: the takeover's read of the key one past the record's
-/// page count, once in the call, behind the call's last page write and where that key holds no page that a tenure
-/// wrote. Four departures each fail the replay at the read that the trace does not take. A takeover that also reads
-/// the key behind that one, a store that holds a page the first tenure fenced under the key, and a takeover that
-/// reads the key a second time each fail ahead of the first reply, state 16 of the trace. A takeover that reads the
-/// key ahead of its first page read fails ahead of the `fence` step, state 11: the takeover reads its pages behind
-/// its preempt, and the driver takes that step at the first page read.
-///
-/// A driver that passed over every read past the count replays the first row whole and the third, and in the
-/// second it meets the takeover's own refusal of the fenced page in the place of the read's state. One that passed
-/// over that key's read wherever it stands in the call replays the fourth row, and one that passed over it as often
-/// as it comes replays the third.
-#[test]
-fn a_read_past_the_page_count_fails_the_replay_but_for_the_fence_s_read_of_an_unwritten_key() {
-    const ACKED: &str = "witnessAckedExcludedRetained";
-    for (driver, error) in [
-        (
-            Driver::FurtherRead,
-            "state 16: a read of page 3 that the trace does not take",
-        ),
-        (
-            Driver::PastFenced,
-            "state 16: a read of page 2 that the trace does not take",
-        ),
-        (
-            Driver::SecondRead,
-            "state 16: a read of page 2 that the trace does not take",
-        ),
-        (
-            Driver::EarlyRead,
-            "state 11: a read of page 2 that the trace does not take",
-        ),
-    ] {
-        let ended = replay(run(ACKED), run(ACKED).json, driver);
-        assert_eq!(ended.err().as_deref(), Some(error), "{driver:?}");
-    }
 }
 
 /// The variable `name` of either model in a joint state as Quint wrote it.

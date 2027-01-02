@@ -12,7 +12,7 @@ use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
 use crate::storage::store::{Client, Item};
 
 const AHEAD_OF_THE_BUMP: usize = 5;
-const UNDISTURBED: u64 = 13;
+const UNDISTURBED: u64 = 12;
 
 fn awaiting() -> Volume {
     Volume {

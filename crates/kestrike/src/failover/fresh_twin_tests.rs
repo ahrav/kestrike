@@ -17,7 +17,7 @@ const ACQUIRE: usize = 8;
 const CONFIRM: usize = 13;
 const PAGES: usize = 14;
 const FENCE: usize = 16;
-const CLOSE: usize = 19;
+const CLOSE: usize = 18;
 
 struct Stands;
 
@@ -424,7 +424,7 @@ impl Road {
     }
 
     const fn close(self) -> usize {
-        self.pages() + 5
+        self.pages() + 4
     }
 
     const fn last(self) -> usize {

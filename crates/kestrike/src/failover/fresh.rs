@@ -207,8 +207,7 @@ pub enum Check {
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unfenced when `Fencing::fenced` ends, or `page` is the record's page count and the key
-    /// one past the count returned no value inside the fence's bounds (PAGE-COUNT in `storage::cache::coverage`).
+    /// Page `page` remains unfenced when `Fencing::fenced` ends.
     UnresolvedPage {
         page: u16,
     },

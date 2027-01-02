@@ -4038,26 +4038,9 @@ pub(crate) const RESTART_UNJUDGED: &str = "a restart cell lacks the incarnations
 /// ([`inherits`]), reads the volume record once more and the shard record three times more, after the bump and after
 /// Report #2; a takeover reads each record four times and writes the shard record once by its
 /// compare-and-swap; and the coverage fencing reads and writes each page at most
-/// `1 + (failover::restart::FENCE_ROUNDS - 1) * ceil(incarnation.pages / 16)` times, and reads the key one past the
-/// shard record's page count at most `failover::restart::FENCE_ROUNDS` times and never writes it. The fence asks
-/// that key again by its store's kind, and the fleet's store has no clock (no store of these histories gives
-/// `Store::pause` an instant), so the fence's rounds bound its reads here; under a store with a clock the fence's
-/// span and limit bound them, and this row does not state that bound.
-///
-/// The page keys are the fence's, so the table grants them only to an incarnation whose report shows that it
-/// reached its fence ([`reached_fence`]), and the key at the page count only to one whose rows also hold a write
-/// of every page below that count, since the fence reads that key behind its last page write. An incarnation
-/// that ended ahead of its fence, as one does at a bump or a compare-and-swap whose reply was unknown, is granted
-/// no page key.
-///
-/// The page rows are of the page forms that the fleet's histories seed: every page of a fleet shard stands in
-/// the present format, and over such pages a fence reads the key at the count behind its last page write alone.
-/// A fence over a page of format 1 that holds an entry or is saturated asks that key ahead of its write as
-/// well: a turn-down there sends reads of the key and no page write, and a write of the page that did not
-/// commit is followed by one more ask ahead of the next. The table grants neither, and no history of the fleet
-/// seeds such a page.
-/// `None` for a key no incarnation touches: another volume, another shard's record, a coverage page past the key
-/// at the shard record's page count, or a page key of an incarnation the table grants none.
+/// `1 + (failover::restart::FENCE_ROUNDS - 1) * ceil(incarnation.pages / 16)` times.
+/// `None` for a key no incarnation touches: another volume, another shard's record, or a coverage page at or past
+/// the shard record's page count.
 fn restart_intended(
     report: &super::Report,
     key: &crate::storage::store::Key,
@@ -4072,46 +4055,13 @@ fn restart_intended(
         (false, true) => (5, 5),
         (false, false) => (4, 2),
     };
-    let own = |of: &Shard| of.get() == incarnation.shard;
     match key {
         Key::Volume(of) if *of == incarnation.volume => Some((volume, 0)),
-        Key::Shard(of) if own(of) => Some((shard, 1)),
-        Key::Page(of, _) if !own(of) || !reached_fence(incarnation) => None,
-        Key::Page(_, page) if *page < incarnation.pages => Some((fence, fence)),
-        Key::Page(of, page) if *page == incarnation.pages => {
-            let written = |page| {
-                sent_on(incarnation, |key| *key == Key::Page(*of, page))
-                    .is_some_and(|(_, writes)| writes >= 1)
-            };
-            (0..incarnation.pages).all(written).then_some((rounds, 0))
+        Key::Shard(of) if of.get() == incarnation.shard => Some((shard, 1)),
+        Key::Page(of, page) if of.get() == incarnation.shard && *page < incarnation.pages => {
+            Some((fence, fence))
         }
         _ => None,
-    }
-}
-
-/// Whether `incarnation`'s report shows that it reached its coverage fence, by its ending: it returned a tenure,
-/// which a sequence hands out only behind its whole fence (`Ending::Tenure`, `Ending::Unopened`,
-/// `Ending::Discarded`); or it was refused at the coverage check, the fence's own refusal; or, a restart, at the
-/// confirmation, the closing write that stands behind a restart's fence. Every other check of a restart and of a
-/// takeover stands ahead of the fence, the bump and the compare-and-swap among them. The coverage check also names
-/// a page cap that a sequence's last read refused ahead of the fence, which sends no page request. And one ending
-/// behind the fence is not read: a recovery that succeeded behind its whole fence and whose fencer kept its driver
-/// ends held with no check, which the fleet logs as `Ending::Refused` with no check and a held tenure, and the
-/// table grants that run no page key though it fenced.
-fn reached_fence(incarnation: &super::restarting::Incarnation) -> bool {
-    use super::restarting::Ending;
-    use crate::failover::report::RecoveryCheck;
-    match incarnation.ending {
-        Ending::Tenure { .. } | Ending::Unopened | Ending::Discarded => true,
-        Ending::Refused {
-            check: Some(RecoveryCheck::Coverage),
-            ..
-        } => true,
-        Ending::Refused {
-            check: Some(RecoveryCheck::Confirm),
-            ..
-        } => !incarnation.takeover,
-        _ => false,
     }
 }
 

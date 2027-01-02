@@ -175,10 +175,10 @@
 //!   holds the checkpoint to the mark that its host's log kept, the checkpoint it adopted and the presence it
 //!   last observed (`Watermark::check_checkpoint` and `Watermark::check_presence` in
 //!   `storage::store::watermark`), and withdraws on a regression. Step 1 refuses a suffix beside no checkpoint
-//!   ([`Check::SuffixOnly`]). A page count below a page that holds an acknowledged invalidation is refused where
-//!   the tenure sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind the bump and the self
-//!   preempt, and a count above the shard's pages where the fence reads a page that the store holds no record
-//!   of.
+//!   ([`Check::SuffixOnly`]). No step refuses a page count: no stored item names the count that a shard's pages
+//!   were written under, so such a start fences the pages that a lowered count names, behind its bump and its
+//!   self preempt, and completes over it, and a page above that count then stands in no coverage the tenure asks
+//!   (the case named `not_kept` in `lineage_tests`).
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

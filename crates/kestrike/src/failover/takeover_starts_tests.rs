@@ -182,10 +182,10 @@ fn the_start_behind_a_takeover_turned_down_over_a_lost_suffix_holds_with_no_bump
 /// rows: with the second page above its first version, under a fence of the predecessor's session and one
 /// entry, and with that page as the shard's creation left it.
 ///
-/// A start that judges the record by itself alone bumps and preempts itself in both rows. In the first its
-/// fence then refuses the key one past the count, one `E` on, and the start fails the assertion of the tenure
-/// it holds at. In the second no page above the count was written, the fence passes it, and the start
-/// completes over the lowered count: a hold that rests on the fence fails the first assertion there.
+/// A start that judges the record by itself alone bumps and preempts itself in both rows, fences the one page
+/// and completes over the lowered count, one `E` on: no fence refuses a count, so in either row the hold ahead
+/// of the bump is all that turns the start down, and a start without it fails the `expect_err` of the first
+/// assertion.
 #[test]
 fn the_start_behind_a_takeover_turned_down_over_a_lowered_page_count_holds_with_no_bump() {
     for invalidated in [true, false] {

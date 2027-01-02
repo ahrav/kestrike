@@ -254,7 +254,7 @@ pub(crate) type Invalidated = ([u8; 32], crate::storage::CacheVersion);
 
 /// Leaves the last coverage page the stored shard record counts above its first version: one write of that page
 /// sets a fence of `session` and one entry, of a key that the record's page count places on that page. It lays
-/// a page that a fence refuses at the key one past a lower count, and no more: no page below it takes the fence
+/// a page that a lower count leaves outside the coverage, and no more: no page below it takes the fence
 /// of `session`, so the entry is no invalidation that a tenure acknowledged, which a tenure does only behind a
 /// whole fence. Returns the key and the version the page blocks.
 pub(crate) fn invalidated_on_the_last_page(store: &Shared, session: u64) -> Invalidated {
