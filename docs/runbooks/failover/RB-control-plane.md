@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -959,7 +959,9 @@
   table check. Keep each such line unchanged. A checked start has, in this step's evidence or the R1 Rollback's
   evidence, the matching table reply for that skipped run and this unit on this host, the subsequent start time and
   that start's `status_schema=` or first status line. A matching reply without the corresponding start does not
-  discharge the skip. If the records cannot show whether a start followed such a line or, if it did, whether it was
+  discharge the skip. Neither does a start whose run is not shown to have opened the recorded `TableId` by its own
+  line `store table "<table>" at <endpoint>: opened, TableId <id>`.
+  If the records cannot show whether a start followed such a line or, if it did, whether it was
   checked for that run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record
   what
   could not be identified and escalate to `{escalation_owner}`. Otherwise, before the locked read for that start, read
@@ -972,6 +974,16 @@
   or the environment configures. A reply is read only where it is one JSON object with a `Table` object. A matching
   `TableId` identifies the table at the time of that read. The unit's lock does not hold the provider's name binding:
   a change between the reply and the service's own open at start is not seen by this check.
+  The run's own line shows which table it opened. Tie the line to the start by the run's `InvocationID`: behind the
+  start command take it from the Action's read of the unit, and make the journal read below without and with
+  `INVOCATION_ID=<InvocationID>`, as the rule on two runs in a row states it. The `Started` line of that run has to be
+  the unit's first one behind the time of the start command. Once the run has printed its first status line, ahead of
+  which it prints its table, `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager | grep 'opened, TableId'`
+  prints the line of that run alone. Record both lines with the `InvocationID`. Where the line is missing or was not
+  read, where it cannot be tied to the start, and behind a build that prints none, the return stays outstanding: record
+  which of these it was and escalate to `{escalation_owner}`, as for an unread check. Where the line names another
+  `TableId` than the recorded one, the return stays outstanding as well: record both and escalate to
+  `{escalation_store}`, which rules on the running unit.
   If a usable reply names a different `TableId`, do not start; record the run, the recorded and returned IDs and the
   attempt's time and escalate to `{escalation_store}`. If the read fails or yields no usable ID, do not start the
   unit; record the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was
@@ -1008,7 +1020,8 @@
   can be running on the zone. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
-  read, and escalate to `{escalation_owner}`. Ahead of
+  read, and escalate to `{escalation_owner}`. A unit that still runs has no exit status: record in its place the words
+  that the unit still runs. Ahead of
   each start that a responder issues in this step, with the locked read for that start still required, read whether
   another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
@@ -1119,7 +1132,12 @@
     and escalate to `{escalation_owner}` with each reply. Issue no start either where the journal read
     shows the unit's last two runs in a row, by the rule below, and the Deviation counts both, or where
     this step's evidence holds a stop by the Deviation and no later start by `{escalation_owner}`: the
-    Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Ahead of a start, where
+    Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Issue none either while R1's
+    evidence holds a return of this unit that its Rollback left to `{escalation_store}` for an outcome that the reads
+    could not establish, or for the jobs and stops that it recorded: a later exit does not read that outcome. Only a
+    recorded answer of `{escalation_store}` for that run of R1 that permits the start, or the outcome read since and
+    the branch for it, where that branch permits the start as well, lifts this stop, and every other check of a
+    start still applies. Ahead of a start, where
     step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
     object, which the start clears. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
@@ -1652,10 +1670,23 @@
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
     sent here: record from `status.json` the shard, its owner and the row's `moved`, then
-    `sudo systemctl restart kestrike-reconciler`, behind the locked read of the holds, as ahead of every start, and by
+    `sudo systemctl try-restart kestrike-reconciler`, behind the locked read of the holds, as ahead of every start, and by
     the read of a running unit's restart above. Make it only behind a read of
     `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
-    this tree's service, and behind the answer that the paragraph on a wave at work asks. The new loop holds no count of a shard's
+    this tree's service, and behind the answer that the paragraph on a wave at work asks. Where the service manager
+    finds the unit `inactive` or `failed`, the command does nothing and can still report success. It compares no
+    `InvocationID`, and a unit that waits for its automatic restart is not stopped. Keep the unit's lock. Time the
+    command and record its exit status, then at once read and time
+    `systemctl show --all -p ActiveState -p InvocationID kestrike-reconciler`, release the lock behind that read and
+    take one branch by its reply. A command that exited above 0, or that did not return in the time which the
+    paragraph on the restart of a running unit gives it, goes by that paragraph, whatever the reply reads. Another
+    `InvocationID` than the selected one beside `active`: follow the Expected invariant, the Timeout and the Deviation
+    for that invocation, which this command need not have started. The selected one beside `inactive` or `failed`: no
+    restart was made. For that reply, for another nonempty `InvocationID` beside one of those two words and for a unit
+    between two states, give no second restart, make the Action's read again and take the table from its first row;
+    where a later reply reads `active` under another `InvocationID`, go back to the branch for it. Every other result, the selected `InvocationID` beside
+    `active`, an empty `InvocationID`, a missing property and a failed read among them: give no second restart and no
+    start, and escalate to `{escalation_owner}` with the record. The new loop holds no count of a shard's
     owner changes, no mark and no reading of that row, for the named shard and for every other shard of the
     zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
     process and ends no attach.
@@ -2068,7 +2099,10 @@
   found (the status key file and the state directory). A mode that granted the group or others a permission of a key file is never put
   back. A removed name of the watermark file is taken again as a copy
   (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
-- **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error,
+- **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a start subject to the
+  table check, the `InvocationID` of the run that it began with that run's `Started` line and its `opened, TableId`
+  line, or why one of them was not read; for the restart of a running unit, the command with its time, its exit status
+  and the reply behind it; for a repair, both persons and the error,
   or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
@@ -2095,7 +2129,8 @@
   immediately ahead of it and the content of `{hold_file}` read under it; where a hold stood or the lock was
   not taken, each repair that this step made earlier and the words that neither a repair nor a start followed;
   where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
-  status and the escalation; for each intended start subject to the table check, each run to be checked and
+  status and the escalation; for a unit that still runs at that read, the words that it still runs in the place of an
+  exit status; for each intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the reason and the escalation,
   to the store contact for a different returned ID and to the service contact for an unread or unidentified check.
