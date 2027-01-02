@@ -4576,7 +4576,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
          `68524d433a256b40bfbfa76a7164a5e7eac7656dce1d1f65f3af34ce9a00f53f`). The line `journal` of \
          `kestrike-inspect plan` gives the blocks a second that two passes over a full table of your keys leave \
          room for. On a rotating disk a block holds {least} to {most} uploads of one extent each where each evicts \
-         an object, so a full volume takes {least} times the line's blocks in uploads a second. For `hdd` the line \
+         an object, so a full volume takes {least} times the line's blocks in uploads a second. That is the edge \
+         where each upload evicts one object. A large upload that meets older small objects evicts many of them, \
+         and each writes a record of its own. Where many small objects lie together in the log, as an import of \
+         them leaves them, uploads wait and some are refused far below that edge. The same objects spread among the \
+         large ones did not come there (measured; the record has the SHA-256 \
+         `d015e2914ce16ac327dbf3e668f80b757aaf70fe087545d3cb0637b2fcbab29c`). For `hdd` the line \
          counts a pressed pass at 64 MiB a second at every length, and it leaves the wait for each unit command \
          out, so a volume carries less than the line says where the pass goes at that pace. On an EBS volume a pass goes on \
          at twice its share once the journal has less than half of its region left to its capacity, and at {} MiB a \
