@@ -6997,12 +6997,13 @@
     {
       "id": "binder-release-expected-volume",
       "property": "binder-release-expected-volume",
-      "transition": "Binder::release_expecting over a record of the running boot and of an earlier boot that names the expected volume, another volume or none, under a held device lock and under a record or a host that fails a check of instance or boot",
+      "transition": "Binder::release_expecting over a record of the running boot and of an earlier boot that names the expected volume, another volume or none, under a held device lock, under a record or a host that fails a check of instance or boot, and, over a record of an earlier boot, with another owner's state directory given that holds a record of the same address",
       "invariant": "a release that names the volume it expects compares it, in its vol- form, with the volume its record names, behind the checks of the record's instance and boot and ahead of every device lock; where the record names another volume or none it refuses with the record byte-identical and with no driver write, command, solicitation or group open; where the record names that volume it ends as a release that names none",
       "job": "workspace",
       "tests": [
         "bind::release_volume_tests::a_release_that_names_the_recorded_volume_ends_as_a_release_that_names_none",
         "bind::release_volume_tests::a_release_that_names_another_volume_refuses_ahead_of_every_device_lock_write_and_command",
+        "bind::release_volume_tests::a_release_that_names_its_volume_consults_the_other_owners_it_was_given",
         "bind::release_volume_tests::a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone",
         "bind::release_volume_tests::the_named_volume_is_compared_behind_the_checks_of_the_record_s_instance_and_boot"
       ],
