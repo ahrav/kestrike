@@ -2483,10 +2483,10 @@ campaign dispose --state "$STATE" --finding <finding> \
 campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}'
 ```
 
-A replay runs the build that failed and refuses each other one, and the
-same run number on another build draws another seed, so a pass of either
-does not show that a fix holds. Show it by a regression test or a
-scripted history that fails at the fix's parent and passes on the fix, as
+A replay runs the build that failed and refuses each other one. A run
+number on another build does not repeat the choices of the run that failed,
+so a pass there shows nothing of a fix. Show a fix by a regression test or a
+scripted history that fails at its parent and passes on it, as
 [Prove a bug](../../docs/agents/simulation.md#prove-a-bug) directs.
 
 `report` prints one JSON object of many members; read it by member, as

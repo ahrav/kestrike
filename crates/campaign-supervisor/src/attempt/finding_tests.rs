@@ -2125,10 +2125,12 @@ fn pending_held_entries_preserve_intact_findings_and_unbound_watchdogs_are_visib
     );
 }
 
-/// The guide teaches the evidence of a fix by one example. A replay runs the
-/// build that failed and refuses each other one, and a run number draws
-/// another seed on another build, so neither can be that evidence.
-/// Rejects the example `replay passes on build 7be0`, which no command makes.
+/// The guide teaches the evidence of a fix by one example: a commit, and a case
+/// that fails at its parent and passes on it. A replay runs the build that
+/// failed and refuses each other one, and a run number on another build gives
+/// another run, so neither can be that evidence. Rejects an example that names
+/// no commit or no case, and a paragraph that turns either sentence round. A
+/// case whose name holds `replay` is as good as another.
 #[test]
 fn the_guide_s_evidence_of_a_fix_is_a_case_that_fails_at_its_parent() {
     let guide = include_str!("../../README.md");
@@ -2136,20 +2138,24 @@ fn the_guide_s_evidence_of_a_fix_is_a_case_that_fails_at_its_parent() {
         .split_once("  --disposition resolved \\\n  --evidence \"fixed in ")
         .expect("the guide resolves a finding with a commit");
     let (evidence, below) = block.split_once('"').expect("the evidence ends");
-    assert!(
-        evidence.ends_with(" fails at its parent and passes on it"),
-        "{evidence}"
-    );
-    assert!(!evidence.contains("replay"), "{evidence}");
+    let (commit, case) = evidence
+        .strip_suffix(" fails at its parent and passes on it")
+        .and_then(|proof| proof.split_once("; "))
+        .expect("the evidence names a commit and a case of both results");
+    let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+    assert!(commit.len() >= 7 && commit.bytes().all(hex), "{commit:?}");
+    let word = |letter: u8| matches!(letter, b'0'..=b'9' | b'a'..=b'z' | b'_');
+    assert!(!case.is_empty() && case.bytes().all(word), "{case:?}");
     let (_, below) = below.split_once("```\n\n").expect("the block ends");
     let (words, _) = below.split_once("\n\n").expect("the paragraph ends");
-    for word in [
-        "replay",
-        "run number",
-        "another seed",
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "A replay runs the build that failed and refuses each other one. ",
+        "A run number on another build does not repeat the choices of the run that failed, so a \
+         pass there shows nothing of a fix. ",
         "[Prove a bug](../../docs/agents/simulation.md#prove-a-bug)",
     ] {
-        assert!(words.contains(word), "lacks {word:?}: {words}");
+        assert!(words.contains(sentence), "lacks {sentence:?}: {words}");
     }
 }
 

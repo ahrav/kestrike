@@ -806,6 +806,10 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
             "lacks corpus_bytes;",
         ),
         (
+            [&whole[..], &["backlog=200", "corpus_bytes=1"]].concat(),
+            "lacks corpus_count;",
+        ),
+        (
             [&whole[..], &["backlog=200", "burst=1", "depth=1"]].concat(),
             "has no key burst, depth;",
         ),
