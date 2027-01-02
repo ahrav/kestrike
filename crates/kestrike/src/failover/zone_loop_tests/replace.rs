@@ -1786,6 +1786,15 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
 /// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together. At the
 /// default times the two counts read 90 and 92, which the case holds against the statuses it observed.
+/// The row counts statuses and no receipts: the rebuilt history with each count of 1 read as 2, which two unheld
+/// created receipts of one zone give, fires on the same status, the one that fills the window, and a rise to 3
+/// behind the firing raises nothing more. The counts of 2 and 3 are numbers that the case writes over the loop's
+/// statuses: at the bound of one replacement in flight this fixture gives a zone no second created receipt.
+/// Behind the firing a further boot of the writer that opens with a
+/// complete zero under the warm-up flag leaves the firing standing, so the window of unheld counts behind it
+/// raises nothing; one that opens with the clean twin's own zero, unheld and with its store read, ends the firing,
+/// and the row fires again on the status that fills the window anew and not one status short. Each history ends
+/// with no break of the fixture's plan, order and world checks (`Cell::clean`).
 #[test]
 fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_window_and_one_run_withdraws_the_attempt()
  {
@@ -1871,6 +1880,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         }
         let kept = receipt(&cell, 1).unwrap();
         let kept = (kept.attempt, kept.phase, kept.held, kept.released);
+        cell.clean();
         (boots, kept, (freed, started), (made, stage, needed))
     };
     let first = |boots: &[Vec<ZonePart>], runs: usize| {
@@ -1902,6 +1912,27 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
     assert_eq!(fired_on_boots(ROW, &first(&boots, window - 1)), 0);
     assert_eq!(fired_on_boots(ROW, &first(&boots, window)), 1);
     assert_eq!(fired_on_boots(ROW, &boots), 1);
+    let counting = |behind: u32| {
+        let mut left = window;
+        let mut counted = boots.clone();
+        for part in counted.iter_mut().flatten() {
+            let fills = left > 0;
+            left -= usize::from(fills && evaluated(part));
+            part.receipts[created_at] *= if fills { 2 } else { behind };
+        }
+        counted
+    };
+    assert_eq!(fired_on_boots(ROW, &first(&counting(2), window - 1)), 0);
+    assert_eq!(fired_on_boots(ROW, &first(&counting(2), window)), 1);
+    assert_eq!(fired_on_boots(ROW, &counting(3)), 1);
+    let behind_the_firing = |opens: &ZonePart, counts: usize| {
+        let unheld = runs[..counts].iter().map(|&part| part.clone());
+        let mut boot: Vec<ZonePart> = std::iter::once(opens.clone()).chain(unheld).collect();
+        (1..)
+            .zip(&mut boot)
+            .for_each(|(tick, part)| part.tick = tick);
+        fired_on_boots(ROW, &[first(&boots, window), vec![boot]].concat())
+    };
 
     for (breaks, late) in [(false, 0), (true, needed)] {
         let (once, kept, second, _) = history(false, breaks);
@@ -1922,6 +1953,16 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
             clean: once[stood].receipts[created_at],
         };
         assert_eq!(twin, controls::replacement_created_past_window());
+        let zero = &once[stood];
+        assert!(
+            zero.flags.store,
+            "{breaks}: the zero behind the withdrawal read its store"
+        );
+        let mut warm = zero.clone();
+        warm.flags.warm_up = true;
+        assert_eq!(behind_the_firing(&warm, window), 1, "{breaks}");
+        assert_eq!(behind_the_firing(zero, window - 1), 1, "{breaks}");
+        assert_eq!(behind_the_firing(zero, window), 2, "{breaks}");
         assert_eq!(kept, (2, Phase::Open, false, false), "{breaks}");
         let (freed, started) = second;
         let freed = freed.expect("the run withdraws the attempt");
