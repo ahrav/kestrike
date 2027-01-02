@@ -6180,6 +6180,7 @@
             "clock_probe::a_run_with_no_wait_bound_names_its_mode_and_reads_read_3_blocked_where_a_wait_applies",
             "clock_probe::a_pipe_at_the_segment_s_path_or_the_marker_s_is_refused_at_once",
             "clock_probe::a_pipe_at_the_segment_s_fallback_open_is_refused_at_once",
+            "clock_probe::a_segment_no_wait_changes_ends_a_wait_at_its_first_reading_and_reads_unblocked",
             "a_report_that_standard_output_refuses_exits_2_and_names_the_write",
             "a_report_or_a_diagnostic_that_cannot_be_written_exits_2",
             "a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal",
