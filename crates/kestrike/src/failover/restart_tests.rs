@@ -4152,7 +4152,7 @@ fn control_a_marker_of_another_attachment_or_host_leaves_a_suffix_and_no_checkpo
         assert_eq!(
             (refused.check, refused.flip, refused.recovery),
             (Check::SuffixOnly, None, None),
-            "{name}"
+            "{name}: a marker that this attachment did not retain is not taken"
         );
         assert!(card.log.is_empty(), "{name}: no device command");
         assert_eq!(writes(&store), unwritten, "{name}: no write is sent");
