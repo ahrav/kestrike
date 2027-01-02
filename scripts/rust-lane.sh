@@ -3275,14 +3275,6 @@ quint() {
     quint-shards.json pins.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   [ "$shard" != join ] || kind=join
-  # The judge holds a shard's index to the run that the environment names. Where it refuses the index of a run
-  # that it takes, the lane ends here with the judge's line and status 2, ahead of its first write. Where it
-  # refuses the run, the lane goes on and ends below, where it asks for the artifact's name.
-  if [ "$kind" = run ] && [ -n "$shard" ]; then
-    refusal=$(bash scripts/tool.sh judge-quint artifact --shard "$shard" 2>&1 > /dev/null) \
-      || ! bash scripts/tool.sh judge-quint artifact --shard 0 > /dev/null 2>&1 \
-      || { printf '%s\n' "$refusal" >&2; exit 2; }
-  fi
   # `lane-read evidence` prints the refusal reason. On status 1, the lane preserves EVIDENCE. On status 3,
   # `fail` writes the refusal reason to `failure.txt`.
   refusal=$( (bash scripts/tool.sh lane-read evidence "$kind" "$EVIDENCE" "$shard" "${NAMED[@]}") && printf 0 || printf '%s' "$?")
@@ -3999,8 +3991,16 @@ case "${1:-}" in
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
   quint)
-    [ "$#" -le 2 ] && [[ ${2:-} =~ ^(0|1|2|3|4|5|6|7|join)?$ ]] \
-      || { echo "usage: rust-lane.sh quint [0|1|2|3|4|5|6|7|join]" >&2; exit 2; }
+    # The lane takes the words of its run's kind alone. Every other word, and a second one, ends here at the
+    # usage line with status 2: the lane has started no tool of `scripts/tool.sh` and written nothing by then,
+    # so the evidence of an earlier run stands. `0`, `1`, `join` and no word are every run's. `2` to `7` are a
+    # host run's alone: QUINT_HOST_RUN is set and not empty, and GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT are both
+    # unset, since the judge reads a set one as a run of the workflow beside the host's, whatever it holds.
+    # Behind the dispatch the judge holds the index to the run that the environment names.
+    QUINT_WORDS='0|1|join'
+    [ -z "${QUINT_HOST_RUN:-}" ] || [ -n "${GITHUB_RUN_ID+set}${GITHUB_RUN_ATTEMPT+set}" ] \
+      || QUINT_WORDS='0|1|2|3|4|5|6|7|join'
+    [ "$#" -le 2 ] && [[ ${2:-} =~ ^($QUINT_WORDS)?$ ]] || { echo "usage: rust-lane.sh quint [$QUINT_WORDS]" >&2; exit 2; }
     quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;

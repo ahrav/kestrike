@@ -175,15 +175,19 @@ fn derive_binds_the_declared_registry_where_its_first_turn_reads_none() {
 const DECLARED: &str = "{\"blocked\": {}}\n";
 
 /// Lays a made installation and the registry [`DECLARED`] of a declared directory below `root`,
-/// and returns the words of `identity` for them, without `--shard`.
+/// and returns the words of `identity` for them, without `--shard`. Each tool of the installation
+/// leaves a file at its own path with `.started` behind it when it starts.
 fn installation(root: &Path) -> Vec<OsString> {
     let tools = [
         (
             "jdk/bin/java",
-            "#!/bin/sh\necho 'openjdk version \"21\"' >&2\n",
+            "#!/bin/sh\n: > \"$0.started\"\necho 'openjdk version \"21\"' >&2\n",
         ),
-        ("node/bin/node", "#!/bin/sh\necho v24\n"),
-        ("npm/node_modules/.bin/quint", "#!/bin/sh\necho 0.33.0\n"),
+        ("node/bin/node", "#!/bin/sh\n: > \"$0.started\"\necho v24\n"),
+        (
+            "npm/node_modules/.bin/quint",
+            "#!/bin/sh\n: > \"$0.started\"\necho 0.33.0\n",
+        ),
     ];
     for (tool, text) in tools {
         let path = root.join(tool);
@@ -223,8 +227,16 @@ fn installation(root: &Path) -> Vec<OsString> {
 /// The outcome of `identity --shard index` over a made installation below `root`, under the
 /// run `run`.
 fn recorded(root: &Path, run: &[(&str, &str)], index: usize) -> (u8, String, String) {
+    recorded_each(root, run, &[&index.to_string()])
+}
+
+/// The outcome of `identity` with one `--shard` for each of `indices`, in their order, over a
+/// made installation below `root`, under the run `run`.
+fn recorded_each(root: &Path, run: &[(&str, &str)], indices: &[&str]) -> (u8, String, String) {
     let mut words = installation(root);
-    words.extend([OsString::from("--shard"), OsString::from(index.to_string())]);
+    for index in indices {
+        words.extend([OsString::from("--shard"), OsString::from(index)]);
+    }
     let words: Vec<&OsStr> = words.iter().map(OsString::as_os_str).collect();
     let declared = root.join("declared");
     let mut environ = kept();
@@ -251,10 +263,34 @@ fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
     assert_eq!(shard.get("registry"), Some(&Value::String(digest.into())));
 }
 
-/// `identity` records the index it is given, for each shard of its run's kind, and refuses the
-/// first index past them with one line, ahead of its tools and of its record. A record that
-/// stated 0 or 1 for a further index of a host run would be another shard's, and that shard's
-/// join refuses such a record.
+/// The tools of [`installation`] below `root` that left the file of their start.
+fn tools_started(root: &Path) -> Vec<&'static str> {
+    [
+        "jdk/bin/java",
+        "node/bin/node",
+        "npm/node_modules/.bin/quint",
+    ]
+    .into_iter()
+    .filter(|tool| root.join(format!("{tool}.started")).exists())
+    .collect()
+}
+
+/// The identity record below `root`.
+fn identity_record(root: &Path) -> Value {
+    let record = fs::read_to_string(root.join("evidence/identity.json")).expect("the record reads");
+    json::parse_unique(&record).expect("the record is JSON")
+}
+
+/// The member `shard` of the identity record `record`.
+fn shard_member(record: &Value) -> &Object {
+    object(object(Some(record), "the record").get("shard"), "the shard")
+}
+
+/// `identity` records the index it is given and the run that the environment names, for each
+/// shard of its run's kind, and refuses the first index past them with one line, ahead of its
+/// tools and of its record: each tool of the installation leaves a file when it starts, and a
+/// refused index leaves none. A record that stated 0 or 1 for a further index of a host run
+/// would be another shard's, and that shard's join refuses such a record.
 #[test]
 fn identity_records_each_index_of_its_run_s_kind_and_refuses_the_next() {
     let github = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
@@ -264,15 +300,18 @@ fn identity_records_each_index_of_its_run_s_kind_and_refuses_the_next() {
             let scratch = Scratch::new("judge-quint-identity-index");
             let (code, out, err) = recorded(&scratch.0, run, index);
             assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{index}");
-            let record = scratch.0.join("evidence/identity.json");
-            let record = fs::read_to_string(record).expect("the record reads");
-            let record = json::parse_unique(&record).expect("the record is JSON");
-            let shard = object(
-                object(Some(&record), "the record").get("shard"),
-                "the shard",
-            );
+            assert_eq!(tools_started(&scratch.0).len(), 3, "{index}");
+            let record = identity_record(&scratch.0);
+            let shard = shard_member(&record);
             let stated = shard.get("index").map(json::line);
             assert_eq!(stated, Some(index.to_string()), "a {kind} run's shard");
+            let member = if kind == "host" { "host" } else { "ci" };
+            let named = object(shard.get(member), "the shard's run");
+            for (name, value) in run {
+                let stated = named.get(name);
+                assert_eq!(stated, Some(&Value::String((*value).into())), "{name}");
+            }
+            assert_eq!(named.len(), run.len(), "a {kind} run's shard");
         }
         let scratch = Scratch::new("judge-quint-identity-index");
         let (code, out, err) = recorded(&scratch.0, run, count);
@@ -284,6 +323,70 @@ fn identity_records_each_index_of_its_run_s_kind_and_refuses_the_next() {
             !scratch.0.join("evidence").exists(),
             "a refused index writes no evidence"
         );
+        assert_eq!(
+            tools_started(&scratch.0),
+            [""; 0],
+            "a refused index starts no tool"
+        );
+    }
+}
+
+/// The variables that name a run, each with its value.
+type Named<'a> = &'a [(&'a str, &'a str)];
+
+/// `identity` holds each `--shard` of its command line to the run, in the order given: an index
+/// that the run's kind does not have is refused ahead of the tools and of the record, whichever
+/// occurrence names it, and where the run has each, the record states the last. A reader that
+/// kept the last occurrence alone would record shard 0 of a GitHub run for `--shard 2 --shard 0`.
+#[test]
+fn identity_holds_each_occurrence_of_shard_to_its_run_and_records_the_last() {
+    let github = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
+    let host = [("QUINT_HOST_RUN", "host-20261204T112307Z-9f2c61ab")];
+    let rows: [(Named<'_>, [&str; 2], Result<&str, &str>); 6] = [
+        (
+            &github,
+            ["2", "0"],
+            Err("Quint shard 2 is none of the 2 shards of a GitHub run"),
+        ),
+        (
+            &github,
+            ["0", "2"],
+            Err("Quint shard 2 is none of the 2 shards of a GitHub run"),
+        ),
+        (
+            &host,
+            ["8", "7"],
+            Err("Quint shard 8 is none of the 8 shards of a host run"),
+        ),
+        (&github, ["0", "1"], Ok("1")),
+        (&github, ["1", "0"], Ok("0")),
+        (&host, ["7", "2"], Ok("2")),
+    ];
+    for (run, indices, recorded) in rows {
+        let scratch = Scratch::new("judge-quint-identity-repeated");
+        let (code, out, err) = recorded_each(&scratch.0, run, &indices);
+        match recorded {
+            Ok(index) => {
+                assert_eq!(
+                    (code, out.as_str(), err.as_str()),
+                    (0, "", ""),
+                    "{indices:?}"
+                );
+                let record = identity_record(&scratch.0);
+                let stated = shard_member(&record).get("index").map(json::line);
+                assert_eq!(stated.as_deref(), Some(index), "{indices:?}");
+            }
+            Err(line) => {
+                let line = format!("judge-quint: {line}\n");
+                assert_eq!(
+                    (code, out.as_str(), err.as_str()),
+                    (2, "", line.as_str()),
+                    "{indices:?}"
+                );
+                assert!(!scratch.0.join("evidence").exists(), "{indices:?}");
+                assert_eq!(tools_started(&scratch.0), [""; 0], "{indices:?}");
+            }
+        }
     }
 }
 

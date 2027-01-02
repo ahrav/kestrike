@@ -317,7 +317,9 @@ pub(super) fn shard_of(index: usize, variables: Variables) -> String {
 }
 
 /// A join of the run `variables` whose shards 0 and 1 credit their cases, with those variables
-/// set: each shard of a GitHub run, and the first two of a host run's eight.
+/// set: each shard of a GitHub run. Under a host run these are the two directories that a host
+/// run of two shards had, under the names of its shards 0 and 1 and each with the cases of a
+/// whole parity, which the shards 0 and 1 of a host run's eight do not hold.
 pub(super) fn joined(variables: Variables) -> Built {
     let mut built = Built::checkout();
     for index in [0, 1] {

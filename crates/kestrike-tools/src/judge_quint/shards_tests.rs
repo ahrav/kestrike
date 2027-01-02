@@ -285,8 +285,12 @@ fn a_host_join_off_its_eight_names_is_incomplete() {
 }
 
 /// A case that two of a host run's eight shards hold ends the join as a tool failure at the
-/// second of them, with the entries of the shards ahead of it. Shard 5 here holds a copy of shard
-/// 2's evidence under its own index and is given shard 2's case.
+/// second of them, with the entries of the shards ahead of it. The fault is injected: shard 5
+/// holds a copy of shard 2's evidence under its own index, and the case gives the join a
+/// selection of its own that hands shard 5 the case of shard 2. Under the lane's selection the
+/// same evidence ends earlier, at shard 5's command, which the control ahead of the injected
+/// selection shows, so this case holds the guard against an overlap alone and no road by which
+/// a producer reaches it.
 #[test]
 fn a_case_judged_in_two_of_a_host_run_s_shards_is_a_tool_failure() {
     let join = Join::host();
@@ -298,6 +302,17 @@ fn a_case_judged_in_two_of_a_host_run_s_shards_is_a_tool_failure() {
         };
         marker.insert("index", Value::Integer(5u64.into()));
     });
+    let (control, manifest, _) = join.judged(None);
+    assert_eq!(
+        refusal(&control),
+        (
+            Code::ToolFailure,
+            "the lane's runner command differs from its declared Quint argv",
+            "tool failure"
+        ),
+        "under the lane's selection"
+    );
+    assert_eq!(keys(&manifest), HOST_SHARDS[..5]);
     let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
         5 => shard_cases(cases, &join.run, 2),
         _ => shard_cases(cases, &join.run, index),
@@ -314,8 +329,11 @@ fn a_case_judged_in_two_of_a_host_run_s_shards_is_a_tool_failure() {
 }
 
 /// A case that none of a host run's eight shards holds leaves the join incomplete behind its
-/// last shard. Shard 6 here ran no case and is given none, so its case `made-k` stands in no
-/// shard.
+/// last shard. The fault is injected: shard 6 ran no case, and the case gives the join a
+/// selection of its own that hands shard 6 none, so its case `made-k` stands in no shard. Under
+/// the lane's selection the same evidence ends earlier, at shard 6's command, which the control
+/// ahead of the injected selection shows, so this case holds the guard of the coverage alone
+/// and no road by which a producer reaches it.
 #[test]
 fn a_case_that_none_of_a_host_run_s_shards_holds_is_incomplete() {
     let join = Join::host();
@@ -330,6 +348,17 @@ fn a_case_that_none_of_a_host_run_s_shards_holds_is_incomplete() {
     rewritten(&join.shard(6).join("results.json"), |results| {
         results.insert("results", Value::Array(Vec::new()));
     });
+    let (control, manifest, _) = join.judged(None);
+    assert_eq!(
+        refusal(&control),
+        (
+            Code::ToolFailure,
+            "the lane's runner command differs from its declared Quint argv",
+            "tool failure"
+        ),
+        "under the lane's selection"
+    );
+    assert_eq!(keys(&manifest), HOST_SHARDS[..6]);
     let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
         6 => Ok(Vec::new()),
         _ => shard_cases(cases, &join.run, index),
@@ -343,6 +372,98 @@ fn a_case_that_none_of_a_host_run_s_shards_holds_is_incomplete() {
         )
     );
     assert_eq!(keys(&manifest), HOST_SHARDS);
+}
+
+/// A host join that its first shard ends, by a case it refused or as a run that its deadline
+/// cut, is held to its own run by the results of its last shard, which the judgment did not
+/// reach. Each row first ends as its refusal, with the results of every shard behind the first
+/// as their run made them. Then the results of shard 7 alone state another host run's name, or
+/// a start one second behind the window of the join's run, and the join ends as the tool
+/// failure that names shard 7, with the read of that shard's results among the join's reads. A
+/// start at the window's last second keeps the row's first ending. A walk that knew the names
+/// of the shards 0 and 1 alone would hold shard 7's results to the revision and keep the first
+/// ending in each row.
+#[test]
+fn a_host_join_that_its_first_shard_ends_is_held_to_its_run_by_its_last_shard_s_results() {
+    let interrupted = "the run was interrupted (exit 124)";
+    let refused = "the runner exited 1: it refused made-h by its outcome: its outcome";
+    let fails = |join: &Join| {
+        fs::write(join.shard(0).join("quint.exit"), "1\n").expect("the exit is written");
+        rewritten(&join.shard(0).join("results.json"), |results| {
+            let failure = r#"{"case": "made-h", "reason": "its outcome"}"#;
+            let failure = json::parse_unique(failure).expect("a failure");
+            results.insert("failure", failure);
+        });
+    };
+    let stops = |join: &Join| {
+        fs::write(join.shard(0).join("quint.exit"), "124\n").expect("the exit is written");
+    };
+    let other_host = |results: &mut Object| {
+        let Some(Value::Object(host)) = results.get_mut("host") else {
+            panic!("the results name their host run");
+        };
+        let name = "host-20261204T112307Z-00000000";
+        host.insert("QUINT_HOST_RUN", Value::String(name.into()));
+    };
+    // The name states 11:23:07 on 4 December 2026. The runner's 600 minutes and the clock slack
+    // of 5 behind that second end at 21:28:07.
+    let last = "2026-12-04T21:28:07+00:00";
+    let late = "2026-12-04T21:28:08+00:00";
+    let outside = format!(
+        "Quint shard 7's runner started at {late}, outside the 600 minutes behind the second \
+         its run's name host-20261204T112307Z-9f2c61ab states and the 5-minute clock slack"
+    );
+    type Ends<'a> = &'a dyn Fn(&Join);
+    let rows: [(&str, Ends<'_>, (Code, &str, &str)); 2] = [
+        (
+            "the first shard refused a case",
+            &fails,
+            (Code::Mismatch, refused, "completed"),
+        ),
+        (
+            "the first shard's run was cut",
+            &stops,
+            (Code::Incomplete, interrupted, "timeout"),
+        ),
+    ];
+    let read = Path::new("shards")
+        .join(HOST_SHARDS[7])
+        .join("results.json");
+    for (shows, ends, stands) in rows {
+        let join = Join::host();
+        ends(&join);
+        let (control, _, _) = join.judged(None);
+        assert_eq!(refusal(&control), stands, "{shows}");
+        let results = join.shard(7).join("results.json");
+        rewritten(&results, |results| {
+            results.insert("date", Value::String(last.into()));
+        });
+        let (found, _, reads) = join.judged(None);
+        assert_eq!(refusal(&found), stands, "{shows}: the window's last second");
+        assert!(reads.digest(&read).is_some(), "{shows}: the read");
+        rewritten(&results, |results| {
+            results.insert("date", Value::String(late.into()));
+        });
+        let (found, manifest, reads) = join.judged(None);
+        let ended = (Code::ToolFailure, outside.as_str(), "tool failure");
+        assert_eq!(
+            refusal(&found),
+            ended,
+            "{shows}: a start outside the window"
+        );
+        assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+        assert!(reads.digest(&read).is_some(), "{shows}: the read");
+
+        let join = Join::host();
+        ends(&join);
+        rewritten(&join.shard(7).join("results.json"), other_host);
+        let (found, manifest, reads) = join.judged(None);
+        let other = "Quint shard 7's results record another run or attempt";
+        let ended = (Code::ToolFailure, other, "tool failure");
+        assert_eq!(refusal(&found), ended, "{shows}: another host's name");
+        assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+        assert!(reads.digest(&read).is_some(), "{shows}: the read");
+    }
 }
 
 /// What a row of the mixed joins changes in a join: it returns the directory of the shard

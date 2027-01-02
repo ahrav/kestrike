@@ -13,7 +13,8 @@
 //!
 //! `shard`, `artifact` and `identity` with `--shard` read their run from the environment, by
 //! [`shard_run`], and hold the index to the shards of that run's kind, by [`Run::shard`], ahead of
-//! any other read: a listing, a name and a record of one run count its shards alike.
+//! any other read: a listing, a name and a record of one run count its shards alike. Each
+//! occurrence of `--shard` is held to the run, and the last names the shard.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -97,8 +98,7 @@ const OPTIONS: [Opt; 11] = [
     },
     Opt {
         names: &["--shard"],
-        kind: Kind::Value {
-            required: false,
+        kind: Kind::Repeated {
             check: integer_check,
         },
     },
@@ -369,15 +369,26 @@ fn host_run() -> Result<Done, Error> {
 }
 
 /// The run that the environment names and the shard of it that `--shard` names. The refusal of
-/// the run comes ahead of that of an index which the run's kind does not have.
+/// the run comes ahead of that of an index which the run's kind does not have. Each occurrence
+/// of `--shard` is held to the run in command-line order, so the first index that the run's kind
+/// does not have is refused whatever a later occurrence names, and the last occurrence names the
+/// shard.
 fn shard_of(values: &crate::args::Values, environ: &Environ) -> Result<(Run, usize), Error> {
     let run = shard_run(
         variable(environ, CI_RUN[0]).as_ref(),
         variable(environ, CI_RUN[1]).as_ref(),
         variable(environ, HOST_RUN).as_ref(),
     )?;
-    let spelled = Text::from_os(values.get("--shard").unwrap_or_default());
-    let index = run.shard(&integer(&spelled).map_err(tool_failure)?)?;
+    let none = [OsString::new()];
+    let given = match values.all("--shard") {
+        [] => &none[..],
+        given => given,
+    };
+    let mut index = 0;
+    for spelled in given {
+        let spelled = Text::from_os(spelled.as_os_str());
+        index = run.shard(&integer(&spelled).map_err(tool_failure)?)?;
+    }
     Ok((run, index))
 }
 

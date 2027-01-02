@@ -181,6 +181,23 @@ fn a_quint_shard_whose_artifact_the_judge_refuses_ends_ahead_of_the_tools() {
             assert_eq!(calls(&lane), "curl\n", "{}", shown(&step));
         }
     }
+    // A host run's name that is wrong in its form: the dispatch takes `7` under it, since the variable is
+    // set, and the lane ends where it ends the first shard of a shell that names no run, at the line of the
+    // checkout's own judge and behind its removal of the earlier records.
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    earlier(&lane.path("evidence"));
+    let mut command = quint(&lane, &root, &["quint", "7"]);
+    hosted(&mut command)
+        .env("QUINT_HOST_RUN", "host-of-no-form")
+        .env("STUB_JUDGE", "own");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "", "{}", shown(&step));
+    let line = "bash scripts/tool.sh judge-quint artifact --shard 7 refused: judge-quint: \
+                QUINT_HOST_RUN holds 'host-of-no-form', which is no host run's name";
+    assert_eq!(lane.read("evidence/failure.txt"), format!("{line}\n"));
+    cleared(&lane.path("evidence"), &shown(&step));
 }
 
 #[test]
@@ -315,28 +332,51 @@ fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
     }
 }
 
-/// The usage the lane prints for a word of `quint` that it does not take.
-const USAGE: &str = "usage: rust-lane.sh quint [0|1|2|3|4|5|6|7|join]\n";
+/// The usage the lane prints for a word of `quint` that it does not take, in every shell but one that names a
+/// host run alone: the words of every run.
+const USAGE: &str = "usage: rust-lane.sh quint [0|1|join]\n";
 
-/// The lane takes the words of its usage alone. The judge's reader takes a number in further spellings, so one
-/// of the first shard would run that shard's models with no comparison ahead of them.
+/// The usage under a host run's name alone, whose run has the words `2` to `7` as well.
+const HOST_USAGE: &str = "usage: rust-lane.sh quint [0|1|2|3|4|5|6|7|join]\n";
+
+/// A host run's name in the form that `judge-quint host-run` mints.
+const HOST: &str = "host-20261204T112307Z-9f2c61ab";
+
+/// Names the host run [`HOST`] alone to `command`: neither variable of a run of the workflow stays set.
+fn hosted(command: &mut Command) -> &mut Command {
+    command
+        .env("QUINT_HOST_RUN", HOST)
+        .env_remove("GITHUB_RUN_ID")
+        .env_remove("GITHUB_RUN_ATTEMPT")
+}
+
+/// The lane takes the words of its usage alone, under the workflow's run and under a host run's name. The
+/// judge's reader takes a number in further spellings, so one of the first shard would run that shard's
+/// models with no comparison ahead of them, and no run has a shard 8.
 #[test]
 fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence() {
-    for word in ["00", "+0", " 0", "0_0", "8", "0\n"] {
-        let lane = Lane::new();
-        let root = rooted(&lane, true);
-        written(&lane.path("evidence/results.json"), "earlier\n");
-        let step = lane.run(quint(&lane, &root, &["quint", word]));
-        assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
-        assert_eq!(step.stderr, USAGE);
-        assert_eq!(calls(&lane), "", "{word:?}");
-        assert_eq!(lane.read("evidence/results.json"), "earlier\n");
+    for (host, usage) in [(false, USAGE), (true, HOST_USAGE)] {
+        for word in ["00", "+0", " 0", "0_0", "8", "0\n", "07"] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            written(&lane.path("evidence/results.json"), "earlier\n");
+            let mut command = quint(&lane, &root, &["quint", word]);
+            if host {
+                hosted(&mut command);
+            }
+            let step = lane.run(command);
+            assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
+            assert_eq!(step.stderr, usage, "{word:?}");
+            assert_eq!(calls(&lane), "", "{word:?}");
+            assert_eq!(lane.read("evidence/results.json"), "earlier\n");
+        }
     }
 }
 
 /// The lane takes one operand. A second one ends it at its usage with status 2, ahead of its evidence and of
-/// each tool, whatever the first operand is: a lane that dropped the second would run shard 0 for `quint 0 1`
-/// and a single run of every case for an empty first operand ahead of an index.
+/// each tool, whatever the first operand is and whichever kind of run the shell names: a lane that dropped the
+/// second would run shard 0 for `quint 0 1` and a single run of every case for an empty first operand ahead of
+/// an index.
 #[test]
 fn a_surplus_operand_ends_the_quint_lane_at_its_usage_ahead_of_its_evidence() {
     let rows: [&[&str]; 5] = [
@@ -346,99 +386,231 @@ fn a_surplus_operand_ends_the_quint_lane_at_its_usage_ahead_of_its_evidence() {
         &["quint", "", "0"],
         &["quint", "0", ""],
     ];
-    for words in rows {
-        let lane = Lane::new();
-        let root = rooted(&lane, true);
-        written(&lane.path("evidence/results.json"), "earlier\n");
-        let step = lane.run(quint(&lane, &root, words));
-        assert_eq!(step.code, Some(2), "{words:?}: {}", shown(&step));
-        assert_eq!(step.stderr, USAGE, "{words:?}");
-        assert_eq!(step.stdout, "", "{words:?}");
-        assert_eq!(calls(&lane), "", "{words:?}");
-        assert_eq!(lane.read("evidence/results.json"), "earlier\n");
+    for (host, usage) in [(false, USAGE), (true, HOST_USAGE)] {
+        for words in rows {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            written(&lane.path("evidence/results.json"), "earlier\n");
+            let mut command = quint(&lane, &root, words);
+            if host {
+                hosted(&mut command);
+            }
+            let step = lane.run(command);
+            assert_eq!(step.code, Some(2), "{words:?}: {}", shown(&step));
+            assert_eq!(step.stderr, usage, "{words:?}");
+            assert_eq!(step.stdout, "", "{words:?}");
+            assert_eq!(calls(&lane), "", "{words:?}");
+            assert_eq!(lane.read("evidence/results.json"), "earlier\n");
+        }
     }
 }
 
-/// The judge holds a shard's index to the run that the environment names. Where it refuses the index of a run
-/// that it takes, the lane ends with the judge's line alone on standard error and status 2, ahead of its first
-/// write: the evidence of an earlier run stands byte for byte, and the lane writes no failure record, no
-/// summary line and no `::error::` line. The artifact's name comes from the checkout's own judge here, under a
-/// GitHub run, which has the shards 0 and 1, and under a host run, which has the shards 0 to 7: the indices 2
-/// and 7 end the lane under the first, and index 7 reaches its runner under the second, with the name the judge
-/// gave it. A lane that asked only behind its removal of the earlier records would end the first two with
-/// status 1 and a `failure.txt` in their place, and a lane that held a count of its own would take the two
-/// kinds alike.
+/// A tool that answers each start with status 0 and no line, and leaves the file that `STUB_STARTED` names.
+const MARKING: &str = "#!/bin/bash\n: > \"$STUB_STARTED\"\nexit 0\n";
+
+/// How a row's evidence directory stands ahead of the lane's start.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    /// A directory with the records of an earlier run.
+    Populated,
+    /// No entry at the name.
+    Absent,
+    /// A directory with no entry.
+    Empty,
+    /// A link to a directory that holds the records of an earlier run.
+    Link,
+    /// The checkout's `target`, under which the launcher builds the tools, with the records of an earlier
+    /// run in it.
+    Build,
+}
+
+/// A shell's name, the variables it sets and the variables it leaves unset.
+type Shell<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// The words `2` to `7` are a host run's alone. In a shell that names no run, both kinds of run, an empty
+/// host name or a run of the workflow, the lane ends them at its usage with status 2, as it ends a word that
+/// no run has: with no tool started and nothing written. Each row starts the lane against one state of its
+/// evidence directory, which [`Stands`] lists, and compares every entry of the case's scratch directory
+/// before and behind, the evidence, the checkout, the home and the step summary among them: each file's
+/// bytes, each link's target, each directory and the kind of each entry.
+///
+/// Each row runs under one of two sets of tools. The checkout's own judge refuses a shell that names no one
+/// run, so a lane that asked it only behind its removal of the earlier records leaves a `failure.txt` in their
+/// place. The marking tools answer each start with status 0 and leave the file `started`, so a lane that
+/// starts any tool ahead of its refusal leaves that file, and one that takes a tool's answer about the index
+/// for leave to go on removes the earlier records under them.
+///
+/// Under a host run's name alone the same two words reach their runner, under the name that the checkout's
+/// judge gives the shard: a lane that turned `2` to `7` away in every shell ends those rows at its usage.
 #[test]
-fn an_index_that_the_run_lacks_ends_the_quint_lane_with_the_judge_s_line_ahead_of_its_first_write()
-{
+fn a_host_run_s_shard_index_ends_the_quint_lane_at_its_usage_in_every_other_shell() {
+    let shells: [Shell<'_>; 6] = [
+        ("no run", &[], &["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"]),
+        ("both kinds of run", &[("QUINT_HOST_RUN", HOST)], &[]),
+        (
+            "a host's name beside an empty GITHUB_RUN_ID",
+            &[("QUINT_HOST_RUN", HOST), ("GITHUB_RUN_ID", "")],
+            &["GITHUB_RUN_ATTEMPT"],
+        ),
+        (
+            "a host's name beside an empty GITHUB_RUN_ATTEMPT",
+            &[("QUINT_HOST_RUN", HOST), ("GITHUB_RUN_ATTEMPT", "")],
+            &["GITHUB_RUN_ID"],
+        ),
+        (
+            "an empty host name",
+            &[("QUINT_HOST_RUN", "")],
+            &["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"],
+        ),
+        ("a run of the workflow", &[], &[]),
+    ];
+    let mut ended = Vec::new();
+    for (shell, set, unset) in shells {
+        for (index, stands, marking) in [
+            ("2", Stands::Populated, false),
+            ("7", Stands::Populated, true),
+            ("2", Stands::Absent, true),
+            ("7", Stands::Absent, false),
+            ("2", Stands::Empty, false),
+            ("7", Stands::Link, true),
+            ("2", Stands::Build, true),
+        ] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            let evidence = lane.path("evidence");
+            let mut command = quint(&lane, &root, &["quint", index]);
+            match stands {
+                Stands::Populated => earlier(&evidence),
+                Stands::Absent => fs::remove_dir(&evidence).expect("the directory is removed"),
+                Stands::Empty => {}
+                Stands::Link => {
+                    fs::remove_dir(&evidence).expect("the directory is removed");
+                    earlier(&lane.path("kept"));
+                    symlink(lane.path("kept"), &evidence).expect("the link is made");
+                }
+                Stands::Build => {
+                    earlier(&root.join("target"));
+                    command.env("EVIDENCE", root.join("target"));
+                }
+            }
+            command.env("STUB_JUDGE", "own");
+            if marking {
+                executable(&lane.path("marking"), MARKING);
+                command
+                    .env("STUB_TOOLS", lane.path("marking"))
+                    .env("STUB_STARTED", lane.path("started"));
+            }
+            for (name, value) in set {
+                command.env(name, value);
+            }
+            for name in unset {
+                command.env_remove(name);
+            }
+            let before = standing(lane.dir());
+            let step = lane.run(command);
+            let mut faults = differing(&before, &standing(lane.dir()));
+            if (step.code, step.stderr.as_str(), step.stdout.as_str()) != (Some(2), USAGE, "") {
+                faults.push(format!(
+                    "exit {:?}, stderr {:?}, stdout {:?}",
+                    step.code, step.stderr, step.stdout
+                ));
+            }
+            if !faults.is_empty() {
+                let tools = if marking { "marking" } else { "the checkout's" };
+                ended.push(format!(
+                    "quint {index}, {shell}, evidence {stands:?}, {tools} tools: {}",
+                    faults.join("; ")
+                ));
+            }
+        }
+    }
+    assert!(
+        ended.is_empty(),
+        "the lane went past its usage with a word that its run's kind lacks:\n{}",
+        ended.join("\n")
+    );
     for index in ["2", "7"] {
         let lane = Lane::new();
         let root = rooted(&lane, true);
-        let evidence = lane.path("evidence");
-        earlier(&evidence);
-        let before = files_below(&evidence);
-        assert_eq!(before.len(), EARLIER.len() + 1, "{before:?}");
         let mut command = quint(&lane, &root, &["quint", index]);
-        command.env("STUB_JUDGE", "own");
+        hosted(&mut command).env("STUB_JUDGE", "own");
         let step = lane.run(command);
-        assert_eq!(step.code, Some(2), "{}", shown(&step));
-        assert_eq!(
-            step.stderr,
-            format!("judge-quint: Quint shard {index} is none of the 2 shards of a GitHub run\n")
-        );
-        assert_eq!(step.stdout, "", "{}", shown(&step));
-        assert_eq!(calls(&lane), "");
-        assert_eq!(
-            files_below(&evidence),
-            before,
-            "the evidence of the earlier run changed"
-        );
-        assert!(
-            absent(&lane.path("summary.md")),
-            "the lane wrote a summary line"
-        );
+        assert_eq!(step.code, Some(0), "{}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{}", shown(&step));
+        let joins =
+            format!("Quint shard {index}'s evidence joins as shards/quint-shard-{index}-{HOST}\n");
+        assert!(step.stdout.contains(&joins), "{}", shown(&step));
     }
-    let lane = Lane::new();
-    let root = rooted(&lane, true);
-    let host = "host-20261204T112307Z-9f2c61ab";
-    let mut command = quint(&lane, &root, &["quint", "7"]);
-    command
-        .env("STUB_JUDGE", "own")
-        .env("QUINT_HOST_RUN", host)
-        .env_remove("GITHUB_RUN_ID")
-        .env_remove("GITHUB_RUN_ATTEMPT");
-    let step = lane.run(command);
-    assert_eq!(step.code, Some(0), "{}", shown(&step));
-    assert_eq!(calls(&lane), REACHED, "{}", shown(&step));
-    let joins = format!("Quint shard 7's evidence joins as shards/quint-shard-7-{host}\n");
-    assert!(step.stdout.contains(&joins), "{}", shown(&step));
 }
 
-/// Each file at or below `directory` by its path below it, with its bytes.
-fn files_below(directory: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+/// What stands at one name: a regular file with its bytes, a directory, a link with its target, or an entry
+/// of another kind.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    File(Vec<u8>),
+    Directory,
+    Link(PathBuf),
+    Other,
+}
+
+/// Each entry at or below `directory` by its path below it, `directory` itself under the empty path: each
+/// file with its bytes, each link with its target and each directory, an empty one among them. A name at
+/// which nothing stands gives no entry.
+fn standing(directory: &Path) -> std::collections::BTreeMap<PathBuf, Entry> {
     let mut found = std::collections::BTreeMap::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(below) = pending.pop() {
-        for name in entries(&directory.join(&below)) {
-            let path = below.join(name);
-            let at = directory.join(&path);
-            if at.is_dir() {
-                pending.push(path);
-            } else {
-                let bytes =
-                    fs::read(&at).unwrap_or_else(|error| panic!("{}: {error}", at.display()));
-                found.insert(path, bytes);
-            }
-        }
+        let at = if below.as_os_str().is_empty() {
+            directory.to_path_buf()
+        } else {
+            directory.join(&below)
+        };
+        let unread = |error: std::io::Error| -> ! { panic!("{}: {error}", at.display()) };
+        let kind = match fs::symlink_metadata(&at) {
+            Ok(read) => read.file_type(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => unread(error),
+        };
+        let entry = if kind.is_symlink() {
+            Entry::Link(fs::read_link(&at).unwrap_or_else(|error| unread(error)))
+        } else if kind.is_dir() {
+            pending.extend(entries(&at).into_iter().map(|name| below.join(name)));
+            Entry::Directory
+        } else if kind.is_file() {
+            Entry::File(fs::read(&at).unwrap_or_else(|error| unread(error)))
+        } else {
+            Entry::Other
+        };
+        found.insert(below, entry);
     }
     found
 }
 
-/// The lane hands its word on unchanged. Started with an index from 0 to 7, it asks the judge for the
-/// artifact's name ahead of its evidence and again for the name it prints, once for the shard's cases and once
-/// for the identity record, each with that index and no other argument of an index, prints the name the judge
-/// gave for it in one line, and starts the runner once, with the cases the judge listed for it, in the judge's
-/// order and with no other case. Started with `join`, it reaches the join's judge.
+/// One line for each path whose entry differs between `before` and `behind`: removed, changed or made.
+fn differing(
+    before: &std::collections::BTreeMap<PathBuf, Entry>,
+    behind: &std::collections::BTreeMap<PathBuf, Entry>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (path, entry) in before {
+        match behind.get(path) {
+            None => lines.push(format!("removed {}", path.display())),
+            Some(now) if now != entry => lines.push(format!("changed {}", path.display())),
+            Some(_) => {}
+        }
+    }
+    for path in behind.keys().filter(|path| !before.contains_key(*path)) {
+        lines.push(format!("made {}", path.display()));
+    }
+    lines
+}
+
+/// The lane hands its word on unchanged. Started under a host run's name with an index from 0 to 7, it asks
+/// the judge for the artifact's name and for the shard's cases, each with that index and no other argument of
+/// an index, writes the identity record once with that index, prints the name the judge gave for it in one
+/// line, and starts the runner once, with the cases the judge listed for it, in the judge's order and with no
+/// other case. The first shard alone compares the TLA+ texts ahead of its models. Started with `join`, it
+/// reaches the join's judge.
 ///
 /// The stand-ins answer each index from the files the case writes under `STUB_SHARDS`: a name of its own, and
 /// a list of its own names and its own length, eight names or more, in an order that is not the names' order.
@@ -446,12 +618,12 @@ fn files_below(directory: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>>
 /// that word: every argument, in order. So a lane that takes one index for another fails here, and so does one
 /// that gives a call an argument more or fewer, a value attached to its option as `--shard=6`, an option twice
 /// or another order, one that drops or adds a case, and a check of the word that ends an index from 2 to 7 at
-/// the usage.
+/// the usage under a host run's name.
 ///
 /// The judge, the runner and the tools are stand-ins, so the case holds none of these: which cases an index
-/// selects, and which indices a run's kind has.
+/// selects, which indices a run's kind has, and what a join of real shards earns.
 #[test]
-fn each_index_from_0_to_7_reaches_its_runner_and_the_join_its_judge() {
+fn each_index_from_0_to_7_of_a_host_run_reaches_its_runner_and_the_join_its_judge() {
     let artifact = |index: usize| format!("artifact-of-shard-{index}");
     let listed = |index: usize| -> Vec<String> {
         let count = 8 + index;
@@ -474,7 +646,7 @@ fn each_index_from_0_to_7_reaches_its_runner_and_the_join_its_judge() {
         }
         let word = index.to_string();
         let mut command = quint(&lane, &root, &["quint", &word]);
-        command.env("STUB_SHARDS", &answers);
+        hosted(&mut command).env("STUB_SHARDS", &answers);
         let step = lane.run(command);
         let prefix = lane.path("home/.cache/kestrike-quint").join(PREFIX);
         let prefix = fs::canonicalize(prefix).expect("the tools' cache entry resolves");
@@ -524,12 +696,19 @@ fn each_index_from_0_to_7_reaches_its_runner_and_the_join_its_judge() {
                 step.code, step.stderr
             ));
         }
-        let held = [
-            ("artifact", vec![asked.clone(), asked.clone()]),
-            ("shard", vec![asked]),
-            ("identity", vec![identity]),
-            ("runner", vec![runner]),
-        ];
+        let compared = !absent(&lane.path("calls.compiled"));
+        if compared != (index == 0) {
+            faults.push(format!(
+                "the comparison of the TLA+ texts started: {compared}"
+            ));
+        }
+        for call in ["artifact", "shard"] {
+            let found = recorded(&answers.join(call));
+            if found.is_empty() || found.iter().any(|arguments| *arguments != asked) {
+                faults.push(format!("the call `{call}` got {found:?}"));
+            }
+        }
+        let held = [("identity", vec![identity]), ("runner", vec![runner])];
         for (call, arguments) in held {
             let found = recorded(&answers.join(call));
             if found != arguments {
@@ -544,7 +723,7 @@ fn each_index_from_0_to_7_reaches_its_runner_and_the_join_its_judge() {
     let root = rooted(&lane, false);
     directory(&lane.path("evidence/shards/one"), 0o700);
     let mut command = quint(&lane, &root, &["quint", "join"]);
-    command.env("STUB_REPORT", r#"{"code": 0}"#);
+    hosted(&mut command).env("STUB_REPORT", r#"{"code": 0}"#);
     let step = lane.run(command);
     let started = calls(&lane);
     if step.code != Some(0) || started != "judge\n" {

@@ -614,6 +614,21 @@ fn holding(run: Variables, indices: std::ops::Range<usize>) -> Lay {
     })
 }
 
+/// A join of `run` whose first shard a run of `other` made, as that run writes its shard 0: its
+/// identity, its command and its results are the other run's, and its directory stands under the
+/// name that `run` gives its shard 0. Every further shard is `run`'s own.
+fn first_made_by(run: Variables, other: Variables) -> Lay {
+    Box::new(move |scratch| {
+        shards_directory(scratch);
+        let mut first = Run::shard(scratch, 0, other);
+        first.directory = scratch.join("evidence/shards").join(shard_name(0, run));
+        first.write();
+        for index in 1..shards_of(run) {
+            Run::shard(scratch, index, run).write();
+        }
+    })
+}
+
 /// A join whose environment, shard directories or shard records the judge refuses.
 pub(super) fn joins() -> Vec<Scenario> {
     let light = |run: Variables| joined(run, |_| ());
@@ -679,7 +694,7 @@ pub(super) fn joins() -> Vec<Scenario> {
         )
         .under(&HOST),
         refused(
-            "a_github_join_of_a_host_run_s_eight_shards_is_incomplete",
+            "a_github_join_of_eight_directories_under_its_run_s_names_is_incomplete",
             3,
             needs(3),
             holding(&GITHUB, 0..8),
@@ -795,6 +810,20 @@ pub(super) fn shards() -> Vec<Scenario> {
             }),
         )
         .under(&HOST),
+        refused(
+            "a_host_join_whose_first_shard_a_github_run_made_is_a_tool_failure",
+            2,
+            OTHER_SHARD,
+            first_made_by(&HOST, &GITHUB),
+        )
+        .under(&HOST),
+        refused(
+            "a_github_join_whose_first_shard_a_host_run_made_is_a_tool_failure",
+            2,
+            OTHER_SHARD,
+            first_made_by(&GITHUB, &HOST),
+        )
+        .under(&GITHUB),
         refused(
             "a_host_shard_of_another_registry_is_a_tool_failure",
             2,

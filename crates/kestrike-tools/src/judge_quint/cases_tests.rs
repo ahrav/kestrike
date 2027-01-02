@@ -62,8 +62,12 @@ fn alone() -> Set {
     of(single(), "evidence".to_owned(), None)
 }
 
-/// Shard 1 of a join of the run `variables`, which holds `made-a` and `made-t`.
-fn shard(variables: Variables) -> Set {
+/// The directory named for shard 1 of a join of the run `variables`, judged with the case set
+/// that this fixture gives it, `made-a` and `made-t`: `judge_cases` takes its cases from its
+/// caller. Under a GitHub run the set is the listing of shard 1. Under a host run it is no
+/// shard's listing, since the two names stand in the shards 5 and 7 of eight: a host row shows
+/// what `judge_cases` does with a given set, and no shard that a host join takes.
+fn shard_with_given_cases(variables: Variables) -> Set {
     let below = format!("evidence/shards/{}", shard_of(1, variables));
     of(joined(variables), below, Some((1, variables)))
 }
@@ -281,7 +285,7 @@ fn passing_lane_files_give_the_directory_the_output_and_the_quint_path() {
     assert!(paths(&linked).0.ends_with("evidence/quint"));
 
     for variables in [GITHUB, HOSTED] {
-        let set = shard(variables);
+        let set = shard_with_given_cases(variables);
         let (directory, output, quint) = paths(&set);
         assert!(directory.ends_with(format!("{}/quint", shard_of(1, variables))));
         assert_eq!((output, quint), ("/work/1/quint".into(), PRODUCER.into()));
@@ -329,7 +333,7 @@ fn an_unreadable_command_or_exit_is_a_tool_failure() {
         (&["quint.argv", "quint.exit"][..], ""),
         (&["quint.exit"], "argv"),
     ] {
-        let set = shard(GITHUB);
+        let set = shard_with_given_cases(GITHUB);
         gone.iter().for_each(|name| set.remove(name));
         set.remove("quint");
         assert_eq!(set.refused(), (absent.clone(), read.to_owned()));
@@ -388,7 +392,7 @@ fn a_shard_without_a_raw_case_directory_is_refused_ahead_of_its_record() {
         },
     ];
     for change in changes {
-        let refused = refusal(shard(GITHUB), |set| {
+        let refused = refusal(shard_with_given_cases(GITHUB), |set| {
             change(set);
             self::set(&mut set.record, &["shard"], "");
         });
@@ -439,7 +443,7 @@ fn a_single_run_s_paths_that_cannot_be_resolved_end_the_checks() {
 #[test]
 fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
     let edited = |variables, edits: &[(&[&str], &str)]| {
-        refusal(shard(variables), |set| {
+        refusal(shard_with_given_cases(variables), |set| {
             for (path, value) in edits {
                 self::set(&mut set.record, path, value);
             }
@@ -475,7 +479,7 @@ fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
             another
         );
     }
-    let mut first = shard(GITHUB);
+    let mut first = shard_with_given_cases(GITHUB);
     first.index = 0;
     assert_eq!(first.refused().0, another.replace("shard 1", "shard 0"));
     let registry = "refused: Quint shard 1 records another registry than this checkout's \
@@ -485,7 +489,7 @@ fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
     let none: (&[&str], &str) = (&["shard", "registry"], "");
     assert_eq!(edited(HOSTED, &[none]), format!("{registry}None"));
     let (found, _) = {
-        let mut set = shard(GITHUB);
+        let mut set = shard_with_given_cases(GITHUB);
         self::set(&mut set.record, zeros.0, zeros.1);
         set.checks()
     };
@@ -530,7 +534,7 @@ fn a_shard_s_record_of_another_shard_run_registry_or_tree_is_refused() {
         (PRODUCER, "/opt/quint/npm/node_modules/@quint/cli.js"),
         ("/bin/quint", "/elsewhere/quint"),
     ] {
-        let mut set = shard(GITHUB);
+        let mut set = shard_with_given_cases(GITHUB);
         set_path(&mut set.record, path);
         set.replace("quint.argv", PRODUCER, path);
         let named = json::line(&Value::String(executable.into()));
@@ -584,7 +588,9 @@ fn a_command_other_than_the_declared_one_is_refused_ahead_of_its_exit() {
         ("made-a\n--case\nmade-t", "made-t\n--case\nmade-a"),
         ("/work/1/quint", "/work/0/quint"),
     ] {
-        let refused = refusal(shard(HOSTED), |set| set.replace("quint.argv", from, to));
+        let refused = refusal(shard_with_given_cases(HOSTED), |set| {
+            set.replace("quint.argv", from, to)
+        });
         assert_eq!(refused, ARGV, "{to:?}");
     }
     let absent = refusal(alone(), |set| {
@@ -607,7 +613,7 @@ fn a_command_other_than_the_declared_one_is_refused_ahead_of_its_exit() {
 #[test]
 fn a_shard_s_cases_give_one_option_each_in_byte_order() {
     for names in [vec!["made-t", "made-a"], vec!["made-a", "made-t", "made-a"]] {
-        let mut set = shard(GITHUB);
+        let mut set = shard_with_given_cases(GITHUB);
         set.names = names;
         assert!(set.checks().0.is_ok(), "{:?}", set.names);
     }
@@ -862,12 +868,14 @@ fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_r
     ];
     for (shows, variables, other) in rows {
         if let Some(((path, value), wanted)) = other {
-            let ended = unjudged(shard(variables), |set| set.results(path, value));
+            let ended = unjudged(shard_with_given_cases(variables), |set| {
+                set.results(path, value)
+            });
             assert_eq!(ended, wanted, "{shows}, exit 0");
         }
         for (exit, failure) in [("1", refused), ("124", "null")] {
             let label = format!("{shows}, exit {exit}");
-            let mut set = shard(variables);
+            let mut set = shard_with_given_cases(variables);
             set.write("quint.exit", format!("{exit}\n"));
             set.results(&["failure"], failure);
             if let Some(((path, value), _)) = other {
@@ -909,7 +917,7 @@ fn a_credited_case_set_gives_its_bounds_in_name_order_and_a_shard_s_log_digest()
     let logs = hexdigest(hexdigest(LOG.as_bytes()).repeat(2).as_bytes());
     let part = format!(r#"{{"made-a": {typecheck}, "made-t": {tlc}}}"#);
     for variables in [GITHUB, HOSTED] {
-        let mut set = shard(variables);
+        let mut set = shard_with_given_cases(variables);
         assert_eq!(credited(&set), (part.clone(), Some(logs.clone())));
         set.results(&["runtime"], r#"["\"21.0.1\""]"#);
         assert_eq!(credited(&set).0, part);
@@ -985,23 +993,44 @@ fn the_first_breach_of_a_results_record_ends_its_judgment() {
     let run = "refused: Quint shard 1's results record another run or attempt";
     let late: Edit = (&["date"], r#""2026-12-05T11:23:07+00:00""#);
     let other = r#"{"QUINT_HOST_RUN": "host-20261204T112307Z-00000000"}"#;
-    assert_eq!(results(shard(HOSTED), &[(&["host"], other), late]), run);
-    assert_eq!(results(shard(HOSTED), &[(&["host"], "")]), run);
+    assert_eq!(
+        results(shard_with_given_cases(HOSTED), &[(&["host"], other), late]),
+        run
+    );
+    assert_eq!(
+        results(shard_with_given_cases(HOSTED), &[(&["host"], "")]),
+        run
+    );
     let attempt: Edit = (&["ci", "GITHUB_RUN_ATTEMPT"], r#""4""#);
-    assert_eq!(results(shard(GITHUB), &[attempt, failure]), run);
+    assert_eq!(
+        results(shard_with_given_cases(GITHUB), &[attempt, failure]),
+        run
+    );
     let github = r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3"}"#;
-    assert_eq!(results(shard(HOSTED), &[(&["ci"], github)]), run);
+    assert_eq!(
+        results(shard_with_given_cases(HOSTED), &[(&["ci"], github)]),
+        run
+    );
     let host = format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#);
-    assert_eq!(results(shard(GITHUB), &[(&["host"], &host)]), run);
+    assert_eq!(
+        results(shard_with_given_cases(GITHUB), &[(&["host"], &host)]),
+        run
+    );
     let started = format!(
         "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 600 minutes \
          behind the second its run's name {HOST} states and the 5-minute clock slack"
     );
-    assert_eq!(results(shard(HOSTED), &[late, failure]), started);
+    assert_eq!(
+        results(shard_with_given_cases(HOSTED), &[late, failure]),
+        started
+    );
     let undated =
         "refused: Quint shard 1's results record the start None, no time with a UTC offset";
-    assert_eq!(results(shard(HOSTED), &[(&["date"], "")]), undated);
-    let mut github = shard(GITHUB);
+    assert_eq!(
+        results(shard_with_given_cases(HOSTED), &[(&["date"], "")]),
+        undated
+    );
+    let mut github = shard_with_given_cases(GITHUB);
     github.results(&["date"], "");
     assert!(
         github.judged().0.is_ok(),
@@ -1121,11 +1150,13 @@ fn the_first_case_in_name_order_that_fails_ends_the_judgment() {
         });
         assert_eq!(refused, logs(first));
     }
-    let refused = unjudged(shard(HOSTED), |set| {
+    let refused = unjudged(shard_with_given_cases(HOSTED), |set| {
         set.write("quint/made-t/quint.log", "no outcome\n");
     });
     assert_eq!(refused, logs("made-t"));
-    let linked = unjudged(shard(HOSTED), |set| set.link("quint/made-a/quint.log"));
+    let linked = unjudged(shard_with_given_cases(HOSTED), |set| {
+        set.link("quint/made-a/quint.log")
+    });
     assert_eq!(
         linked,
         "refused: made-a: a case artifact contains a symbolic link"
