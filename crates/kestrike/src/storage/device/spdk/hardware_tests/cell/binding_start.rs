@@ -2390,6 +2390,7 @@ fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_is_admitted() {
 /// # Errors
 ///
 /// Those of [`owner_worded`].
+#[cfg(test)]
 pub(crate) fn composed_owner(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), String> {

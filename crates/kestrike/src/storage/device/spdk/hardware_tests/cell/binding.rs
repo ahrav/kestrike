@@ -2371,6 +2371,7 @@ pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> 
 /// # Errors
 ///
 /// Each names its variable: an owner's value that is not UTF-8, a word other than `product`, `product`, and with the owner unset the refusal of [`owner_worded`].
+#[cfg(test)]
 pub(crate) fn composed_owner(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), String> {
