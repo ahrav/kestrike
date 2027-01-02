@@ -1365,12 +1365,13 @@ fn a_closing_snapshot_ends_its_span_at_its_own_count_and_counts_no_later_turn() 
     assert_eq!(stated(&handle.counters_closing()), (6, Some(5)));
 }
 
-/// Where no snapshot has opened a span, a closing snapshot states what a plain one states and ends nothing: the runtime's count, which rises with each turn, and no longest turn. A call that ended a span that was never opened states its first count again behind a later turn. A span opened behind those calls stands open, and its turn is counted and stated.
+/// Where no snapshot has opened a span, a closing snapshot states what a plain one states and ends nothing: the runtime's count, which rises with each turn, and no longest turn. A call that ended a span that was never opened states its first count again behind a later turn. A span opened behind those calls stands open, and its turn is counted and stated. The first closing call leaves the note that a plain snapshot leaves; a closing call that left a note only where a span was opened leaves none there.
 #[test]
 fn a_closing_snapshot_with_no_span_open_states_the_plain_snapshot_and_ends_nothing() {
     let shell = shell(1);
     let handle = shell.handle();
     assert_eq!(stated(&handle.counters_closing()), (0, None));
+    assert!(shell.take_note(), "a closing snapshot with no span open");
     timed_turn(&shell, 7);
     assert_eq!(stated(&handle.counters_closing()), (1, None));
     assert_eq!(stated(&handle.counters()), (1, None));
@@ -1523,6 +1524,39 @@ fn the_plain_and_the_opening_snapshot_state_the_rule_of_one_opener_among_closing
         }
     }
     assert_eq!(model.stated(), (11, Some(11)), "where the walk ends");
+}
+
+/// A turn that publishes its length behind the closing snapshot joins the span's maximum and does not take its place. A span opens; a turn of 90 microseconds is counted and returns; a second turn is counted, and a closing snapshot ends the span while that turn has published no length, so it states two turns and no longest turn. The turn publishes 4, and the next closing snapshot states two turns and 90. A fold that writes the length of a turn that publishes behind the span's end in the maximum's place states 4.
+#[test]
+fn a_turn_that_publishes_behind_the_closing_snapshot_leaves_an_earlier_longer_turn_the_longest() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    assert_eq!(stated(&handle.counters_opening()), (0, None));
+    timed_turn(&shell, 90);
+    reported(&shell);
+    assert_eq!(stated(&handle.counters_closing()), (2, None));
+    shell.turned(1_000, 1_004);
+    assert_eq!(stated(&handle.counters_closing()), (2, Some(90)));
+}
+
+/// Behind a span's end the plain and the opening snapshot state the span's longest turn where the turns above the end are shorter. A span opens; a turn of 90 microseconds is counted and returns; a closing snapshot ends the span at that one turn; and a turn of 4 is counted and returns. A plain snapshot states two turns and 90, and in a second play of the same steps an opening snapshot states the same. A read that states the maximum of the turns above the span's end alone states 4.
+#[test]
+fn a_plain_and_an_opening_snapshot_state_an_ended_span_s_longer_turn_above_a_shorter_later_one() {
+    let play = |read: fn(&Handle) -> Counters| {
+        let shell = shell(1);
+        let handle = shell.handle();
+        assert_eq!(stated(&handle.counters_opening()), (0, None));
+        timed_turn(&shell, 90);
+        assert_eq!(stated(&handle.counters_closing()), (1, Some(90)));
+        timed_turn(&shell, 4);
+        stated(&read(&handle))
+    };
+    assert_eq!(play(Handle::counters), (2, Some(90)), "a plain snapshot");
+    assert_eq!(
+        play(Handle::counters_opening),
+        (2, Some(90)),
+        "an opening snapshot"
+    );
 }
 
 /// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.

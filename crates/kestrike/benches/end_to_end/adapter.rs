@@ -55,15 +55,9 @@
 //!   counted turn has; where the wait ends first, the closing line states no longest turn. A
 //!   reading the seam did not give is absent from the answer and never a zero. A CLOSING
 //!   BOUND ENDS THE SPAN: each snapshot of a phase's end is a closing one, so the bound's
-//!   first ends the span at its own count N and each later one states N again, with the
-//!   longest turn once turn N has published its length in the runtime's report. The closing
-//!   line's count and longest turn are so of one range of turns, `(opening count, N]`: the
-//!   turns counted above the opening line's count and up to N, and no turn that the polling
-//!   thread makes while the bound waits. The CPU time is of another range, the one between
-//!   its two reads, behind the opening bound's last snapshot and ahead of the closing
-//!   bound's first; nothing here states how far the two ranges lie apart. The limit
-//!   `port_wait_us` is asked by one look at the clock ahead of each further snapshot of a
-//!   bound, and bounds no answer's own instant.
+//!   first ends the span at its own count and each later one states that count again. The
+//!   closing line keeps the first pair of count and longest turn that settled, so both are
+//!   of one closing snapshot.
 //! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
 //!   the saturation's open behind the end of that edge's command alone: with the command's
 //!   answer in the form, or with no line, which stops the run ahead of the span, since a
@@ -134,14 +128,13 @@ pub(crate) trait Hosted {
 
     /// A snapshot whose read also opens a span of the polling thread's turns at the
     /// snapshot's own count: from this call on a snapshot states the longest turn among the
-    /// turns counted above that count.
+    /// turns counted above that count and up to its own.
     fn opening(&self) -> Snapshot;
 
     /// A snapshot whose read also ends the open span of the polling thread's turns at the
-    /// snapshot's own count: that read and each later one of its kind state that
-    /// count, and the longest turn among the span's turns up to it once the turn of that
-    /// count has published its length in the runtime's report. A turn counted behind the
-    /// first such read is in neither.
+    /// snapshot's own count. A later read of its kind, with no opening one between, states
+    /// that count again, and the longest turn among the span's turns up to it where the
+    /// runtime states one.
     fn closing(&self) -> Snapshot;
 
     /// The CPU time of the runtime's polling thread, in microseconds, cumulative, read at the
@@ -561,19 +554,14 @@ impl<H: Hosted> Client for Adapter<H> {
     /// snapshot: the bound's first, or, where that one counts a turn above the opening
     /// answer's count and states no longest turn, since the last turn it counts has not
     /// returned, the first within the same wait whose last counted turn has. The turns that
-    /// the polling thread makes behind the bound's first snapshot, while the bound waits for
-    /// the port alone, are in no phase.
+    /// later snapshots of the bound count, which wait for the port alone, are in no phase.
     /// Where the wait ends ahead of the turn's return, the answer states the last snapshot's
     /// count and no longest turn.
     ///
     /// A CLOSING BOUND ENDS THE SPAN: the bound takes each of its snapshots at an end through
-    /// [`Hosted::closing`]. The first ends the span at its own count N, and each later one
-    /// states N, so the snapshot whose last counted turn has published its length states N
-    /// with the longest turn of the range `(opening count, N]`: the turns counted above the
-    /// opening answer's count and up to N. The CPU time's range is the one between its two
-    /// reads and no part of that statement. The limit `port_wait_us` is asked ahead of each
-    /// further snapshot, by one look at the clock, and bounds no answer's own instant: a
-    /// snapshot begun below the limit is taken whole.
+    /// [`Hosted::closing`]. The first ends the span at its own count, and each later one
+    /// states that count. The answer keeps the first pair of count and longest turn that
+    /// settled, so both are of one closing snapshot.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));

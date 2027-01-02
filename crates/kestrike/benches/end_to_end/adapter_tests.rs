@@ -804,14 +804,13 @@ fn port_read(count: u64, read_us: u64) -> Snapshot {
 }
 
 /// NO BOUND'S WAIT IS IN A PHASE, at a closing bound: the bound waits through three snapshots
-/// whose read of the port is stale and takes the port's counts from the fourth, and the
-/// polling thread makes one more turn at each snapshot, ten microseconds longer than the one
+/// whose read of the port is stale and takes the port's counts from the fourth, and each
+/// snapshot counts one more turn of the polling thread, ten microseconds longer than the one
 /// ahead of it. The answer states the thread's CPU time as read ahead of the bound's first
 /// snapshot, and the count and the longest turn of that first snapshot: four turns, of which
-/// three stand in the phase, and a longest turn of 10. An adapter that read the clock behind
-/// the bound's last snapshot states a CPU time of 5,007, of the wait for the port; the seven
-/// turns and the longest turn of 40 that the thread has made by then stand in no snapshot of
-/// the bound.
+/// three stand in the phase, and a longest turn of 10. An adapter that took the three from
+/// the bound's last snapshot and read the clock behind it states seven turns, a longest turn
+/// of 40 and a CPU time of 5,007, all of the wait for the port.
 #[test]
 fn a_closing_bound_states_the_thread_s_readings_from_ahead_of_its_wait_for_the_port() {
     let (mut adapter, double) = waited(&[Some(20)]);
@@ -924,7 +923,11 @@ fn port_counted(counts: [u64; 6], read_us: u64) -> Snapshot {
 #[test]
 fn a_closing_bound_states_the_count_of_its_first_snapshot_and_no_turn_of_its_own_wait() {
     let (mut adapter, double) = waited(&[Some(1); 40]);
-    double.0.borrow_mut().snapshots = [port_counted([1, 2, 3, 4, 5, 6], 1_010)].into();
+    {
+        let mut table = double.0.borrow_mut();
+        table.closes = true;
+        table.snapshots = [port_counted([1, 2, 3, 4, 5, 6], 1_010)].into();
+    }
     let opened = Readings {
         turns: Some(40),
         cpu_us: Some(1_000),
@@ -1062,13 +1065,19 @@ fn a_bound_s_wait_takes_a_snapshot_below_its_limit_and_none_at_the_limit() {
 /// turn and a read of the port from ahead of the bound. In the second, turn 41 has returned
 /// with 30 microseconds, and the port's read is still the one from ahead of the bound. Ahead
 /// of the third a turn of 90 is counted and returns, and the port is read. The answer states
-/// 41 turns, a longest turn of 30 and the six counts of the third snapshot's port. A bound
+/// 41 turns, a longest turn of 30 and the six counts of the third snapshot's port, with the
+/// CPU time of 1,007 that the bound read once, ahead of its first snapshot. A bound
 /// whose loop ends where the longest turn first comes takes two snapshots and hands over no
-/// count of the port.
+/// count of the port, and one that reads the thread's clock again where the longest turn
+/// comes and the port's read is still stale states a CPU time of 3,014.
 #[test]
 fn a_closing_bound_whose_turn_settles_ahead_of_its_port_states_that_turn_and_the_later_port() {
     let (mut adapter, double) = waited(&[Some(1); 40]);
-    double.0.borrow_mut().snapshots = [port_counted([1, 2, 3, 4, 5, 6], 1_010)].into();
+    {
+        let mut table = double.0.borrow_mut();
+        table.closes = true;
+        table.snapshots = [port_counted([1, 2, 3, 4, 5, 6], 1_010)].into();
+    }
     let opened = read(&adapter.bound(Phase::Steady, Bound::Begin));
     assert_eq!((opened.turns, opened.longest_us), (Some(40), None));
     at(&double, 5_000);
@@ -1088,6 +1097,17 @@ fn a_closing_bound_whose_turn_settles_ahead_of_its_port_states_that_turn_and_the
     let answered = adapter.bound(Phase::Steady, Bound::End);
     let closed = read(&answered);
     assert_eq!((closed.turns, closed.longest_us), (Some(41), Some(30)));
+    let whole = Readings {
+        turns: Some(41),
+        cpu_us: Some(1_007),
+        longest_us: Some(30),
+    };
+    assert_eq!(closed, whole, "the CPU time of the bound's one read");
+    assert_eq!(
+        double.0.borrow().cpu_reads,
+        2,
+        "one read of the thread's clock a bound"
+    );
     let last = Port {
         bw_in_allowance_exceeded: Some(41),
         bw_out_allowance_exceeded: Some(42),

@@ -102,8 +102,12 @@ pub(super) struct Table {
     pub(super) made: Option<Vec<Option<u64>>>,
     /// The count of made turns at the last opening snapshot, and `None` while none was taken.
     pub(super) opened: Option<usize>,
-    /// The count of made turns at which a closing snapshot ended the span that the last
-    /// opening snapshot began, and `None` while that span stands open or none was opened.
+    /// Whether a read that opens no span is a closing one, which ends the open span as the
+    /// hosted handle's closing call does. Where this is false such a read ends nothing and
+    /// states every made turn, as the handle's plain read does.
+    pub(super) closes: bool,
+    /// The count of made turns at which a closing read ended the span that the last opening
+    /// snapshot began, and `None` while that span stands open or none was opened.
     pub(super) ended: Option<usize>,
     /// The length of one turn that the polling thread makes and returns ahead of each
     /// snapshot's own read, by the snapshot's place among the snapshots.
@@ -143,13 +147,13 @@ impl Table {
     }
 
     /// One read of the counters, which opens a span of the made turns at its own count where
-    /// `opens`. Either read is one snapshot of the seam's log. A read that opens no span is a
-    /// closing one, and states the made turns as the hosted handle's closing call does: the
-    /// first such read of an open span ends it at its own count, each such read of an ended
-    /// span states that count, and the longest turn is of the span's turns up to it. An
-    /// opening read states every made turn, and the longest turn among the turns made above
-    /// the count of the last opening read, those above a span's end among them, as the
-    /// handle's opening call does.
+    /// `opens`. Either read is one snapshot of the seam's log. A read that opens no span states
+    /// every made turn, as the hosted handle's plain read does, unless the table `closes`:
+    /// then it states the made turns as the handle's closing call does. The first such read
+    /// of an open span ends it at its own count, each such read of an ended span states that
+    /// count, and the longest turn is of the span's turns up to it. An opening read states
+    /// every made turn, and the longest turn among the turns made above the count of the last
+    /// opening read, those above a span's end among them, as the handle's opening call does.
     fn read(&mut self, opens: bool) -> Snapshot {
         let call = self.snapshots();
         self.calls.push(Call::Snapshot);
@@ -177,10 +181,10 @@ impl Table {
         if let Some((_, us)) = self.follows.filter(|(at, _)| *at == call) {
             made.push(Some(us));
         }
-        if !opens && self.opened.is_some() {
+        if !opens && self.closes && self.opened.is_some() {
             self.ended.get_or_insert(made.len());
         }
-        // A closing read states the count at which the span ended, and an opening read each
+        // A closing read states the count at which the span ended, and every other read each
         // made turn. Either states the longest turn of the turns from the first one of the
         // span to the count that it states.
         let stated = match opens {
