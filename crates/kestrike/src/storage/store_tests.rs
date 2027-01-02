@@ -3309,7 +3309,9 @@ fn shard_writes_refuse_a_store_of_another_namespace() {
 /// namespaces hold one volume key at one version and value, and the reads of the two compare equal. A client of
 /// the second store refuses the first store's read with no request sent and withdraws, whether the first store's
 /// client holds the read from its own acknowledged create or from a read of the store, and the second store
-/// commits nothing. The first store's own client then commits the same read.
+/// commits nothing. The first store's own client then commits the same read. The whole of a namespace tells two
+/// stores apart: the second store's differs from the first's in every byte, in the last byte alone and in the
+/// first byte alone, so an instance that kept a part of the sixteen bytes takes one of the pairs for one store.
 #[test]
 fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_instance() {
     let volume = volume_with(Vec::new());
@@ -3318,6 +3320,17 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
         shard: Some(shard()),
         ..volume.clone()
     };
+    let base = other_namespace();
+    let beside = |byte: usize| {
+        let mut bytes = base.bytes();
+        bytes[byte] ^= 1;
+        crate::failover::records::Namespace::new(bytes).unwrap()
+    };
+    let pairs = [
+        ("every byte", super::store::sim::NAMESPACE, base),
+        ("the last byte alone", base, beside(15)),
+        ("the first byte alone", base, beside(0)),
+    ];
     let origins = [
         ("its own acknowledged create", false),
         ("its read of the store", true),
@@ -3337,10 +3350,14 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
             written.remove(0).map(drop)
         }),
     ];
-    for (call, write) in calls {
+    for ((pair, from, to), (call, write)) in pairs
+        .into_iter()
+        .flat_map(|pair| calls.map(|call| (pair, call)))
+    {
         let seen = origins.map(|(origin, reread)| {
             let (first, second) = (Shared::new(), Shared::new());
-            second.0.borrow_mut().namespace = other_namespace();
+            first.0.borrow_mut().namespace = from;
+            second.0.borrow_mut().namespace = to;
             let (mut own, mut other) = (client(&first), client(&second));
             let created = own.create(key, volume.clone()).unwrap();
             let read = if reread {
@@ -3378,9 +3395,10 @@ fn a_read_that_names_no_namespace_is_refused_through_a_client_of_another_store_i
         assert_eq!(
             seen,
             origins.map(|(origin, _)| (origin, refused, (Ok(()), 2))),
-            "{call}, for each origin of the first store's read: the second store's client on it, its alarm behind \
-             it, the requests it sent and the commits of the key in the second store; then the first store's own \
-             client on the same read and the commits of the key in the first store"
+            "two namespaces that differ in {pair}, {call}, for each origin of the first store's read: the second \
+             store's client on it, its alarm behind it, the requests it sent and the commits of the key in the \
+             second store; then the first store's own client on the same read and the commits of the key in the \
+             first store"
         );
     }
 }
@@ -3402,6 +3420,19 @@ fn a_directory_s_instance_tells_its_device_and_its_inode_apart() {
     ] {
         assert_ne!(instance, other);
     }
+}
+
+/// An instance holds its class: the directory of device 1 and inode 7 and the namespace whose sixteen bytes are
+/// those two words, big-endian, are two instances, so a read of a store directory never passes for a read of a
+/// table whose namespace holds the directory's bytes.
+#[test]
+fn a_directory_s_instance_differs_from_the_instance_of_a_namespace_of_its_sixteen_bytes() {
+    use super::store::Instance;
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&1u64.to_be_bytes());
+    bytes[8..].copy_from_slice(&7u64.to_be_bytes());
+    let namespace = crate::failover::records::Namespace::new(bytes).unwrap();
+    assert_ne!(Instance::directory(1, 7), Instance::of(namespace));
 }
 
 /// Under each unknown-outcome arm, a bump, a consolidating publish and a certified raise leave the stored value

@@ -9984,6 +9984,7 @@
             "storage::store_tests::a_create_commits_only_a_shard_whose_page_cap_its_store_commits_under_each_page_key",
             "storage::store_tests::a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_loads",
             "storage::store_tests::a_designation_changes_only_the_standby_and_refuses_a_moved_record_before_any_request",
+            "storage::store_tests::a_directory_s_instance_differs_from_the_instance_of_a_namespace_of_its_sixteen_bytes",
             "storage::store_tests::a_directory_s_instance_tells_its_device_and_its_inode_apart",
             "storage::store_tests::a_faulted_store_scopes_each_arm_and_outage_to_its_own_actor",
             "storage::store_tests::a_faulted_write_arm_passes_reads_by_and_takes_its_actors_next_write",

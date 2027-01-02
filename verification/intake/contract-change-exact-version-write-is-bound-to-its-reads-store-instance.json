@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-exact-version-write-is-bound-to-its-reads-store-instance",
+  "kind": "contract-change",
+  "changed": "The record stated that a client refuses an exact-version write on a read that a client over another store instance made, and that Instance::directory holds a directory's device and inode apart. It left open whether a directory's instance can equal a namespace's: both constructors of Instance (crates/kestrike/src/storage/store/contract.rs) filled the same sixteen bytes and the type held nothing else, so the directory of device 1 and inode 7 and the namespace of those two big-endian words were one value. Instance now holds its class beside the sixteen bytes, and the two constructors give values that never compare equal. The invariant gains that clause with the case storage::store_tests::a_directory_s_instance_differs_from_the_instance_of_a_namespace_of_its_sixteen_bytes, which fails on the type without its class. No clause leaves the invariant. The transition and the reference also name what the case over two simulated stores now runs beside its first pair of namespaces: a second store whose namespace differs from the first's in its last byte alone and one that differs in its first byte alone, which an instance that keeps a part of a namespace's bytes takes for the first store. A read carries one byte more of its store's instance, and the type of a read of each record kind is eight bytes larger.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "exact-version-write-is-bound-to-its-reads-store-instance"
+  }
+}

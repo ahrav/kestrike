@@ -161,14 +161,24 @@ pub struct CallTimes {
 
 /// What tells one store instance from each other store that exists beside it: the value [`Store::instance`]
 /// returns. The client copies it into each read and refuses an exact-version write of a read whose copy differs
-/// from its store's. No check tells a directory's value from a namespace of the same sixteen bytes.
+/// from its store's. The value holds its store's class beside the sixteen bytes that tell the stores of that class
+/// apart, so a directory's instance equals no namespace's, whatever the bytes of the two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Instance([u8; 16]);
+pub struct Instance(Class, [u8; 16]);
+
+/// What the sixteen bytes of an [`Instance`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// The store's namespace.
+    Namespace,
+    /// The device and the inode of the store's directory, each big-endian.
+    Directory,
+}
 
 impl Instance {
     /// The instance `namespace` names, for a class whose namespace is one instance's own.
     pub(crate) fn of(namespace: Namespace) -> Self {
-        Self(namespace.bytes())
+        Self(Class::Namespace, namespace.bytes())
     }
 
     /// The instance of a store that keeps its records in a directory of this host, by the directory's device and
@@ -178,7 +188,7 @@ impl Instance {
         let mut bytes = [0; 16];
         bytes[..8].copy_from_slice(&device.to_be_bytes());
         bytes[8..].copy_from_slice(&inode.to_be_bytes());
-        Self(bytes)
+        Self(Class::Directory, bytes)
     }
 }
 
