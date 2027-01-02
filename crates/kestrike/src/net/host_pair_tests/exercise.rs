@@ -591,17 +591,28 @@
 //! child that serves, whichever it is, and the supervisor follows each end but two with a next start,
 //! so where the record does not read, or holds another child than the readiness line's or more than
 //! one, the case prints `release skipped:` with what it read, stops nothing, releases nothing and
-//! fails. Behind its stop at status 0 it reads the record whole once more, since the supervisor can
+//! fails. So it does where that one child does not serve now, by the reading of a child that serves
+//! which the follower of a restart makes: the child ended by itself, at status 0 as at another end,
+//! keeps its custody, left its service or never reached it, or its process is not shown to run. The
+//! stop of a unit whose child is gone ends at status 0 all the same, and the look behind it would
+//! read an end at status 0 as the stop's. Behind its stop at status 0 it reads the record whole once
+//! more, since the supervisor can
 //! follow the child's end with a next start between that look and the stop: the record holds the
 //! line's one child, ended at status 0, or the case prints `release skipped:` with what it read,
-//! releases nothing and fails, with its unit stopped. An owner that ended behind its readiness line
+//! releases nothing and fails, with its unit stopped. An owner that ended between the two looks
 //! with no start behind it gives a `stop` at status 0 still, and no witness of a release where its
 //! end is another than the exit at status 0.
 //! The second reads a service once more, through `supervised-restart`, which ends at 0 only
 //! where a child behind the killed one reached `Serving`. From its minute on, each
 //! reading that does not show the cycle asks the unit's stop and ends behind it: the status of `kill`,
 //! a start behind the kill that is turned down, the status of `supervised-restart`, the child that the
-//! kill's note and the restart's line name, and the child ahead of the case's own stop.
+//! kill's note and the restart's line name, and the child ahead of the case's own stop. Behind that
+//! stop at status 0 the second case reads the record whole once more, as the first does: the child
+//! that served behind the kill, which the look ahead of the stop judged, is the record's newest
+//! still and ended at status 0. That child can end between the two looks, and the supervisor can
+//! start a further one, which the stop then ends. Every other reading ends the cycle as not met
+//! behind a stop that was asked: the case prints its line and the rows of what stands, asks no second
+//! stop, releases nothing and keeps its marker.
 //!
 //! A case that ends short restores nothing, and what restores the host follows from the stage the case
 //! reached. A case that ended ahead of its `start`, on a mappings file that stood there or at a probe of
@@ -628,7 +639,9 @@
 //! the child that their lines name or at a start behind the kill that was turned down or left its
 //! service, has asked the unit's stop and released nothing: its line says how that stop ended, and
 //! the rows what the record held behind it. One at the `stop` has run it: the
-//! unit stands as that `stop` left it, and nothing is released. One at the release has stopped the unit
+//! unit stands as that `stop` left it, and nothing is released. One at the look behind the `stop` has
+//! stopped the unit and released nothing: its line names what the record held in the place of the
+//! child that served behind the kill. One at the release has stopped the unit
 //! and run the release, and the case's message names what the release gave: another status, another
 //! verdict or a second one, or a mappings file that still stands; the record and the devices stand as
 //! that release left them. The lane's gate reads the deployment
@@ -682,7 +695,14 @@
 //!   case's readiness event and the standby case's start, and whether that start stood inside the
 //!   margin is read there. The read of the volume, the wait to the minute, the wait for the unit's
 //!   state and that hold end inside the owner's own deadline where the minute begins no later than
-//!   2,100 s behind the case's start. It runs no `stop`,
+//!   2,100 s behind the case's start. At the hold's end, ahead of either end, the case looks once
+//!   more at what its readiness line said: the killed child is the newest child of the supervisor's
+//!   record still, so no start stands behind it, the unit's `LoadState` reads `masked`, its
+//!   `ActiveState` reads `failed` or `inactive`, and its control group holds no process. A child that
+//!   started and ended inside the hold runs at neither end's own reads, and the record alone shows
+//!   it. Where the look does not show all of it the unit is not shown held down: the cycle is not
+//!   met, and the case asks the unit's stop once, prints its line and the rows, and fails with its
+//!   marker kept. Behind a look that passed it runs no `stop`,
 //!   since no process of the unit is left, and no unmask: the mask ends with the running boot.
 //!   The two ends follow from two readings of the host: whether the host's IOMMU class
 //!   lists no unit, as the bind tool reads it, read ahead of the kill, and whether the mark of the
@@ -4692,28 +4712,68 @@ fn sole_recorded(
     }
 }
 
-/// The look of the form with no signal ahead of its stop and its release: `runs`, the supervisor's
-/// record as it read, holds one child, and that child is the one of `serving`, the readiness line,
-/// as a kill form's look holds it ahead of its kill ([`Retained::shown`]). `start` gives the newest
-/// child that serves, whichever it is, and the supervisor follows each end but two with a next
-/// start, so a record of more than one child is a run whose first child ended, one that was turned
-/// down at its attach among them: no release follows such a run as the release of the plain one.
+/// The one child of `runs`, the supervisor's record as it read, where the record holds the child
+/// of `serving`, the readiness line, and no other, as a kill form's look holds it ahead of its kill
+/// ([`Retained::shown`]). `start` gives the newest child that serves, whichever it is, and the
+/// supervisor follows each end but two with a next start, so a record of more than one child is a
+/// run whose first child ended, one that was turned down at its attach among them: no release
+/// follows such a run as the release of the plain one.
 ///
 /// # Errors
 ///
 /// The line `release skipped: ...` with what the look found: a record that did not read, with the
 /// read's error; a readiness line that names no child; and a record that holds another child than
 /// the line's, or more than one.
-fn release_ahead(
+fn sole_served(
     runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
     serving: &str,
-) -> Result<(), String> {
+) -> Result<crate::bind::supervise::Run, String> {
     let skipped = |why: String| format!("release skipped: {why}");
-    let runs =
+    let mut runs =
         runs.map_err(|unread| skipped(format!("the supervisor's record does not read: {unread}")))?;
     let child = line_child(serving);
     let child = child.ok_or_else(|| skipped("the readiness line names no child".to_owned()))?;
-    sole_recorded(&runs, child).map_err(skipped)
+    sole_recorded(&runs, child).map_err(skipped)?;
+    // The record holds that one child, by the look above.
+    Ok(runs.swap_remove(0))
+}
+
+/// The look of the form with no signal ahead of its stop and its release: the supervisor's record
+/// holds the readiness line's child alone ([`sole_served`]), and that child serves now
+/// ([`serves_now`], `running` being the read of whether its process runs). A sole child that parked,
+/// that left its service or that ended by itself, at status 0 among its ends, is no child that the
+/// case's stop ends: the stop of a unit whose child is gone ends at status 0 all the same, and the
+/// look behind it reads such an end as the stop's.
+///
+/// # Errors
+///
+/// The line `release skipped: ...` with what the look found: each line of [`sole_served`], and what
+/// the record holds of a child that does not serve now: its end, its custody line, the phase behind
+/// its service, or a process that is not shown to run.
+fn release_ahead(
+    runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
+    serving: &str,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> Result<(), String> {
+    let only = sole_served(runs, serving)?;
+    if serves_now(&only, running) {
+        return Ok(());
+    }
+    let what = match (only.end.as_ref(), only.custody, left_service(&only)) {
+        (Some(end), ..) => format!("ended at {} ahead of the case's stop", end.waited),
+        (None, true, _) => {
+            "keeps its custody and serves nothing ahead of the case's stop".to_owned()
+        }
+        (None, false, Some(phase)) => format!(
+            "left its service with no end ahead of the case's stop: its phase reads {phase:?}"
+        ),
+        (None, false, None) => {
+            "is not shown to serve and to run ahead of the case's stop".to_owned()
+        }
+    };
+    Err(format!(
+        "release skipped: the child of the readiness line {what}: {serving}"
+    ))
 }
 
 /// The look of the form with no signal behind its stop at status 0 and ahead of its release:
@@ -4725,17 +4785,15 @@ fn release_ahead(
 ///
 /// # Errors
 ///
-/// The line `release skipped: ...` with what the look found: each line of [`release_ahead`], and
+/// The line `release skipped: ...` with what the look found: each line of [`sole_served`], and
 /// the line's child with no end or with another end than the exit at status 0.
 fn release_behind(
     runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
     serving: &str,
 ) -> Result<(), String> {
     use crate::bind::supervise::Waited;
-    let ended = runs.as_ref().ok().and_then(|runs| runs.last());
-    let ended = ended.map(|only| only.end.as_ref().map(|end| end.waited));
-    release_ahead(runs, serving)?;
-    match ended.flatten() {
+    let only = sole_served(runs, serving)?;
+    match only.end.map(|end| end.waited) {
         Some(Waited::Exit(0)) => Ok(()),
         Some(other) => Err(format!(
             "release skipped: the child of the readiness line ended at {other} behind the case's \
@@ -4744,6 +4802,45 @@ fn release_behind(
         None => Err(format!(
             "release skipped: the child of the readiness line has no end behind the case's stop: \
              {serving}"
+        )),
+    }
+}
+
+/// The look of a kill form behind its own stop at status 0 and ahead of its release: `runs`, the
+/// supervisor's record read whole once more, holds the child of the incarnation `served` as its
+/// newest, the successor that the look ahead of the stop judged ([`still_served`]), and that child
+/// ended at status 0, as a child that the stop ended does. Between that look and the stop the
+/// successor can end and the supervisor can start a further child, which the stop then ends: the
+/// unit's stop ends at status 0 all the same.
+///
+/// # Errors
+///
+/// What the record holds in that child's place, for the end of a cycle that is stopped and not met:
+/// no reading, no child, a newer child, and that child with no end or with another end than the
+/// exit at status 0.
+fn served_to_stop(
+    runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
+    served: u64,
+) -> Result<(), String> {
+    use crate::bind::supervise::Waited;
+    let runs = runs.map_err(|unread| {
+        format!("the supervisor's record does not read behind the case's stop: {unread}")
+    })?;
+    let newest = runs
+        .last()
+        .ok_or("the supervisor's record holds no child behind the case's stop")?;
+    let number = newest.start.incarnation.get();
+    let child = format!("the child that served behind the kill, incarnation={served}");
+    match (number == served, newest.end.as_ref().map(|end| end.waited)) {
+        (true, Some(Waited::Exit(0))) => Ok(()),
+        (true, Some(other)) => Err(format!(
+            "{child}, ended at {other} behind the case's stop, and not at status 0"
+        )),
+        (true, None) => Err(format!("{child}, has no end behind the case's stop")),
+        (false, _) => Err(format!(
+            "the newest child of the supervisor's record behind the case's stop, \
+             incarnation={number}, is not the one that served behind the kill, \
+             incarnation={served}"
         )),
     }
 }
@@ -5606,7 +5703,9 @@ fn supervised(beside: Beside) {
     ready_said(laid.as_ref(), &format!("{OWNER_SERVING}: {serving}"));
     let since = Instant::now();
     let directory = std::path::Path::new(&state);
-    let rest = if let Some(minute) = minute {
+    // What is left of the serve time, and for a kill form the incarnation of the child that served
+    // behind the kill, which the look ahead of the case's stop judged.
+    let (rest, successor) = if let Some(minute) = minute {
         let cleared = cleared
             .as_ref()
             .expect("the kill form's read of its volume");
@@ -5677,19 +5776,20 @@ fn supervised(beside: Beside) {
         // Ahead of its own stop: the child that served behind the kill is still the record's newest
         // and serves now.
         let runs = recorded_whole(directory).ok();
-        let served = still_served(runs.as_deref(), served, &crate::bind::supervise::running);
-        if let Err(what) = served {
+        let still = still_served(runs.as_deref(), served, &crate::bind::supervise::running);
+        if let Err(what) = still {
             unmet(&what);
         }
-        Duration::ZERO
+        (Duration::ZERO, Some(served))
     } else {
-        serve.saturating_sub(since.elapsed())
+        (serve.saturating_sub(since.elapsed()), None)
     };
     std::thread::sleep(rest);
     if !kill {
         // The form with no signal stops and releases only behind a record that holds the readiness
-        // line's child alone.
-        if let Err(line) = release_ahead(recorded_whole(directory), serving) {
+        // line's child alone, which serves now.
+        let runs = recorded_whole(directory);
+        if let Err(line) = release_ahead(runs, serving, &crate::bind::supervise::running) {
             eprintln!("{line}");
             panic!("{line}");
         }
@@ -5701,13 +5801,24 @@ fn supervised(beside: Beside) {
         unmet_stopped("restart", &what, &config, directory);
     }
     assert_eq!(status, Some(0), "stop: {out}");
-    if !kill {
+    match successor {
+        // Between the look ahead of the stop and the stop the successor can end and the supervisor
+        // can start a further child, which the stop then ends: the record is read whole once more,
+        // and the release follows only the successor that the look judged, ended at status 0, as
+        // the record's newest child. Every other reading is a cycle that is stopped and not met.
+        Some(served) => {
+            if let Err(what) = served_to_stop(recorded_whole(directory), served) {
+                unmet_stopped("restart", &what, &config, directory);
+            }
+        }
         // Between the look ahead of the stop and the stop the supervisor can start a successor: the
         // record is read whole once more, and the release follows only the readiness line's one
         // child, ended at status 0.
-        if let Err(line) = release_behind(recorded_whole(directory), serving) {
-            eprintln!("{line}");
-            panic!("{line}");
+        None => {
+            if let Err(line) = release_behind(recorded_whole(directory), serving) {
+                eprintln!("{line}");
+                panic!("{line}");
+            }
         }
     }
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
@@ -5918,6 +6029,51 @@ fn held_stopped(
         )),
         None => Err(format!(
             "the control group of {unit} does not read behind the kill"
+        )),
+    }
+}
+
+/// The look at the end of the hold of a takeover's owner, which the case makes ahead of either of
+/// its ends: `child` is what the supervisor's record shows of the killed child ([`killed_child`]
+/// with `killed` set), so that child is still the record's newest and no start stands behind it;
+/// `load` and `active` are the unit's `LoadState` and `ActiveState` with the statuses of their
+/// reads; and `populated` is whether the unit's control group holds a process
+/// ([`group_populated`]). The mask stands where the `LoadState` reads `masked`, and the unit is
+/// stopped where the `ActiveState` reads `failed` or `inactive` and the group holds no process.
+/// A child that started and ended inside the hold runs at neither end's own reads: the kept end
+/// counts the children that run at its look, and the released end reads no history.
+///
+/// # Errors
+///
+/// The words of a cycle that is not met, with the first of the four that does not hold.
+fn held_through(
+    unit: &str,
+    child: Result<(), String>,
+    ((loaded, load), (shown, active)): ((Option<i32>, &str), (Option<i32>, &str)),
+    populated: Option<bool>,
+) -> Result<(), String> {
+    child?;
+    let (load, active) = (load.trim_end(), active.trim_end());
+    if loaded != Some(0) || load != "masked" {
+        return Err(format!(
+            "the mask of {unit} is not shown to stand at the hold's end: its LoadState reads \
+             {load:?} at status {loaded:?}"
+        ));
+    }
+    if shown != Some(0) || !matches!(active, "failed" | "inactive") {
+        return Err(format!(
+            "{unit} is not shown stopped at the hold's end: its ActiveState reads {active:?} at \
+             status {shown:?}"
+        ));
+    }
+    match populated {
+        Some(false) => Ok(()),
+        Some(true) => Err(format!(
+            "the control group of {unit} holds a process at the hold's end, in the group or in a \
+             group beneath it"
+        )),
+        None => Err(format!(
+            "the control group of {unit} does not read at the hold's end"
         )),
     }
 }
@@ -8073,6 +8229,26 @@ fn succeeded(side: Side) {
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
+            // At the hold's end, ahead of either end of the case: the killed child is still the
+            // record's newest, so no start stands behind it, the mask stands, and the unit is stopped
+            // with no process in its control group. A child that started and ended inside the hold
+            // runs at neither end's own reads. A reading that does not show it is a unit that is not
+            // shown held down: the cycle is not met, with the unit's stop asked once.
+            let runs = recorded_whole(directory).map_err(|unread| {
+                format!("the supervisor's record does not read at the hold's end: {unread}")
+            });
+            let child = runs.and_then(|runs| {
+                killed_child(&runs, serving, true, &crate::bind::supervise::running)
+            });
+            let load = ["show", "--property=LoadState", "--value", unit.as_str()];
+            let (load, active) = (ran("systemctl", &load), ran("systemctl", &show));
+            let (shown, control) = ran("systemctl", &group);
+            let populated =
+                group_populated((shown, &control), &|path| std::fs::read_to_string(path));
+            let states = ((load.0, load.1.as_str()), (active.0, active.1.as_str()));
+            if let Err(what) = held_through(&unit, child, states, populated) {
+                unmet(&what);
+            }
             // Which of its two ends the case takes, by the host's own reads behind the hold.
             let (mark, boot) = (mark(), boot());
             let marked = (mark.as_deref().zip(boot.as_deref())).is_some_and(|(held, boot)| {
@@ -8485,12 +8661,17 @@ fn the_owner_s_hold_is_a_whole_number_refused_by_its_word_s_name() {
 }
 
 /// The form with no signal stops and releases only behind a record of the supervisor that holds one
-/// child, the readiness line's ([`release_ahead`]). A record whose one child is of another
-/// incarnation than the line's, and one that holds two children, as a supervisor leaves it that
-/// followed its first child's end with a next start, each turn the release down with their line,
+/// child, the readiness line's, which serves now ([`release_ahead`]). A record whose one child is of
+/// another incarnation than the line's, and one that holds two children, as a supervisor leaves it
+/// that followed its first child's end with a next start, each turn the release down with their line,
 /// and so do a record with no child, a record that did
 /// not read and a readiness line that names no child. A look that passed every record that reads
-/// releases behind a run whose first child was turned down at its attach.
+/// releases behind a run whose first child was turned down at its attach. The line's one child that
+/// ended by itself ahead of the stop, at status 0 as at another end, that keeps its custody, that
+/// left its service, that never served and whose process is not shown to run each turn the release
+/// down with their line: the stop of a unit whose child is gone ends at status 0 all the same. A
+/// look that held the record to the line's one child alone passes each, and behind the child that
+/// ended at status 0 the look behind the stop passes too.
 ///
 /// Behind the stop at status 0 the record is read whole once more ([`release_behind`]), since the
 /// supervisor can follow the child's end with a next start between the first look and the stop.
@@ -8507,10 +8688,11 @@ fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_ch
             "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n"
         )
     };
-    let look = |record: &str, serving: &str| {
-        release_ahead(Ok(crate::bind::supervise::runs(record.as_bytes())), serving)
-    };
-    assert_eq!(look(&start(2), serving), Ok(()));
+    let serves = "status volume=vol-0a incarnation=2 at_us=110 phase=Serving\n";
+    let served = format!("{}{serves}", start(2));
+    let runs = |record: &str| Ok(crate::bind::supervise::runs(record.as_bytes()));
+    let look = |record: &str, serving: &str| release_ahead(runs(record), serving, &|_| true);
+    assert_eq!(look(&served, serving), Ok(()));
     let other = |children: usize| {
         Err(format!(
             "release skipped: the supervisor's record holds another child than the one of the \
@@ -8527,19 +8709,46 @@ fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_ch
     let unread = std::io::Error::other("the record is longer than its reader's bound");
     let dark = "release skipped: the supervisor's record does not read: the record is longer than \
                 its reader's bound";
-    assert_eq!(release_ahead(Err(unread), serving), Err(dark.to_owned()));
+    assert_eq!(
+        release_ahead(Err(unread), serving, &|_| true),
+        Err(dark.to_owned())
+    );
     let unnamed = "release skipped: the readiness line names no child";
     assert_eq!(
-        look(&start(2), "start volume=vol-0a serving_us=1150"),
+        look(&served, "start volume=vol-0a serving_us=1150"),
         Err(unnamed.to_owned())
     );
-
-    let behind =
-        |record: &str| release_behind(Ok(crate::bind::supervise::runs(record.as_bytes())), serving);
-    let served = format!(
-        "{}status volume=vol-0a incarnation=2 at_us=110 phase=Serving\n",
-        start(2)
+    // The line's one child that does not serve now is no child that the case's stop ends.
+    let gone = |what: &str| {
+        Err(format!(
+            "release skipped: the child of the readiness line {what}: {serving}"
+        ))
+    };
+    for (waited, what) in [
+        ("exit=0", "ended at exit=0 ahead of the case's stop"),
+        ("exit=10", "ended at exit=10 ahead of the case's stop"),
+        ("signal=9", "ended at signal=9 ahead of the case's stop"),
+    ] {
+        assert_eq!(
+            look(&format!("{served}{}", end(2, waited)), serving),
+            gone(what)
+        );
+    }
+    let parked = format!("{served}line volume=vol-0a incarnation=2 at_us=130 text=custody kept\n");
+    let kept = "keeps its custody and serves nothing ahead of the case's stop";
+    assert_eq!(look(&parked, serving), gone(kept));
+    let withdrew =
+        format!("{served}status volume=vol-0a incarnation=2 at_us=115 phase=Withdrawn\n");
+    let left = "left its service with no end ahead of the case's stop: its phase reads Withdrawn";
+    assert_eq!(look(&withdrew, serving), gone(left));
+    let unshown = "is not shown to serve and to run ahead of the case's stop";
+    assert_eq!(look(&start(2), serving), gone(unshown));
+    assert_eq!(
+        release_ahead(runs(&served), serving, &|_| false),
+        gone(unshown)
     );
+
+    let behind = |record: &str| release_behind(runs(record), serving);
     let sound = format!("{served}{}", end(2, "exit=0"));
     assert_eq!(behind(&sound), Ok(()));
     let wrong = format!("{}{}", start(3), end(3, "exit=0"));
@@ -8632,6 +8841,14 @@ fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the
 /// next child behind such an end; a child that never served; a child of another volume under that
 /// number; and a record with no child. A case that read the unit's state alone prints the line for
 /// each of them: the unit reads `failed` behind the kill of a supervisor in its backoff as well.
+///
+/// At the hold's end, ahead of either end of the case, the same child is the record's newest still,
+/// the unit's `LoadState` reads `masked`, its `ActiveState` reads `failed` or `inactive` and its
+/// control group holds no process ([`held_through`]). A record with one more child, which started and
+/// ended inside the hold, a unit that reads `loaded` or whose state did not read, a unit that reads
+/// `active`, and a group that holds a process or did not read each give the words of a cycle that is
+/// not met. An end that counted the children that run, as the kept one did, and an end that read no
+/// record, as the released one did, each pass the child that came and went inside the hold.
 #[test]
 fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
@@ -8857,6 +9074,55 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     assert_eq!(
         held_stopped(unit, "failed", Err(gone.clone()), Some(false)),
         Err(gone)
+    );
+
+    // At the hold's end, ahead of either end of the case ([`held_through`]): the killed child is
+    // still the record's newest, the mask stands, and the unit is stopped with no process in its
+    // group. A child that started and ended inside the hold runs at neither end's reads: an end
+    // that counted the children that run, and one that read no record, each pass it.
+    let (down, none) = ((Some(0), "failed\n"), Some(false));
+    let gone = || read(&killed, true);
+    assert_eq!(held_through(unit, gone(), (masked, down), none), Ok(()));
+    let idle = (Some(0), "inactive\n");
+    assert_eq!(held_through(unit, gone(), (masked, idle), none), Ok(()));
+    let inside = format!("{killed}{}{}{}", start(3), serves(3), end(3, "exit=1"));
+    let later = format!(
+        "the newest child of the supervisor's record, volume=vol-0a incarnation=3, is not the \
+         readiness line's: {serving}"
+    );
+    assert_eq!(
+        held_through(unit, read(&inside, true), (masked, down), none),
+        Err(later)
+    );
+    let bare = "the mask of kestrike-owner@lab.service is not shown to stand at the hold's end: \
+                its LoadState reads \"loaded\" at status Some(0)";
+    let loaded = (Some(0), "loaded\n");
+    assert_eq!(
+        held_through(unit, gone(), (loaded, down), none),
+        Err(bare.to_owned())
+    );
+    let unmasked = "the mask of kestrike-owner@lab.service is not shown to stand at the hold's \
+                    end: its LoadState reads \"\" at status Some(1)";
+    assert_eq!(
+        held_through(unit, gone(), ((Some(1), ""), down), none),
+        Err(unmasked.to_owned())
+    );
+    let active = "kestrike-owner@lab.service is not shown stopped at the hold's end: its \
+                  ActiveState reads \"active\" at status Some(0)";
+    assert_eq!(
+        held_through(unit, gone(), (masked, (Some(0), "active\n")), none),
+        Err(active.to_owned())
+    );
+    let peopled = "the control group of kestrike-owner@lab.service holds a process at the hold's \
+                   end, in the group or in a group beneath it";
+    assert_eq!(
+        held_through(unit, gone(), (masked, down), Some(true)),
+        Err(peopled.to_owned())
+    );
+    let dark = "the control group of kestrike-owner@lab.service does not read at the hold's end";
+    assert_eq!(
+        held_through(unit, gone(), (masked, down), None),
+        Err(dark.to_owned())
     );
     // An answer that is no path from the tree's root names no group: on a unified hierarchy the
     // file under such a name is absent, and a read that took that absence for a group that is gone
@@ -10296,6 +10562,13 @@ fn logged_behind(records: &[crate::failover::records::ShardRecord], bumped: bool
 /// refused one, which the bound of this case's looks ends; one that read the mark ahead of the `end`
 /// line reads a mark that a passing proof has yet to lift; and one that asked the stop at each look
 /// asks it twice.
+///
+/// Around the case's own stop the record is read twice: ahead of it the newest child is the one that
+/// the follower named and serves now ([`still_served`]), and behind the stop at status 0 that child is
+/// the newest still and ended at status 0 ([`served_to_stop`]). A successor that ended between the two
+/// looks and was followed by a further child, which the stop then ended, a successor that ended
+/// otherwise than at status 0 and one with no end each give their words. A case that made no look
+/// behind its stop releases behind that further child.
 #[test]
 fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle_is_not_met() {
     use std::cell::Cell;
@@ -10659,6 +10932,48 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         let served = still_served(runs.as_deref(), 4, &|_| true);
         assert_eq!(served, Err(what.to_owned()));
     }
+
+    // Behind the case's own stop at status 0 the record is read once more ([`served_to_stop`]): the
+    // child that the look above judged is the record's newest still and ended at status 0. Between
+    // the two looks that child can end and the supervisor can start a further one, which the stop
+    // then ends: a case that made no look behind its stop releases behind that further start.
+    let behind = |record: &str| served_to_stop(Ok(children(record)), 4);
+    let stopped = format!("{good}{}", end(4, "exit=0"));
+    assert_eq!(behind(&stopped), Ok(()));
+    let further = format!("{ended}{}{}{}", start(5), serves(5), end(5, "exit=0"));
+    let refused = [
+        (
+            further,
+            "the newest child of the supervisor's record behind the case's stop, incarnation=5, \
+             is not the one that served behind the kill, incarnation=4"
+                .to_owned(),
+        ),
+        (
+            ended,
+            format!("{child}, ended at exit=1 behind the case's stop, and not at status 0"),
+        ),
+        (
+            format!("{good}{}", end(4, "signal=9")),
+            format!("{child}, ended at signal=9 behind the case's stop, and not at status 0"),
+        ),
+        (good, format!("{child}, has no end behind the case's stop")),
+        (
+            String::new(),
+            "the supervisor's record holds no child behind the case's stop".to_owned(),
+        ),
+    ];
+    for (record, what) in refused {
+        assert_eq!(behind(&record), Err(what), "{record}");
+    }
+    let unread = std::io::Error::other("longer than the reader's bound");
+    assert_eq!(
+        served_to_stop(Err(unread), 4),
+        Err(
+            "the supervisor's record does not read behind the case's stop: longer than the \
+             reader's bound"
+                .to_owned()
+        )
+    );
 
     // The line of an end where a command behind the marker ended above 0.
     let what = "kill ended at Some(1), and a signal may have been sent: refused";
