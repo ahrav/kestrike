@@ -5317,7 +5317,8 @@ fn a_reset_s_emptied_record_ends_the_latch_and_leaves_a_fresh_status_its_entry()
 
 /// The shell says once what its agent's turn returns of an emptied record, and no more for it. A
 /// supervision stands over a keyed stage whose child sends no status, so its agent holds no entry. Behind
-/// the first start and a first report the record's file is cut to no byte in place, as a reset leaves it,
+/// the child's `start` line in the record, since a record that held no byte at its cut tells nothing, and
+/// behind a first report, the record's file is cut to no byte in place, as a reset leaves it,
 /// and the script waits for two more reports, so the turn that read the emptying has returned. What the
 /// shell said is one line: the record reads emptied, and the agent holds no entry of the erased cycle. A
 /// shell that dropped what the turn returned would say nothing, and one that said it at each later turn
@@ -5330,7 +5331,10 @@ fn the_shell_says_once_that_its_record_reads_emptied_and_what_its_agent_still_ho
         || {
             let stage = Stage::keyed("supervise-reset-said");
             let (ended, said) = supervised(&stage, &["serve"], |stage| {
-                until("the first start", || stage.starts().first().cloned());
+                let started = |line: &String| line.starts_with("start ");
+                until("the child's start line", || {
+                    stage.record().into_iter().find(started)
+                });
                 let first = until("a first report", || sealed(stage));
                 let named = stage.state.join(RECORD_NAME);
                 let record = fs::OpenOptions::new().write(true).open(&named).unwrap();
