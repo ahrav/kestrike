@@ -4911,6 +4911,7 @@
             "host::duties::step_tests::power_cut_tests::a_cut_of_a_covered_sweep_counts_each_cover_whose_page_was_acknowledged_while_a_later_cover_is_held",
             "host::duties::step_tests::power_cut_tests::a_delayed_drop_that_lands_on_the_restart_s_first_read_is_judged_by_the_record_the_restart_read",
             "host::duties::step_tests::power_cut_tests::a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing",
+            "host::duties::step_tests::power_cut_tests::a_key_under_an_acknowledged_cover_is_judged_by_the_get_and_bytes_marks_as_every_key_is",
             "host::duties::step_tests::power_cut_tests::a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_served_prefix",
             "host::duties::step_tests::power_cut_tests::a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens_cold",
             "host::duties::step_tests::power_cut_tests::a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold",
