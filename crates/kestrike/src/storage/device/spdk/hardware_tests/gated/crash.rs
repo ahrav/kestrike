@@ -427,11 +427,13 @@ impl<C> Noted<C> {
 /// closes [`Noted::word`] where it is open, and `Relay` records the first such error with whether the hook ran.
 /// An error that the channel held ahead of the watcher's take, and that `Relay` reads behind it, finds the word
 /// taken. A reply that is no acknowledgment under the session closes the word as well, since the standing fill and
-/// the stream each end at it, and `Relay` records no error for it: such a reply is no cut.
+/// the stream each end at it, and `Relay` records no error for it: such a reply is no cut. Under `held`, the clock and
+/// the limit of a fill at an instant of a page write, [`super::unseen::replied`] takes each reply first.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
     claim: Option<(&'n Path, String, String)>,
+    held: Option<(Shared<'n>, u64)>,
 }
 
 impl<C: Call> Call for Relay<'_, C> {
@@ -449,6 +451,10 @@ impl<C: Call> Call for Relay<'_, C> {
             written = true;
             noted.sent.store(true, Ordering::Release);
         });
+        let reply = match self.held {
+            Some(limit) => super::unseen::replied(call, request, reply, &noted.word, limit),
+            None => reply,
+        };
         let connected = noted.session().ok();
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked && connected == Some(reply.session) => {
@@ -714,6 +720,7 @@ pub(super) fn streamed<C: Call>(
             noted,
             ask: None,
             claim: None,
+            held: None,
         },
     );
     if keys.is_empty() {
@@ -1090,6 +1097,7 @@ pub(super) fn filling_with<C: Call>(
             noted: &noted,
             ask,
             claim,
+            held: (instant.and_then(Instant::unseen)).map(|_| (now, base.limit_s)),
         })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {

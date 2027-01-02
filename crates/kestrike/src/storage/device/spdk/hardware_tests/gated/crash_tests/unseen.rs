@@ -8,7 +8,7 @@ use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::owner_tests::shard_read;
 use super::super::pass::Removal;
-use super::super::unseen::{PageWrite, Side};
+use super::super::unseen::{PageWrite, Side, replied};
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::failover::retire::Target;
@@ -400,5 +400,135 @@ fn a_hold_at_a_page_write_reads_only_with_its_own_write_and_beside_its_own_fligh
         for record in torn {
             read(&record).expect_err(&format!("{record:?}"));
         }
+    }
+}
+
+/// A fill's connection that gives the invalidation the answer `says` in the place of the one that its owner gave,
+/// once `relayed` stands, and counts the reads behind it.
+struct Answering<'a, C> {
+    call: C,
+    says: Option<Replied>,
+    relayed: &'a AtomicBool,
+    reads: &'a AtomicU64,
+}
+
+impl<C: Call> Call for Answering<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        if request.op == Op::Get {
+            self.reads.fetch_add(1, Ordering::AcqRel);
+        } else if request.op == Op::Invalidate {
+            assert_eq!(reply.replied, Replied::Error, "the end of the wire's wait");
+            let begun = Reading::now();
+            while !self.relayed.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            reply.replied = self.says.take().unwrap_or(reply.replied);
+        }
+        Ok(reply)
+    }
+}
+
+/// The lane's hold outlasts the wire's wait. The fill takes that one error for no act and waits on, and ends as a
+/// fill whose owner was killed; an acknowledgment there or a refusal ends it at 1. No answer leaves a row.
+#[test]
+fn a_fill_at_each_instant_relays_the_hold_and_waits_behind_the_wire_s_own_end_and_writes_no_row() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::a_fill_at_each_instant_relays_the_hold_and_waits_behind_the_wire_s_own_end_and_writes_no_row";
+    crate::exact_child::run(id, CHILD, || {
+        let rows = [
+            (Side::Ahead, None, 0),
+            (Side::Behind, None, 0),
+            (Side::Behind, Some(Replied::Acked), 1),
+            (Side::Behind, Some(Replied::Refused), 1),
+        ];
+        for (side, says, expected) in rows {
+            let (cycle, given) = (Cycle::new(), given(side));
+            let (exercise, waits) = (&cycle.exercise, says.is_none());
+            let row = format!("{side:?} {says:?}");
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let of = (&mut rig, &mut Doubled::new());
+            let (_, (exit, out, reads), _) =
+                tenure_as(&cycle, of, (1, &given), untouched(), &THREADED, |kill| {
+                    let relayed = Arc::new(AtomicBool::new(false));
+                    let (reads, returned) = (AtomicU64::new(0), AtomicBool::new(false));
+                    let mut out = Relayed::of(Instant::Unseen(side), &relayed);
+                    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                        Ok(Answering {
+                            call: commands::remote(exercise, acts, opening)?,
+                            says,
+                            relayed: &relayed,
+                            reads: &reads,
+                        })
+                    };
+                    let exit = std::thread::scope(|threads| {
+                        let fill = threads.spawn(|| {
+                            let _returned = Raised(&returned);
+                            let timing: Timing<'_> =
+                                (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                            filling(exercise, own_euid(), &given, connect, timing, &mut out)
+                        });
+                        let begun = Reading::now();
+                        let ended = || returned.load(Ordering::Acquire);
+                        let waited = || reads.load(Ordering::Acquire) >= 3;
+                        while !ended() && !waited() && begun.elapsed() < SPAN {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        assert_eq!(ended(), !waits, "{row}: behind the wire's own end");
+                        kill.store(true, Ordering::Release);
+                        fill.join().unwrap()
+                    });
+                    let reads = reads.load(Ordering::Acquire);
+                    (exit, String::from_utf8(out.text).unwrap(), reads)
+                });
+            let record = cycle.record(1).expect("the record of the hold");
+            let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
+            let held = format!("HELD {}", line(&record).trim_end());
+            let word = format!("INSTANT {}", side.word());
+            assert_eq!((exit, lines), (expected, vec![&*held, &*word]), "{row}");
+            assert_eq!(reads > 0, waits, "{row}: {reads} reads");
+            let rows = cycle.ledger().lines;
+            assert_eq!(
+                rows.len() as u64,
+                KEYS,
+                "{row}: a row for each acknowledged fill"
+            );
+            assert!(rows.iter().all(|row| row.op == Op::Fill), "{row}: {rows:?}");
+        }
+    });
+}
+
+/// An acknowledgment that came ahead of the relay keeps its row, and no record is relayed as a hold behind it.
+#[test]
+fn an_acknowledgment_ahead_of_the_relay_closes_the_fill_s_word_and_each_other_reply_passes_as_it_came()
+ {
+    struct Silent;
+    impl Call for Silent {
+        fn call(&mut self, _: Request) -> Result<Reply, String> {
+            panic!("no read stands behind a reply ahead of the relay")
+        }
+    }
+    let acts = super::super::commands_tests::acts();
+    let gone = acts.steps().find(|act| act.op == Op::Invalidate).unwrap();
+    let fill = acts.steps().next().unwrap();
+    for (act, said, closes) in [
+        (gone, Replied::Acked, true),
+        (gone, Replied::Error, false),
+        (gone, Replied::Refused, false),
+        (fill, Replied::Acked, false),
+    ] {
+        let word = std::sync::OnceLock::new();
+        let reply = Ok(Reply {
+            session: SESSION,
+            replied: said.clone(),
+        });
+        let now = || Some(0);
+        let taken = replied(&mut Silent, asked(&acts, act), reply, &word, (&now, 1));
+        assert_eq!(taken.unwrap().replied, said, "{act:?}");
+        assert_eq!(
+            matches!(word.get(), Some(Word::Closed)),
+            closes,
+            "{act:?} {said:?}"
+        );
     }
 }

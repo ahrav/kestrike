@@ -1,4 +1,6 @@
-//! The hold of the store lane at the page write of an invalidation whose reply the owner has not seen.
+//! The hold of the store lane at the page write of an invalidation whose reply the owner has not seen, and what a
+//! fill behind such a
+//! hold takes its reply for.
 //!
 //! Invariants:
 //!
@@ -13,11 +15,15 @@
 //!   held behind it gives the owner no completion.
 
 use std::num::NonZeroU16;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::cell::ops::{Op, key_bytes};
+use super::super::cell::channel::{Call, Replied, Reply};
+use super::super::cell::measure::inside;
+use super::super::cell::ops::{Op, Request, key_bytes};
+use super::crash::{Shared, Word, window};
 use super::instants::{Flight, Turn};
 use super::pass::{Removal, Removals};
 use crate::failover::records::CoveragePage;
@@ -260,5 +266,57 @@ impl Unseen {
             committed: self.gate.side == Side::Behind,
             removal: self.removals.stated(persisted)?,
         })
+    }
+}
+
+/// How often a fill behind a relayed hold asks whether its owner still answers.
+const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+/// `replied` is what a fill at one of the two instants takes `reply` to its `request` for. `word` is the fill's word,
+/// which its watcher takes as it relays the hold's record.
+///
+/// Behind a relayed hold the wire's own wait ends the invalidation in flight with an error reply while the lane still
+/// holds it. That reply is no act: `replied` reads the invalidated key, which the owner has removed, until a read ends
+/// with no reply or the limit of `now` passes, and returns that end as the call's own. An acknowledgment there shows
+/// that the hold did not hold, and its error leaves the act with no row. An acknowledgment ahead of the relay closes the
+/// word, so no later record is relayed as a hold. Every other reply is returned as it came.
+///
+/// # Errors
+///
+/// The error of `reply`, and the three ends above.
+pub(super) fn replied<C: Call>(
+    call: &mut C,
+    request: Request,
+    reply: Result<Reply, String>,
+    word: &OnceLock<Word>,
+    (now, limit_s): (Shared<'_>, u64),
+) -> Result<Reply, String> {
+    let replied = match &reply {
+        Ok(reply) if request.op == Op::Invalidate => &reply.replied,
+        _ => return reply,
+    };
+    let relayed = match replied {
+        Replied::Acked => word.set(Word::Closed).is_err(),
+        _ => true,
+    };
+    let relayed = relayed && matches!(word.get(), Some(Word::Taken));
+    match replied {
+        Replied::Acked if relayed => {
+            Err("the owner acknowledged the invalidation that its record states held".to_owned())
+        }
+        Replied::Error if relayed => {
+            let end = window(&mut || now(), limit_s)?;
+            let read = Request {
+                op: Op::Get,
+                version: 0,
+                ..request
+            };
+            while inside(now(), end) {
+                std::thread::sleep(ASK_AGAIN);
+                call.call(read)?;
+            }
+            Err("the owner did not answer inside the limit".to_owned())
+        }
+        _ => reply,
     }
 }
