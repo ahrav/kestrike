@@ -680,6 +680,8 @@ where
         .held
         .map_err(|error| locked(MappingsKind::Directory, error))?;
     let guard = OwnerLock::acquire_held_told(&held, directory);
+    // The lock holds its own copy of the directory's descriptor, so the one the walk judged is let go where the acquisition returns, ahead of the pin and of the inventory's read.
+    drop(held);
     let guard = guard.map_err(|refused| match OtherDirectory::of(&refused.error) {
         Some(other) => {
             let moved = elsewhere(directory, other);

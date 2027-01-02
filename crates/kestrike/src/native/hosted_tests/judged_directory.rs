@@ -848,6 +848,62 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     }
 }
 
+thread_local! {
+    /// The process's descriptors of the mappings' directory, counted where a start on this thread reads the type of its pinned file's file system: behind its lock and ahead of its read of the inventory.
+    static AT_THE_PIN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The descriptors of this process that read `directory`, by the process's own list. A descriptor that another thread closed behind the listing reads as no link and is none of the directory's.
+fn descriptors_of(directory: &Path) -> usize {
+    let listed = std::fs::read_dir("/proc/self/fd").expect("the process's own list");
+    let reads = |entry: &std::fs::DirEntry| {
+        std::fs::read_link(entry.path()).is_ok_and(|read| read == directory)
+    };
+    listed.filter_map(Result::ok).filter(reads).count()
+}
+
+/// The real type of each entry, with the count of [`AT_THE_PIN`] taken where the entry is the pinned `mappings` file.
+fn counted_for_a_file(held: std::os::fd::BorrowedFd<'_>) -> Kind {
+    use std::os::fd::AsRawFd;
+    let pinned = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    if pinned.file_name() == Some("mappings".as_ref()) {
+        let directory = pinned
+            .parent()
+            .expect("a pinned file stands in a directory");
+        AT_THE_PIN.set(Some(descriptors_of(directory)));
+    }
+    crate::bind::local_fs::type_of(held)
+}
+
+/// A linked start holds its mappings' directory by its lock alone where it reads the inventory: the descriptor that its walk judged is let go as the acquisition returns. The case counts the process's descriptors that read the directory, by the process's own list, where the start reads the type of its pinned file's file system, behind the lock and ahead of the read, and again once the rig stands, where the lock alone holds the directory. No other thread opens the case's own directory, so both counts are the start's.
+///
+/// The case rejects a start that keeps the judged descriptor through the read: it stands one descriptor nearer the process's limit there, so a read that the start without it makes can fail at the limit.
+#[cfg_attr(
+    miri,
+    ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_linked_start_holds_its_directory_by_its_lock_alone_where_it_reads_the_inventory() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let config = client.start.hosted(&credential());
+    let written = mappings(false).write(&client.bound.join("mappings"));
+    written.expect("the case writes its own inventory");
+    crate::bind::STAND_IN_TYPE.set(Some(counted_for_a_file));
+    let rig = linked_start(&config);
+    crate::bind::STAND_IN_TYPE.set(None);
+    let rig = rig.expect("the case's own inventory");
+    let directory = std::fs::canonicalize(&client.bound).expect("the case's own directory");
+    let standing = descriptors_of(&directory);
+    assert_ne!(standing, 0, "premise: the lock holds its directory");
+    assert_eq!(
+        AT_THE_PIN.take(),
+        Some(standing),
+        "the descriptors of the directory where the inventory is read, against the lock's own"
+    );
+    drop(rig);
+}
+
 /// A linked start whose thread cannot read the kernel's overflow user ID is refused as `RuleUnread`, by what could not be read, ahead of its walk of the directory and of its lock: the rule of owner has no user to hold an entry to. The stand-in of the file stands on the thread that starts, the one that reads the rule.
 ///
 /// The case rejects a start that names a failed read of the rule as the directory's or the lock's, and one that walks or locks the directory with no rule read.
