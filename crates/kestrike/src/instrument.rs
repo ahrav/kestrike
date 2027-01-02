@@ -88,10 +88,13 @@ pub fn live_bytes() -> usize {
     LIVE_BYTES.with(Cell::get)
 }
 
-/// The most [`live_bytes`] reached on the current thread since the last
-/// [`reset_peak`], or since the thread began. Live bytes compare as
-/// unsigned values, so a thread that frees another thread's allocations
-/// reads a wrapped peak; the measuring thread calls `reset_peak` first.
+/// The most [`live_bytes`] reached on the current thread since its window
+/// started: at the last [`reset_peak`], from the live bytes then, or at the
+/// tests' last `rebaseline`, from zero, whichever came later, or when the
+/// thread began. Live bytes compare as unsigned values, so a thread that
+/// frees another thread's allocations, or a block it took ahead of a
+/// `rebaseline`, reads a wrapped peak; the measuring thread calls
+/// `reset_peak` first.
 pub fn peak_bytes() -> usize {
     PEAK_BYTES.with(Cell::get)
 }
@@ -125,6 +128,7 @@ pub(crate) fn rebaseline() {
         &ALLOCATED_BYTES,
         &DEALLOCATED_BYTES,
         &LIVE_BYTES,
+        &PEAK_BYTES,
     ] {
         counter.with(|count| count.set(0));
     }
@@ -318,6 +322,23 @@ mod tests {
         );
         drop((boxed, grown));
         assert_eq!(super::live_bytes(), before);
+    }
+
+    #[test]
+    fn a_new_baseline_starts_without_the_previous_heap_peak() {
+        let windows = std::thread::spawn(|| {
+            let window = |bytes: usize| {
+                super::rebaseline();
+                let opened = (super::live_bytes(), super::peak_bytes());
+                drop(std::hint::black_box(Vec::<u8>::with_capacity(bytes)));
+                (opened, (super::live_bytes(), super::peak_bytes()))
+            };
+            [window(4096), window(64)]
+        });
+        assert_eq!(
+            windows.join().expect("the counting thread"),
+            [((0, 0), (0, 4096)), ((0, 0), (0, 64))]
+        );
     }
 
     #[cfg(debug_assertions)]
