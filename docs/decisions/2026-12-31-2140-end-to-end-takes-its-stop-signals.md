@@ -171,6 +171,32 @@ that reported no release, sends itself `SIGTERM` behind the body's return
 and stands. No run on a device stands behind this entry, and no run
 under a service manager.
 
+**Amended 2027-01-01.** Of the limits above, the sentence that opens "The
+driver writes a line of the load's progress on standard error behind each
+65,536 fills that ended, with a plain write" does not hold, and this stands
+in its place. The thread that runs the load writes no line of the load's
+progress. Behind each `LOAD_PROGRESS_FILLS` fills that ended the driver
+forms one line there and hands it to a thread of the run's own, the writer
+`load-progress` (`Progress` in
+`crates/kestrike-tools/src/tools/measure_drive/driver.rs`), which writes it
+to a duplicate of standard error. A run with no writer, which a tape of
+fewer fills or a refused duplicate or thread leaves, forms each due line
+and writes none. So a standard error that takes no byte holds that writer
+and never the load: the driver's next ask reads a signal in that state, and
+the run stops there. It flushes its samples file, makes one wait for the
+writer under the driver's timeout `PROGRESS_END` and returns then, so one
+bounded wait stands ahead of the program's stop of its client. Reason: the
+sentence was written for a driver whose loading thread wrote the line, and
+the driver handed the line to its writer before this entry landed. One
+case holds the driver to this,
+`behind_one_wait_for_its_held_progress_writer_a_run_returns_its_stop_or_its_refused_flush`
+of `crates/kestrike-tools/src/tools/measure_drive/flush_tests.rs`, over a
+standard error that takes no byte: a stop that is asked ends the run as
+that stop behind its flush and the wait, and a flush that is refused ends
+it with the flush's error behind the same wait. The case asks for the stop
+through the driver's client interface and sends the program no signal, and
+no run on a device stands behind this sentence.
+
 This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that
 opens "The measuring driver asks its client for the volume's statistics page":
 the interface it left at eight operations has nine. It replaces in part the

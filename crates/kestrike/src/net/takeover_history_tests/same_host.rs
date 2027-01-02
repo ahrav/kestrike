@@ -30,10 +30,11 @@
 //! command's first block as the log writes it. The device holds that write, C is cut with no completion of it, and its
 //! second block alone then lands. The whole record therefore stands behind the first missing block of its own command.
 //!
-//! What the INVALIDATE left is read by [`left`] from the stored page and from the media, behind the cut and again
-//! behind the start's fence of the page, and the history hands it to the oracle. [`left`] reads a whole record wherever
-//! it stands and classes no hole, so the history hands on a record behind the missing block as no exclusion, and the
-//! load's report shows that hole as the tail with one whole block behind it.
+//! What the INVALIDATE left is read from the stored page ([`covered`]) and from the media ([`removal_anywhere`]), behind
+//! the cut and again behind the start's fence of the page, and the history hands it to the oracle. [`removal`] reads the
+//! suffix in order and ends at the missing block, so it meets no record in any arm, and [`removal_anywhere`] finds the
+//! one behind that block. So the history hands on that record as no exclusion, and the load's report shows the missing
+//! block as the tail with one whole block behind it.
 //!
 //! The oracle judges the history twice, ahead of the second INVALIDATE and at the end. An INVALIDATE that the start's
 //! own tenure acknowledges takes an entry that the tenure never restored out of the oracle's members
@@ -49,7 +50,7 @@ use super::failed_tail::clear_page;
 use super::held_write::hold_the_picked_write;
 use super::readmitted::{Tenured, UNSERVED, firsts, loaded, read_sweep, restart_of, rule_of, told};
 use super::spent_page::Turned;
-use super::stale_owner::{Cut, cut_at, left, removal};
+use super::stale_owner::{Cut, covered, cut_at, removal, removal_anywhere};
 use super::*;
 use crate::storage::volume_fixture::MAINTENANCE_LEN;
 use crate::storage::warm_sim::{block_unit, whole_block_records};
@@ -177,12 +178,17 @@ fn run(arm: Arm, plant: Option<Plant>) -> Ran {
     }
     let session = crate::net::ownership::session_of(lost.g as u32, lost.a as u32);
     let missing = whole_block_records(&world.unit(block_unit(TORN)), session, TORN);
+    let read = removal(&world, lost, OBJECT);
     assert_eq!(
-        (missing, removal(&world, lost, OBJECT).is_some()),
-        (None, arm.torn),
+        (missing, read, removal_anywhere(&world, lost, OBJECT)),
+        (None, None, arm.torn),
         "premise: the removal's record stands behind the missing block, or nowhere"
     );
-    let stood = left(&world, lost, session, OBJECT);
+    let left = |fence| {
+        let behind = removal_anywhere(&world, lost, OBJECT);
+        (covered(&world, fence, OBJECT), behind)
+    };
+    let stood = left(session);
     if plant == Some(Plant::Misread) {
         match begun {
             Some(write) => drop(write.run(&mut store_client(&world.records))),
@@ -191,7 +197,7 @@ fn run(arm: Arm, plant: Option<Plant>) -> Ran {
     }
     let (restarted, _) = restart_of(&world, c_host());
     let restarted = restarted.expect("premise: C's host restarts");
-    let fenced = left(&world, lost, restarted.session().get(), OBJECT);
+    let fenced = left(restarted.session().get());
     assert_eq!(
         fenced == stood,
         plant != Some(Plant::Misread),
@@ -201,9 +207,10 @@ fn run(arm: Arm, plant: Option<Plant>) -> Ran {
         n: OBJECT,
         label: first(OBJECT),
         tenure: lost,
-        left: Some(match stood {
-            Left::Removed { .. } => Left::Neither,
-            other => other,
+        left: Some(if stood.0 {
+            Left::Covered
+        } else {
+            Left::Neither
         }),
     });
     let members = |judged: Result<Vec<Preserved>, Verdict>| -> Judged {
