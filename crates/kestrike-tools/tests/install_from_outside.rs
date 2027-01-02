@@ -393,48 +393,109 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
 
 /// The lines that `record` requires of an install's `build-inputs.txt`: one for each configure
 /// option but the prefix and one for each make variable of the command block under the heading
-/// "Prerequisite install" in the crate's `src/lib.rs`, the first block of that section. The block
-/// ends at its closing line and gives a `./configure` row and a `make` row.
+/// "Prerequisite install" in the crate's `src/lib.rs`. The section ends at the next heading of its
+/// rank. The block is the section's first fence, read by lines: the first line of the section that
+/// opens a fence opens it with the word `text`, and the block closes at the next line that is the
+/// bare fence. It gives a `./configure` row and a `make` row.
+///
+/// A command is read as a shell reads it, but for the comment's layout: a line that ends in a
+/// backslash goes on in the next line, whose marker and indentation belong to the comment and not
+/// to the command. White space parts two arguments outside double quotes, and between two quotes
+/// every byte is the argument's, so a make variable's value keeps its own spaces.
 fn build_inputs() -> String {
     let root = fs::read_to_string(spdk_sys().join("src/lib.rs")).expect("the crate's root reads");
-    let (_, behind) = root
-        .split_once("//! # Prerequisite install\n")
+    let lines: Vec<&str> = root.lines().collect();
+    let heading = lines
+        .iter()
+        .position(|line| *line == "//! # Prerequisite install")
         .expect("the crate's root holds the heading \"Prerequisite install\"");
-    let section = behind.split("\n//! # ").next().unwrap_or(behind);
-    let (_, opened) = section
-        .split_once("//! ```text\n")
+    let section: Vec<&str> = lines[heading + 1..]
+        .iter()
+        .copied()
+        .take_while(|line| !line.starts_with("//! # "))
+        .collect();
+    let opens = section
+        .iter()
+        .position(|line| line.starts_with("//! ```"))
         .expect("a command block stands under the heading");
-    let (block, _) = opened
-        .split_once("//! ```\n")
+    assert_eq!(
+        section[opens], "//! ```text",
+        "the first fence under the heading opens a block of `text`"
+    );
+    let closes = section[opens + 1..]
+        .iter()
+        .position(|line| *line == "//! ```")
         .expect("the command block has a closing line");
+    let block = &section[opens + 1..opens + 1 + closes];
+    let mut commands: Vec<String> = Vec::new();
+    let mut goes_on = false;
+    for line in block {
+        let text = line
+            .strip_prefix("//!")
+            .expect("a line of the block opens with the comment's marker")
+            .trim_start();
+        let (text, next) = match text.strip_suffix('\\') {
+            Some(head) => (head, true),
+            None => (text, false),
+        };
+        match commands.last_mut() {
+            Some(command) if goes_on => command.push_str(text),
+            _ => commands.push(text.to_owned()),
+        }
+        goes_on = next;
+    }
     let mut inputs = String::new();
-    for command in block.replace("//!", "").replace("\\\n", "").lines() {
-        let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some(options) = command.strip_prefix("./configure ") {
-            for option in options.split(' ') {
-                if !option.starts_with("--prefix=") {
-                    inputs.push_str(&format!("configure {option}\n"));
+    for command in &commands {
+        match words(command).split_first() {
+            Some((program, options)) if program == "./configure" => {
+                for option in options {
+                    if !option.starts_with("--prefix=") {
+                        inputs.push_str(&format!("configure {option}\n"));
+                    }
                 }
             }
-        } else if let Some(variables) = command.strip_prefix("make ") {
-            // A space inside double quotes is a byte of its variable's value.
-            let mut quoted = false;
-            let between = |byte: char| {
-                quoted ^= byte == '"';
-                byte == ' ' && !quoted
-            };
-            for variable in variables.split(between) {
-                inputs.push_str(&format!("make {}\n", variable.replace('"', "")));
+            Some((program, variables)) if program == "make" => {
+                for variable in variables {
+                    inputs.push_str(&format!("make {variable}\n"));
+                }
             }
+            _ => {}
         }
     }
     for row in ["configure ", "make "] {
         assert!(
             inputs.lines().any(|line| line.starts_with(row)),
-            "the command block gives no row of {row:?}: {block}"
+            "the command block gives no row of {row:?}: {}",
+            block.join("\n")
         );
     }
     inputs
+}
+
+/// The arguments of `command` as a shell parts them: at white space outside double quotes. The
+/// quotes go, and every byte between two of them stays.
+fn words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut begun) = (false, false);
+    for byte in command.chars() {
+        if byte == '"' {
+            quoted = !quoted;
+            begun = true;
+        } else if byte.is_whitespace() && !quoted {
+            if begun {
+                words.push(std::mem::take(&mut word));
+            }
+            begun = false;
+        } else {
+            word.push(byte);
+            begun = true;
+        }
+    }
+    if begun {
+        words.push(word);
+    }
+    words
 }
 
 /// Writes the answers of the metadata of the install at `prefix`, one file for each query of
