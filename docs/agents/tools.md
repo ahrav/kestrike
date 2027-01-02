@@ -2956,7 +2956,9 @@ The verdict on four more lines is not what a run does:
   follows the `/*` for a Rust comment, so a `Command::new("python3")` of the here-document is a starting
   line, which a row passes, and no line of the item that no row passes, and behind an attribute that
   opens its line, as `#[cfg(unix)]`, it is neither. Where a `*/` closes the comment ahead of it, as in
-  `# inputs: build/* and */out`, it is a line of that item. A run writes the line into the Rust file, and
+  `# inputs: build/* and */out`, or where the rule takes the `/*` for no start of a comment, since it stands
+  between double quote marks, as in `# inputs: "build/*"`, or behind a `//` of its line, as in
+  `# https://host/build/*`, it is a line of that item. A run writes the line into the Rust file, and
   the program built from it starts the interpreter once it runs that command.
 - An `exec` of an absolute path directly behind a back quote in a script's text of a Rust source, as
   in ``v=`exec /usr/bin/python3 tool` ``. The rule takes it for a starting line, which a row of the
@@ -2976,9 +2978,10 @@ The first three stay the reviewer's, as [the review policy](../../REVIEW.md) sta
 The rule refuses these as well, since it cannot tell them from a start or from a new shell file. As shown
 here they are neither, and an author writes such a line otherwise:
 
-- A variable of a makefile whose name holds the word behind a hyphen, as `${my-python}`, and a default
-  between a shell's single quotes, as in `echo '${NAME-python3}'`. The rule takes each for the default of
-  a shell's variable, and the line for a starting line.
+- A makefile's reference in braces to a variable whose name is letters, digits or `_`, then one hyphen, then
+  the word and nothing behind it, as `${my-python}`, and a default between a shell's single quotes, as in
+  `echo '${NAME-python3}'`, also where no brace closes it. The rule takes each for the default of a shell's
+  variable, and the line for a starting line.
 - A line of a workflow that holds the word behind the two bytes `\n`, directly or further on, where YAML
   takes them for text: in a single-quoted, a block or a plain scalar, in a comment, or behind a second
   backslash, as `run: 'printf "a\npython3"'` does. A comment line is refused so also where a second `#`
@@ -2992,8 +2995,9 @@ here they are neither, and an author writes such a line otherwise:
   `#!/usr/bin/env -S cargo -Zscript --features hash2` does. It counts as a shell
   file, so the hosted step fails the commit that adds it, and where its name ends in `.rs` the rule reads
   it line by line as well.
-- A commit that changes a file's first line from a shell with a version to a shell with none, as from
-  `#!/usr/bin/ksh93` to `#!/bin/sh`. It adds no shell file, and the hosted step fails it as one that does.
+- A commit that changes the first line of a file whose name does not end in `.sh` from a shell with a
+  version, which the second test below alone finds, to a shell with none, as from `#!/usr/bin/ksh93` to
+  `#!/bin/sh`. It adds no shell file, and the hosted step fails it as one that does.
 
 ### The port list
 
@@ -3091,8 +3095,11 @@ set aside, as `bash-5.2` does, or that holds `sh` directly ahead of a digit, as 
 file a shell file as well. It picks no interpreter among the pieces, so a directory, as in
 `#!/opt/ksh93/bin/tool`, an argument and the value of an assignment of that form do so too. The step asks
 both tests of the commit and of its first parent, and draws the fault where either finds a shell file in the
-commit alone. So a commit that changes a file's `#!/usr/bin/ksh93` to `#!/bin/sh` draws it too, although it
-adds no shell file. A commit whose first
+commit alone. So a commit that changes `#!/usr/bin/ksh93` to `#!/bin/sh` in a file whose name does not end
+in `.sh` draws it too, although it adds no shell file. A commit that changes one first line that the second
+test alone finds into another draws none, also where the old line names no shell and the new one does, as
+from `#!/usr/bin/env -S cargo -Zscript --features hash2` to `#!/usr/bin/ksh93`. Such a change stays the
+reviewer's. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
 commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
 a directory at the port list's path counts as a parent with no port list for the comparison of rows.

@@ -110,8 +110,9 @@ fn help() -> String {
          reading by lines is no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
          digit. In a .yml or .yaml file under .github/ the two bytes \\n end a word as a line\n\
-         feed does, in every line and whatever holds them, and the bytes behind them are read as\n\
-         a line of their own beside the whole line. The port list, the file\n\
+         feed does, in every line and whatever holds them, and the bytes behind them are searched\n\
+         for that word beside the whole line, also where the line or those bytes open with #. The\n\
+         port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
