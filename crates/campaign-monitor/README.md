@@ -38,9 +38,10 @@ next snapshot is overdue. The age counts from the fetch.
 Where a source gives one observation several times with no other between, it
 counts from the first of them, also while the monitor is paused. For a saved
 snapshot it counts from the observation where that is longer ago, so an old
-file reads as old, and `STALE`, at the first frame. Where the terminal is
-narrow, the header leaves out words and keeps the counts behind their marks
-(`!!` critical, `!` warning), the age, `STALE` and `PAUSED`. Below 60x16
+file reads as old at the first frame, and as `STALE` where that age is
+overdue. Where the terminal is narrow, the header leaves out words and keeps
+the counts behind their marks (`!!` critical, `!` warning), the age, `STALE`
+and `PAUSED`. Below 60x16
 the monitor shows only the severity counts and the worst signal, and ahead
 of the first snapshot that it waits, that it holds that one while paused, or
 why the fetch failed.
@@ -53,7 +54,7 @@ why the fetch failed.
 | `--timeout SECONDS` | kill a snapshot command after this long (default 300) |
 | `--history PATH` / `--no-history` | where samples go, one file for each state directory; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
 | `--color never\|16\|256\|truecolor` | override color detection |
-| `--ascii` | ASCII glyphs for consoles without Unicode; the commands on Findings and in a signal's detail keep their paths as they are |
+| `--ascii` | ASCII glyphs for consoles without Unicode; the whole commands on Findings and in a signal's detail keep their paths. A detail has its control characters replaced, and a title can be cut, so neither is a source for a path or an id |
 
 The warning that the state filesystem fills within a day needs a sample
 with free bytes that is at least an hour older than the snapshot. The
@@ -71,16 +72,21 @@ watches that share a history record each stamp at most once; for three that
 each see stamps of their own, the most is 10,800. A stamp more than 15
 minutes behind the newest one starts the history over, as a clock that
 stepped back needs it. A `--history` file that is given with a saved
-snapshot (`--file`) leaves such a stamp out and keeps its newer samples;
-without one the history of a `--file` is in memory, and starts over. Where
-the clock of the host that writes the file stepped back, name a new
-`--history`. At the same rate of accepted samples per wall second, a slower
-clock leaves less snapshot time visible. Poll less often, or split histories
-with `--history` if the watches add different stamps.
+snapshot (`--file`) keeps such a stamp beside the newer ones, in the order of
+the stamps, and compares the snapshot with those up to its own; without one
+the history of a `--file` is in memory, and starts over. Each such older file
+rewrites the history through a new file in its directory, and a history of
+20,000 samples is cut to its newest 10,000, the older ones first. Where the
+clock of the host that writes the file stepped back, name a new `--history`: in
+one file the samples of both runs of that clock stand among each other, and a
+forecast or a `NEW` can come from the other run. At the same rate of accepted
+samples per wall second, a slower clock leaves less snapshot time visible. Poll
+less often, or split histories with `--history` if the watches add different
+stamps.
 
-While a history holds a sample newer than the snapshot, as it does for an
-archive read behind later ones, no group reads `NEW`, there is no forecast,
-and the trend of finished attempts ends at the snapshot.
+While a history holds a sample newer than the snapshot, no group reads `NEW`
+and there is no forecast, except for a saved snapshot with a `--history`. The
+trend of finished attempts ends at the snapshot.
 
 Watches and `check` runs share one default history file when they have the
 same home directory and the same source (`--state`, `--ssh` and
@@ -108,7 +114,10 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
 `chaos` (controller interruptions).
 
-A name that a table has no room for ends in `…`. Where the subjects of a
+A cause, a profile, a campaign, an outcome or a signal's title that a table has
+no room for ends in `…`. A failure group's kind, a long run number and the
+first characters of an id are cut without a mark; the snapshot holds each
+whole. Where the subjects of a
 signal do not fit, `y` copies all of them as the screen has them, and
 refuses where one of them holds a control character or the whole passes
 16 MiB; a `check` reads the source anew and can find others. On Jobs, `2+/3`
@@ -120,12 +129,15 @@ them end `unsuccessful` where their plant works: `cluster-late-leak` under
 `a healed owner kept the resources of finished work`, and
 `cluster-version-end` under `a key's version counter reached its end`. So
 each of the two is no warning here under its own rule, as a job of class
-`control` in the campaign `calibration`, and a control that fails in two ways
-in two runs is no seed change, unless one of the runs was inconclusive. Every
-other control that ended `unsuccessful` keeps its warning, as one whose plant
-met no check or took no effect does, and so does a control that passed in one
-run and failed in another. One that passed in each of its runs is silent here:
-the verdict of `calibrate` alone tells of it.
+`control` in the campaign `calibration` whose row says nothing else, and a
+control that fails in two ways in two runs is no seed change, unless one of the
+runs was inconclusive. Every other control that ended `unsuccessful` keeps its
+warning where no finding covers that attempt, as one whose plant met no check
+or took no effect does, and so does a control that passed in one run and failed
+in another. Runs are compared once they are settled, without those that an
+interruption or an admitted count ended and those that are held. Silence here
+is no verdict of a calibration, also where a control passed in each of its
+runs: `calibrate` alone gives it.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
@@ -155,12 +167,14 @@ sample is that old, the oldest one counts; with no earlier sample nothing
 reads `NEW`. The hour lies between the stamps of the snapshots and is no
 promise of an hour on screen: a gap in the samples and a snapshot that comes
 again make it longer, and a reset and a full history that reaches back less
-than an hour make it shorter.
+than an hour make it shorter. A group also reads `NEW` where the last sample
+ahead of the snapshot lacks it, so one that was resolved and fails again within
+the hour reads so in the first snapshot behind its return.
 
 A sample holds a group only while one of its findings is unresolved, so a
-group that was resolved in the sample compared and fails again reads `NEW`.
-That is one earlier sample of the history: a group that was resolved and
-came back between two samples can get its `NEW` late, or not at all.
+group that was resolved in a sample compared and fails again reads `NEW`.
+Those are two earlier samples of the history: a group that was resolved and
+came back between two samples can get no `NEW`.
 A failure identity names no build: a rule that fails again on the build of
 its fix joins the group of the old failure. The Findings tab therefore names
 builds, by the first twelve digits: they stand on the first members that fit
@@ -192,7 +206,7 @@ Press `?` for the full list on the current tab.
 | `h` `l` | Profiles: older, newer runs |
 | `y` | ask the terminal to copy (see below) |
 | `r` | ask for a snapshot; it keeps the wait of four times the last fetch, and two presses can become one fetch |
-| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits, or the same one with other signals, failure groups or findings |
+| `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits, or the same one with another fact or signal in it |
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.
@@ -207,8 +221,12 @@ Signals, and the replay command for the target finding on Findings.
 1. Open Findings (`5`) and select a failure group.
 2. Press `y` to copy its replay command:
    `campaign triage --state … --cgroup-root "${CAMPAIGN_CGROUP_ROOT:?}" --from-run <id> --step replay`.
-   It names the first finding of the group that is still open. The pane
-   lists that one first, with the result of its last triage step.
+   It names the first finding of the group that is still open, and a resolved
+   one where none is. The pane lists that one first, with the result of its
+   last triage step or `waiting`, which is no result. Ahead of a replay or a
+   disposition, hold the command against the finding's row in
+   `campaign status`: its raw `id`, its last disposition, and the
+   `triage.reason` and `triage.latest` of its replay.
 3. Run it in the delegated shell on the campaign host once `dispatch` has
    exited; `triage` needs the state directory's lock.
 4. Record the decision with the `dispose` command the pane shows. A group is
@@ -227,7 +245,8 @@ campaign-monitor check --state /data/dst/state --json   # one JSON object
 A `check` that runs less often than once an hour beside an open watch can
 miss the time in which a failure group reads `NEW`, since both share one
 history. With a `--history` of its own it compares with its own runs alone,
-by the same rule: the newest at least an hour older, else the oldest.
+by the same rule: the newest at least an hour older, else the oldest, and the
+last one.
 
 | Exit | Meaning |
 | --- | --- |
