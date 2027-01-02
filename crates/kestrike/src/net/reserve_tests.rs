@@ -529,6 +529,74 @@ fn a_peer_s_gets_stop_at_their_places_and_its_begin_takes_the_reserved_slot() {
     });
 }
 
+/// A client whose two GETs read has a third, of generation 2, waiting on wire slot 2, and the PUT reserve keeps one slot of its share free. A late BEGIN of generation 1 on that wire slot draws `UnknownOutcome` and starts no upload, and the next free place goes to the waiting GET, as with no BEGIN. A BEGIN of generation 3 takes the slot, since its client left the GET.
+#[test]
+fn a_late_older_begin_takes_no_slot_from_the_newer_get_that_waits_on_it() {
+    let config = OwnerConfig {
+        caps: Caps {
+            slots: 3,
+            ..OWNER.caps
+        },
+        request_slots: 6,
+        peer_requests: 3,
+        peer_put_reserve: 1,
+        ..OWNER
+    };
+    let served = vec![(Kind::Data, 0)];
+    let unknown = vec![(Kind::PutError, Status::UnknownOutcome as u16)];
+    for (generation, answer, puts, hit) in [
+        (None, vec![], 0, served.clone()),
+        (Some(1), unknown, 0, served),
+        (Some(3), vec![(Kind::PutAuthority, 0)], 1, vec![]),
+    ] {
+        scene_with(config, &PRINCIPALS, |mut scene| {
+            let reads = [0, 1].map(|slot| {
+                let get = scene.get(1, request(slot, 1), 1);
+                scene.inject(1, &get);
+                scene.polls(1);
+                let read = crate::storage::owner_fixture::last_read(&scene.control);
+                let read = read.expect("a read");
+                scene.control.hold(read);
+                read
+            });
+            let waiting = scene.get(1, request(2, 2), 1);
+            scene.inject(1, &waiting);
+            scene.polls(2);
+            assert_eq!(scene.owner.serve_report().waited, 1, "both GETs still read");
+            let to = |sent: &[Header], request| -> Vec<(Kind, u16)> {
+                let sent = sent.iter().filter(|header| header.request == request);
+                sent.map(|header| (header.kind, header.status)).collect()
+            };
+            if let Some(generation) = generation {
+                let begin = scene.frame(1, Kind::PutBegin, request(2, generation), 7, |_| {});
+                scene.inject(1, &begin);
+                scene.polls(2);
+                let sent = scene.sent(1);
+                assert_eq!(to(&sent, begin.request), answer, "{generation}");
+            }
+            let live = scene.owner.put_occupancy().live;
+            assert_eq!(live, puts, "{generation:?}");
+            let cancel = Header {
+                kind: Kind::Cancel,
+                status: Status::Cancelled as u16,
+                metadata_len: 0,
+                body_len: 0,
+                grant: 0,
+                remaining_ms: 0,
+                ..scene.get(1, request(0, 1), 1)
+            };
+            scene.inject(1, &cancel);
+            scene.polls(2);
+            for read in reads {
+                scene.control.release(read);
+            }
+            scene.turns(20);
+            let sent = scene.sent(1);
+            assert_eq!(to(&sent, waiting.request), hit, "{generation:?}");
+        });
+    }
+}
+
 #[test]
 fn a_get_that_ended_keeps_its_place_until_the_link_returns_its_buffers() {
     use super::link::TxRelease;

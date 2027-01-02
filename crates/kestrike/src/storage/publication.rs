@@ -363,7 +363,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             if !self.authority_current(volume) {
                 return Err(self.refuse(FillPublishError::Closed));
             }
-            if self.bound != 0 {
+            if self.bound != 0 && !self.refuted {
                 return self.publish_bound(volume, tries, budget, kept);
             }
             return Err(self.refuse(FillPublishError::Incomplete));

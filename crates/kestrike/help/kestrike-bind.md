@@ -185,7 +185,7 @@ for the later start, which finds the host as it is by then.
 An owner binds its volume and its ENI; a client binds its ENI alone. Each
 `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
 Each `--other-state-dir` names another owner's state directory on this
-host; a bind or release of a device that its mappings file holds, by
+host, by an absolute path where `--earlier-boot` stands beside it; a bind or release of a device that its mappings file holds, by
 the rule under `OtherOwner`, refuses before any driver write or record
 change. A read error on such a
 mappings file also fails the bind or release before any driver write.
@@ -1524,6 +1524,7 @@ lines:
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
   `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
+  `--other-state-dir with --earlier-boot needs an absolute path`,
   `--wc-manifest is required`,
   `--earlier-boot takes no --help and no --version`
   or `format-set takes no argument`.

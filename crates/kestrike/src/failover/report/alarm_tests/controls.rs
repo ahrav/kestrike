@@ -17,8 +17,8 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, ENTRY_15, Ended, EndedExit,
-    Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState,
+    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_17, Ended,
+    EndedExit, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState,
     LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
     RecoveryKind, RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart,
     Retention, StoreClass, VolumeEntry, Watermark, Withdrawal, Writer, WriterId, command_errors,
@@ -908,6 +908,13 @@ pub(crate) fn device_refused() -> Twin<Option<Metadata>> {
     }
 }
 
+pub(crate) fn store_went_back() -> Twin<Option<Metadata>> {
+    Twin {
+        fault: Some(Metadata::StaleSession),
+        clean: Some(Metadata::Open),
+    }
+}
+
 pub(crate) fn retirement_by_format() -> Twin<Option<Metadata>> {
     Twin {
         fault: Some(Metadata::ForeignFormat),
@@ -1078,10 +1085,26 @@ fn number(row: &Value, key: &str) -> u64 {
 
 type Build = fn(&Value, bool) -> Vec<Step>;
 
+/// The entry of an owner that its volume's roots refused with `metadata` and that parked, or, where it is not
+/// `parked`, of one that serves.
+fn parked_on_its_roots(e: &mut VolumeEntry, metadata: Option<Metadata>, parked: bool) {
+    (e.metadata, e.phase) = (metadata, Some(Phase::Serving));
+    if parked {
+        *e = VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            tenure: e.tenure,
+            metadata,
+            phase: Some(Phase::Parked),
+            ended: Some(Ended::Refused),
+            ..VolumeEntry::unobserved(e.volume, e.shard)
+        };
+    }
+}
+
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 114] = [
+    let rows: [(&'static str, Build); 115] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1757,17 +1780,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("device_refused", |row, f| {
             entries(span(row), |_, e| {
-                (e.metadata, e.phase) = (device_refused().pick(f), Some(Phase::Serving));
-                if f {
-                    *e = VolumeEntry {
-                        role: Some(RecordedRole::Owner),
-                        tenure: e.tenure,
-                        metadata: e.metadata,
-                        phase: Some(Phase::Parked),
-                        ended: Some(Ended::Refused),
-                        ..VolumeEntry::unobserved(e.volume, e.shard)
-                    };
-                }
+                parked_on_its_roots(e, device_refused().pick(f), f)
+            })
+        }),
+        ("store_went_back", |row, f| {
+            entries(span(row), |_, e| {
+                parked_on_its_roots(e, store_went_back().pick(f), f)
             })
         }),
         ("retirement_by_format", |row, f| {
@@ -1909,6 +1927,9 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 let bytes = match step {
                     Step::Wide { schema: 15, .. } => {
                         sealed_as::<ENTRY_15>(15, id, state, entries, slot)
+                    }
+                    Step::Wide { schema: 17, .. } => {
+                        sealed_as::<ENTRY_17>(17, id, state, entries, slot)
                     }
                     Step::Wide { schema, .. } => {
                         sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)

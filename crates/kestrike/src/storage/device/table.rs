@@ -102,6 +102,24 @@ pub enum Failure {
     Unsent,
 }
 
+impl Failure {
+    /// What the posted `status` of a command of `len` bytes failed with, and `None` where it reads as success.
+    pub(in crate::storage) fn of(status: DeviceStatus, len: u32) -> Option<Self> {
+        match status.classify(len) {
+            Classification::Success => None,
+            Classification::Short { transferred } => Some(Self::Short { transferred }),
+            Classification::Failed if status.deposes() => Some(Self::Deposed),
+            Classification::Failed if status == DeviceStatus::Unsent => Some(Self::Unsent),
+            Classification::Failed => Some(Self::Device),
+        }
+    }
+
+    /// Whether the device posted an error for a command that it took: bytes of such a write can land behind it.
+    pub(in crate::storage) fn posted(self) -> bool {
+        matches!(self, Self::Device | Self::Short { .. })
+    }
+}
+
 /// Evidence of a successful read into this buffer.
 #[derive(Debug)]
 pub struct ReadDone<'a> {
@@ -2007,36 +2025,23 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let buffer = command.buffer.into_buffer(self.pools);
         let (holds, at) = (command.shape.holds(), command.shape.list_at());
         Self::return_list(self.pools, &buffer, holds, at);
-        match (status.classify(len), op) {
-            (Classification::Success, Operation::Read) => out.push(Terminal::Read {
+        match (Failure::of(status, len), op) {
+            (None, Operation::Read) => out.push(Terminal::Read {
                 token,
                 done: ReadDone { buffer, len },
                 status,
             }),
-            (Classification::Success, Operation::Write) => out.push(Terminal::Written {
+            (None, Operation::Write) => out.push(Terminal::Written {
                 token,
                 buffer,
                 status,
             }),
-            (Classification::Short { transferred }, _) => out.push(Terminal::Failed {
+            (Some(failure), _) => out.push(Terminal::Failed {
                 token,
                 op,
                 buffer,
                 status,
-                failure: Failure::Short { transferred },
-            }),
-            (Classification::Failed, _) => out.push(Terminal::Failed {
-                token,
-                op,
-                buffer,
-                status,
-                failure: if status.deposes() {
-                    Failure::Deposed
-                } else if status == DeviceStatus::Unsent {
-                    Failure::Unsent
-                } else {
-                    Failure::Device
-                },
+                failure,
             }),
         }
         true

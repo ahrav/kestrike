@@ -18,6 +18,9 @@
 //!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
 //!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
 //!   LSN.
+//! - RUN: a part of kind `packed::RUN` holds a run of whole records in place of one record's part, and its second byte
+//!   holds the run's mask. [`decode`] gives one [`Part`] for each record of a run, so every rule on a part of one whole
+//!   record holds for it; [`packed`] states the run's bytes. A block may hold runs beside other parts, in any order.
 //! - RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
 //!   decodes whole, every part arrived and [`Record::decode`] returning it. What each half of a decoded REPLACE then
 //!   does is the replay's: FRONTIER and NO-SKIP of `delta_replay`, under which the REMOVE half excludes its identity
@@ -41,6 +44,7 @@ use super::capture::CaptureEntry;
 pub use super::checkpoint::UNIT_LEN;
 use super::checkpoint::layout;
 use super::load_guard::{apart_in_bounds, entry_in_bounds};
+use super::packed::{self, RUN, Run};
 use super::sector::{self, WriteId};
 
 /// The bytes before a part's body.
@@ -277,7 +281,7 @@ const PLACED: u8 = 0x40;
 #[cfg(test)]
 thread_local! {
     /// `KINDS_READ` holds the highest kind byte this thread's reader admits.
-    pub(crate) static KINDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(REPLACE_SHORT) };
+    pub(crate) static KINDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(RUN) };
 }
 
 /// The highest kind byte a block's part may state.
@@ -285,7 +289,7 @@ fn kinds_read() -> u8 {
     #[cfg(test)]
     return KINDS_READ.with(std::cell::Cell::get);
     #[cfg(not(test))]
-    REPLACE_SHORT
+    RUN
 }
 
 const PLACE_LEN: usize = 8;
@@ -452,6 +456,31 @@ impl Record {
             None => Self::Remove { identity, cause },
         })
     }
+
+    /// The record that a part of head `head` completes and the place its entry states. A record of a run whose removal
+    /// names an object of the run's own session decodes as one that states no session.
+    pub fn read(head: &Head, bytes: &[u8]) -> Option<(Self, Option<u64>)> {
+        let Some(run) = &head.run else {
+            let record = Self::decode(head.kind, bytes)?;
+            return Some((record, place_of(head.kind, bytes)));
+        };
+        let (removed, inserted) = packed::halves(run, bytes)?;
+        let place = inserted.and_then(|new| new.place);
+        let new = inserted.map(|new| new.entry());
+        let record = match removed {
+            None => Self::Insert(new?),
+            Some((gone, cause)) => {
+                let (allocation, session) = gone.name;
+                let session = (session != run.session()).then_some(session);
+                let old = Short {
+                    allocation,
+                    session,
+                };
+                Self::Short { old, cause, new }
+            }
+        };
+        Some((record, place))
+    }
 }
 
 /// `inserted` returns `Inserted` only after `shaped_under` accepts the tail and extents. The extent words borrow the
@@ -464,6 +493,34 @@ pub struct Inserted<'a> {
     pub tail: u16,
     pub place: Option<u64>,
     words: &'a [[u8; 8]],
+}
+
+impl<'a> Inserted<'a> {
+    /// The INSERT half of an entry of one extent, the word of `words`, or `None` where the word, `tail` or `place` fails
+    /// the checks of an INSERT body.
+    pub(super) fn single(
+        identity: Identity,
+        (deadline_ns, lifetime_ms): (u64, u32),
+        tail: u16,
+        (words, place): (&'a [[u8; 8]], Option<u64>),
+    ) -> Option<Self> {
+        let &[word] = words else {
+            return None;
+        };
+        let extent = u64::from_le_bytes(word);
+        let fits = match place {
+            Some(place) => set_apart(extent, tail) && names_apart(extent, place),
+            None => super::load_guard::direct(extent) && entry_in_bounds(1, tail),
+        };
+        fits.then_some(Self {
+            identity,
+            deadline_ns,
+            lifetime_ms,
+            tail,
+            place,
+            words,
+        })
+    }
 }
 
 impl Inserted<'_> {
@@ -519,6 +576,15 @@ pub fn halves(kind: u8, bytes: &[u8], own: u64) -> Option<Halves<'_>> {
     }
 }
 
+/// [`halves`] of the record that a part of head `head` completes: a record of a run takes the values its run states.
+#[inline]
+pub fn halves_in<'a>(head: &Head, bytes: &'a [u8], own: u64) -> Option<Halves<'a>> {
+    match &head.run {
+        Some(run) => packed::halves(run, bytes),
+        None => halves(head.kind, bytes, own),
+    }
+}
+
 #[cfg(any(test, fuzzing))]
 pub fn place_of(kind: u8, body: &[u8]) -> Option<u64> {
     halves(kind, body, 0)?.1?.place
@@ -530,11 +596,15 @@ fn put_identity(out: &mut Vec<u8>, identity: &Identity) {
     out.extend_from_slice(words.as_flattened());
 }
 
-fn u64_at(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
+pub(super) fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+pub(super) fn u16_at(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap())
 }
 
@@ -610,7 +680,7 @@ fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
     let new = Inserted {
         identity,
         deadline_ns: u64_at(bytes, 56),
-        lifetime_ms: u32::from_le_bytes(bytes[64..68].try_into().unwrap()),
+        lifetime_ms: u32_at(bytes, 64),
         tail: u16_at(bytes, 68),
         place: None,
         words: bytes[INSERT_FIXED..].as_chunks::<8>().0,
@@ -717,7 +787,8 @@ pub const fn room() -> usize {
     ROOM
 }
 
-/// Returns the maximum number of REMOVE records that can end in one block.
+/// Returns the maximum number of REMOVE records that can end in one block without runs. A block of runs holds up to
+/// `packed::most_records`.
 pub const fn removes_a_block() -> u64 {
     ends_a_block(REMOVE_LEN)
 }
@@ -983,12 +1054,14 @@ pub enum BlockHole {
 }
 
 /// A part's header: its record's kind byte and sequence, and the part's index among the record's `count` parts.
+/// `run` holds the values that the record takes from its run, `None` for a record outside every run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub kind: u8,
     pub seq: u64,
     pub index: u16,
     pub count: u16,
+    pub run: Option<Run>,
 }
 
 /// A part: its header and its body, which lies in the block's bytes.
@@ -1033,7 +1106,7 @@ pub fn decode<'a>(
             Err(HeaderMismatch::Magic { .. })
         )
     {
-        return parts_of(expected.lsn, &bytes[layout.header_bytes()..], parts);
+        return parts_of(expected, &bytes[layout.header_bytes()..], parts);
     }
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
@@ -1044,7 +1117,7 @@ pub fn decode<'a>(
     if !skips && crc.checksum(payload) != verified.chunk_crc(0) {
         return Err(BlockHole::Chunk);
     }
-    parts_of(expected.lsn, payload, parts)
+    parts_of(expected, payload, parts)
 }
 
 /// Decodes `bytes` as block `expected` for a reader of session `reader`. Under `Atomic`, `open` delegates to
@@ -1094,7 +1167,7 @@ pub fn open<'a>(
     sector::gather(unit);
     let unit: &'a [u8; UNIT_LEN] = unit;
     let start = layout.header_bytes();
-    parts_of(expected.lsn, &unit[start..start + SECTORED_ROOM], parts)
+    parts_of(expected, &unit[start..start + SECTORED_ROOM], parts)
 }
 
 /// `verifies` accepts `bytes` when they hold exactly one unit, the record header matches `expected` under `write` for
@@ -1130,13 +1203,13 @@ pub fn verifies(
 }
 
 fn parts_of<'a>(
-    lsn: u64,
+    block: Block,
     payload: &'a [u8],
     mut parts: Decoded<'a>,
 ) -> Result<Decoded<'a>, BlockHole> {
     let total = usize::from(payload[COUNT_AT]);
     let distance = u64::from(payload[COMMAND_AT]);
-    if distance >= COMMAND_BLOCKS_READ || distance > lsn {
+    if distance >= COMMAND_BLOCKS_READ || distance > block.lsn {
         return Err(BlockHole::Content);
     }
     parts.clear();
@@ -1153,8 +1226,10 @@ fn parts_of<'a>(
         let (kind, len) = (raw[0], usize::from(u16_at(raw, 2)));
         let (seq, index, count) = (u64_at(raw, 4), u16_at(raw, 12), u16_at(raw, 14));
         let body = slice(at + PART_HEADER, len)?;
-        let framed =
-            raw[1] == 0 && (INSERT..=kinds_read()).contains(&kind) && index < count && len != 0;
+        let framed = (INSERT..=kinds_read()).contains(&kind)
+            && (raw[1] == 0 || kind == RUN)
+            && index < count
+            && len != 0;
         // A block's first part may continue the record of the block before it; every later record opens at index 0.
         let continues = match parts.last() {
             Some((last, _)) => index == 0 && last.seq.checked_add(1) == Some(seq),
@@ -1163,14 +1238,20 @@ fn parts_of<'a>(
         if open || !framed || !continues {
             return Err(BlockHole::Content);
         }
-        open = index + 1 < count;
         at += PART_HEADER + len;
         let head = Head {
             kind,
             seq,
             index,
             count,
+            run: None,
         };
+        if kind == RUN {
+            let run = (head, raw[1], body);
+            packed::split(run, block.session, &mut parts).ok_or(BlockHole::Content)?;
+            continue;
+        }
+        open = index + 1 < count;
         parts.push((head, body));
     }
     if parts.is_empty() || open && at != payload.len() || payload[at..].iter().any(|&b| b != 0) {
@@ -1260,6 +1341,7 @@ pub fn names<'a>(&(head, body): &Part<'a>, own: u64) -> impl Iterator<Item = Nam
     };
     let named = match head.kind {
         _ if head.index > 0 => [None, None],
+        RUN => (head.run.as_ref()).map_or([None, None], |run| packed::names(run, body)),
         REPLACE | REPLACE_PLACED => [whole(0), whole(REMOVE_LEN)],
         REMOVE_SHORT | REPLACE_SHORT => match short(body) {
             Some((old, .., rest)) => [Some(old.removed(own).name), whole(body.len() - rest.len())],

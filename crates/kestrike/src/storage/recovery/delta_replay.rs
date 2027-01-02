@@ -39,7 +39,7 @@ use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, Decoded, Identity, Inserted, MOVE, Move, Name, Part, Removed,
-    UNIT_LEN, blocks, command, halves, moved, name_of, names, open, span, verifies,
+    UNIT_LEN, blocks, command, halves_in, moved, name_of, names, open, span, verifies,
 };
 use super::held::{Bound, Lists, Live, Placed, Rest, Table};
 use super::load_guard::{LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range};
@@ -624,7 +624,7 @@ pub fn replayed<'a>(
 
 /// At a warm start, this build charges the full suffix for [`BOUND_VERSION`] values in the inclusive range
 /// `BOUNDS_CHARGED`.
-pub const BOUNDS_CHARGED: (u32, u32) = (1, 2);
+pub const BOUNDS_CHARGED: (u32, u32) = (1, 3);
 
 const _: () = assert!(BOUNDS_CHARGED.0 <= BOUND_VERSION && BOUND_VERSION <= BOUNDS_CHARGED.1);
 
@@ -1020,7 +1020,7 @@ impl Fold {
                 continue;
             }
             let record = match &body {
-                Ok(Some(body)) => halves(part.0.kind, body, own),
+                Ok(Some(body)) => halves_in(&part.0, body, own),
                 Ok(None) => continue,
                 Err(_) => None,
             };

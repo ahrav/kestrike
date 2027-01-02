@@ -1575,8 +1575,14 @@ pub(super) fn record_failed_write<P: Platform>(storage: &Storage<P>, span: Exten
 /// `WriteWord` lets [`write_ended`] operate on either the slot table's
 /// atomic or a model's.
 pub(super) trait WriteWord {
-    fn fetch_or(&self, bits: u64, order: Ordering) -> u64;
-    fn fetch_and(&self, bits: u64, order: Ordering) -> u64;
+    fn load(&self, order: Ordering) -> u64;
+    /// `orders` names the order of a success and then of a failure.
+    fn compare_exchange(
+        &self,
+        current: u64,
+        new: u64,
+        orders: (Ordering, Ordering),
+    ) -> Result<u64, u64>;
     fn fetch_sub(&self, value: u64, order: Ordering) -> u64;
 }
 
@@ -1584,13 +1590,18 @@ macro_rules! forward_write_word {
     ($atomic:ty) => {
         impl WriteWord for $atomic {
             #[inline(always)]
-            fn fetch_or(&self, bits: u64, order: Ordering) -> u64 {
-                Self::fetch_or(self, bits, order)
+            fn load(&self, order: Ordering) -> u64 {
+                Self::load(self, order)
             }
 
             #[inline(always)]
-            fn fetch_and(&self, bits: u64, order: Ordering) -> u64 {
-                Self::fetch_and(self, bits, order)
+            fn compare_exchange(
+                &self,
+                current: u64,
+                new: u64,
+                (success, failure): (Ordering, Ordering),
+            ) -> Result<u64, u64> {
+                Self::compare_exchange(self, current, new, success, failure)
             }
 
             #[inline(always)]
@@ -1618,8 +1629,9 @@ forward_write_word!(loom::sync::atomic::AtomicU64);
 /// while its caps admit it. The
 /// `failed_write_model` loom kernel runs this body against that return.
 ///
-/// Where the mark's `fetch_or` replaced a malformed word, the call clears
-/// the bits the mark added, which restores that word, and panics.
+/// The mark is a compare-exchange over a well-formed word. A malformed word
+/// takes no store, so each reader beside the call reads it malformed too,
+/// and the call panics.
 ///
 /// # Panics
 ///
@@ -1632,10 +1644,16 @@ pub(super) fn write_ended<W: WriteWord>(slot_word: &W, failed: u64, last: bool) 
         "a write command ends with no mark, the failed-write mark or both write marks"
     );
     if failed != 0 {
-        let previous = slot_word.fetch_or(failed, Ordering::Relaxed);
-        if !word::well_formed(previous) {
-            slot_word.fetch_and(!(failed & !previous), Ordering::Relaxed);
-            word::malformed(previous);
+        let relaxed = (Ordering::Relaxed, Ordering::Relaxed);
+        let mut seen = slot_word.load(Ordering::Relaxed);
+        loop {
+            if !word::well_formed(seen) {
+                word::malformed(seen);
+            }
+            match slot_word.compare_exchange(seen, seen | failed, relaxed) {
+                Ok(_) => break,
+                Err(now) => seen = now,
+            }
         }
     }
     if last {
@@ -1773,8 +1791,82 @@ mod tests {
     use super::super::test_platform::{TestPlatform, finalize};
     use super::{
         ExtentLease, HandoffError, INTERPOSE_BEFORE_CAS, IncrementError, LeaseReport,
-        PAUSE_BEFORE_CREDIT_RETURN, Resident, bounded_update,
+        PAUSE_BEFORE_CREDIT_RETURN, Resident, WriteWord, bounded_update, word, write_ended,
     };
+
+    /// A slot word that keeps each value a store left in it. Its first exchange loses to `raced`.
+    struct Stored {
+        values: std::cell::RefCell<Vec<u64>>,
+        raced: std::cell::Cell<Option<u64>>,
+    }
+
+    impl Stored {
+        fn ended(word: u64, raced: Option<u64>, failed: u64, last: bool) -> (Vec<u64>, bool) {
+            let values = std::cell::RefCell::new(vec![word]);
+            let raced = std::cell::Cell::new(raced);
+            let stored = Self { values, raced };
+            let ending = || write_ended(&stored, failed, last);
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(ending)).is_ok();
+            (stored.values.into_inner(), ended)
+        }
+
+        fn store(&self, word: u64) -> u64 {
+            let mut values = self.values.borrow_mut();
+            let previous = *values.last().unwrap();
+            values.push(word);
+            previous
+        }
+    }
+
+    impl WriteWord for Stored {
+        fn load(&self, _: Ordering) -> u64 {
+            *self.values.borrow().last().unwrap()
+        }
+
+        fn compare_exchange(
+            &self,
+            current: u64,
+            new: u64,
+            _: (Ordering, Ordering),
+        ) -> Result<u64, u64> {
+            if let Some(raced) = self.raced.take() {
+                self.store(raced);
+            }
+            match WriteWord::load(self, Ordering::Relaxed) {
+                seen if seen == current => Ok(self.store(new)),
+                seen => Err(seen),
+            }
+        }
+
+        fn fetch_sub(&self, value: u64, _: Ordering) -> u64 {
+            self.store(WriteWord::load(self, Ordering::Relaxed) - value)
+        }
+    }
+
+    /// The mark of a failed write goes on a well-formed word alone. Over a malformed one the call panics and no store
+    /// is made, so no reader beside it finds the word well formed, also where the word became malformed between the
+    /// call's load and its exchange. A word that another writer moved takes the mark on the value it moved to.
+    #[test]
+    fn a_failed_write_s_mark_makes_no_store_on_a_malformed_word() {
+        use word::{RANGE_DROPPED, REF, WRITE_MARKS};
+        let whole = 5 | SlotState::Retired.bits() | REF;
+        let lone = whole | RANGE_DROPPED;
+        for last in [false, true] {
+            assert_eq!(
+                Stored::ended(lone, None, WRITE_MARKS, last),
+                (vec![lone], false)
+            );
+            assert_eq!(
+                Stored::ended(whole, Some(lone), WRITE_MARKS, last),
+                (vec![whole, lone], false)
+            );
+        }
+        let marked = (whole + REF) | WRITE_MARKS;
+        assert_eq!(
+            Stored::ended(whole, Some(whole + REF), WRITE_MARKS, true),
+            (vec![whole, whole + REF, marked, marked - REF], true)
+        );
+    }
 
     const PAGE: usize = 4096;
     const SLOTS: usize = 8;

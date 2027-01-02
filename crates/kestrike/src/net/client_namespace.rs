@@ -200,7 +200,9 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.succeed(peer, wire);
     }
 
+    /// `leave_received` keeps `left` with its receipt, and its final ACK falls due at `due_us`. The owner served `left`, so `left`'s GET ended each earlier request of the wire slot there, and a receipt kept for one of them is dropped.
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        self.wires.succeed(left.peer, left.wire);
         self.wires.leave(left);
         self.wires.wait(left, receipt, due_us);
     }
@@ -402,6 +404,7 @@ struct Wires {
     armed: Box<[u64]>,
     uploads: Box<[u64]>,
     dues: u32,
+    /// The receipt of the GET that the slot's first `left` names.
     receipts: Box<[Option<Receipt>]>,
     ack_at: Box<[u64]>,
     /// `kept` uses the same bit layout as `busy`. A bit is set exactly while `ack_at` holds a final ACK time below [`SUCCEEDED`] for its slot.

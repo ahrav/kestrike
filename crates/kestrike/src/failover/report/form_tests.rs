@@ -102,6 +102,7 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let sixteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
     let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
+    let seventeen = sealed_as::<ENTRY_17>(17, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -111,7 +112,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             thirteen.len(),
             fourteen.len(),
             fifteen.len(),
-            sixteen.len()
+            sixteen.len(),
+            seventeen.len()
         ),
         (
             336 + 518,
@@ -121,7 +123,8 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
             354 + 611,
             354 + 611,
             363 + 697,
-            363 + 725
+            363 + 725,
+            363 + 743
         )
     );
     let sixth = Reader::default().accept(&fourteen, key).unwrap();
@@ -132,8 +135,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let eighth = Reader::default().accept(&sixteen, key).unwrap();
     assert_eq!((eighth.schema, eighth.host), (16, counted));
     assert_eq!(eighth.entries, vec![counting]);
+    let ninth = Reader::default().accept(&seventeen, key).unwrap();
+    assert_eq!((ninth.schema, ninth.host), (17, counted));
+    assert_eq!(ninth.entries, vec![counting]);
     let whole = 6..fifteen.len() - TAG_LEN;
     assert_eq!(sixteen[whole.clone()], fifteen[whole]);
+    let whole = 6..sixteen.len() - TAG_LEN;
+    assert_eq!(seventeen[whole.clone()], sixteen[whole]);
     let behind = 48 + 274;
     assert_eq!(fifteen[6..behind], fourteen[6..behind]);
     assert_eq!(fifteen[behind..behind + 9], [0; 9]);
@@ -208,13 +216,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 17] {
+    for found in [8_u16, 18] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10, 12, 13, 14, 15, 16] {
+    for found in [9_u16, 10, 12, 13, 14, 15, 16, 17] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -754,9 +762,9 @@ fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_
         48 + 265 + 9 + 128 * (548 + 9 + 9 + 5 + 1 + 1) + 32
     );
     assert_eq!(
-        (23 * 4_096 - bytes.len(), 23 * 4_096 - MAX_LEN),
-        (20_510, 1_045),
-        "REPORT-BOUNDED's 94,208 bytes"
+        (24 * 4_096 - bytes.len(), 24 * 4_096 - MAX_LEN),
+        (24_606, 2_837),
+        "REPORT-BOUNDED's 98,304 bytes"
     );
     let report = Reader::default().accept(&bytes, key).unwrap();
     assert_eq!((report.schema, &report.entries), (12, &entries));
@@ -1140,6 +1148,14 @@ pub(crate) fn fifteenth(entry: VolumeEntry) -> VolumeEntry {
     VolumeEntry {
         unanswered: None,
         get_refusals: GetRefusals::UNAVAILABLE,
+        ..sixteenth(entry)
+    }
+}
+
+pub(crate) fn sixteenth(entry: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        thread_busy_us: None,
+        thread_wall_us: None,
         ..entry
     }
 }
@@ -1389,14 +1405,70 @@ fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each
     assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
 }
 
-fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
+#[test]
+fn a_schema_17_entry_s_last_18_bytes_are_the_busy_and_the_whole_time_of_the_owner_s_thread_and_an_earlier_report_reads_neither()
+ {
+    let plain = kept(Some(5), Some(3), Some(3));
     let id = (host(1), &KEY, [9; 16]);
-    let sealed = sealed_as::<ENTRY_16>(16, id, &state(), entries, (1, 0));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[plain], (1, 0));
+    let read = |last: &[u8]| {
+        let bytes = behind_an_entry(&sixteen, 17, &[], last);
+        assert_eq!(bytes.len(), 363 + 743);
+        let report = Reader::default().accept(&bytes, key)?;
+        assert_eq!((report.schema, report.entries.len()), (17, 1));
+        let again = sealed_as::<ENTRY_17>(17, id, &state(), &report.entries, (1, 0));
+        assert_eq!(again, bytes);
+        Ok::<_, ReportError>(report.entries[0])
+    };
+    let (busy, wall) = ([1, 0, 0, 0, 0, 0, 0, 2, 3], [1, 0, 0, 0, 0, 0, 1, 0, 4]);
+    let most = [1, 255, 255, 255, 255, 255, 255, 255, 255];
+    let zero = [1, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (last, thread_busy_us, thread_wall_us) in [
+        ([busy, wall], Some(0x0203), Some(0x01_0004)),
+        ([zero, wall], Some(0), Some(0x01_0004)),
+        ([zero, zero], Some(0), Some(0)),
+        ([most, most], Some(u64::MAX), Some(u64::MAX)),
+        ([[0; 9], [0; 9]], None, None),
+    ] {
+        let stated = VolumeEntry {
+            thread_busy_us,
+            thread_wall_us,
+            ..plain
+        };
+        assert_eq!(read(&last.concat()), Ok(stated), "{last:?}");
+        let earlier = sealed_as::<ENTRY_16>(16, id, &state(), &[stated], (1, 0));
+        assert_eq!(earlier, sixteen, "schema 16 has no place for either");
+        let report = Reader::default().accept(&earlier, key).unwrap();
+        assert_eq!((report.schema, report.entries), (16, vec![plain]));
+    }
+    for at in [0, 9] {
+        for flag in [2, 255] {
+            let mut last = [zero, zero].concat();
+            last[at] = flag;
+            assert_eq!(read(&last), Err(ReportError::Flag), "byte {at} at {flag}");
+        }
+        let mut last = [[0; 9]; 2].concat();
+        last[at + 8] = 1;
+        assert_eq!(read(&last), Err(ReportError::Flag), "a value with no flag");
+    }
+}
+
+fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
+    beside_as::<ENTRY_16>(16, entries, seconds)
+}
+
+fn beside_as<const N: usize>(
+    schema: u16,
+    entries: &[VolumeEntry],
+    seconds: &[(u8, u8, u8, VolumeEntry)],
+) -> Vec<u8> {
+    let id = (host(1), &KEY, [9; 16]);
+    let sealed = sealed_as::<N>(schema, id, &state(), entries, (1, 0));
     let mut body = sealed[..sealed.len() - TAG_LEN].to_vec();
     body[47] = seconds.len() as u8;
     for (entry, ranges, index, reading) in seconds {
         body.extend([*entry, *ranges, *index]);
-        body.extend(&reading.encode_as::<ENTRY_16>().unwrap()[22..]);
+        body.extend(&reading.encode_as::<N>().unwrap()[22..]);
     }
     let tag = sha256::tag(&ReportKey::derive(&KEY).0, DOMAIN, &body);
     body.extend_from_slice(&tag);
@@ -1441,6 +1513,25 @@ fn a_schema_16_report_states_each_second_owner_behind_its_entries_beside_the_vol
                 ranges: 2,
                 index: 1,
                 reading: reading(entry.into(), shard),
+            })
+            .collect();
+        assert_eq!(report.second_owners, expected);
+        let timed = |entry: VolumeEntry| VolumeEntry {
+            thread_busy_us: Some(3),
+            thread_wall_us: Some(8),
+            ..entry
+        };
+        let later: Vec<_> = (seconds.iter())
+            .map(|&(entry, ranges, index, reading)| (entry, ranges, index, timed(reading)))
+            .collect();
+        let bytes = beside_as::<ENTRY_17>(17, &entries, &later);
+        assert_eq!(bytes.len(), 363 + 3 * 743 + seconds.len() * 724);
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!((report.schema, &report.entries[..]), (17, &entries[..]));
+        let expected: Vec<SecondOwner> = (expected.into_iter())
+            .map(|second| SecondOwner {
+                reading: timed(second.reading),
+                ..second
             })
             .collect();
         assert_eq!(report.second_owners, expected);

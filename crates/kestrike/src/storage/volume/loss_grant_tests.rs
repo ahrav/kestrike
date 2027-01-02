@@ -527,6 +527,39 @@ fn cold_replay(step: Step, latched: bool) -> Replayed {
     }
 }
 
+/// A replay step behind the end of the serving authority, a close that names no cause among them, withholds the
+/// attempt and grants no `Live`. The same step under a standing authority reaches `Live`.
+#[test]
+fn a_replay_step_behind_an_ended_authority_withholds_the_attempt() {
+    let ends = [
+        None,
+        Some(serving::Event::Close),
+        Some(serving::Event::Withdraw(serving::Cause::Planned)),
+    ];
+    for (end, step) in ends
+        .into_iter()
+        .flat_map(|end| [(end, Step::Begin), (end, Step::Complete)])
+    {
+        let (arena, storage) = (plain_arena(), plain_storage(2));
+        let (mut volume, _control) = replaying(&storage, &arena, step);
+        let before = volume.readiness();
+        if let Some(end) = end {
+            volume.authority_event(end);
+        }
+        assert_eq!(
+            volume.readiness(),
+            before,
+            "{end:?}, {step:?}: premise: the end itself leaves the readiness word to its caller"
+        );
+        let answer = replay(&mut volume, &storage, step);
+        let expected = match end {
+            None => (Ok(State::Live), State::Live),
+            Some(_) => (Err(ReadinessError::Ended(State::Withheld)), State::Withheld),
+        };
+        assert_eq!((answer, volume.readiness()), expected, "{end:?}, {step:?}");
+    }
+}
+
 fn cold_format(latched: bool) -> Formatted {
     let (arena, storage) = (plain_arena(), plain_storage(2));
     let (mut volume, control) = unformatted(&storage, &arena);

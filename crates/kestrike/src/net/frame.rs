@@ -1,25 +1,27 @@
-//! The canonical frame: a 192-byte big-endian header, the body at offset 192, and the checks that accept exactly the canonical encodings.
+//! The canonical frame: a 192-byte big-endian header, the body behind it, and the checks that accept exactly the canonical encodings. The body starts at offset 192 on every kind but PUT DATA.
 //!
 //! Header layout, big-endian at fixed offsets: magic `IMGNET01` at 0; version `u16` at 8, holding 5; kind `u8` at 10; flags `u8` at 11; header length `u16` at 12, holding 192, and READY's `cut_ahead` `u16` at 14; principal `u32` at 16 and key epoch `u32` at 20; owner boot nonce at 24 and client boot nonce at 40, 16 bytes each; request ID at 56, packet sequence at 64, verified allocation ID, PUT fill serial or INVALIDATE interval low end at 72 and total logical bytes at 80, `u64` each; metadata length `u32` at 88 and body length `u32` at 92; fragment index or ACK base `u32` at 96 and fragment count `u32` at 100; logical stream offset, PUT BEGIN's cache version, INVALIDATE interval high end or an ACK's receipt mask, `u64` at 104; datagram body length `u32` at 112 and receive-slot grant `u32` at 116; status `u16` at 120 and READY's `put_ahead` `u16` at 122; GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, in milliseconds, `u32` at 124; the full key at 128 (32 bytes); header crc32c `u32` at 160 and body crc32c `u32` at 164; peer session epoch `u64` at 168; truncated HMAC tag at 176 (16 bytes).
 //!
 //! Invariants owned by this module:
 //!
-//! - [`parse`] reads only the received bytes, at fixed offsets, with no alignment or layout assumption, and allocates nothing. It checks, in order: the receive's truncation flag and the 192-byte minimum; magic and header length; version, kind, flags and reserved fields; the datagram body length against the bytes received; every field constraint of the kind, with arithmetic widened to `u64` so no sum or product overflows; then the header crc over `[0, 176)` with its own field read as zero. It returns the first failure. A header that passes every check also passes on a branch-light path that tests the same constraints in one combined pass, and that path accepts only headers the ordered checks accept.
+//! - [`parse`] reads only the received bytes, at fixed offsets, with no alignment or layout assumption, and allocates nothing. It checks, in order: the receive's truncation flag and the 192-byte minimum; magic and header length; version, kind, flags and reserved fields; the datagram body length against the bytes received from the body's offset on; every field constraint of the kind, with arithmetic widened to `u64` so no sum or product overflows; then the header crc over `[0, 176)` with its own field read as zero. It returns the first failure. The field constraints of every kind begin with the client boot nonce, the owner boot nonce, the peer session epoch and the status, in that order. The order of the remaining constraints differs by kind, and a bootstrap or ownership kind checks its body last. A header that passes every check also passes on a branch-light path that tests the same constraints in one combined pass, and that path accepts only headers the ordered checks accept.
 //! - A parsed [`Frame`] leaves the body crc to [`Frame::check_body`], and callers check it only after the frame's tag verifies under [`KeyRing::authenticate`](super::KeyRing::authenticate), so they trust no unauthenticated body byte.
 //! - [`encode`] writes the header for at most two borrowed payload slices, folding the body crc over the slices and the header crc over the header, without concatenating payload; it refuses a header that [`parse`] would refuse, so every encoded frame is canonical.
 //! - For DATA's or PUT DATA's kind byte with a covered body of one 16-byte slice, the 180-byte MAC input consists of the domain block, header bytes `[0, 112)`, the key `[128, 160)`, the covered body and the body crc `[164, 168)`. The covered body is the 16-byte digest of the frame's body (see [`KeyRing::mac_input`](super::KeyRing::mac_input)). The domain block holds the owner endpoint identifier, the direction, the peer session epoch from header bytes `[168, 176)` and three zero bytes.
 //! - For any other kind byte with an empty covered body, the 180-byte MAC input consists of the domain block, header bytes `[0, 160)` and the body crc `[164, 168)`. Tag computation uses this layout for listed and unlisted kind bytes, including header bytes that [`parse`] has not checked. [`parse`] requires empty bodies for GET, ACK, ERROR, CANCEL, PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT ACK, PUT RESULT, PUT ERROR, PUT CANCEL, INVALIDATE, INVALIDATED and PARKED.
 //! - For every other input, the MAC input consists of the domain block, header bytes `[0, 176)` and the covered body, and is at least 192 bytes long. HELLO, CHALLENGE, CONFIRM, READY and the six ownership kinds use this layout. Their covered body is the whole declared body, which [`parse`] requires to be nonempty.
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
-//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`. Its body starts at offset 208 plus the pad length returned by [`put_pad`].
+//! - A PUT DATA datagram carries a 16-byte header tag at `[192, 208)`, then a pad, then its body. Where the low 48 bits of its offset field are zero, its count is at least 2 and the field's high 16 bits are below 8192, the pad has as many bytes as those high bits say, so the first fragment of an upload of several ends where a whole one would; the pad of every other PUT DATA datagram is empty. The client fills the pad with zeros. The crcs, the tags and the checks all leave the pad's bytes out.
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the length the fragment rule gives the frame's index under its total and offset field, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
-//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the seven PUT statuses 24 to 30.
-//! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
-//! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
+//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The nine bootstrap and GET kinds are 1 to 5, 7, 8, 10 and 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the seven PUT statuses 24 to 30.
+//! - A field that a kind carries takes every value within that kind's rules, and every remaining field of the kind is zero. Every kind carries the principal, the key epoch and the packet sequence. The ownership kinds also carry a request, and the GET and PUT kinds, INVALIDATE, INVALIDATED and PARKED a request and a key.
+//! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY carries `cut_ahead`, `put_ahead` and the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes.
+//! - INVALIDATE and INVALIDATED carry the inclusive version interval, its low end in the allocation field and its high end in the offset field; an interval whose low end exceeds its high end fails at the offset field. INVALIDATED echoes the INVALIDATE it acknowledges.
 //! - PARKED, kind 29, is a frame of version [`VERSION`]. [`parse`] returns `FrameError::Version` for a frame of another version before it checks the kind.
-//! - A wire slot's operation is decidable from the kind alone: GET's ERROR and CANCEL carry only the 23 GET statuses, and PUT has its own error and cancel kinds.
-//! - PUT fields: PUT BEGIN carries the request, the key and the authority duration in `remaining_ms`, nonzero, with the allocation, manifest, fragment and grant fields zero, and the FILL's cache version, the per-key version of its source read, in the offset field; any value, 0 included, is canonical, and the owner's coverage check judges version 0 by its key. PUT AUTHORITY carries the request, the key and the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial, apart from a PUT PREPARE or PUT DATA frame whose flags byte holds [`PUT_AHEAD`], which has a zero allocation field; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE carries the manifest (the two lengths, their sum as the total and its fragment count) and the time to live in `remaining_ms`, nonzero. PUT READY carries the manifest's two lengths and total, the initial cumulative grant, at most the count and at most [`MAX_WINDOW`], and in the offset field the bytes by which the upload's first fragment is shorter than 8192, from 0 to 8191; its count is the fragment count under that first fragment: the first fragment, then 8192-byte fragments, the last carrying the remainder. PUT DATA carries one fragment of such a cut. Its offset field holds the fragment's payload offset in its low 48 bits and, in its high 16, the same count of bytes by which the first fragment is shorter than 8192 that the READY carries: fragment 0 starts at offset 0 and carries the first fragment's length, a later fragment starts at the first fragment's length plus 8192 bytes for each fragment between, and the count is the one that first fragment gives. PUT ACK carries the two lengths and total, a count that some first fragment of 1 to 8192 bytes gives, the cumulative receipt base, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the request, the key, the serial and the manifest of the published object, with `remaining_ms` zero.
+//! - A wire slot's operation is decidable from the kind alone: PUT has its own error and cancel kinds.
+//! - GET fields: GET carries the wait, an initial grant from 1 to [`MAX_WINDOW`] and the client's metadata and body limits. DATA and ACK carry the object's manifest: the allocation, both lengths, their sum as the total, and the fragment count. Each fragment ahead of the last holds 8192 bytes, and the last holds the remaining 1 to 8192 bytes. DATA carries one fragment, with an index below the count and an offset of 8192 times the index. A zero-byte object has count zero and one DATA frame, with index, offset and datagram body length zero. ACK carries the cumulative receipt base, at most the count, the receipt mask and the cumulative grant. ERROR and CANCEL carry a status.
+//! - PUT fields: PUT BEGIN carries the authority duration. Its offset field carries the FILL's cache version, the per-key version of its source read; the owner's coverage check judges version 0 by the frame's key. PUT AUTHORITY carries the nonzero fill serial in the allocation field, and every later PUT kind names its fill attempt by that serial, apart from a PUT PREPARE or PUT DATA frame whose flags byte holds [`PUT_AHEAD`], which has a zero allocation field; PUT ERROR and PUT CANCEL leave the allocation field free, zero before any serial exists and the serial afterward. PUT PREPARE, PUT READY, PUT DATA and PUT ACK carry both lengths, their sum as the total, and the fragment count of a cut. A cut has a deficit from 0 to 8191: its first fragment holds at most 8192 bytes less the deficit and every later one at most 8192. Each fragment ahead of the last holds its most, the last holds the remaining 1 or more bytes, and a zero-byte upload has count zero. PUT READY carries the deficit in the offset field and the initial cumulative grant, at most the count and at most [`MAX_WINDOW`]. PUT PREPARE carries the time to live, and a deficit and a grant as PUT READY does: the client sends the fragments below that grant ahead of PUT READY, and a zero grant requires a zero offset field. PUT DATA carries one fragment of the cut, with an index below the count; its offset field holds the fragment's payload offset in its low 48 bits and the deficit in its high 16. PUT ACK carries a count that some deficit gives, the cumulative receipt base, at most the count, a receipt mask naming only fragments below the grant, and the cumulative grant, from the base to the count and at most [`MAX_WINDOW`] above the base. A cumulative grant never decreases, so every fragment the owner holds stays below it. PUT RESULT carries the manifest of the published object, with the serial as its allocation.
 //! - The owner keeps a PUT's retained outcome only for its configured linger after the request's deadline or end, as it keeps a GET's cached terminal; no field carries that horizon, so a PUT RESULT's `remaining_ms` is zero. A deployment keeps the linger at least the longest gap between a client's retries, so a retry inside the client's deadline finds the outcome.
 //! - An ACK's offset field is its receipt mask: bit `i` set means the ACK's sender holds fragment `base + 1 + i`, so every set bit names a fragment below the count, or below the grant for PUT ACK, and an ACK whose base is that bound or one below it carries a zero mask.
 
@@ -37,7 +39,7 @@ pub const VERSION: u16 = 5;
 /// Header bytes the header crc and the MAC cover: everything before the tag.
 pub const AUTHENTICATED_LEN: usize = 176;
 
-/// The body of HELLO, CHALLENGE and CONFIRM, and the first bytes of a READY body: the request-slot cap and the window cap.
+/// The body of HELLO, CHALLENGE and CONFIRM, and the first bytes of a READY body: the request-slot cap, from 1 to [`MAX_SLOT_CAP`], and the window cap, from 1 to [`MAX_WINDOW`].
 pub const BOOTSTRAP_BODY_LEN: usize = 8;
 
 /// The largest negotiable receive window, in fragments.
@@ -251,7 +253,7 @@ impl Kind {
     }
 }
 
-/// An ERROR, CANCEL, PUT ERROR or PUT CANCEL status; a status outside this set rejects the frame, and every other kind carries status 0.
+/// An ERROR carries a GET status ([`is_get`](Self::is_get)) and a PUT ERROR any listed status. A CANCEL and a PUT CANCEL carry [`Cancelled`](Self::Cancelled) or [`TimedOut`](Self::TimedOut), and every other kind carries status 0. Any other value rejects the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Status {
@@ -355,7 +357,7 @@ pub(super) fn digest_direction(kind: u8) -> Option<Direction> {
     }
 }
 
-/// Every variable header field; [`encode`] writes the fixed fields and computes both crcs, and [`parse`] checks them.
+/// [`parse`] checks the fixed fields, the kind-specific constraints and the header crc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub kind: Kind,
@@ -365,22 +367,23 @@ pub struct Header {
     pub client_nonce: [u8; 16],
     pub request: u64,
     pub sequence: u64,
-    /// GET's verified allocation ID, a PUT's fill serial, or an INVALIDATE's or INVALIDATED's interval low end.
+    /// The verified allocation ID that DATA and ACK name, a PUT's fill serial, or an INVALIDATE's or INVALIDATED's interval low end. [`parse`] takes every value on DATA and ACK. The first DATA a client takes binds the request's allocation, and the client drops DATA that names another. An owner drops an ACK whose allocation differs from that of the object it sends.
     pub allocation: u64,
     pub total: u64,
+    /// On a GET, `metadata_len` and `body_len` are the client's limits in bytes, and each may be zero. The owner answers [`Status::TooLarge`] when either length of the object exceeds its limit.
     pub metadata_len: u32,
     pub body_len: u32,
     /// The fragment index, or an ACK's cumulative receipt base.
     pub index: u32,
     pub count: u32,
-    /// For DATA, `offset` stores the fragment's payload offset. For PUT DATA, its low 48 bits store the payload offset, and its high 16 bits store `FRAGMENT_LEN` minus the first fragment's length. PUT READY stores the same byte deficit. PUT BEGIN stores the cache version. INVALIDATE and INVALIDATED store the interval's high end. ACK stores a receipt mask: a set bit `i` means the sender holds fragment `index + 1 + i`.
+    /// For DATA, `offset` stores the fragment's payload offset. For PUT DATA, its low 48 bits store the payload offset, and its high 16 bits store the cut's deficit. PUT PREPARE and PUT READY store that deficit alone. PUT BEGIN stores the cache version. INVALIDATE and INVALIDATED store the interval's high end. ACK stores a receipt mask: a set bit `i` means the sender holds fragment `index + 1 + i`.
     pub offset: u64,
-    /// Body bytes this datagram carries after the header.
+    /// Bytes of the datagram's body.
     pub datagram_len: u32,
-    /// GET's initial receive-slot grant, or an ACK's, PUT READY's or PUT ACK's cumulative grant: a PUT's fragments below it may be sent.
+    /// GET grants its initial receive slots, and a PUT PREPARE's grant covers the fragments sent ahead of PUT READY. An ACK, a PUT READY and a PUT ACK carry a cumulative grant: the sender may send the fragments with indices below it. [`parse`] takes every value on an ACK. The owner starts from the GET's grant and drops an ACK whose grant is below the last one it took, or above the ACK's base plus the session's window.
     pub grant: u32,
     pub status: u16,
-    /// GET's wait in milliseconds, PUT BEGIN's authority duration, or PUT PREPARE's time to live.
+    /// GET's wait, PUT BEGIN's authority duration or PUT PREPARE's time to live, each in milliseconds and nonzero.
     pub remaining_ms: u32,
     pub key: [u8; 32],
     pub epoch: u64,
@@ -390,6 +393,7 @@ pub struct Header {
     pub cut_ahead: u16,
 }
 
+/// The one flag that [`parse`] takes, on PUT PREPARE, PUT DATA and PUT READY. The client sets it on a PREPARE or DATA sent before it knows the serial. On a PUT READY, a set flag means that the owner keeps the fragments sent ahead, and a clear one that the client sends them again.
 pub const PUT_AHEAD: u8 = 0x01;
 
 /// A frame constraint a kind places on a header field or on its body.
@@ -441,9 +445,9 @@ pub enum FrameError {
     Flags {
         found: u8,
     },
-    /// A reserved field is nonzero.
+    /// `cut_ahead` or `put_ahead` is nonzero on a kind other than READY.
     Reserved,
-    /// The datagram body length field differs from the body bytes present after the header.
+    /// The datagram body length field differs from `received`, the bytes from the body's offset on, or a PUT DATA datagram ends before that offset and `received` is zero.
     DatagramLen {
         declared: u32,
         received: usize,
@@ -1324,7 +1328,7 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
         }
 }
 
-/// Whether `status` is canonical for `kind`: GET's ERROR carries a GET status, PUT ERROR any status, both CANCEL kinds `Cancelled` or `TimedOut`, and every other kind zero.
+/// [`Status`] states the values that each kind takes.
 #[inline(always)]
 fn status_listed(kind: Kind, status: u16) -> bool {
     match kind {
@@ -1384,7 +1388,6 @@ pub(super) fn put_placed(offset: u64) -> Option<(u32, u64)> {
 
 const PUT_SHORT_SHIFT: u32 = 48;
 
-/// The pad of a PUT DATA frame whose offset field is `offset`, in an upload of `count` fragments. The fragment at payload offset zero of an upload of two fragments or more carries the bytes its length is short of [`FRAGMENT_LEN`], so that it ends where a whole fragment ends. Every other fragment carries none, and so does a frame whose offset field names no first fragment length.
 #[inline(always)]
 pub(crate) fn put_pad(offset: u64, count: u32) -> usize {
     let short = offset >> PUT_SHORT_SHIFT;

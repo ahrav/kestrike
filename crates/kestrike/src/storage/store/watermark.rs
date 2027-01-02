@@ -548,11 +548,32 @@ impl Watermark {
         true
     }
 
+    /// Whether this watermark holds each mark of `other` at a version, a value and an adopted checkpoint no lower
+    /// and in no conflict with it. It compares no observation ([`recalls`](Self::recalls)): a format 2 file and a
+    /// conversion's stage hold none.
     pub(crate) fn covers(&self, other: &Self) -> bool {
         (other.marks.iter()).all(|(entry, mark)| {
             (self.marks.get(entry)).is_some_and(|held| {
                 held.agrees(mark) && held.version >= mark.version && held.order() >= mark.order()
             })
+        })
+    }
+
+    /// PRESENCE-KEPT between two files: whether this watermark holds each observation and each adopted checkpoint of
+    /// `other`, the same one at the same version. Both refuse records above their mark's version
+    /// ([`check_presence`](Self::check_presence), [`check_checkpoint`](Self::check_checkpoint)), and those of a later
+    /// mark can admit a record that they refuse. Equality refuses no file that an open leaves: an open removes a
+    /// displaced file ahead of its client's first raise or refuses, so behind a stop of it the two files hold the same
+    /// marks, and the same observations or, in a file of format 2 or a conversion's, none.
+    fn recalls(&self, other: &Self) -> bool {
+        (other.marks.iter()).all(|(entry, mark)| {
+            let (seen, adopted) = (mark.seen.0.is_some(), mark.adopted.is_some());
+            let same = |held: &Mark| {
+                held.version == mark.version
+                    && (!seen || held.seen == mark.seen)
+                    && (!adopted || held.adopted == mark.adopted)
+            };
+            !(seen || adopted) || self.marks.get(entry).is_some_and(same)
         })
     }
 
@@ -1590,19 +1611,25 @@ impl FileLog {
     }
 
     /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
-    /// check, has exactly one link, and holds a watermark that `live` covers.
+    /// check, has exactly one link, and holds a watermark that `live` covers and recalls
+    /// ([`Watermark::covers`], [`Watermark::recalls`]).
     pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
         let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
             let entry = file.metadata()?;
-            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
+            let held = live.covers(&mark) && live.recalls(&mark);
+            Ok((entry.nlink() == 1 && held).then_some((entry.dev(), entry.ino())))
         });
         met.ok().flatten()
     }
 
-    fn cleared(&self, live: &Watermark, owner: u32) {
-        if self.clears(live, owner).is_some() {
+    /// Unlinks the file at the displaced name where `live`, the marks read from `file`, clears it and the log's name
+    /// still links `file`. Another log put back there since the read can be older than both, and the displaced file
+    /// then stays and the replacement behind this call refuses. A log put back behind that look is not seen.
+    fn cleared(&self, file: &File, live: &Watermark, owner: u32) {
+        let stands = || matches!(self.dir.links_placed(&self.name, file), Ok(true));
+        if self.clears(live, owner).is_some() && stands() {
             let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
@@ -1618,7 +1645,11 @@ impl FileLog {
             version,
             owner,
         } = read;
-        self.cleared(&mark, owner);
+        // A raise that was cut ahead of its sync can leave a slot that the page cache alone holds. This sync puts the
+        // bytes read on the device ahead of the copy's link and of the displaced file's removal, so a power cut behind
+        // either one finds no older slot in the file read.
+        step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
+        self.cleared(&file, &mark, owner);
         let table = match version == FORMAT {
             true => {
                 let at = crate::bind::DISPLACED_SUFFIX;
@@ -1633,7 +1664,6 @@ impl FileLog {
             }
             false => {
                 drop((bytes, slots));
-                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
                 crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 let over = Published::Over(&file);
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
@@ -2048,5 +2078,7 @@ mod decode_tests;
 #[cfg(test)]
 #[path = "watermark_formats_tests.rs"]
 mod formats_tests;
+#[cfg(test)]
+pub(super) use formats_tests::in_format_2;
 #[cfg(test)]
 pub(crate) use formats_tests::in_own_group;

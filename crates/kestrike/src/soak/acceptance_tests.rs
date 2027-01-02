@@ -5067,7 +5067,10 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 /// page. The mode ends at its check on the registration's own line for such a host, behind the same one read:
 /// the check holds FRAME-HELD to the seam's reading. A mode that read the host itself for that rule would pass it
 /// on a host that shows no such road, and end on the posture's line, since the rule of the address modes refuses
-/// a reading that holds a road.
+/// a reading that holds a road. In the fifth row the policy forbids the posture over the same reading. FRAME-HELD
+/// passes such a start, and the rule of the address modes ends it on the posture's line. The case holds the
+/// process's one environment start, so a mode that went on would end on its arena's line or on the environment's
+/// `AlreadyInitialized`: a row that ends on the check's line made no call of the environment.
 #[test]
 fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
 {
@@ -5136,6 +5139,20 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                         "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a \
                          device addresses: CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add \
                          cma=0 there and boot the host",
+                    ),
+                ),
+                (
+                    false,
+                    DmaObserved {
+                        movable: Some(OpenRoads(
+                            OpenRoad::ContiguousMemory { bytes: 128 << 20 },
+                            None,
+                        )),
+                        ..physical
+                    },
+                    Some(
+                        "DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for \
+                         DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }",
                     ),
                 ),
             ];

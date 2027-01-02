@@ -135,6 +135,33 @@ fn a_start_that_the_operator_s_hold_stops_at_the_full_unit_count_names_no_limit(
 }
 
 #[test]
+fn a_start_keeps_its_place_in_the_window_through_a_hold_of_the_zone() {
+    let (mut cell, survey) = first_starts(3, |config| config.attach_starts_per_window = 1);
+    assert_eq!(reserved(&survey).len(), 1);
+    cell.actuate(&survey);
+    cell.after_actuate();
+    let hold = |cell: &mut Cell, on: bool| {
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.zone_hold = on;
+    };
+    hold(&mut cell, true);
+    for _ in 0..2 {
+        let (under, _) = cell.tick();
+        assert!(under.plan().holds.operator);
+        assert_eq!(reserved(&under), []);
+    }
+    hold(&mut cell, false);
+    let config = cell.bounds.config();
+    for tick in 3..config.attach_window_us / config.tick_us {
+        let (inside, _) = cell.tick();
+        assert_eq!(reserved(&inside), [], "{tick}");
+    }
+    let (behind, _) = cell.tick();
+    assert_eq!(reserved(&behind).len(), 1);
+}
+
+#[test]
 fn more_shards_than_the_window_admits_lose_their_standby_s_partition_and_the_rest_start_one_window_later()
  {
     use super::actuate::plant_volume;

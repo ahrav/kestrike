@@ -9,11 +9,11 @@ use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{
     DrainStage, DropReason, HAND_OVER_AT, HOLD_VERDICTS, MAINTAIN_BODY_US, MAINTAIN_PASS_PREPARES,
-    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OPENED_RUNS, OwnerConfig, Step,
-    TURN_STEPS, VERDICTS_A_TURN,
+    MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US, MAINTAIN_REST_US, OPENED_RUNS, OwnerConfig, SHORT_MOVED,
+    Step, TURN_STEPS, VERDICTS_A_TURN,
 };
 use super::owner_hit_checks_tests::wrongly_tagged;
-use super::owner_tests::{OWNER, PRINCIPALS, RECLAIM_UNWINDS, TestOwner, payload};
+use super::owner_tests::{CAPS, OWNER, PRINCIPALS, RECLAIM_UNWINDS, TestOwner, key, payload};
 use super::packet::PacketUse;
 use super::put::{
     GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
@@ -21,19 +21,21 @@ use super::put::{
 use super::put_ahead_tests::set_of;
 use super::put_ebs_checks_tests::{JOINING, check_on, checked};
 use super::put_tests::{
-    Scene, cancel, lending_storage, prepare, replay_window, request, scene_roomy,
-    scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
+    Scene, cancel, copied_in_turn, fenced_coverage, lending_storage, prepare, replay_window,
+    request, scene_roomy, scene_roomy_capped, scene_roomy_on, scene_roomy_over, scene_with,
+    versions,
 };
 use super::put_window_tests::LENT;
 use super::serve::ServeConfig;
 use super::session::Caps;
+use super::window_tests::inject_packed;
 use crate::storage::Operation;
 use crate::storage::device::sim::Event;
 use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
-    Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
-    set_clock, storage_filling_allowed, storage_filling_watched, sweep_from_a_resident, sweep_owed,
-    with_pool_held,
+    Shape, TestPlatform, ask_sweep, sequence_storage_changed, sequence_storage_for_puts,
+    sequence_storage_retiring, set_clock, storage_filling_allowed, storage_filling_watched,
+    sweep_from_a_resident, sweep_owed, with_pool_held,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{ENDED_AT, ENDED_SETS, WorkBudget};
@@ -3241,6 +3243,138 @@ fn a_long_body_s_fragment_goes_ahead_of_a_frame_one_replay_window_above_it() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    Invalidate,
+    Long,
+    Get,
+    /// Two GETs of one datagram, whose sequences rise where `rising` holds and fall otherwise: the wire contract orders the sequences of one datagram in neither way, so both can arrive. Four sequences part them, so each of the four copies can stand inside the replay window of the newer one and above the older one's.
+    Packed {
+        rising: bool,
+    },
+}
+
+/// One batch: a fragment of another client's long body where `long` holds, then one frame `passed` beside four copies of a short body's fragment that the owner holds already, all five of one client. A full group of copies settles at once and moves that client's replay window. The copies' sequences stand `distance` and more above the frame's, the older one's of two, where `leads` holds, and below it otherwise, in the order of arrival. Returns the copies that went ahead of the batch, once each frame of it was admitted and each GET reached the serving core.
+fn copies_beside(passed: Passed, long: bool, leads: bool, distance: u64) -> usize {
+    let told = format!("{passed:?}, a long fragment {long}, ahead {leads}, {distance} apart");
+    let caps = CAPS;
+    let wide = OwnerConfig { caps, ..WIDER };
+    let mut moved = 0;
+    scene_roomy_over(lending_storage(6, 4, 6), wide, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let (body, short) = (payload(45_000, 4331), payload(12_000, 4332));
+        let (front, _) = ready(&mut scene, OTHER, request(0, 1), 6, &body);
+        let own =
+            (passed == Passed::Long).then(|| ready(&mut scene, PEER, request(0, 1), 8, &body).0);
+        let (upload, count) = ready(&mut scene, PEER, request(1, 1), 5, &short);
+        assert_eq!(count, 2, "premise: a short body");
+        fragments(&mut scene, upload, &short, 0..1);
+        scene.turns(4);
+        let before = accounts(&scene);
+        let asked = scene.owner.serve_report().requests;
+        if long {
+            fragments(&mut scene, front, &body, 0..1);
+        }
+        let (frame, bytes) = match (passed, own) {
+            (Passed::Long, Some(own)) => piece(&mut scene, own, &body, 0),
+            (Passed::Get | Passed::Packed { .. }, _) => {
+                (scene.get(PEER, request(0, 1), 9), Vec::new())
+            }
+            _ => {
+                let interval = |header: &mut Header| (header.allocation, header.offset) = (0, 9);
+                let asks = scene.frame(PEER, Kind::Invalidate, request(0, 1), 7, interval);
+                (asks, Vec::new())
+            }
+        };
+        let (first, above) = match leads {
+            true => (frame.sequence + distance, 0),
+            false => (frame.sequence, 3 + distance),
+        };
+        let sequence = frame.sequence + above;
+        let sent = |scene: &mut Scene<'_, '_>| {
+            let frame = Header { sequence, ..frame };
+            let Passed::Packed { rising } = passed else {
+                return scene.inject_edited(PEER, &frame, &bytes, |_| {});
+            };
+            let newer = Header {
+                request: request(2, 1),
+                sequence: sequence + 4,
+                ..frame
+            };
+            let mut gets = [frame, newer].map(|get| scene.sealed(PEER, &get, &[], |_| {}));
+            if !rising {
+                gets.reverse();
+            }
+            inject_packed(scene, PEER, &gets);
+        };
+        if leads {
+            sent(&mut scene);
+        }
+        for sequence in first..first + 4 {
+            let (copy, bytes) = piece(&mut scene, upload, &short, 0);
+            scene.inject_edited(PEER, &Header { sequence, ..copy }, &bytes, |_| {});
+        }
+        if !leads {
+            sent(&mut scene);
+        }
+        SHORT_MOVED.set(0);
+        scene.polls(2);
+        moved = SHORT_MOVED.get();
+        assert_eq!(accounts(&scene), before, "{told}: a frame was dropped");
+        let gets = match passed {
+            Passed::Packed { .. } => 2,
+            _ => u64::from(passed == Passed::Get),
+        };
+        let asked = scene.owner.serve_report().requests - asked;
+        assert_eq!(asked, gets, "{told}: the GETs the serving core took");
+        if passed == Passed::Invalidate {
+            let mut acknowledged = Vec::new();
+            let covered = scene.owner.cover_pending(&mut client, &mut acknowledged, 0);
+            assert_eq!(covered, Ok(()));
+            assert_eq!(acknowledged, [(key(7), versions(0, 9))], "{told}");
+            scene.polls(4);
+            assert_eq!(scene.sent_of(PEER, Kind::Invalidated).len(), 1, "{told}");
+        }
+    });
+    moved
+}
+
+/// The owner answers no stale frame, so an INVALIDATE that its own client's later fragments made stale would end at its caller's deadline.
+#[test]
+fn an_invalidate_beside_its_client_s_short_copies_is_acknowledged_in_either_order() {
+    let window = replay_window();
+    for long in [true, false] {
+        for leads in [true, false] {
+            let moved = copies_beside(Passed::Invalidate, long, leads, window);
+            let free = long && !leads;
+            assert_eq!(
+                moved,
+                if free { 4 } else { 0 },
+                "long {long}, ahead {leads}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_body_s_fragment_passes_a_frame_of_its_client_inside_the_replay_window_alone() {
+    let window = replay_window();
+    for passed in [
+        Passed::Invalidate,
+        Passed::Long,
+        Passed::Get,
+        Passed::Packed { rising: true },
+        Passed::Packed { rising: false },
+    ] {
+        for (distance, moved) in [(window, 0), (window - 1, 1), (window - 4, 4)] {
+            let told = format!("{passed:?}, {distance} apart");
+            assert_eq!(copies_beside(passed, true, true, distance), moved, "{told}");
+        }
+    }
+}
+
 #[test]
 fn gets_and_the_fragments_of_two_long_bodies_in_any_order_are_each_handled_in_their_turn() {
     for seed in 0..64 {
@@ -5256,4 +5390,84 @@ fn a_get_beside_held_fragments_is_read_and_answered_in_the_turns_of_a_get_alone(
         assert!(alone.1.is_some(), "premise: an answer");
         assert_eq!(answered(get_at, true), alone, "a GET in turn {get_at}");
     }
+}
+
+/// An owner with the batch, the window, the commands and the copy budget of a plan, over a volume of a rotating disk,
+/// whose writes join and list no packet. Four uploads fill their windows while the volume has no write room: 64
+/// fragments wait, and a turn's budget holds 17. Behind the stop the turns copy them all, each at most its budget. A
+/// form that lends the fragments to such a volume debits the first one of each upload alone and copies the others past
+/// the budget.
+#[test]
+fn a_turn_over_a_volume_that_lists_no_packet_copies_at_most_its_budget_behind_a_stop_of_its_writes()
+{
+    const WINDOW: u32 = 16;
+    let planned = OwnerConfig {
+        batch: 16,
+        caps: Caps {
+            window: WINDOW,
+            ..EIGHT.caps
+        },
+        put: PutConfig {
+            window: WINDOW,
+            copy_bytes: 17 * FRAGMENT_LEN as usize,
+            commands: 8,
+            command_bytes: 1 << 20,
+            ..EIGHT.put
+        },
+        ..EIGHT
+    };
+    let _kind = crate::storage::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Hdd;
+    });
+    let shape = Shape {
+        units: 960,
+        slots: 16,
+    };
+    let largest = 33 * FRAGMENT_LEN as usize;
+    let storage = sequence_storage_changed(largest, shape, (10, 8, 10), (2, 1), |volume| {
+        volume.write_join = crate::storage::volume_fixture::BUFFER;
+    });
+    scene_roomy_capped(storage, planned, None, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let objects: Vec<_> = (0..4).map(|n| payload(253_888, 4_701 + n)).collect();
+        let uploads: Vec<_> = (0..4)
+            .map(|n| {
+                let name = 5 + n as u8;
+                ready(
+                    &mut scene,
+                    OTHER,
+                    request(n, 9),
+                    name,
+                    &objects[usize::from(n)],
+                )
+            })
+            .collect();
+        let turn = |scene: &mut Scene<'_, '_>| {
+            let (before, _) = crate::storage::LENT.get();
+            scene.turns(1);
+            copied_in_turn(scene, before)
+        };
+        let send = |scene: &mut Scene<'_, '_>, pieces: Range<u32>| {
+            for ((upload, count), object) in uploads.iter().zip(&objects) {
+                inject(scene, *upload, object, pieces.start..pieces.end.min(*count));
+            }
+        };
+        scene.owner.bound_open_writes(0);
+        for at in 0..WINDOW / 4 {
+            send(&mut scene, 4 * at..4 * at + 4);
+            assert_eq!(turn(&mut scene), 0, "premise: no write room, no copy");
+        }
+        scene.owner.bound_open_writes(u32::MAX);
+        let copied: Vec<_> = (0..8).map(|_| turn(&mut scene)).collect();
+        let budget = planned.put.copy_bytes;
+        assert!(copied.iter().all(|turn| *turn <= budget), "{copied:?}");
+        let held = (4 * WINDOW * FRAGMENT_LEN) as usize;
+        assert_eq!(copied.iter().sum::<usize>(), held, "{copied:?}");
+        for at in WINDOW / 4..8 {
+            send(&mut scene, 4 * at..4 * at + 4);
+            assert!(turn(&mut scene) <= budget);
+        }
+        scene.turns(40);
+        assert_eq!(scene.owner.put_report().published, 4);
+    });
 }

@@ -1572,6 +1572,209 @@ fn a_second_session_s_invalidate_of_an_entry_that_is_held_is_answered_behind_the
     );
 }
 
+struct BesidePass {
+    /// The checkpoint pass's unit command at the device in the stop's round: whether it writes, and its unit.
+    out: Option<(bool, u64)>,
+    exits: (Exit, Exit),
+    tail: Option<crate::net::Tail>,
+    /// Each key with the last version its client read as published.
+    wanted: Vec<(u64, u64)>,
+    /// The key and version of the PUT awaiting an outcome at the stop request.
+    open: Option<(u64, u64)>,
+    read: Vec<(crate::net::Outcome, Vec<u8>)>,
+    /// Rounds through the stop round when the device held a checkpoint pass's unit command.
+    units: Vec<u64>,
+}
+
+fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePass {
+    use std::collections::BTreeMap;
+
+    use super::{get, journal_units, put, single_reach_served};
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::host::recover::Role;
+    use crate::net::UploadOutcome;
+    use crate::storage::device::sim::Stage;
+
+    const KEYS: u64 = 8;
+    const MOST: u64 = 1_000;
+    roll_tests::reset();
+    let (config, plan, volume) = single_reach(64);
+    let mut stepping = LAB;
+    let limits = crate::storage::checkpoint::SuffixLimits {
+        flush_ns: u32::try_from(flush_ns).expect("the interval fits 32 bits"),
+        ..super::SUFFIX_SMALL.limits
+    };
+    stepping.bounds = Some(super::SuffixBounds {
+        limits,
+        ..super::SUFFIX_SMALL
+    });
+    super::PATIENCE.set(Some(patience_us));
+    let mut versions = BTreeMap::new();
+    let (mut upload, mut sent, mut open_put) = (None, 0_u64, None::<(u64, u64)>);
+    let (mut rounds, mut open) = (0_u64, false);
+    let (mut stopped, mut units) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if stopped.is_some() {
+            return;
+        }
+        rounds += 1;
+        if !open {
+            open = rounds.is_multiple_of(50) && opened(&volume);
+            return;
+        }
+        let slots = FIRST_SLOT_UNIT..journal_units(&round.layout).start;
+        let out = (round.control.candidates(Stage::Execute).into_iter())
+            .map(|candidate| {
+                let [.., write, _, _, high, mid, low] = candidate.0;
+                let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+                (write == 1, unit)
+            })
+            .find(|(_, unit)| slots.contains(unit));
+        if out.is_some() {
+            units.push(rounds);
+        }
+        if rounds == stop || sent == MOST {
+            stopped = Some(out);
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let (n, version) = (sent % KEYS, 1 + sent / KEYS);
+        let object = ring_object(n, version);
+        let client = &mut round.clients[0];
+        match put(
+            client,
+            &mut upload,
+            (ring_key(n), version),
+            &object,
+            round.now,
+        )
+        .0
+        {
+            None => open_put = Some((n, version)),
+            Some(UploadOutcome::Published) => {
+                versions.insert(n, version);
+                (sent, open_put) = (sent + 1, None);
+            }
+            Some(other) => panic!("PUT {sent} ended {other:?}"),
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
+    let fresh = (Role::Fresh, &volume);
+    let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
+    super::PATIENCE.set(None);
+    let tail = super::TAIL.take();
+    super::OWNER_KEPT.set(false);
+    let out = stopped.expect("the tenure was asked to stop");
+    let wanted: Vec<(u64, u64)> = versions.into_iter().collect();
+    let (mut fetch, mut read) = (None, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let Some(&(n, _)) = wanted.get(read.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        let client = &mut round.clients[0];
+        read.extend(get(client, &mut fetch, ring_key(n), round.now));
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let restart = (Role::Restart, &volume);
+    let second = single_reach_served(device, &plan, bytes, restart, serving, script);
+    BesidePass {
+        out,
+        exits: (first, second),
+        tail,
+        wanted,
+        open: open_put,
+        read,
+        units,
+    }
+}
+
+fn served_otherwise(left: &BesidePass) -> Vec<(u64, u64, crate::net::Outcome)> {
+    let otherwise = |&(&(n, version), (outcome, bytes)): &(&(u64, u64), &(_, Vec<u8>))| {
+        let open = left.open.filter(|(open, _)| *open == n);
+        let served = |version| {
+            *outcome == crate::net::Outcome::Complete && *bytes == ring_object(n, version)
+        };
+        !(served(version) || open.is_some_and(|(_, version)| served(version)))
+    };
+    (left.wanted.iter().zip(&left.read))
+        .filter(otherwise)
+        .map(|(&(n, version), (outcome, _))| (n, version, *outcome))
+        .chain(
+            left.wanted[left.read.len()..]
+                .iter()
+                .map(|&(n, version)| (n, version, crate::net::Outcome::Missing)),
+        )
+        .collect()
+}
+
+fn rounds_beside_two_passes(flush_ns: u64) -> Vec<u64> {
+    let survey = stopped_beside_a_pass(u64::MAX, flush_ns, 40_000);
+    let writes: Vec<u64> = survey.units.iter().copied().step_by(2).take(2).collect();
+    assert_eq!(
+        writes.len(),
+        2,
+        "premise: two passes sent a unit's write and its read-back: {:?}",
+        survey.units
+    );
+    (writes.iter())
+        .flat_map(|write| write - 12..=write + 15)
+        .collect()
+}
+
+#[test]
+fn a_stop_in_each_round_beside_a_pass_s_unit_commands_ends_stopped_and_leaves_no_record() {
+    for flush_ns in [1, 250_000] {
+        let mut beside = Vec::new();
+        for stop in rounds_beside_two_passes(flush_ns) {
+            let left = stopped_beside_a_pass(stop, flush_ns, 40_000);
+            beside.extend(left.out.map(|(writes, _)| writes));
+            assert_eq!(
+                (&left.exits, left.tail),
+                (
+                    &(Exit::Stopped, Exit::Stopped),
+                    Some(crate::net::Tail::Records(0))
+                ),
+                "flush {flush_ns}, stop {stop}: with {:?} at the device",
+                left.out
+            );
+            assert_eq!(
+                served_otherwise(&left),
+                [],
+                "flush {flush_ns}, stop {stop}: the restart serves each published version"
+            );
+        }
+        assert_eq!(
+            beside,
+            [true, false, true, false],
+            "premise: flush {flush_ns}: the stops met each pass's unit write and its read-back at the device"
+        );
+    }
+}
+
+#[test]
+fn a_stop_of_no_patience_beside_a_pass_ends_as_the_fault_that_counts_the_block_it_left() {
+    let (mut whole, mut short) = (0, 0);
+    for stop in rounds_beside_two_passes(250_000) {
+        let left = stopped_beside_a_pass(stop, 250_000, 0);
+        match (&left.exits.0, left.tail) {
+            (Exit::Stopped, Some(crate::net::Tail::Records(0))) => whole += 1,
+            (Exit::Fault(fault), Some(crate::net::Tail::Records(count)))
+                if count > 0 && *fault == format!("{} {count}", crate::host::serve::TAIL_LEFT) =>
+            {
+                short += 1;
+            }
+            other => panic!("stop {stop}: the exit and the tail's count disagree: {other:?}"),
+        }
+        assert_eq!(left.exits.1, Exit::Stopped, "stop {stop}: the restart");
+    }
+    assert!(
+        whole > 0 && short > 0,
+        "{whole} stops left no record and {short} left a block of the journal"
+    );
+}
+
 fn served_without_the_ninth_key(left: &Restarted) -> bool {
     let second: Vec<(u64, Option<u64>)> = (0..8).map(|n| (n, Some(2))).collect();
     left.wanted.len() == 9
@@ -2165,8 +2368,10 @@ struct ReadBack {
     lead: u64,
     /// `installed` counts the entries the restart's warm load installed.
     installed: u64,
+    /// The keys whose INVALIDATE was acknowledged and that the restart misses.
     removed_and_missing: u64,
     removed_but_served: Vec<(u64, u64)>,
+    /// The keys stored again behind an acknowledged INVALIDATE that the restart serves.
     replaced_and_served: u64,
     /// Each `(key, version)` records a served version that differs from the key's last PUT version.
     older: Vec<(u64, u64)>,
@@ -2176,7 +2381,45 @@ struct ReadBack {
     stalled: bool,
     landed_over: Option<bool>,
     oldest_us: u64,
-    landed_blocks: (u64, u64),
+    /// Whether each block of the command that was out at the cut stands whole on the medium, in order.
+    landed: Vec<bool>,
+}
+
+impl ReadBack {
+    /// Files the restart's answer for key `n`, which the stream left as `key` with the cut in round `rounds`.
+    fn answers(
+        &mut self,
+        (n, key, rounds): (u64, Known, u64),
+        (outcome, bytes): (crate::net::Outcome, &[u8]),
+    ) {
+        use crate::net::Outcome as Fetched;
+        let version = (bytes.get(8..16)).map(|field| u64::from_le_bytes(field.try_into().unwrap()));
+        let removed = u64::from(key.removed > 0);
+        match (outcome, version) {
+            (Fetched::Complete, Some(version)) if bytes == stream_object(n, version) => {
+                if key.stands.is_none() && key.open.is_none() {
+                    self.removed_but_served.push((n, version));
+                } else if Some(version) != key.stands && Some(version) != key.open {
+                    self.older.push((n, version));
+                } else {
+                    self.replaced_and_served += removed;
+                }
+            }
+            (Fetched::Missing, _) if !bytes.is_empty() => {
+                (self.other).push(format!("key {n}: a miss with {} bytes", bytes.len()));
+            }
+            (Fetched::Missing, _) if key.stands.is_none() => self.removed_and_missing += removed,
+            (Fetched::Missing, _) if key.leaving || key.settled + AT_REST > rounds => {}
+            (Fetched::Missing, _) => self.lost.push(n),
+            (other, _) => (self.other).push(format!("key {n}: {other:?}, {} bytes", bytes.len())),
+        }
+    }
+}
+
+/// Whether a block of `landed` is torn ahead of one that stands whole.
+fn torn_ahead_of_a_whole_block(landed: &[bool]) -> bool {
+    let torn = landed.iter().position(|whole| !whole);
+    torn.is_some_and(|torn| landed[torn..].contains(&true))
 }
 
 const STREAM_KEYS: u64 = 16;
@@ -2239,7 +2482,7 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
     let (mut cut, mut head_at_cut, mut lead) = (None::<Volume>, 0_u64, 0_u64);
     let (mut moved, mut stalled) = ((0_u64, 0_u64), false);
     let mut oldest_us = 0_u64;
-    let (mut writing, mut landed_blocks) = (None, (0_u64, 0_u64));
+    let (mut writing, mut landed) = (None, Vec::new());
     let (mut failed, mut rewritten, mut landed_over) = (None::<Attempt>, false, None);
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut.is_some() {
@@ -2318,14 +2561,19 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
             if let Some((start, bytes)) = out {
                 let mut draws = SplitMix64::new(drawn);
                 for (n, block) in (0_u64..).zip(bytes.chunks(IO_UNIT)) {
-                    let lands = draws.below(4) > 0;
-                    landed_blocks = (landed_blocks.0 + u64::from(lands), landed_blocks.1 + 1);
-                    if lands {
+                    if draws.below(4) > 0 {
                         let start = start + n * IO_UNIT as u64;
                         let bytes = block.to_vec();
                         round.control.land_attempt(&Attempt { start, bytes });
                     }
                 }
+                // The cut lands some of the command itself, so the medium says what stands and not the draws.
+                landed = (bytes.chunks(IO_UNIT).enumerate())
+                    .map(|(n, block)| {
+                        let start = usize::try_from(start).unwrap() + n * IO_UNIT;
+                        round.control.device(start, block.len()) == block
+                    })
+                    .collect();
             }
             (cut, head_at_cut) = (Some(volume.copied()), head);
             round.stop.store(true, Ordering::Relaxed);
@@ -2412,7 +2660,7 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
         stalled,
         landed_over,
         oldest_us,
-        landed_blocks,
+        landed,
         ..ReadBack::default()
     };
     let (mut fetch, mut next) = (None, 0_u64);
@@ -2426,25 +2674,7 @@ fn cut_and_read_back(drawn: impl Fn(u64) -> u64, planted: Planted) -> ReadBack {
         let Some((outcome, bytes)) = get(client, &mut fetch, stream_key(next), round.now) else {
             return;
         };
-        let key = known[next as usize];
-        let version = (bytes.get(8..16)).map(|field| u64::from_le_bytes(field.try_into().unwrap()));
-        match (outcome, version) {
-            (Fetched::Complete, Some(version)) if bytes == stream_object(next, version) => {
-                if key.stands.is_none() && key.open.is_none() {
-                    back.removed_but_served.push((next, version));
-                } else if Some(version) != key.stands && Some(version) != key.open {
-                    back.older.push((next, version));
-                } else {
-                    back.replaced_and_served += 1;
-                }
-            }
-            (Fetched::Missing, _) if key.stands.is_none() => back.removed_and_missing += 1,
-            (Fetched::Missing, _) if key.leaving || key.settled + AT_REST > rounds => {}
-            (Fetched::Missing, _) => back.lost.push(next),
-            (other, _) => {
-                (back.other).push(format!("key {next}: {other:?}, {} bytes", bytes.len()))
-            }
-        }
+        back.answers((next, known[next as usize], rounds), (outcome, &bytes));
         next += 1;
     };
     let exit = serve((Role::Restart, &cut), script);
@@ -3827,6 +4057,7 @@ fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_r
         removals_a_round: 12,
     };
     LIMITS.set(Some(configured().limits));
+    let (mut torn, mut kinds) = (Vec::new(), Vec::new());
     for drawn in [150, 311, 502, 760, 1_023, 1_400] {
         let planted = Planted {
             slow: Some(slow),
@@ -3837,21 +4068,72 @@ fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_r
             back.head >= drawn && !back.stalled && back.oldest_us > 5_000,
             "premise: a record waited longer than one write: {back:?}"
         );
-        let (landed, sent) = back.landed_blocks;
         assert!(
-            sent > 8 && 0 < landed && landed < sent,
-            "premise: the cut lands some blocks of the command that is out whole and tears the others: {back:?}"
+            back.landed.len() > 8 && back.landed.contains(&true),
+            "premise: the cut finds a command out and lands some of its blocks whole: {back:?}"
         );
+        torn.push(torn_ahead_of_a_whole_block(&back.landed));
         assert_eq!(
             (&back.removed_but_served, &back.older, &back.other),
             (&Vec::new(), &Vec::new(), &Vec::new()),
             "{wrong}: {back:?}"
         );
         assert!(back.lost.is_empty(), "{wrong}: {back:?}");
-        assert!(
-            back.removed_and_missing >= 2 && back.replaced_and_served >= 1,
-            "premise: the cut finds keys of both kinds: {back:?}"
-        );
+        kinds.push((back.removed_and_missing, back.replaced_and_served));
     }
     LIMITS.set(None);
+    assert!(
+        kinds.iter().any(|kind| kind.0 >= 2) && kinds.iter().any(|kind| kind.1 >= 1),
+        "premise: the cuts find keys whose INVALIDATE was acknowledged, missed and stored again: {kinds:?}"
+    );
+    assert!(
+        torn.contains(&true),
+        "premise: on the medium of a cut a torn block lies ahead of a whole one of the same command: {torn:?}"
+    );
+}
+
+/// The stream's premises count what the client read: an INVALIDATE that was acknowledged, a PUT behind one, and a block
+/// that the medium holds torn.
+#[test]
+fn an_untouched_key_and_a_first_put_count_as_no_removal_and_a_command_that_landed_whole_as_no_tear()
+{
+    use crate::net::Outcome as Fetched;
+    let first = Known {
+        stands: Some(1),
+        ..Known::default()
+    };
+    let removed = Known {
+        removed: 1,
+        ..Known::default()
+    };
+    let again = Known {
+        stands: Some(2),
+        ..removed
+    };
+    let counts = |keys: [(Known, Option<u64>); 3]| {
+        let mut back = ReadBack::default();
+        for (n, (key, served)) in (0..).zip(keys) {
+            let object = served.map(|version| stream_object(n, version));
+            let outcome = match object {
+                Some(_) => Fetched::Complete,
+                None => Fetched::Missing,
+            };
+            let object = object.unwrap_or_default();
+            back.answers((n, key, AT_REST), (outcome, &object));
+        }
+        assert!(
+            back.removed_but_served.is_empty() && back.older.is_empty(),
+            "{back:?}"
+        );
+        (back.removed_and_missing, back.replaced_and_served)
+    };
+    let untouched = (Known::default(), None);
+    assert_eq!(counts([untouched, untouched, (first, Some(1))]), (0, 0));
+    assert_eq!(
+        counts([(removed, None), (again, Some(2)), untouched]),
+        (1, 1)
+    );
+    assert!(!torn_ahead_of_a_whole_block(&[true; 16]));
+    assert!(!torn_ahead_of_a_whole_block(&[true, true, false]));
+    assert!(torn_ahead_of_a_whole_block(&[true, false, true]));
 }

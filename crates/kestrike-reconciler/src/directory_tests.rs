@@ -266,13 +266,13 @@ fn a_file_of_format_3_lists_a_disk_of_each_single_host_reach() {
 }
 
 #[test]
-fn a_list_of_disks_under_format_2_is_refused_with_the_format_to_raise() {
+fn a_list_of_disks_under_format_2_is_refused_with_the_key_to_delete() {
     let scratch = Scratch::new("disks-format-2");
     for disks in [json!([disk(11, "vol-0a", "instance", 1)]), json!([])] {
         assert_eq!(
             refused(&scratch, |d| d["disks"] = disks),
-            "`disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads \
-             format 3"
+            "`disks` in a file of format 2: delete the key `disks`, and list the disks again in a later edit at format \
+             3, once every loop of the zone runs a build that reads format 3"
         );
     }
 }

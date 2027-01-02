@@ -346,7 +346,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
     Slip::joined(parts)
 }
 
-const FRESH: &str = "name a --state-dir that root alone owns and can write, and of mode 0700 where it exists, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run, as kestrike-bind --help states";
+const FRESH: &str = "name a --state-dir that root alone owns and can write, and of mode 0700 where it exists, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run on a file system that a reboot keeps, which no tmpfs is, as kestrike-bind --help states";
 
 const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
 
@@ -632,7 +632,9 @@ fn manifest_file_slip(
             "run the bind again; where the line stays, escalate with this output to the owner of \
              the host's bindings",
         ),
-        (_, io::ErrorKind::NotFound) => Slip::of(format!("no file stands at {file}"), named),
+        (ManifestStep::Open, io::ErrorKind::NotFound) => {
+            Slip::of(format!("no file stands at {file}"), named)
+        }
         (ManifestStep::Open, kind) if kind == link_loop() => Slip::of(
             format!(
                 "{file} is a symbolic link, which the open with O_NOFOLLOW refuses, or its path \
@@ -877,7 +879,8 @@ fn held_elsewhere(device: &str, restored: &str, arguments: &Arguments) -> String
          other owner's state directory, once its owner confirms the binding and its dataplane \
          has stopped, and with the record unchanged and every other bind, release and client \
          start kept off that directory from the confirmation until the release takes its lock, \
-         returns {restored}; where the confirmation or that hold cannot be kept, release nothing \
+         returns every device that its record names, {restored} among them; where the owner keeps \
+         one of them, or the confirmation or that hold cannot be kept, release nothing \
          and escalate with this output to the owner of the host's bindings{others}"
     )
 }
@@ -2293,7 +2296,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              or unload a VFIO module the manifest approves on no line"
         ),
         None => format!(
-            "where a mount covers /sys/module or the mount table cannot be read or fails its \
+            "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its \
              check, run the release in the host's own mount namespace; where the record's \
              wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
@@ -2772,6 +2775,13 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
         return Err(usage(
             "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits",
+        ));
+    }
+    // The unit that runs a bind with this word starts in `/`. A relative directory names another one there than
+    // in the shell its author copied it from, and a directory with no record refuses nothing.
+    if earlier_boot && others.iter().any(|other| other.is_relative()) {
+        return Err(usage(
+            "--other-state-dir with --earlier-boot needs an absolute path",
         ));
     }
     // Every argument is checked before the privilege check and any effect.
@@ -4140,8 +4150,8 @@ mod tests {
         };
         let fresh = "name a --state-dir that root alone owns and can write, and of mode 0700 where \
                      it exists, which the tool creates with mode 0700 where it is absent; for a \
-                     volume that an owner attaches, name one outside /run and /var/run, as \
-                     kestrike-bind --help states";
+                     volume that an owner attaches, name one outside /run and /var/run on a file \
+                     system that a reboot keeps, which no tmpfs is, as kestrike-bind --help states";
         let cases: [(PathFault, &[&str], &[&str]); 5] = [
             (
                 PathFault::Owner(1000),
@@ -4353,7 +4363,7 @@ mod tests {
                 bound.remedy.contains(
                     "and of mode 0700 where it exists, which the tool creates with mode 0700 \
                      where it is absent; for a volume that an owner attaches, name one outside \
-                     /run and /var/run"
+                     /run and /var/run on a file system that a reboot keeps"
                 ),
                 "{fault:?}: {bound:?}"
             );
@@ -4535,8 +4545,14 @@ mod tests {
             os_error: failed.raw_os_error(),
         };
         let link = io::Error::from_raw_os_error(libc::ELOOP).kind();
+        let absent = io::Error::from_raw_os_error(libc::ENOENT);
+        let untyped = WcError::ManifestFile {
+            step: ManifestStep::Fstatfs,
+            kind: absent.kind(),
+            os_error: absent.raw_os_error(),
+        };
         let named = "give --wc-manifest the path";
-        let cases: [(WcError, &str, &[&str], &[&str]); 14] = [
+        let cases: [(WcError, &str, &[&str], &[&str]); 15] = [
             (
                 file(ManifestStep::Read, io::ErrorKind::FileTooLarge),
                 "file",
@@ -4577,6 +4593,14 @@ mod tests {
                 "file",
                 &["no file stands at /etc/kestrike/wc.manifest"],
                 &[named],
+            ),
+            (
+                untyped,
+                "file",
+                &[
+                    "the fstatfs of /etc/kestrike/wc.manifest answered No such file or directory (os error 2)",
+                ],
+                &[named, "where it names that file, escalate with this output"],
             ),
             (
                 file(ManifestStep::Identity, io::ErrorKind::NotFound),
@@ -4644,6 +4668,18 @@ mod tests {
             let first =
                 format!("kestrike-bind: write-combining manifest {MANIFEST}: Manifest(\"{code}\")");
             assert_slip(&manifest_lines(&error), &first, cause, remedy);
+        }
+        for step in [
+            ManifestStep::Fstatfs,
+            ManifestStep::Fstat,
+            ManifestStep::Read,
+        ] {
+            let lines = manifest_lines(&file(step, io::ErrorKind::NotFound)).join("\n");
+            assert!(
+                lines.contains(&format!("the {step} of {MANIFEST} answered"))
+                    && !lines.contains("no file stands"),
+                "the {step} runs on the opened file, so its failure names the step: {lines}"
+            );
         }
         let unread = manifest_lines(&file(ManifestStep::Identity, link)).join("\n");
         for other in [
@@ -5267,7 +5303,7 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
+                "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
@@ -5357,7 +5393,7 @@ mod tests {
                     "or none (the module is loaded with none, stands under a mount, or is read beside a mount table that cannot be read or fails its check)",
                 ),
                 starts: true,
-                remedy: "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
+                remedy: "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
             },
         ];
         for row in rows {
@@ -6827,8 +6863,9 @@ mod tests {
                        confirms the binding and its dataplane has stopped, and with the record \
                        unchanged and every other bind, release and client start kept off that \
                        directory from the confirmation until the release takes its lock, returns \
-                       the controller to nvme; where the confirmation or that hold cannot be \
-                       kept, release nothing and escalate with this output to the owner of the \
+                       every device that its record names, the controller to nvme among them; \
+                       where the owner keeps one of them, or the confirmation or that hold cannot \
+                       be kept, release nothing and escalate with this output to the owner of the \
                        host's bindings";
         let cases: [Case<'_>; 8] = [
             (
@@ -7474,8 +7511,9 @@ mod tests {
                     for each other owner's state directory, once its owner confirms the binding \
                     and its dataplane has stopped, and with the record unchanged and every other \
                     bind, release and client start kept off that directory from the confirmation \
-                    until the release takes its lock, returns the interface to ena; where the \
-                    confirmation or that hold cannot be kept, release nothing and escalate with \
+                    until the release takes its lock, returns every device that its record \
+                    names, the interface to ena among them; where the owner keeps one of them, or \
+                    the confirmation or that hold cannot be kept, release nothing and escalate with \
                     this output to the owner of the host's bindings";
         let cases: [(EniError, &str, &[&str], &[&str]); 3] = [
             (
@@ -8343,7 +8381,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 38] = [
+    const OWN: [(&str, &str); 39] = [
         (
             "`owners: <refusal>`",
             "eprintln!(\"kestrike-bind: owners: {}\", printable(&refused));",
@@ -8388,6 +8426,10 @@ mod tests {
         (
             "`--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`",
             "\"--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits\",",
+        ),
+        (
+            "`--other-state-dir with --earlier-boot needs an absolute path`",
+            "\"--other-state-dir with --earlier-boot needs an absolute path\",",
         ),
         (
             "`--wc-manifest is required`",
@@ -8506,7 +8548,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (11, 17, 1),
+            (11, 18, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

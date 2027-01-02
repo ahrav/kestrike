@@ -3371,11 +3371,11 @@ fn late_landing(lands: bool) -> LateLanding {
             let mut possible = PossiblyNamed::new((shard(), successor), layout(), named);
             let bounds = SuffixBounds {
                 limits: SUFFIX_LIMITS,
-                step: 4,
-                margin: 1,
+                step: 6,
+                margin: 5,
             };
             let target = Own::of(read.value());
-            let (read, opened) = open_loaded_under_refused_bounds(
+            let (read, opened) = open_loaded(
                 &mut host,
                 &mut possible,
                 (read, target),
@@ -8657,7 +8657,7 @@ fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_fo
  {
     use crate::bind::DeviceKind::Ebs;
     use crate::storage::device::{AttachShape, PoolKind};
-    const POLL_NS: u64 = 10_000;
+    let retry_ns = AttachShape::suffix_retry_ns(Ebs);
     let _kind = of_kind(Ebs);
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -8689,12 +8689,19 @@ fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_fo
         "premise: the block is sealed at its interval and finds no buffer"
     );
     drop(taken);
-    storage.platform.ticks(&[Some(aged + POLL_NS)]);
+    storage.platform.ticks(&[Some(aged + retry_ns - 1)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 0), vec![]),
+        "one nanosecond short of the kind's retry time the block waits beside a free buffer"
+    );
+    storage.platform.ticks(&[Some(aged + retry_ns)]);
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(
         (log_ends(&storage), delta_units(&dev.control)),
         ((1, 1), vec![DELTA]),
-        "a writer that waits one flush interval between tries sends it 2 ms later"
+        "the block goes at `suffix_retry_ns` behind the try that found no buffer: a writer that waits one flush interval between tries sends it 2 ms later"
     );
 }
 

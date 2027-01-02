@@ -499,7 +499,7 @@ impl HostGrant {
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
-    fn commands_a_second(&self, buffer: u32) -> Option<u64> {
+    pub(super) fn commands_a_second(&self, buffer: u32) -> Option<u64> {
         let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
         match (self.operations, by_bytes) {
             (Some(operations), Some(by_bytes)) => Some(operations.min(by_bytes)),
@@ -1285,8 +1285,12 @@ impl AttachShape {
         }
     }
 
-    /// `REGIONS` lists the delta-block limits of a volume's layout in ascending order.
-    pub(crate) const REGIONS: [u64; 3] = [16_384, 65_536, 262_144];
+    /// `REGIONS` lists the delta-block limits under which a start plans a volume's recorded layout, in ascending order.
+    pub(crate) const REGIONS: [u64; 4] = [16_384, 65_536, 262_144, 1_048_576];
+
+    /// The greatest limit that a new volume takes. A start refuses a record of a limit that its build does not list, so
+    /// [`REGIONS`](Self::REGIONS) holds a limit one release ahead of the first volume laid out with it.
+    const NEW_REGION_MOST: u64 = 262_144;
 
     /// [`new_delta_region`](Self::new_delta_region) returns at least `least_region(kind)`.
     pub(crate) const fn least_region(kind: DeviceKind) -> u64 {
@@ -1318,8 +1322,8 @@ impl AttachShape {
     /// `new_delta_region` returns the delta-block limit for a new volume of `volume_bytes` bytes: starting from
     /// [`least_region`](Self::least_region), it moves to the next limit of [`REGIONS`](Self::REGIONS) while two
     /// passes of `pass_ns` nanoseconds at [`journal_blocks`](Self::journal_blocks) let in more blocks than the
-    /// limit holds. The next limit must take at most `volume_bytes / REGION_SHARE` bytes, and
-    /// [`start_bytes`](Self::start_bytes) must cover half of its bytes in `HALF_READ_S` seconds.
+    /// limit holds. The next limit must be at most `NEW_REGION_MOST` and take at most `volume_bytes / REGION_SHARE`
+    /// bytes, and [`start_bytes`](Self::start_bytes) must cover half of its bytes in `HALF_READ_S` seconds.
     pub(crate) const fn new_delta_region(
         kind: DeviceKind,
         (operations, bytes): (Option<u64>, Option<u64>),
@@ -1335,7 +1339,8 @@ impl AttachShape {
         let (mut region, mut at) = (Self::least_region(kind), 0);
         while at < Self::REGIONS.len() {
             let next = Self::REGIONS[at];
-            let fits = next as u128 * super::super::IO_UNIT as u128 <= room;
+            let fits = next <= Self::NEW_REGION_MOST
+                && next as u128 * super::super::IO_UNIT as u128 <= room;
             let writes = 2 * pass_units as u128 * Self::PASS_WRITES as u128;
             let costs = !matches!(kind, DeviceKind::Ebs) && writes > region as u128;
             if next > region && (lets > region as u128 || costs) && fits {
@@ -1508,10 +1513,26 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const fn pressed_share(kind: DeviceKind, bytes: Option<u64>) -> u64 {
+    /// The bytes a second that a pressed pass takes on a volume of `volume_bytes` bytes that states `bytes` bytes a
+    /// second. On `hdd` it takes 22 parts in 125 of the rate that the volume's length gives, where that is more than the
+    /// kind's own figure. A rotating volume spends almost three of its bytes on each byte of a pass's image: it writes
+    /// the unit, reads it back and breaks the order of the uploads for each run. The share is a
+    /// cap, set by what was measured beside small uploads. An instance's own rotating disk longer than 9,309 GiB would
+    /// take the faster pass as well, and does not carry it. Such a disk reports a volatile write cache, for which its
+    /// attach is refused.
+    pub(crate) const fn pressed_share(
+        kind: DeviceKind,
+        bytes: Option<u64>,
+        volume_bytes: u64,
+    ) -> u64 {
         match kind {
             DeviceKind::Nvme => 533_333_334,
-            DeviceKind::Ebs | DeviceKind::Hdd => Self::pass_share_stated(kind, bytes).1,
+            DeviceKind::Ebs => Self::pass_share_stated(kind, bytes).1,
+            DeviceKind::Hdd => {
+                let (_, own) = Self::pass_share(kind);
+                let by_length = Self::steady_rate(volume_bytes) / 125 * 22;
+                if by_length > own { by_length } else { own }
+            }
         }
     }
 
@@ -1742,8 +1763,7 @@ impl AttachShape {
             Follows::Stated => rate.is_some(),
             Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
-        let joins = shape.write_join == facts.write_join || facts.pages_out.is_some();
-        if !follows || !joins {
+        if !follows {
             return Ok(today);
         }
         let rated = driver.report.zip(rate);
@@ -1754,6 +1774,10 @@ impl AttachShape {
                 bound,
                 today: floor,
             });
+        }
+        // The Report shares `today`'s table as well, so the bound stands ahead of the transfers that keep that shape.
+        if shape.write_join != facts.write_join && facts.pages_out.is_none() {
+            return Ok(today);
         }
         let below = |member, derived: u32, today: u32| match derived < today {
             true => Err(ShapeRefusal::BelowToday {
@@ -2103,11 +2127,48 @@ mod tests {
                 DeviceKind::Nvme => 533_333_334,
                 DeviceKind::Ebs | DeviceKind::Hdd => share.1,
             };
-            assert_eq!(AttachShape::pressed_share(kind, None), pressed, "{kind}");
+            assert_eq!(AttachShape::pressed_share(kind, None, 0), pressed, "{kind}");
         }
         assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
         let spread = rows.map(|(kind, _)| AttachShape::pass_spread(kind));
         assert_eq!(spread, [None, None, Some(2_097_152)]);
+    }
+
+    /// Worked by hand: 9,309 GiB give 381,296,640 bytes a second and 9,310 GiB 381,337,600, and 22 parts in 125 of
+    /// them are 67,108,206 and 67,115,400 bytes beside the kind's 67,108,864. 12,800 GiB give 524,288,000.
+    #[test]
+    fn a_pressed_pass_on_hdd_takes_22_parts_in_125_of_its_volume_s_rate_from_9_310_gib_on_and_88_mib_at_the_most()
+     {
+        const KIND: DeviceKind = DeviceKind::Hdd;
+        let pressed = |kind, gib: u64| AttachShape::pressed_share(kind, None, gib << 30);
+        for (gib, share) in [
+            (0, 67_108_864),
+            (1, 67_108_864),
+            (9_216, 67_108_864),
+            (9_309, 67_108_864),
+            (9_310, 67_115_400),
+            (12_800, 92_274_688),
+            (16_384, 92_274_688),
+        ] {
+            assert_eq!(pressed(KIND, gib), share, "{gib} GiB");
+            assert!(
+                share < 3 * AttachShape::pass_share(KIND).0,
+                "{gib} GiB: a policy whose fast rate is three times its paced one is graded"
+            );
+            assert_eq!(
+                (
+                    pressed(DeviceKind::Ebs, gib),
+                    pressed(DeviceKind::Nvme, gib)
+                ),
+                (268_435_456, 533_333_334),
+                "{gib} GiB: the length moves no other kind"
+            );
+        }
+        assert_eq!(
+            AttachShape::pass_share_stated(KIND, Some(524_288_000)),
+            (67_108_864, 67_108_864),
+            "the rule of a volume's region keeps the kind's own figure"
+        );
     }
 
     #[test]

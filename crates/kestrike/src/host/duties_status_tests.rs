@@ -2558,14 +2558,133 @@ fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
     });
 }
 
+/// A capture pass that lasts longer than the window of `publication-stuck` fires the row only where it cannot settle
+/// the publication by going on, or keeps PUTs waiting. A tenure owes a publication from the turn its log opens with
+/// room, as the start's reading of the log ahead makes one due, and the pass that starts for it is held for twice the
+/// row's window. Held between two unit writes, a tenure's first such pass reads no publication due on each status of
+/// the hold, and the row stays silent. So does a pass held there for a later publication of a tenure that dropped a
+/// pass and settled since. Each status reads the publication due, and the row fires once, where a pass was dropped and
+/// the next one is held at the same place, where FILLs and INVALIDATEs go on until the journal has no room for a record
+/// of the largest size, and where the first pass is held with every unit written, as while no view reads the store.
+#[test]
+fn a_long_pass_fires_the_publication_stuck_row_only_where_it_cannot_settle_by_going_on() {
+    use super::capture::Pass;
+    use super::step_tests::{Churn, NEVER, step_duties};
+    use crate::failover::report::Gauge;
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
+    use crate::host::lane::{PASS_HOOK, Point};
+    thread_local! {
+        static HELD: Cell<Option<Point>> = const { Cell::new(None) };
+    }
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PASS_HOOK.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    PASS_HOOK.set(Some(&|point, _| point.is_some() && point == HELD.get()));
+    let limit = 2 * window_of("publication-stuck") + 4;
+    for (at, drops, settles, fills, stuck) in [
+        (Point::UnitWritten(1), false, false, false, false),
+        (Point::UnitWritten(1), true, false, false, true),
+        (Point::UnitWritten(1), true, true, false, false),
+        (Point::UnitWritten(1), false, false, true, true),
+        (Point::UnitsVerified, false, false, false, true),
+    ] {
+        HELD.set(Some(at));
+        let (exit, entries, abandoned) = crate::host::serve::tests::inline(|| {
+            staged_over(warm_volume_certified(1), |mut stage| {
+                stage.rounds.write_once(&layout());
+                let link = leaked();
+                let policy = super::capture_tests::policy_every(NEVER);
+                let mut duties = step_duties(&stage, Some(policy)).linked(Linked {
+                    status_us: VIEW_US,
+                    ..linked(link)
+                });
+                let storage = stage.storage;
+                let (mut churn, mut entries, mut owed) = (Churn::new(), Vec::new(), 0);
+                let (served, _) = stage.serve_until(
+                    |_, _, _| {},
+                    |owner, now| {
+                        let exit = duties.turn(owner, now);
+                        let status = link.status.take();
+                        let capture = duties.capture.as_mut().expect("a capture policy");
+                        let held = match at {
+                            Point::UnitsVerified => matches!(capture.pass, Pass::Proving { .. }),
+                            _ => matches!(capture.pass, Pass::Writing { .. }),
+                        };
+                        let dropped = capture.abandoned == 1;
+                        let settled = capture.published == 1;
+                        if held && drops && !dropped {
+                            capture.dropped = true;
+                            HELD.set(None);
+                        } else if dropped && settled == settles {
+                            HELD.set(Some(at));
+                        }
+                        let counts = match (drops, settles, fills) {
+                            (true, true, _) => held && settled,
+                            (true, false, _) => dropped,
+                            (false, _, true) => held && storage.room_out(),
+                            (false, _, false) => held,
+                        };
+                        if counts {
+                            entries.extend(status.and_then(|status| status.entry));
+                        }
+                        if exit.is_some() {
+                            return exit;
+                        }
+                        if entries.len() >= limit {
+                            assert!(held, "{at:?}: the statuses end inside a held pass");
+                            return Some(Exit::Stopped);
+                        }
+                        if duties.open() == Open::Opened {
+                            if owed == u64::from(settled) {
+                                assert!(!storage.room_out(), "{at:?}: the log has room");
+                                duties.owe_publication();
+                                owed += 1;
+                            }
+                            if fills {
+                                churn.step(owner, storage, now);
+                            }
+                        }
+                        None
+                    },
+                );
+                let capture = duties.capture.as_ref().expect("a capture policy");
+                assert_eq!(capture.published, u64::from(settles), "{at:?}");
+                (served.exit, entries, capture.abandoned)
+            })
+        });
+        let case = format!(
+            "held at {at:?}, a pass dropped ahead: {drops}, settled since: {settles}, fills go on: {fills}"
+        );
+        assert_eq!(
+            (exit, abandoned),
+            (Exit::Stopped, u64::from(drops)),
+            "{case}"
+        );
+        for entry in &entries {
+            assert_ne!(entry.suffix.blocks, Gauge::Unavailable, "{case}: {entry:?}");
+            assert_eq!(entry.publication_due, Some(stuck), "{case}: {entry:?}");
+        }
+        assert_eq!(
+            fired_on_entries("publication-stuck", &entries),
+            usize::from(stuck),
+            "{case}"
+        );
+    }
+}
+
 /// A settled Publish ends what the tenure owes. A capturing tenure churns until a suffix step samples the log's
 /// publication signal, which sets the capture's flag, and its capture pass publishes. On every turn the entry the
 /// owner builds over [`Duties::observed`] reads `publication_due` true only while the capture holds the publication
-/// due: the turn on which the Publish settles reads it false, though the last step's sampled bit is from before the
-/// Publish and the next step has not sampled the raised floor.
+/// due and no pass walks, encodes or writes its units: the turn on which the Publish settles reads it false, though
+/// the last step's sampled bit is from before the Publish and the next step has not sampled the raised floor.
 #[test]
 fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() {
     crate::host::serve::tests::inline(|| {
+        use super::capture::Pass;
         use super::step_tests::{Churn, NEVER, step_duties};
         let policy = super::capture_tests::policy_every(NEVER);
         let turns = staged_over(warm_volume_certified(1), |mut stage| {
@@ -2578,11 +2697,18 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
                 |owner, now| {
                     let exit = duties.turn(owner, now);
                     let capture = duties.capture.as_ref().expect("a capture policy");
+                    let waits = matches!(
+                        capture.pass,
+                        Pass::Idle
+                            | Pass::Proving { .. }
+                            | Pass::Publishing { .. }
+                            | Pass::Finishing { .. }
+                    );
                     let (owed, published) = (capture.publish_due, capture.published);
                     let entry = owner.report_entry(now, &duties.observed());
                     let reported = entry.and_then(|entry| entry.publication_due);
                     turns.push((
-                        owed,
+                        (owed, waits),
                         published,
                         duties.due.map(|due| due.publication),
                         reported,
@@ -2590,7 +2716,7 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
                     if exit.is_some() {
                         return exit;
                     }
-                    let settled = turns.iter().any(|turn| turn.0 && turn.1 == 0)
+                    let settled = turns.iter().any(|turn| turn.0.0 && turn.1 == 0)
                         && published > 0
                         && duties.due.is_some_and(|due| !due.publication);
                     if settled {
@@ -2605,19 +2731,23 @@ fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() 
             assert_eq!(served.exit, Exit::Stopped);
             turns
         });
-        let due = turns.iter().position(|turn| turn.0);
+        let due = turns.iter().position(|turn| turn.0.0);
         let due = due.expect("a step samples the publication signal");
-        let settled = turns[due..].iter().position(|turn| !turn.0);
+        let settled = turns[due..].iter().position(|turn| !turn.0.0);
         let settled = due + settled.expect("the capture's Publish settles");
         assert!(
             turns[settled].1 > 0,
             "a Publish committed: {:?}",
             turns[settled]
         );
-        for (turn, (owed, _, sampled, reported)) in turns.iter().enumerate() {
+        assert!(
+            turns[due..settled].iter().any(|turn| !turn.0.1),
+            "a pass ran"
+        );
+        for (turn, ((owed, waits), _, sampled, reported)) in turns.iter().enumerate() {
             assert_eq!(
                 *reported == Some(true),
-                *owed,
+                *owed && *waits,
                 "turn {turn}, settled at {settled}, sampled {sampled:?}"
             );
         }

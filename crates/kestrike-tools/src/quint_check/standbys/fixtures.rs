@@ -214,10 +214,39 @@ static REPLAY: LazyLock<Vec<ReplayRecipe>> = LazyLock::new(|| {
             chain(&[
                 &reserved,
                 &record,
-                &acts(&["attachEnds(1, 3, false)"]),
-                &ends,
+                &acts(&[
+                    "attachEnds(1, 3, false)",
+                    "endRead(1, 3)",
+                    "bump(1)",
+                    "endWrite(1, 3)",
+                ]),
             ]),
             Some(&*S2E),
+        ),
+        // Host 3 is named behind the decision of its end. The loop reclaims its ended attach, and host 3 attaches
+        // and enrolls again under the name.
+        (
+            "endedStandbyAttachesAgain",
+            chain(&[
+                &reserved,
+                &record,
+                &attach,
+                &enroll,
+                &acts(&["endRead(1, 3)"]),
+                &designate(0, 1, 3),
+                &acts(&["endWrite(1, 3)", "standbyReclaim(1, 3)"]),
+                &record,
+                &attach,
+                &enroll,
+            ]),
+            Some(&*S2E),
+        ),
+        // The end of host 2's attach lands on it as owner beside the enrolled standby 3. The takeover fence detaches
+        // and marks host 2, and host 3 takes over.
+        (
+            "endedOwnerFenced",
+            chain(&[&ENDED_OWNER, &acts(&["ownerFence(1)", "takeover(1)"])]),
+            None,
         ),
     ]
 });

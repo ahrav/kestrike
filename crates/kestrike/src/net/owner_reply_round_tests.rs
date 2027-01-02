@@ -828,6 +828,32 @@ fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() 
     });
 }
 
+/// As above with two empty places between the round's start and the first reply: a table of four peers' places holds the scene's two replies in the first two, each at its own peer's, and the round starts at the third. The next round starts behind the first reply that a round visited, so the refused one costs the other one turn however many empty places lead to it.
+#[test]
+fn a_refused_reply_behind_two_empty_places_yields_the_next_turn_to_the_next_peer() {
+    let config = OwnerConfig { batch: 2, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
+        let [first, second] = waited.replies;
+        scene.owner.replies = Box::new([first, second, None, None]);
+        scene.owner.reply_cursor = 2;
+        let mut left = Vec::new();
+        for turn in 1..=2 {
+            let offered = refused(&scene, 0);
+            let now = scene.turn * 100;
+            scene.owner.send_batch(now);
+            let toward = left_toward(&mut scene, 1);
+            left.push((
+                refused(&scene, 0) - offered,
+                of_kind(&toward, Kind::Challenge),
+            ));
+            assert_eq!(scene.owner.replies[0], first, "turn {turn}: it waits whole");
+        }
+        assert_eq!(left, [(1, vec![]), (0, vec![challenges[1]])]);
+        assert_eq!((scene.owner.replies[1], scene.owner.waiting), (None, 1));
+    });
+}
+
 /// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, whether peer 0's CHALLENGE waits whole, whether peer 1's ownership reply waits whole, and the peer at which the next bootstrap round starts.
 #[derive(Debug, PartialEq, Eq)]
 struct BehindOwnership {

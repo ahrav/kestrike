@@ -23,8 +23,8 @@ use super::super::super::placement::NodeMask;
 use super::super::super::test_platform::TestPlatform;
 use super::super::status::DeviceStatus;
 use super::super::{
-    BufferArena, BufferConfig, CommandTable, DeviceRange, Failure, Operation, PoolKind, PoolSpec,
-    Terminal,
+    BufferArena, BufferConfig, CommandTable, CommandToken, DeviceRange, Failure, Operation,
+    PoolKind, PoolSpec, Terminal,
 };
 use super::disk::SpdkDisk;
 use super::disk_tests::{SCRIPT, Scripted, limits};
@@ -260,5 +260,66 @@ fn generic_conflict_and_preempt_abort_depose_writes_under_every_flag_pattern() {
         success,
         WRITERS.map(|kind| (kind, 0, Ending::Written(DeviceStatus::Nvme(0)))),
         "a write the device completes with status zero is written, not failed"
+    );
+}
+
+fn write_at<'a>(
+    table: &mut CommandTable<'a, SpdkDisk<'_, Scripted>>,
+    arena: &'a BufferArena<TestPlatform>,
+    at: u64,
+) -> Option<CommandToken> {
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let range = DeviceRange::new(at * u64::from(LEN), LEN).unwrap();
+    table.submit_write(buffer, range).ok()
+}
+
+/// A reservation conflict that the turn's ring finds stays with the driver until the next pick: the ring tells no
+/// end, the table takes a further write behind it, and the next poll delivers each command's own end, the conflict
+/// as `Failure::Deposed`.
+#[test]
+fn a_conflict_that_the_ring_finds_deposes_at_the_next_poll() {
+    let arena = arena();
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:ring-deposes", limits(8));
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(LEN).unwrap());
+    drop(probe);
+    let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let first = [0, 1].map(|at| write_at(&mut table, &arena, at).unwrap());
+    SCRIPT.with_borrow_mut(|script| script.status.extend([0, CONFLICT]));
+    let rung = (table.ring_disk(), table.report().pending, table.lost());
+    let called = SCRIPT.with_borrow(|script| script.origins.len());
+    let behind = write_at(&mut table, &arena, 2);
+    let mut out = Vec::with_capacity(8);
+    table.poll(&mut out);
+    let told: Vec<_> = (out.iter())
+        .map(|terminal| match terminal {
+            Terminal::Written { token, .. } => (*token, None),
+            Terminal::Failed { token, failure, .. } => (*token, Some(*failure)),
+            other => panic!("no end of a write: {other:?}"),
+        })
+        .collect();
+    drop(out);
+    drop(table);
+    drop(arena);
+    assert_eq!(
+        rung,
+        (2, 2, false),
+        "the ring finds two ends and tells none"
+    );
+    assert_eq!(
+        called, 2,
+        "premise: both callbacks ran ahead of the third write"
+    );
+    let behind = behind.expect("the table takes a write behind the ring");
+    assert_eq!(
+        told,
+        [
+            (first[0], None),
+            (first[1], Some(Failure::Deposed)),
+            (behind, None)
+        ]
     );
 }

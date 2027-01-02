@@ -447,16 +447,15 @@ fn fill_sized<'w, D: crate::storage::Disk>(
     let (fill, taken) = filling.as_mut()?;
     if !owner.fill_progress(fill).is_ready() {
         let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        if *taken < payload.len() {
-            match owner.receive_fill(fill, &payload[*taken..], &mut budget) {
-                Ok(more) => *taken += more,
-                Err(crate::storage::ReceiveError::Revoked) => {
-                    let (fill, _) = filling.take()?;
-                    fill.abort();
-                    return Some(Err(FillPublishError::Superseded));
-                }
-                Err(_) => {}
+        // A call with no bytes left retries a segment whose submit was refused.
+        match owner.receive_fill(fill, &payload[*taken..], &mut budget) {
+            Ok(more) => *taken += more,
+            Err(crate::storage::ReceiveError::Revoked) => {
+                let (fill, _) = filling.take()?;
+                fill.abort();
+                return Some(Err(FillPublishError::Superseded));
             }
+            Err(_) => {}
         }
         return None;
     }
@@ -1506,8 +1505,8 @@ fn read_keys_then<'w, D: crate::storage::Disk>(
                 let got = match outcome {
                     Fetched::Complete => Got::Bytes(std::mem::take(bytes)),
                     Fetched::Missing if bytes.is_empty() => Got::Missing,
-                    Fetched::Missing => Got::Other(format!("Missing after {} bytes", bytes.len())),
-                    other => Got::Other(format!("{other:?}")),
+                    other if bytes.is_empty() => Got::Other(format!("{other:?}")),
+                    other => Got::Other(format!("{other:?} after {} bytes", bytes.len())),
                 };
                 served.insert(*n, got);
                 pending = None;
@@ -5077,22 +5076,54 @@ fn later(store: &Shared, media: &Media) {
     );
 }
 
+/// The record a restart writes over `read`: one attempt more, and every other field as it stood.
+fn restarted(read: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        attempts: read.attempts + 1,
+        ..read
+    }
+}
+
+/// The record a takeover of `read`'s volume writes: the standby that `read` names is the owner, no standby is left and
+/// one attempt more. The volume stays, and its generation with it.
+fn succeeded(read: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        owner: read.standby.expect("the fixture names a standby"),
+        standby: None,
+        attempts: read.attempts + 1,
+        ..read
+    }
+}
+
+/// A start over a slot of a later version writes its tenure's own steps, `stepped`, and nothing else, so what the
+/// record says of the volume, its checkpoint, cut and ancestry, stands.
+fn assert_kept(stepped: &ShardRecord, store: &Shared) {
+    assert!(stepped.checkpoint.is_some(), "premise: a named checkpoint");
+    assert_eq!(
+        stored_record(store),
+        *stepped,
+        "the record behind the start"
+    );
+}
+
 #[test]
 fn a_restart_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
     crate::storage::warm_sim::STATES_PAIR.set(true);
     crate::host::serve::tests::inline(|| {
         let (store, media) = crate::host::serve::tests::warm_volume();
         later(&store, &media);
+        let stepped = restarted(stored_record(&store));
         let again = reopened(&store, &media, (false, &Start::Owner));
         assert!(
             again.refused,
             "this build refuses a unit 0 whose word at byte 24 states a part above its range"
         );
         assert!(
-            !again.dropped && stored_record(&store).checkpoint.is_some(),
+            !again.dropped,
             "the cold fallback dropped a whole checkpoint of a later version:{}",
             again.text
         );
+        assert_kept(&stepped, &store);
         assert!(
             again.text.contains("LoadRefusal::StaleWrite cause=Later;"),
             "the refusal names its cause:{}",
@@ -5107,15 +5138,14 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
     crate::host::serve::tests::inline(|| {
         let (store, media) = crate::host::serve::tests::warm_volume();
         later(&store, &media);
+        // The standby takes the volume over, and its process then starts over the record it wrote.
+        let stepped = restarted(succeeded(stored_record(&store)));
         let (first, fell) = taken_falling(&store, &media);
         assert!(
             !matches!(first, Opened::Live { .. }),
             "the standby refuses a unit 0 whose word at byte 24 states a part above its range"
         );
-        assert!(
-            stored_record(&store).checkpoint.is_some(),
-            "the cold fallback behind a takeover dropped a whole checkpoint of a later version: {fell:?}"
-        );
+        assert_kept(&stepped, &store);
         let entry = "entry Some((Some(StaleWrite), None))";
         let held =
             format!("attempt 1: Held(Cause) after LoadRefusal::StaleWrite cause=Later; {entry}");
@@ -5147,7 +5177,7 @@ fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_
             if ahead {
                 later(&store, &media);
             }
-            let before = media.borrow().clone();
+            let (before, stepped) = (media.borrow().clone(), restarted(stored_record(&store)));
             let again = reopened(&store, &media, (false, &Start::Owner));
             let cause = if ahead { "Later" } else { "Saved" };
             let named = format!("LoadRefusal::StaleWrite cause={cause};");
@@ -5158,7 +5188,7 @@ fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_
             );
             assert_eq!(again.dropped, !ahead, "{}", again.text);
             if ahead {
-                assert!(stored_record(&store).checkpoint.is_some());
+                assert_kept(&stepped, &store);
                 assert!(*media.borrow() == before, "a held start wrote the volume");
             }
         });
@@ -5173,6 +5203,9 @@ mod later_walk_tests;
 use later_walk_tests::walk_removal_tests::{
     AtCut, Instant, PassNotes, Within, left_to_their_removes, pass_at, reached, stepping, struck,
 };
+
+#[path = "duties_restored_store_tests.rs"]
+mod restored_store_tests;
 
 pub(crate) use replacement_tests::single_reach_replacements;
 

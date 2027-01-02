@@ -2087,7 +2087,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 114);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 115);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2150,6 +2150,7 @@ const PAGING: &[&str] = &[
     "withdrawn-regression",
     "retirement-by-format",
     "hold-no-holder-serving",
+    "store-went-back",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2362,7 +2363,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "slot-unreadable",
             "format-mismatch",
             "tied-roots",
-            "stale-session",
             "unfenced",
             "entropy-unavailable",
             "metadata-failed",
@@ -2508,6 +2508,8 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("first-format-held", "entries.phase", "held".into()),
         ("device-refused", "entries.phase", "held".into()),
         ("device-refused", "entries.ended", "retire".into()),
+        ("store-went-back", "entries.phase", "held".into()),
+        ("store-went-back", "entries.ended", "held".into()),
         ("retirement-by-format", "entries.phase", "held".into()),
         ("retirement-by-format", "entries.ended", "refused".into()),
         ("retirement-by-format", "entries.flip", true.into()),
@@ -3130,10 +3132,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 17 outside the table of schema",
+            "label 18 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([17]);
+                c["rows"][at]["guard"][0]["in"] = json!([18]);
             },
         ),
         (
@@ -3640,9 +3642,9 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    for schema in [13_u16, 14, 15, 16] {
+    for schema in [13_u16, 14, 15, 16, 17] {
         let failed = |read: u32, write: u32| match schema {
-            13..=15 => controls::Step::Wide {
+            13..=15 | 17 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),

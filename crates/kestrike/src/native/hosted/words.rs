@@ -30,12 +30,18 @@ use super::{
 use crate::net::ActiveSession;
 use crate::net::driver::Refusal;
 
+/// What a case does with the verdict of a loaded stop, `true` where the start ended by its rule for 0.
+#[cfg(test)]
+pub(crate) type Graded = Box<dyn FnOnce(bool)>;
+
 #[cfg(test)]
 thread_local! {
     /// The first worker of a threaded step on the calling thread that asks the system for a stack no address space holds, so the system refuses its thread and those of the workers behind it: the cases' control of a worker that does not start.
     pub(super) static UNSTARTED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// What a case gives the service on the calling thread for its next accepts, in their order and ahead of its listener's own: the seam through which a case makes an accept fail.
     pub(crate) static ACCEPTS: std::cell::RefCell<std::collections::VecDeque<std::io::Result<UnixStream>>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    /// What a case is told on the calling thread as the next reply of a loaded stop is formed: whether the start ended by its rule for 0. A reply names the first fact that does not hold, so a load with no owner to publish its object hides that one.
+    pub(crate) static GRADED: std::cell::Cell<Option<Graded>> = const { std::cell::Cell::new(None) };
     /// What a case runs on the calling thread behind the next attempt of the word `put` that ended `Published`, ahead of the word's second read of the rows: the seam through which a case lets a session's activation fall between a put's reply and that read.
     pub(super) static PUBLISHED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// What a case runs on the calling thread behind each read of the rows that the word `put` makes ahead of a submit, ahead of that submit's lend: the seam through which a case lets a session's activation fall between that read and the table's taking of the submit.
@@ -178,7 +184,6 @@ pub(crate) enum Ask {
     },
     /// The facts of the steps so far.
     Status,
-    /// One put and then `gets` gets, and the stop behind their first sends or at the limit, whichever comes first: a loaded stop the reader admits always stops the start, and its reply grades the load.
     LoadedStop {
         seed: u32,
         gets: u32,
@@ -300,14 +305,62 @@ fn deadline(handle: &Handle, limit: Duration) -> u64 {
     handle.now_us().saturating_add(limit)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unsent {
+    Refused(Refusal),
+    Withheld,
+}
+
+impl Unsent {
+    fn refused(refused: Refused) -> Self {
+        Self::Refused(refused.cause)
+    }
+
+    fn fact(&self) -> String {
+        match self {
+            Self::Refused(cause) => format!("Refused{cause:?}"),
+            Self::Withheld => "Unsubmitted".to_owned(),
+        }
+    }
+}
+
+fn early(handle: &Handle, deadline_us: u64) -> Result<(), Unsent> {
+    match handle.now_us() < deadline_us {
+        true => Ok(()),
+        false => Err(Unsent::Withheld),
+    }
+}
+
+pub(crate) struct Asker<'s> {
+    stream: &'s UnixStream,
+    one: std::sync::Mutex<()>,
+}
+
+impl<'s> Asker<'s> {
+    pub(crate) fn of(stream: &'s UnixStream) -> Self {
+        Self {
+            stream,
+            one: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn holds(&self) -> Result<(), Unsent> {
+        let _one = (self.one.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        match left(self.stream) {
+            true => Err(Unsent::Withheld),
+            false => Ok(()),
+        }
+    }
+}
+
 /// How one request of a step ended: its completion, or the cause that refused its submit; `None` for a ticket that named no request.
-type Ended = Option<Result<Completion, Refusal>>;
+type Ended = Option<Result<Completion, Unsent>>;
 
 /// Submits a request through `submit` and waits for its completion. THE WORDS HOLD NO REQUEST LOGIC: a call the table refused `Busy` and a request that ended `OwnerUnavailable` did not start, and each is submitted again every [`AGAIN`] while that leaves time ahead of `deadline_us`.
 fn settled(
     handle: &Handle,
     deadline_us: u64,
-    mut submit: impl FnMut() -> Result<Submitted, Refused>,
+    mut submit: impl FnMut() -> Result<Submitted, Unsent>,
 ) -> Ended {
     loop {
         let ended = match submit() {
@@ -316,11 +369,11 @@ fn settled(
                 // A wait answers no `Pending`, and a ticket this call alone holds names its request.
                 Taken::Pending | Taken::Gone => return None,
             },
-            Err(refused) => Err(refused.cause),
+            Err(unsent) => Err(unsent),
         };
         let unstarted = match &ended {
             Ok(completion) => completion.outcome() == Outcome::OwnerUnavailable,
-            Err(cause) => *cause == crate::net::driver::Refusal::Busy,
+            Err(unsent) => *unsent == Unsent::Refused(Refusal::Busy),
         };
         let again_us = u64::try_from(AGAIN.as_micros()).unwrap_or(u64::MAX);
         if !unstarted || handle.now_us().saturating_add(again_us) >= deadline_us {
@@ -369,6 +422,7 @@ fn sessions(handle: &Handle) -> Vec<Seen> {
 /// The word still returns a put that published with no session read, and the start then sees no owner change at its endpoint, where the word ends ahead of an attempt that publishes with one session at both reads: at an attempt that ends `Stopped` or `Contained`, at a submit the table refuses for another cause than `Busy`, and at the step's limit. The word makes no further attempt where its rest of 5 ms would reach the deadline, so at the limit that asks a limit that ends within the rest behind the word's second read of the attempt, or ahead of the first later attempt that publishes with one session at both reads.
 fn put_again(
     handle: &Handle,
+    asker: &Asker<'_>,
     object: Object,
     deadline_us: u64,
 ) -> (Ended, Option<Publisher>, u32, Option<u16>) {
@@ -383,6 +437,7 @@ fn put_again(
             ahead = sessions(handle);
             #[cfg(test)]
             READ.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
+            asker.holds()?;
             lend_put(handle, object, deadline_us)
         });
         let publisher = match &ended {
@@ -424,11 +479,10 @@ fn put_again(
     }
 }
 
-/// How `ended` reads in a fact: the outcome's name, `Refused` with the cause's name, or `Gone`.
 fn outcome(ended: &Ended) -> String {
     match ended {
         Some(Ok(completion)) => format!("{:?}", completion.outcome()),
-        Some(Err(cause)) => format!("Refused{cause:?}"),
+        Some(Err(unsent)) => unsent.fact(),
         None => "Gone".to_owned(),
     }
 }
@@ -446,13 +500,26 @@ fn took(ended: &Ended) -> u64 {
     }
 }
 
+/// The distinct readings a step of threaded gets names. A step whose gets each return their object's bytes gives one for each object of the fill set.
+const READINGS: usize = 16;
+/// The name under which [`tallied`] counts the gets of every further reading.
+const OTHERS: &str = "others";
+
+/// Counts `gets` gets that read `fact` in `tally`, which names the first [`READINGS`] distinct readings it is given and counts every further one under [`OTHERS`]: an owner that answers each get with other bytes gives a reading a get, and the tally stands in the service behind the step.
+fn tallied(tally: &mut BTreeMap<String, u32>, fact: &str, gets: u32) {
+    let named = tally.contains_key(fact) || tally.len() < READINGS;
+    let fact = if named { fact } else { OTHERS };
+    *tally.entry(fact.to_owned()).or_insert(0) += gets;
+}
+
 fn joined(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join(",")
 }
 
 /// Lends an entry, writes `object` into it and submits its put.
-fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitted, Refused> {
-    let mut lent = handle.lend()?;
+fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitted, Unsent> {
+    early(handle, deadline_us)?;
+    let mut lent = handle.lend().map_err(Unsent::refused)?;
     // An object that passes the entry's room is written in no part, and its put is then refused `Invalid` by its lengths' sum.
     let _ = lent.write(&object.bytes());
     let (key, now_us) = (object.key(), handle.now_us());
@@ -465,6 +532,12 @@ fn lend_put(handle: &Handle, object: Object, deadline_us: u64) -> Result<Submitt
         now_us,
         deadline_us,
     )
+    .map_err(Unsent::refused)
+}
+
+fn submit_get(handle: &Handle, key: [u8; 32], deadline_us: u64) -> Result<Submitted, Unsent> {
+    early(handle, deadline_us)?;
+    (handle.get(key, handle.now_us(), deadline_us)).map_err(Unsent::refused)
 }
 
 /// How a get of one object read.
@@ -482,8 +555,11 @@ struct Got {
 }
 
 /// A get of `object`, as [`Got`] holds it.
-fn read(handle: &Handle, object: Object, deadline_us: u64) -> Got {
-    let get = || handle.get(object.key(), handle.now_us(), deadline_us);
+fn read(handle: &Handle, asker: &Asker<'_>, object: Object, deadline_us: u64) -> Got {
+    let get = || {
+        asker.holds()?;
+        submit_get(handle, object.key(), deadline_us)
+    };
     let ended = settled(handle, deadline_us, get);
     let returned = match &ended {
         Some(Ok(completion)) if completion.outcome() == Outcome::Complete => Some(completion),
@@ -649,15 +725,15 @@ impl Service {
     }
 
     /// Runs the step `ask` through `handle` and returns its reply, or the loaded requests of a stop. WHAT A STEP PASSES ON states which endings pass. A CONTAINED RUNTIME ANSWERS ONE ERROR: where the runtime reads contained behind the step, `status` among the steps, the reply is the failed one whose code is `check:contained` and nothing else.
-    pub(crate) fn answer(&mut self, ask: Ask, handle: &Handle) -> Answer {
-        match self.stepped(ask, handle) {
+    pub(crate) fn answer(&mut self, ask: Ask, handle: &Handle, asker: &Asker<'_>) -> Answer {
+        match self.stepped(ask, handle, asker) {
             Answer::Reply(_) if handle.contained() => Answer::Reply(contained()),
             answer => answer,
         }
     }
 
     /// The step `ask` through `handle`, as [`answer`](Self::answer) runs it.
-    fn stepped(&mut self, ask: Ask, handle: &Handle) -> Answer {
+    fn stepped(&mut self, ask: Ask, handle: &Handle, asker: &Asker<'_>) -> Answer {
         Answer::Reply(match ask {
             Ask::Fill { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
@@ -665,6 +741,7 @@ impl Service {
                     (
                         object,
                         settled(handle, deadline_us, || {
+                            asker.holds()?;
                             lend_put(handle, object, deadline_us)
                         }),
                     )
@@ -689,7 +766,8 @@ impl Service {
                 // A first hit is of the `get` behind the put that met a change, and this put is a later one.
                 self.facts.remove("first_hit_us");
                 self.met_us = None;
-                let (ended, publisher, attempts, refused) = put_again(handle, object, deadline_us);
+                let (ended, publisher, attempts, refused) =
+                    put_again(handle, asker, object, deadline_us);
                 if let Some(publisher) = publisher {
                     self.kept(object, publisher, took_us);
                 }
@@ -710,7 +788,8 @@ impl Service {
                 let objects = fill.iter().chain(self.published.iter());
                 // A step ends at its deadline: a read at or behind it is not started, and a walk the deadline cut fails the step, whatever the reads it made read.
                 let started = |object: &Object| {
-                    (handle.now_us() < deadline_us).then(|| read(handle, *object, deadline_us))
+                    (handle.now_us() < deadline_us)
+                        .then(|| read(handle, asker, *object, deadline_us))
                 };
                 let reads: Vec<_> = objects.map_while(started).collect();
                 let text = joined(reads.iter().map(|read| read.fact.clone()));
@@ -741,7 +820,10 @@ impl Service {
             }
             Ask::Miss { seed, limit } => {
                 let (absent, deadline_us) = (Object::absent(seed), deadline(handle, limit));
-                let get = || handle.get(absent.key(), handle.now_us(), deadline_us);
+                let get = || {
+                    asker.holds()?;
+                    submit_get(handle, absent.key(), deadline_us)
+                };
                 let ended = settled(handle, deadline_us, get);
                 // The fact names the key that was read, so the check holds a miss to its own seed.
                 let text = format!("{}:{}", absent.name(), outcome(&ended));
@@ -756,7 +838,7 @@ impl Service {
                 threads,
                 gets,
                 limit,
-            } => self.concurrent(handle, seed, (threads, gets), limit),
+            } => self.concurrent(handle, asker, seed, (threads, gets), limit),
             Ask::Status => {
                 let status = Record::default();
                 let with =
@@ -764,15 +846,19 @@ impl Service {
                 self.facts.iter().fold(status, with).line("ok")
             }
             Ask::LoadedStop { seed, gets, limit } => {
-                return Answer::Stop(Loaded::begin(handle, seed, gets, limit));
+                return match Loaded::begin(handle, asker, seed, gets, limit) {
+                    Ok(loaded) => Answer::Stop(loaded),
+                    Err(unloaded) => Answer::Reply(unloaded),
+                };
             }
         })
     }
 
-    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then each distinct reading with the gets that gave it; the step passes where every get returned its object's exact bytes. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
+    /// The step `concurrent-gets`: `gets` gets of the fill set of `seed` from `threads` threads, each with a clone of `handle`. Thread `t` makes the gets `t`, `t + threads` and so on below `gets`, and get `g` reads object `g` modulo the fill set. The fact holds the two counts and then the distinct readings, each with the gets that gave it, as [`tallied`] bounds them; the step passes where every get returned its object's exact bytes. A worker makes no get at or behind the step's deadline, so a step cut there fails by its count, and the words give no fewer gets than threads, so each thread makes a get.
     fn concurrent(
         &mut self,
         handle: &Handle,
+        asker: &Asker<'_>,
         seed: u32,
         (threads, gets): (u32, u32),
         limit: Duration,
@@ -789,9 +875,9 @@ impl Service {
                         break;
                     }
                     let object = objects[get as usize % objects.len()];
-                    let read = read(&handle, object, deadline_us);
+                    let read = read(&handle, asker, object, deadline_us);
                     exact += u32::from(read.exact);
-                    *tally.entry(read.fact).or_insert(0_u32) += 1;
+                    tallied(&mut tally, &read.fact, 1);
                 }
                 (exact, tally)
             }
@@ -819,9 +905,9 @@ impl Service {
         let exact: u32 = tallies.iter().map(|(exact, _)| exact).sum();
         let mut readings = BTreeMap::new();
         for (fact, count) in tallies.iter().flat_map(|(_, tally)| tally) {
-            *readings.entry(fact.as_str()).or_insert(0_u32) += count;
+            tallied(&mut readings, fact, *count);
         }
-        let counted = |(fact, count): (&&str, &u32)| format!("{fact}:{count}");
+        let counted = |(fact, count): (&String, &u32)| format!("{fact}:{count}");
         let text = format!("{threads}/{gets};{}", joined(readings.iter().map(counted)));
         self.facts.insert("concurrent", text.clone());
         let us = began.elapsed().as_micros();
@@ -834,8 +920,8 @@ impl Service {
 pub(crate) struct Loaded {
     handle: Handle,
     prepared: String,
-    put: Result<Ticket, Refusal>,
-    gets: Vec<Result<Ticket, Refusal>>,
+    put: Result<Ticket, Unsent>,
+    gets: Vec<Result<Ticket, Unsent>>,
     sent: bool,
 }
 
@@ -843,17 +929,43 @@ impl Loaded {
     /// Submits the load through `handle`: the put first, of the fill set's largest object of `seed`, then `gets` gets. It keeps their tickets, waits for no terminal, and returns once the engine counted each get's first send, or at the step's limit: the engine counts a get where the transport took its first frame, and a finished turn publishes the count. A wait that ended at the limit still hands the load on for the stop; the reply then fails by the count that was not reached.
     ///
     /// The gets read the fill set's third object, of 200,000 bytes, which this call publishes ahead of the load and waits for, so a get the stop meets is one whose bytes are still arriving; that put also waits out a start that holds no session yet. The load follows once the table holds no entry of that put, so the engine has retired it and the load's requests find the session's slots free.
-    fn begin(handle: &Handle, seed: u32, gets: u32, limit: Duration) -> Self {
+    fn begin(
+        handle: &Handle,
+        asker: &Asker<'_>,
+        seed: u32,
+        gets: u32,
+        limit: Duration,
+    ) -> Result<Self, String> {
         let deadline_us = deadline(handle, limit);
         let [.., read, object] = Object::fill(seed);
-        let ended = settled(handle, deadline_us, || lend_put(handle, read, deadline_us));
+        let ended = settled(handle, deadline_us, || {
+            asker.holds()?;
+            lend_put(handle, read, deadline_us)
+        });
         // The outcome is kept and the completion dropped: a completion in hand keeps its entry, and the count below reads the request's own retirement.
         let prepared = outcome(&ended);
         drop(ended);
-        while handle.counters().entries_in_use > 0 && handle.now_us() < deadline_us {
+        // No number of the port is read here, so the snapshot asks the polling thread for no read of one.
+        while handle.counters_unnoted().entries_in_use > 0 && handle.now_us() < deadline_us {
             std::hint::spin_loop();
         }
-        Self::load(handle, prepared, (object, read), gets, deadline_us)
+        if let Err(unsent) = asker.holds() {
+            let code = match prepared.as_str() {
+                "Published" => "put",
+                _ => "prepared",
+            };
+            let pairs = Record::default()
+                .with("prepared", &prepared)
+                .with("put", unsent.fact());
+            return Err(reply(false, code, pairs));
+        }
+        Ok(Self::load(
+            handle,
+            prepared,
+            (object, read),
+            gets,
+            deadline_us,
+        ))
     }
 
     /// The load behind the put that prepared it, which ended as `prepared`: a put of `object` and then `gets` gets of `read`, each until `deadline_us`, and the wait for the count of each get's first send, which ends at that deadline at the latest. The count is read as its difference from the count ahead of the load, against the gets the table took, and whether it was reached is kept here, ahead of the stop: a count read behind the stop would be no witness of a get in flight.
@@ -865,16 +977,14 @@ impl Loaded {
         deadline_us: u64,
     ) -> Self {
         let sent = || {
-            let fetch = handle.counters().fetch;
+            let fetch = handle.counters_unnoted().fetch;
             fetch.map_or(0, |fetch| fetch.first_sends.iter().sum::<u64>())
         };
         let before = sent();
-        let ticket = |submitted: Result<Submitted, Refused>| match submitted {
-            Ok(submitted) => Ok(submitted.ticket),
-            Err(refused) => Err(refused.cause),
-        };
+        let ticket =
+            |submitted: Result<Submitted, Unsent>| submitted.map(|submitted| submitted.ticket);
         let put = ticket(lend_put(handle, object, deadline_us));
-        let get = |_| ticket(handle.get(read.key(), handle.now_us(), deadline_us));
+        let get = |_| ticket(submit_get(handle, read.key(), deadline_us));
         let gets: Vec<_> = (0..gets).map(get).collect();
         let asked = gets.iter().filter(|get| get.is_ok()).count() as u64;
         let counted = || sent() >= before.saturating_add(asked);
@@ -890,14 +1000,18 @@ impl Loaded {
         }
     }
 
-    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record: `ended` is whether the start ended by its rule for 0, which asks the record's publication with a verdict of `ok` and the lift of the start's mark of the boot. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the engine counted each get's first send ahead of the stop, the second count is lower than the first, the third stands between the first less the record's own share and the first at each of the first count's page sizes, and the record stands and the start's mark of the boot was lifted; a put the engine never admitted was never in flight, so it passes no more than a get that was not, and a get whose first frame the transport never took met no stop under load. The environment keeps up to its share of pages to the process's exit, so the third count inside that band is no reading of every page as free. The code names the first of these that does not hold, `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`.
+    /// A LOADED STOP REPLIES BEHIND THE END RECORD: the reply's line, formed behind the stop from each request's completion and from `end`, the start's end record: `ended` is whether the start ended by its rule for 0, which asks the record's publication with a verdict of `ok` and the lift of the start's mark of the boot. It holds how the put ahead of the load ended, the load's put's outcome and each get's, each with whether its admission was published, and the first, second and third count as the record spells them. It passes only where the put ahead of the load was published, the load's put and each get ended `Stopped` with its admission published, the engine counted each get's first send ahead of the stop, the second count is lower than the first, the third stands between the first less the record's own share and the first at each of the first count's page sizes, and the record stands and the start's mark of the boot was lifted; a put the engine never admitted was never in flight, so it passes no more than a get that was not, and a get whose first frame the transport never took met no stop under load. A frame that a post left uncertain counts as taken: the transport reports it as taken from its caller, and no count here tells it apart. The environment keeps up to its share of pages to the process's exit, so the third count inside that band is no reading of every page as free. The code names the first of these that does not hold, `prepared`, `put`, `get`, `sent`, `held`, `freed` or `end`.
     pub(crate) fn reply(self, end: &Record, ended: bool) -> String {
         // A CONTAINED RUNTIME ANSWERS ONE ERROR: a stop that was contained gave no request the stop's outcome.
         if self.handle.contained() {
             return contained();
         }
+        #[cfg(test)]
+        if let Some(told) = GRADED.take() {
+            told(ended);
+        }
         // Behind a proven stop every ticket answers, and a take removes its completion.
-        let met = |ticket: &Result<Ticket, Refusal>| {
+        let met = |ticket: &Result<Ticket, Unsent>| {
             let (stopped, admitted, outcome) = match ticket.map(|ticket| self.handle.take(ticket)) {
                 Ok(Taken::Done(completion)) => (
                     completion.outcome() == Outcome::Stopped,
@@ -906,7 +1020,7 @@ impl Loaded {
                 ),
                 Ok(Taken::Pending) => (false, false, "Pending".to_owned()),
                 Ok(Taken::Gone) => (false, false, "Gone".to_owned()),
-                Err(cause) => (false, false, format!("Refused{cause:?}")),
+                Err(unsent) => (false, false, unsent.fact()),
             };
             let admission = if admitted { "admitted" } else { "unadmitted" };
             Met {
@@ -994,7 +1108,7 @@ pub(crate) fn listening(state: &HeldDirectory) -> std::io::Result<UnixListener> 
     placed
 }
 
-/// Removes what an earlier start left of its staging directory in the state directory `state`: a directory at [`STAGING`] that an owner `trusted` admits owns, that neither its group nor others can write, that stands on the state directory's own mount, and that holds nothing or one socket named [`SOCKET`] that an owner `trusted` admits owns. Any other entry at that name is not a start's: it is read with no link followed, and the start is refused with the entry and what it holds as they stand.
+/// Removes what an earlier start left of its staging directory in the state directory `state`: a directory at [`STAGING`] that an owner `trusted` admits owns, that its group and others can neither read, write nor enter, as the mode 0700 of a start's own leaves it, that stands on the state directory's own mount, and that holds nothing or one socket named [`SOCKET`] that an owner `trusted` admits owns. Any other entry at that name is not a start's: it is read with no link followed, and the start is refused with the entry and what it holds as they stand.
 ///
 /// # Errors
 ///
@@ -1008,7 +1122,7 @@ pub(super) fn unstaged(state: &HeldDirectory, trusted: Trusted) -> Result<(), St
     };
     let refused =
         || format!("the state directory: its entry {STAGING} is no staging directory a start left");
-    if !entry.is_dir() || !owned(&entry, trusted) {
+    if !entry.is_dir() || !owned(&entry, trusted) || entry.mode() & 0o077 != 0 {
         return Err(refused());
     }
     let staging = state.subdirectory(name).map_err(unread)?;
@@ -1171,7 +1285,7 @@ pub(crate) fn served(
             break;
         }
         let answer = match Ask::of(line.trim_end_matches('\n')) {
-            Ok(ask) => service.answer(ask, handle),
+            Ok(ask) => service.answer(ask, handle, &Asker::of(&stream)),
             Err(_) => Answer::Reply(reply(false, "words", Record::default())),
         };
         match answer {

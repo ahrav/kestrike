@@ -7,13 +7,13 @@ use super::connect::{
     HELD, admit_fresh, attach_or_hold, connect_fresh, connect_restart, connect_single_fresh,
     connect_single_restart,
 };
-use super::connect_tests::{bound, isolated};
+use super::connect_tests::{PARKED_FOR, bound, isolated};
 use super::disk::{HostIdFailure, ROLLBACK_FREED, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Answer, Call, SCRIPT, Script, Scripted, calls, live_rings, ready_masks};
 use super::reach_tests::{KINDS, released, relocked};
 use super::stop_tests::unproven_registers;
-use crate::bind::DeviceKind;
-use crate::bind::authority_tests::Placement;
+use crate::bind::authority_tests::{Placement, Setup};
+use crate::bind::{DeviceKind, OwnerLock};
 use crate::failover::records::Reach;
 use crate::failover::restart::LocalSource;
 use crate::native::{
@@ -335,6 +335,16 @@ fn limits() -> ReservationLimits {
 
 type Connect = fn(&str, &mut ArenaRegistration<'_>, fn(&mut Script));
 
+thread_local! {
+    /// The state directory whose owner lock this thread's connect is lent.
+    static LENT: std::cell::RefCell<std::path::PathBuf> = const { std::cell::RefCell::new(std::path::PathBuf::new()) };
+}
+
+fn lent(setup: Setup) -> Setup {
+    LENT.set(setup.state.clone());
+    setup
+}
+
 fn unstopped(script: &mut Script) {
     enabled(ready_masks())(script);
 }
@@ -349,7 +359,7 @@ fn kept_unconnected(script: &mut Script) {
 }
 
 fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
-    let setup = bound(bdf);
+    let setup = lent(bound(bdf));
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
     SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
@@ -364,7 +374,7 @@ fn fresh(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Scr
 }
 
 fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
-    let setup = bound(bdf);
+    let setup = lent(bound(bdf));
     SCRIPT.with_borrow_mut(|script| script.registers.clear());
     SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
@@ -380,7 +390,7 @@ fn restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut S
 }
 
 fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
-    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let setup = lent(recorded_attach(1, Live::Recorded, bdf));
     let _assumed = assume_supplies(DeviceKind::Nvme);
     SCRIPT.with_borrow_mut(plant);
     let entry = setup.lock.mappings().unwrap().nvme.unwrap();
@@ -401,7 +411,7 @@ fn single_restart(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn
 }
 
 fn single_fresh(bdf: &str, registration: &mut ArenaRegistration<'_>, plant: fn(&mut Script)) {
-    let setup = recorded_owner_attach(3, bdf);
+    let setup = lent(recorded_owner_attach(3, bdf));
     let _assumed = assume_supplies(DeviceKind::Hdd);
     SCRIPT.with_borrow_mut(plant);
     let (host, lock) = (setup.host(), &setup.lock);
@@ -427,6 +437,8 @@ enum Ended {
     Returned,
 }
 
+/// How each connect ended under `plant`. A parked one sends its word from inside the park, which alone shows no
+/// park: [`PARKED_FOR`] behind the words each such thread still runs and its caller's owner lock is refused.
 fn ended_under(device: u8, plant: fn(&mut Script)) -> Vec<(String, Ended)> {
     let rows: [Connect; 4] = [fresh, restart, single_restart, single_fresh];
     let connects: Vec<_> = (0..)
@@ -435,7 +447,7 @@ fn ended_under(device: u8, plant: fn(&mut Script)) -> Vec<(String, Ended)> {
             let bdf = format!("0000:5c:{device:02x}.{function}");
             let address = bdf.clone();
             let (ending, ended) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
+            let worker = std::thread::spawn(move || {
                 let parking = ending.clone();
                 HELD.set(Some(Box::new(move |why: &str| {
                     let count = |call| calls().iter().filter(|&&made| made == call).count();
@@ -444,7 +456,7 @@ fn ended_under(device: u8, plant: fn(&mut Script)) -> Vec<(String, Ended)> {
                         disconnects: count(Call::Disconnect),
                         detaches: count(Call::Detach),
                     };
-                    parking.send(parked).unwrap();
+                    parking.send((parked, LENT.take())).unwrap();
                 })));
                 let (env, arena) = (
                     Environment::detached(),
@@ -452,16 +464,30 @@ fn ended_under(device: u8, plant: fn(&mut Script)) -> Vec<(String, Ended)> {
                 );
                 let mut registration = registration_tests::registered(&env, &arena);
                 connect(&address, &mut registration, plant);
-                ending.send(Ended::Returned).unwrap();
+                ending.send((Ended::Returned, LENT.take())).unwrap();
             });
-            (bdf, ended)
+            (bdf, worker, ended)
         })
         .collect();
-    connects
+    let ended: Vec<_> = connects
         .into_iter()
-        .map(|(bdf, ended)| {
+        .map(|(bdf, worker, ended)| {
             let ended = ended.recv_timeout(Duration::from_secs(30));
-            let ended = ended.unwrap_or_else(|error| panic!("{bdf}: {error}"));
+            let (ended, state) = ended.unwrap_or_else(|error| panic!("{bdf}: {error}"));
+            (bdf, worker, ended, state)
+        })
+        .collect();
+    std::thread::sleep(PARKED_FOR);
+    ended
+        .into_iter()
+        .map(|(bdf, worker, ended, state)| {
+            if ended != Ended::Returned {
+                assert!(!worker.is_finished(), "{bdf}: the park ended");
+                let lock = OwnerLock::acquire_unswept(&state).map(drop);
+                let refused = lock.map_err(|error| error.kind());
+                let held = Err(std::io::ErrorKind::WouldBlock);
+                assert_eq!(refused, held, "{bdf}: the caller's lock went back");
+            }
             (bdf, ended)
         })
         .collect()

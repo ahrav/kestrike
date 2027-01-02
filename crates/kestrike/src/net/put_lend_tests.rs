@@ -8,9 +8,13 @@ use super::datagram::PeerId;
 use super::frame::{Direction, Header, Kind, Status, VERSION};
 use super::owner::HELD_PLACES;
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::packet::PacketUse;
 use super::put::{RESEND_COMPARISONS, RESEND_DIGESTS};
+use super::put_ebs_checks_tests::{check_on, checked};
 use super::put_tests::{Scene, cancel, error, prepare, request, scene_roomy};
+use super::put_turn_tests::Held;
 use crate::storage::WorkBudget;
+use crate::storage::owner_fixture::captured_writes_from;
 
 const PEER: usize = 1;
 const OTHER: usize = 0;
@@ -379,6 +383,105 @@ fn a_cancel_with_the_writes_out_keeps_the_packets_until_the_writes_end() {
         assert_eq!(errors(&scene.replies(PEER)), [Status::Cancelled]);
         assert!(!scene.visible(NAME), "nothing is stored");
     });
+}
+
+fn free(scene: &Scene<'_, '_>) -> u32 {
+    scene.owner.receive_pool().report().free
+}
+
+/// Writes over every byte of each free packet, as datagrams that came in next would.
+fn overwrite_free(scene: &Scene<'_, '_>) {
+    let pool = scene.owner.receive_pool();
+    let mut taken = Vec::new();
+    while let Ok(mut packet) = pool.acquire(PacketUse::Control) {
+        packet.buffer_mut().fill(0xEE);
+        taken.push(packet);
+    }
+}
+
+/// The upload's one write command lists both of its packets, and the checking thread has their bodies, when the peer
+/// cancels. The device and the checks return the packets in either order. Until the second of the two does, no packet
+/// is free, and the one that still reads finds the bodies as they came: the record's header is 120 bytes and the body
+/// follows it on the device. A form that gives a packet back at the cancel, or at the first of the two returns, lets
+/// the next datagram write over what the other reads.
+#[test]
+fn a_cancelled_upload_s_listed_packets_stay_as_they_came_until_the_device_and_the_checks_return_them()
+ {
+    for device_first in [true, false] {
+        scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+            check_on(&mut scene, 1);
+            scene.owner.lend_ahead(true);
+            let object = payload(SMALL, 4117);
+            let (at, serial) = ready_small(&mut scene, &object);
+            let (rest, lists) = (free(&scene), scene.owner.volume_report().write_lists);
+            let mut verdicts = Some(Held::hold());
+            scene.control.clear_capture();
+            for index in 0..2 {
+                let (header, body) = piece(&mut scene, at, serial, (&object, 8072), index);
+                scene.inject_edited(PEER, &header, &body, |_| {});
+            }
+            scene.polls(2);
+            let listed = scene.owner.volume_report().write_lists - lists;
+            assert_eq!(
+                (
+                    listed,
+                    scene.owner.held_by_checks().len(),
+                    rest - free(&scene)
+                ),
+                (1, 2, 2),
+                "premise: one command lists the packets that the checks hold"
+            );
+            let capture = scene.control.capture();
+            let commands: Vec<_> = captured_writes_from(&capture, 0).collect();
+            let [(_, range)] = commands[..] else {
+                panic!("premise: one write command: {commands:?}")
+            };
+            let stop = scene.frame(PEER, Kind::PutCancel, at, NAME, cancel(serial));
+            scene.inject(PEER, &stop);
+            scene.polls(2);
+            assert_eq!(errors(&scene.replies(PEER)), [Status::Cancelled]);
+            overwrite_free(&scene);
+            let on_device = |scene: &Scene<'_, '_>| {
+                let written = scene.control.device(range.start() as usize + 120, SMALL);
+                assert!(written == object, "device first {device_first}");
+            };
+            if device_first {
+                scene.turns(4);
+                on_device(&scene);
+            } else {
+                checked(&scene);
+                verdicts = None;
+                scene.polls(2);
+                assert_eq!(scene.owner.held_by_checks().len(), 0, "the checks ended");
+            }
+            assert_eq!(
+                rest - free(&scene),
+                2,
+                "device first {device_first}: the other still reads both packets"
+            );
+            overwrite_free(&scene);
+            if device_first {
+                let bodies = [&object[..8072], &object[8072..]];
+                let held = scene.owner.held_by_checks();
+                assert_eq!(held.len(), 2);
+                assert!(
+                    bodies
+                        .iter()
+                        .all(|body| held.iter().any(|hold| hold.bytes() == *body))
+                );
+                checked(&scene);
+            }
+            drop(verdicts);
+            scene.turns(4);
+            on_device(&scene);
+            assert_eq!(
+                (free(&scene), leased(&scene), scene.live()),
+                (rest, 0, 0),
+                "device first {device_first}"
+            );
+            assert!(!scene.visible(NAME), "nothing is stored");
+        });
+    }
 }
 
 /// The fifth accepted fragment takes the upload past its window before cancellation.

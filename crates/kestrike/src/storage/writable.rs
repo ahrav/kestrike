@@ -287,7 +287,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     ahead: Option<bool>,
     /// Whether the admission that [`offered`](Self::offered) passed for an earlier piece of this call stands for the next piece. On a fill that sends ahead, a piece that ends a segment and a copied piece clear it.
     admitted: bool,
-    refuted: bool,
+    pub(super) refuted: bool,
     kept: KeptTail,
     promise: Option<TailPromise<'s>>,
     /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
@@ -1461,6 +1461,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Ok(())
     }
 
+    /// Takes `piece` as [`receive`](Self::receive) takes bytes. The caller learns of no copy, so its turn's copy budget pays for none of this one. Where the volume lists packets, two such copies are left, by reading: on `ebs` the 32nd piece of a body that one command carries whole, past the 31 that a command lists, which is 172 bytes of a body of 253,888, and the last piece of a body on a shared tail page.
     fn copy_lent<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,

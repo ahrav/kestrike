@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 192 |
+| Revision | 193 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -320,8 +320,8 @@ the bind has its inputs, its refusals and its verdict in
     `/sys/class/iommu:`, the parameter's line ends in `Y`, and `{bind_host}` stands on the no-IOMMU allowlist
     `{no_iommu_allowlist}`;
   - `vfio-pci driver: listed`;
-  - with no guest IOMMU, `CmaTotal:` and a count of `0 kB` behind `/proc/meminfo:`, or nothing there, as under a
-    kernel built without contiguous memory; and `/proc/sys/vm/enable_soft_offline: 0`, or
+  - with no guest IOMMU, `CmaTotal:` and a count of `0 kB` behind `/proc/meminfo:`, or `Hugepagesize:` and a count
+    alone there, as under a kernel built without contiguous memory; and `/proc/sys/vm/enable_soft_offline: 0`, or
     `No such file or directory` behind both files of `/proc/sys/vm`, as under a kernel built without the handling
     of memory failures. With a guest IOMMU the three lines judge nothing;
   - `namei` prints the manifest's path and one line for each name on the way to it, each line but a link's,
@@ -386,7 +386,9 @@ the bind has its inputs, its refusals and its verdict in
   `/proc/sys/vm/enable_soft_offline:`, that file absent beside a `memory_failure_recovery` that reads, or an error of
   the read of `/proc/meminfo` or of the switch. Make no bind, and take
   [the act for a host whose kernel can move its huge pages](#a-host-whose-kernel-can-move-its-huge-pages): the tool
-  would bind on such a host, and each start behind the bind would refuse it. Each other such output shows a state the tool refuses ahead of every driver write, but
+  would bind on such a host, and each start behind the bind would refuse it. Behind `/proc/meminfo:` neither
+  `CmaTotal:` nor `Hugepagesize:` shows a read that ended early and no absent memory, and a start refuses it as well:
+  run the block again, and escalate where it reads so once more. Each other such output shows a state the tool refuses ahead of every driver write, but
   for a mount under `/sys/bus`, `/sys/class` or `/sys/module` over no path the tool reads and a second sysfs mount
   at `/sys`, which step 2's read refuses, and but for the block's lines on the manifest's path: the tool judges the
   owner and mode of the manifest it opens and the type of the file system it stands on, and neither the names on
@@ -451,7 +453,7 @@ the bind has its inputs, its refusals and its verdict in
   first is an attempt that is abandoned. An attempt is abandoned only
   where no `kestrike-bind` command of it runs: none was started, or the one that was started returned with the
   controller on `nvme`. The second is an attempt that step 4 ended with a release that printed `released` and
-  exited 0 within its wait, and with no escalation: the handoff and the two proofs below hold for it as they stand. Where
+  exited 0 within its wait, and with no escalation: the handoff and the three proofs below hold for it as they stand. Where
   step 4 ended in an
   escalation, the services stay stopped, and their hand-back is `{escalation_owner}`'s. An item of step 3's
   Deviation that keeps the services stopped holds over this rule until
@@ -463,7 +465,7 @@ the bind has its inputs, its refusals and its verdict in
   handoff of that volume asks: for a shard's planned move that is the runbook RB-handoff, and this runbook
   names no proof and no procedure of its own for it. Where nobody vouches that no other host serves the
   volume, the service stays stopped and the operator escalates to `{escalation_owner}`. A stopped service is
-  handed back only where that handoff stands and both of these are shown. First, the
+  handed back only where that handoff stands and these three are shown. First, the
   controller of every volume the service opens on `{bind_host}`, this attempt's volume among them, is on `nvme`
   by its driver link: for each such volume this step's first block, run in a root shell of its own with that
   volume's ID in the place of `{volume_id}`, prints what it prints for a volume on `nvme` and nothing else:
@@ -486,14 +488,25 @@ the bind has its inputs, its refusals and its verdict in
   finishes behind its word and ahead of the service's start is the hazard itself. A look for a running
   `kestrike-bind` does not show it either: an operator who stands behind step 2's read has started no tool
   yet, and a service handed back then can open that owner's namespace behind the read that showed it unheld.
+  Third, which volume each device name of the service now means. The kernel gives a controller that comes back
+  to `nvme` the name that is free then, so `/dev/nvme1n1` can name another volume than it did ahead of the
+  stop, with every block whole: a service that opens its data and its journal by two such names can open them
+  changed for one another, and it then writes the one over the other. So for each device that the service's
+  configuration, its unit or its mounts name, the operator writes down its role, the volume ID that holds that
+  role's data by the service's own record, and the volume whose block printed that name among its device
+  lines. A name that is itself made from the volume's serial, a file system's UUID or its label is followed
+  with `readlink -f` or `blkid` to the device it means now, and that device stands in the same way. The two
+  volume IDs of each role are equal, or the service is not started.
   The hand-back keeps one order. Every agreement is in force, with each clearance it states, the handoff of
   each volume the service opens is vouched, and no stop of
   step 3's Deviation and no pending
-  retry holds the service; then every block is run; then the service is started; then this operator reports
+  retry holds the service; then every block is run; then each role's two volume IDs are held beside each other
+  over those same lines; then the service is started; then this operator reports
   the start to each operator that agreed, which discharges the agreements. Each agreement is a wait of
   its own, on the operator's clock, from the request to that operator's word. Where the volumes a service
   opens or their owners cannot be
-  named, where the handoff of a volume the service opens is not vouched for, where a block prints anything
+  named, where the handoff of a volume the service opens is not vouched for, where the volume that holds a
+  role's data is not known or a role's two volume IDs differ, where a block prints anything
   else than those lines or has not returned within `{bind_wait}` of its
   start, where two blocks name one controller, where an agreement or a clearance it states has not come within
   `{bind_wait}`, or where one cannot be kept until the service is started, the service stays stopped: start
@@ -577,9 +590,8 @@ else
 fi
 printf '/sys/class/iommu: %s\n' "$(LC_ALL=C ls -A /sys/class/iommu 2>&1 | sed 's/^ls: .*: //' | paste -s -d ' ')"
 say /sys/module/vfio/parameters/enable_unsafe_noiommu_mode
-printf '/proc/meminfo: %s\n' "$(LC_ALL=C grep '^Cma' /proc/meminfo 2>&1 | paste -s -d ' ')"
-say /proc/sys/vm/enable_soft_offline
-say /proc/sys/vm/memory_failure_recovery
+printf '/proc/meminfo: %s\n' "$(LC_ALL=C grep -e '^Cma' -e '^Hugepagesize:' /proc/meminfo 2>&1 | paste -s -d ' ')"
+say /proc/sys/vm/enable_soft_offline; say /proc/sys/vm/memory_failure_recovery
 [ -d /sys/bus/pci/drivers/vfio-pci ] && echo "vfio-pci driver: listed" || echo "vfio-pci driver: not listed"
 if case $manifest in /*) false ;; *) true ;; esac; then
   echo "manifest: no absolute path"
@@ -2364,7 +2376,7 @@ What the read does not see:
       ([The bind at boot](#the-bind-at-boot)), or one start of that directory's owner whose line ends
       `the next start goes on`, behind which a bind and a release are open again: stop, and escalate to
       `{escalation_owner}` with the output for the reboot, which
-      [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) asks for by its step M1.
+      [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) asks for by its step M1. Where the newest end of that directory's supervisor reads `exit=9`, take neither way and ask for no reboot: stop, and end this step by that step M1's row of `exit=9`, which says what to escalate.
       Every other line that opens `kestrike-bind: Marked:` names an entry that does not read as the mark of
       another boot and carries the line that an owner's start prints for it: the table of that step M1 gives
       what the line asks, and the tool wrote nothing.
@@ -2410,7 +2422,7 @@ What the read does not see:
       `{escalation_owner}` with the output: the tool takes the interface only while no class holds an entry, and
       entries taken away by hand come back, since the image's network service writes them again until the
       deployment takes the interface out of that service ([An ENI that the image's network service configures](#an-eni-that-the-images-network-service-configures));
-      no run recorded here shows that on an ENI ([What has been run](#what-has-been-run)). Where all three read `none`, this run's
+      one run recorded here shows that of an ENI's main-table default route ([What has been run](#what-has-been-run)). Where all three read `none`, this run's
       listings held no entry of them; the escalation is the same.
     - `kestrike-bind: Eni(Attribute("local-ipv4s"))`: the cause states the rule of the ENI's one address, which
       the instance metadata names and the interface holds, with the `ip` listing of the interface's addresses.
@@ -2529,8 +2541,8 @@ What the read does not see:
   started on `{bind_host}`, as this step's Precondition states for a bind; where that cannot be
   kept, run no release and escalate the same way. A vouch for the directory is a condition ahead of
   every release as well: whoever can restore or maintain the state directory the release names vouches
-  that the directory, its record and the device's assignment stand unreplaced from the read of the record
-  that the release rests on through the release's return, with no restore and no maintenance of the
+  that the directory, its record and the device's assignment stand unreplaced from the start of the bind that
+  wrote the record through the release's return, and not from the read of the record alone, with no restore and no maintenance of the
   directory or of its mappings file, no other write of them, and no change of the device attached at the
   recorded address. The release names the directory and acts on the record it then finds,
   which a restore can have put there with no bind and no release. Where that vouch is not given, leave the
@@ -2761,9 +2773,13 @@ What the read does not see:
   unregistration or detach has ended abruptly. An escalation of custody that stands open from an earlier
   invocation carries forward and bars the release. The account names as well what starts the owner, a
   unit's supervisor and a launcher among them; and that no owner of the shard is started on `{bind_host}`, by
-  a supervisor either, from this operator's request at entry until this operator reports the release returned
-  or the step ended
-  with none: a start between the refusal's print and that request is an invocation of the account. An earlier
+  a supervisor either, from this operator's request at entry until this operator reports a release that
+  printed `released` and exited 0 within its wait. Where the step ends in any other way, the hold on new
+  starts stays in force behind this operator's report, and a word of `{escalation_owner}` alone ends it, which
+  names what shows the controller stopped and detached. The end of the owner's process does not end it: a start
+  needs no release and no bind, since the record and the binding still stand, and the locks of a dead owner are
+  free, so a new owner would attach a controller that can still write into the memory of the dead one. A start
+  between the refusal's print and that request is an invocation of the account. An earlier
   invocation whose custody is not shown ended, as a parked invocation that was killed,
   a launcher that
   is not accounted for and a hold on new starts that cannot be kept are each a veto on the release.
@@ -2778,8 +2794,9 @@ What the read does not see:
   stands open on the binding, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
   read that holds `no answer inside the read's bound` or `unread:` in a value's place is a read that was not
   made, under its `driver:` or `override:` label and at the inspector's exit 0 as well. It needs as well
-  the vouch for the directory that step 3's Rollback sets ahead of every release, which runs here from that
-  read. Whoever can restore or maintain
+  the vouch for the directory that step 3's Rollback sets ahead of every release, which runs here from the
+  start of the bind that printed `bound`, and not from that read alone: the read shows no saved setting of the
+  ENI, so a record restored between the bind and the read prints the same lines. Whoever can restore or maintain
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
   returned or the step ended with none. Where it is not given inside that bound, the Deviation's clause on
@@ -2830,7 +2847,8 @@ What the read does not see:
   print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
   and on a word that did not come. The hold on new starts, which the request at entry asks for, stays in
   force through the
-  release's return, whatever the clock reads. The release has a wait of its own: `{bind_wait}` from the start
+  release's return, whatever the clock reads, and behind an end with no release, or with one that did not print
+  `released`, until the word of `{escalation_owner}` that the Action names. The release has a wait of its own: `{bind_wait}` from the start
   of its
   command to its confirmed return.
 - **Deviation:** each outcome of the reads and of the release has one clause below, and none has two. A clause
@@ -2965,7 +2983,8 @@ What the read does not see:
   `not taken, custody notice` for each read that a notice at the first made needless; the second read's
   commands as run, with their output, their exit statuses and their start and end times; the owner's
   operator's confirmation and account, each with its
-  time and who gave it, or that none came, and the report that ended the hold on new starts, with its time;
+  time and who gave it, or that none came, and the report or the word of `{escalation_owner}` that ended the
+  hold on new starts, with its time, or that the hold stands;
   the vouch for the directory where it was asked, with its time and who gave it, or that none came, and the
   report that ended the hold on the directory, with its time, and `not applicable` for the vouch and for the
   directory's hold behind every refusal that this step can make no release for;
@@ -3024,6 +3043,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `KESTRIKE_SOAK_RECEIPT names the soak-store/<name> record` whatever the directory is called, and where
   `bind.lock` does it refuses a record's name, with `names the <name> record`; behind either line, put the
   receipt in a directory outside the state directory that holds none of the three.
+  It refuses the names `watermark` and `shard-1` in every directory, an empty one too, with the first line: give
+  the receipt another name.
 - Its eight required bounds: `KESTRIKE_N_REG`, a count of registrants from 1 to 4,094, so the Extended Report
   of `64 + 64 * (N_REG + 1)` bytes fits the driver's largest command of 262,144 bytes, and 8 or more for a
   Report that is conclusive for a volume record's pairs; `KESTRIKE_N_RESV`, exactly 2; `KESTRIKE_T_REPORT`, `KESTRIKE_T_PA`,
@@ -3106,8 +3127,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   of the order of two runs or of a run and another event; one cut line for each window; the
   lifecycle line, whose `metadata_failed` counts the metadata commands that ended failed, a write the volume
   then wrote again among them, so that a count above 0 beside a pass says the device failed a write; and last, behind the teardown, the `concluded` line, which reads `passed`, `failed` with the
-  failure, or `error` with the error. A run may attach twice: under a largest transfer below 262,144 bytes
-  whose buffer holds the record chunk it stops its first controller and attaches again under the shape that
+  failure, or `error` with the error. A run may attach twice: under a largest transfer below the buffer
+  of the volume's kind, 131,072 bytes on `nvme` and 262,144 on `ebs` and `hdd`, whose own buffer holds the record
+  chunk it stops its first controller and attaches again under the shape that
   transfer selects, writes one run line, behind the second attach, and writes none where it is refused ahead
   of that line, between the two attaches or behind the second. A receipt of a build that wrote no `attach` member holds the other members alone. A line
   `kestrike-soak: identity:` says that the second attach did not name the serial and the namespace that the
@@ -3254,13 +3276,14 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `{escalation_owner}` ahead of the first soak.
 - The pages: the soak's arena maps three 2 MiB hugepages on NUMA node 0 on kind `nvme`, six on `ebs` and eleven on `hdd`,
   at every `KESTRIKE_N_REG` the run admits;
-  in IOMMU mode its registration needs a memlock limit of at least the arena's extent, 6 MiB, 12 MiB or 22 MiB, with room beside
-  it for the memory DPDK itself locks for the device. That limit is the soft `RLIMIT_MEMLOCK` of the running
+  its registration needs a memlock limit of at least the arena's extent, 6 MiB, 12 MiB or 22 MiB, with room beside
+  it for the memory DPDK itself locks for the device, in IOMMU mode and without an IOMMU alike: there the process pins
+  the arena through `io_uring`, which the kernel holds to the same limit. That limit is the soft `RLIMIT_MEMLOCK` of the running
   thread, and a thread that holds `CAP_IPC_LOCK` effective in the initial user namespace has none; the
   capability in a child user namespace keeps the soft limit. DPDK's own allocations draw from the same
   hugepage pool: six runs on one `io2` volume, under an arena of four pages, had six 2 MiB hugepages in use at the
   most. No run has read the pool under the present arena, and none has measured
-  the memlock limit, since that host has no IOMMU. An `arena:` line whose `Map` failed for lack of memory, or whose
+  the memlock limit of IOMMU mode, since that host has no IOMMU. An `arena:` line whose `Map` failed for lack of memory, or whose
   `Populate` failed with a bad address, names the pages asked for, their size, the nodes and the error, and,
   unless it holds the words `arena rollback retained`, the act: reserve that many free pages of that
   size on those nodes beyond the environment's draw, or raise the limit of the process's hugetlb control group
@@ -3271,7 +3294,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
-  well. Where the soak's DMA policy and the host's IOMMU and VFIO modes admit no address mode, a run and the
+  well. One with `Pin` on a host with no IOMMU words its cause: where that is the limit on locked memory, raise it to
+  the extent and run again, and escalate with any other. Where the soak's DMA policy and the host's IOMMU and VFIO modes admit no address mode, a run and the
   acceptance mode that reach that check each end there, with no storage and no arena built and the native
   environment not started, on a line that names the policy and the posture the host showed. A run has opened
   its receipt and its `soak-store` by then, so the copy of the store behind each run is owed behind this one as
@@ -3299,8 +3323,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   allow the run a CPU below 128 and one CPU more, and run again. A line `kestrike-soak: environment: <error>`,
   with no `core` behind `environment`, names no act: keep it and escalate to `{escalation_owner}`.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
-  effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
-  transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
+  effective queue that takes fewer commands than the selected shape's table, which holds 24 on
+  `nvme`, and on `ebs` and `hdd` 16 at a largest transfer of 262,144 bytes or more and 24 at a smaller one whose
+  buffer holds the record chunk; where both hold, the
   transfer's line stands. No input changes the
   shape, and each run spends a soak store attempt: stop soaking this volume, keep the line and escalate to
   `{escalation_owner}`.
@@ -3783,27 +3808,57 @@ every device of the `ena` driver writes all three for a secondary ENI, and a bin
   device from `vfio-pci` to `ena`.
 - `/usr/lib/systemd/network/80-ec2.network` matches every device of that driver and sets `DHCP=yes`, so
   `systemd-networkd` takes the device's address and a default route from the subnet's lease and renews them.
-- `/usr/share/amazon-ec2-net-utils/lib.sh`, which that unit runs through `setup-policy-routes`, writes
-  `/run/systemd/network/70-<name>.network` with a route metric for the device, a route table of its own and,
-  for a secondary ENI, a rule for each of its local addresses. `refresh-policy-routes@<name>.timer` runs it
-  again 30 seconds behind the unit's start and 60 seconds behind each run.
+- `/usr/share/amazon-ec2-net-utils/lib.sh`, which that unit runs through `setup-policy-routes`, links
+  `/run/systemd/network/70-<name>.network` to `80-ec2.network` and writes drop-ins beside it: a route metric for
+  the device, the routes of a table of its own and, for a secondary ENI, a rule for each of its local addresses.
+  `refresh-policy-routes@<name>.timer` runs it again 30 seconds behind the unit's start and 60 seconds behind
+  each run.
 
-Entries taken away by hand come back: the service writes them again at a lease renewal or a refresh, and again
-when the device returns at a release. The deployment takes a dedicated ENI out of that service ahead of its
-first bind, and keeps it out, by two acts. One `.network` file in `/etc/systemd/network/`, named to sort ahead
-of `70-<name>.network` and of `80-ec2.network`, as `10-kestrike-eni.network` does, matches the ENI by its MAC
-(`MACAddress=` under `[Match]`, with the `mac` the instance metadata lists for the ENI, which stays the ENI's
-where its device name changes) and holds `Unmanaged=yes` under `[Link]`: `systemd-networkd` then leaves the
-device as a bind and a release leave it. One file serves one ENI: a second owner's ENI written under the same
-name takes the first one's entry away, and at the next boot the first one's bind refuses with `Eni(Management)`.
-And the udev rule's `policy-routes@<name>.service`, with its timer,
-is kept off that device, so that the unit writes no configuration for it. How it is kept off across each `add`
-of the device, a release's among them, is not chosen: `{escalation_owner}` names it ahead of the run that
-validates both acts ([What has been run](#what-has-been-run)). The deployment then sets what the
-service set: the device's one address, which is the `local-ipv4s` address the instance metadata names for the
-ENI, under a `metric` of its own (`kestrike-bind --help`), with its routes to the peers. A bind of a device
-that does not hold that address refuses with `Eni(Attribute("local-ipv4s"))`. None of these acts is an act of
-step 3: an operator who meets one of the refusals escalates, as step 3's Deviation states.
+Entries taken away by hand come back: a renewal of the device's lease writes its default route again, and a
+release returns the device by an `add`, which starts the service's unit for it again. The deployment takes a
+dedicated ENI out of that service ahead of its first bind, and keeps it out, by two acts. One `.network` file in
+`/etc/systemd/network/`, named to sort ahead of `70-<name>.network` and of `80-ec2.network`, as
+`10-kestrike-eni.network` does, matches the ENI by its MAC (`MACAddress=` under `[Match]`, with the `mac` the
+instance metadata lists for the ENI, which stays the ENI's where its device name changes) and holds
+`Unmanaged=yes` under `[Link]`: `systemd-networkd` then leaves the device as a bind and a release leave it. One
+file serves one ENI: a second owner's ENI written under the same name takes the first one's entry away, and at
+the next boot the first one's bind refuses with `Eni(Management)`. The user `systemd-network` has to be able to
+read the file (mode 0644), and `networkctl reload` makes the service read it. That command exits 0 also where
+the service could not open the file, so read `networkctl list` behind it: the device reads `unmanaged`, and
+`systemd-networkd` has taken away the address and every route that it had set there. Where it still reads
+`configured`, the journal of `systemd-networkd` says why, and the second act waits.
+
+And the udev rule's `policy-routes@<name>.service`, with its timer, is kept off that device by a mask of the
+device's three units behind that reading:
+`systemctl mask --now policy-routes@<name>.service refresh-policy-routes@<name>.timer refresh-policy-routes@<name>.service`.
+`--now` stops them, and a mask alone leaves them at work. Behind it
+`systemctl show --property LoadState --property ActiveState` of each of the three reads `masked` and `inactive`,
+and `ip route show table all` and `ip rule show`, with `ip -6` as well, each read whole, show no entry of the
+three classes: an `unmanaged` device can still hold a rule that the units had written, and the deployment takes
+such an entry away ahead of the first bind, which refuses it. At each `add` of the device, a release's among
+them, the rule's own start then fails, and the journal holds a line of the udev worker that says so. The mask
+goes by the device's name and does not hold a device that returns under another one. One run on one host played
+both acts ([What has been run](#what-has-been-run)).
+
+The deployment then sets what the service set: the device's one address, which is the `local-ipv4s` address the
+instance metadata names for the ENI, under a `metric` of its own (`kestrike-bind --help`), with its routes to
+the peers. For peers inside the ENI's subnet the kernel's own route of that address is the route to them. A
+release sets the recorded address, its metric, the MTU and the link's state again. A reboot leaves a device that
+is out of the service down, with no address and with the driver's own MTU: each boot sets the link up, its MTU
+and the address, ahead of the bind. The service's alternative names of the link, `eni-<id>` and
+`device-number-<n>`, are gone behind a release and behind a reboot, so a unit that sets the device up finds it
+by the ENI's MAC and by neither name. A bind of a device that does not hold that address refuses with
+`Eni(Attribute("local-ipv4s"))`. None of these acts is an act of step 3: an operator who meets one of the
+refusals escalates, as step 3's Deviation states.
+
+On a host whose network service still configures an ENI that a release gives back, two releases stand apart: start
+the next release of an ENI no sooner than 5 seconds behind the moment at which `ip -4 -br addr show dev <name>`
+shows the address of the one given back. In each return that was watched the service took the address with its
+routes, gave them up and took them again, twice within a few seconds and the last time under another metric. A
+release reads the routes of the whole host and wants two reads that agree and hold every route of the reads before
+them. One that reads in that time can refuse with `network failed: no two runs of the settled listing run ...`, and
+its own ENI then stands on `ena` with its record kept. The wait is no bound of the service: a release that still
+refuses so runs again 5 seconds later. An ENI that the service leaves alone has no such time.
 
 ## A host whose kernel can move its huge pages
 
@@ -3837,8 +3892,11 @@ read failed. No item of the act below lifts that refusal, and `cma=0` with a boo
 line names, and start the process where the kernel's own file reads. Take the act below for the readings that show
 an open road: a count behind `CmaTotal:`, `vm.enable_soft_offline = 1`, and a kernel that has no such switch.
 
-On each host with no guest IOMMU, make this act ahead of the install of a build that asks: an upgrade makes no bind and
-reads neither setting, and behind it each start on such a host is refused until the act is done.
+Run the second block of [step 1](#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace) on each host
+with no guest IOMMU ahead of the install of a build that asks: an upgrade makes no bind and reads neither setting, and
+behind it each start on a host with an open road is refused until the act below is done. A host whose block prints both
+readings as its Expected invariant states them has no open road and needs no act. A kernel with neither file of
+`/proc/sys/vm` is such a one: it offlines no page, and it has no switch to write.
 
 A start of an owner or of `kestrike-client` on such a host is refused as well where its program was linked over a
 native install without the patch `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`: its line holds
@@ -3850,8 +3908,11 @@ switch exists, item 1 is the whole act: behind it, stop and start each process o
 boot: such an owner is of a build that did not ask, or a setting changed behind its start, and its pages can move
 while it serves.
 
-1. As root, keep the switch across boots and set it now:
-   `printf 'vm.enable_soft_offline = 0\n' > /etc/sysctl.d/90-kestrike-huge-pages.conf && sysctl -w vm.enable_soft_offline=0`.
+1. As root, keep the switch across boots, with the file and its directory on the disk, and set it now:
+   `f=/etc/sysctl.d/90-kestrike-huge-pages.conf; printf 'vm.enable_soft_offline = 0\n' > "$f" && sync "$f" /etc/sysctl.d && sysctl -w vm.enable_soft_offline=0`.
+   Then `grep -ls enable_soft_offline /etc/sysctl.conf /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf`
+   names this file alone. Where it names another as well, a boot can take that one's value: give that file's line the
+   value 0 too, or take the line out.
    Where `/proc/sys/vm/enable_soft_offline` is absent beside a `memory_failure_recovery` that reads, the kernel
    offlines such pages and has no switch: Linux 6.11 is the first release with one. Boot a kernel that has it in
    item 4.
@@ -4122,8 +4183,8 @@ is stopped stays down.
    that the file lacks, the command takes the value that the service manager's own environment holds for
    it, where `systemctl show-environment` prints one (What has been run). Write each path of the file as an
    absolute path, each `--other-state-dir` among them: the service manager starts the tool in `/`, the tool
-   takes a relative path from its working directory, and a relative `--other-state-dir` then names another
-   directory than it named in the shell of the bind by hand, whose record the consult does not read.
+   takes a relative path from its working directory, and a relative `--other-state-dir` would name another
+   directory than it named in the shell of the bind by hand. The tool refuses such a one with exit 2.
 
    Each line also reaches the tool as one string of its environment, the name, `=` and the value, and on a host
    of 4,096-byte pages the kernel takes no such string above 131,072 bytes with its end byte: a longer line ends
@@ -4175,9 +4236,10 @@ is stopped stays down.
    Where the record names an ENI, install the unit only on a host whose configuration, at each boot and ahead
    of this unit, gives the ENI its address and writes no main-table default route, no route of another table
    and no rule that names it: a bind takes the ENI only while none of the three classes holds an entry
-   (`kestrike-bind --help`), `network-online.target` shows neither, and no run shows what keeps a network
-   service from writing them again (What has been run). Where a unit of the deployment configures the ENI,
-   name it as `After=<unit>` in the same drop-in. A bind of the volume alone needs no state of an ENI.
+   (`kestrike-bind --help`), `network-online.target` shows neither, and the section on an ENI that the image's
+   network service configures states what keeps that service from writing them again. Where a unit of the
+   deployment configures the ENI, name it as `After=<unit>` in the same drop-in. A bind of the volume alone
+   needs no state of an ENI.
 4. In each unit of `{namespace_units}` write `Requisite=kestrike-bind.service` and `After=kestrike-bind.service`
    under `[Unit]` and
    `WantedBy=kestrike-bind.service` under `[Install]`, and enable that unit, where it was enabled ahead of the
@@ -4195,8 +4257,11 @@ is stopped stays down.
    the list by the same lines.
 5. Where each condition of the install is answered yes: run `systemctl daemon-reload`, then
    `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`, which prints no line that names
-   `kestrike-bind.service`, then `systemctl enable kestrike-bind.service`. Start the unit in no way in the boot
-   of its install: the record there is of this boot, and a start refuses it.
+   `kestrike-bind.service`, then `sync -f <path>` for each file that item 4 changed, each of which has to exit 0
+   (a `sync` without a path ends with 0 also where a write failed), then `systemctl enable kestrike-bind.service`.
+   This puts the lines of item 4 on their disks first: a power cut behind an enablement alone can keep the unit's
+   link and lose those lines, and at the next boot a consumer then starts beside the bind. Start the unit in no
+   way in the boot of its install: the record there is of this boot, and a start refuses it.
 6. Have the deployment's monitoring report to `{oncall}` each boot of `{bind_host}` behind the boot of the
    install in which this unit makes no
    further start and has not reached `ActiveState=active`: it reads `failed`, behind its first run as behind its
@@ -4475,10 +4540,13 @@ first act, name each start that a unit of `{namespace_units}` takes at a boot fr
 `systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other.
 Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of the
 acts below. A leaving that waits for this removal makes no release and no detach, and goes to
-`{escalation_owner}`. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=`
-lines
-of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read back that
-`systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
+`{escalation_owner}`. Run `systemctl disable kestrike-bind.service`, then `sync -f /etc/systemd/system`, which has
+to exit 0 ahead of the next act, for the reason of the install's item 5. Then take the `Requisite=`, `After=` and
+`WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}` and disable each such unit. Run
+`sync -f <path>` for each file so changed, then `sync -f /etc/systemd/system` once more, each of which has to exit 0
+ahead of the removal below: a power cut that loses a changed line and keeps the removal leaves a unit that
+requires one the host no longer has. Read
+back that `systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
 `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in directory
 `/etc/systemd/system/kestrike-bind.service.d` and
 `/etc/kestrike/bind.env`, take the unit out of `{lock_units}`, and run `systemctl daemon-reload`. Make no stop
@@ -5372,24 +5440,33 @@ statements, and what does not:
   such a line. No run recorded here shows the processes that the
   Entry conditions name taking the directory's owner lock, or a kept line of `kestrike-soak` or of
   `kestrike-client`, on a host.
-- The classes of a configured ENI (step 3's Deviation): the repository records 0 runs in which an ENI that a
-  network service configures stayed free of the three classes. Such a run is a validation that
-  `{escalation_owner}` orders on a host that serves no binding, and no act of step 3 on the host that refused:
-  on an Amazon Linux 2023 host with `amazon-ec2-net-utils` and `systemd-networkd`, from the three classes
-  removed on that host alone and read whole and empty, a bind, a release, a DHCP lease renewal and
-  `networkctl reconfigure`, with `ip route show table all` and `ip rule show` of both families, `ip addr show`
-  and the interface's link line with its altnames read behind each.
-  How the classes are kept away at the start, and what shows the network service's work finished behind each
-  act, are not chosen: no run starts before `{escalation_owner}` names both. The section on an ENI that the
-  image's network service configures states one way to keep them away, and its account of the three files is a
-  reading of
-  `amazon-ec2-net-utils` 2.7.7 on one aarch64 host under Amazon Linux 2023 (systemd 252). The repository
-  records 0 runs of a `.network` file with `Unmanaged=yes` on an ENI, 0 runs that keep the `policy-routes@`
-  unit off a device, and 0 binds or releases of an ENI taken out of the service. While the interface is on
-  `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass, in which the bind
-  and the release succeed and every class reads whole and empty at each read, bears on a refusal that a class
-  explains, for that image, package, service and configuration alone, and takes effect through a revision of
-  step 3. A returned entry, an unread class or a failed act leaves the escalation open.
+- The classes of a configured ENI (step 3's Deviation): the repository records 1 run in which an ENI that a
+  network service had configured, taken out of that service, stayed free of the three classes. It was made on
+  2027-01-01, on one virtualized `i9g.24xlarge` instance (aarch64, Linux 6.12.115, no IOMMU shown to the guest)
+  under Amazon Linux 2023 with `amazon-ec2-net-utils` 2.7.7 and systemd 252, on a host that served no binding,
+  with a `kestrike-bind` built at the commit `a131ec793089` from a tree with local changes. The ENI held one
+  IPv4 address, its peers stood in its subnet, and no owner ran. The two acts of the section on an ENI that the
+  image's network service configures kept the classes away. The service's work counted as finished behind an act
+  once `udevadm settle` had exited 0 and two periods of the refresh timer had passed; `networkctl list` then
+  read `unmanaged` for the device behind the file, and the three units read `masked` and `inactive` behind the
+  mask. The file was written first with a mode that the service could not read: the reload exited 0 and the
+  device stayed `configured`. Behind both acts 3 binds and 3 releases of the ENI exited 0, each at one try and
+  with no entry removed ahead of it, one pair of them behind a reboot, and every read of
+  `ip route show table all` and `ip rule show` of both families found the three classes empty.
+  `networkctl renew` exited 1, since the service holds no lease of such a device, and `networkctl reconfigure`
+  wrote nothing. The run had asked ahead that every bind exits 0, and one did not: the first one behind the
+  reboot was refused ahead of any claim with `Eni(NextHop(..))` and four peers whose hosts were being stopped.
+  The same bind with two of the peers, on a host that was up, exited 0; the cause was not traced. The run shows
+  nothing of an owner over such an ENI, of an ENI with several addresses, of a subnet with IPv6, of a peer
+  behind the subnet's router, of a device that returns under another name or of an upgrade of the package. A
+  further run is a validation that `{escalation_owner}` orders on a host that serves no binding, and no act of
+  step 3 on the host that refused, with the two acts and the same readings behind each bind, each release and a
+  `networkctl reconfigure`. The account of the package's three files in that section is a reading of
+  `amazon-ec2-net-utils` 2.7.7 on an aarch64 host under Amazon Linux 2023 (systemd 252). While the interface is
+  on `vfio-pci` it has no network device, and a listing that fails there shows nothing. A pass of it, in which
+  the bind and the release succeed and every class reads whole and empty at each read, bears on a refusal that a
+  class explains, for that image, package, service and configuration alone, and takes effect through a revision
+  of step 3. A returned entry, an unread class or a failed act leaves the escalation open.
 - A release of a record whose controller's function has left (step 3's Rollback), which
   [RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds) names with
   `--volume` and `--detached`: it ran once on a host, on 2026-12-28, as a rehearsal outside a run of either

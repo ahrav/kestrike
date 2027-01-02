@@ -448,3 +448,111 @@ fn the_store_client_writes_each_golden_s_bytes_and_the_wide_version_exactly_past
         }
     }
 }
+
+const CHAIN: [[u64; 4]; 2] = [[3 << 32 | 8, 90, 140, 140], [SESSION, 140, 150, 160]];
+
+/// The record of `golden` with the chain `chain`, whose suffixes `marks` marks by bit, under `version`.
+fn marked(golden: &[u8], version: u16, chain: &[[u64; 4]], marks: u8) -> Vec<u8> {
+    let mut bytes = planted(golden, version, 100, chain);
+    bytes[ANCESTRY_AT] |= marks << 4;
+    bytes
+}
+
+#[test]
+fn a_record_that_marks_a_suffix_takes_the_packed_version_of_its_length_and_reads_back() {
+    for (golden, narrow, wide_version) in goldens() {
+        let packed = narrow + 6;
+        for marks in 1..=3 {
+            let bytes = marked(&golden, packed, &CHAIN, marks);
+            let record = ShardRecord::decode(&bytes).expect("the marked bytes decode");
+            assert_eq!(record.ancestry.as_slice(), suffixes(&CHAIN));
+            let read = [0, 1, 2, 3, 4, 8].map(|at| record.ancestry.packs(at));
+            let stated = [marks & 1 != 0, marks & 2 != 0, false, false, false, false];
+            assert_eq!(read, stated, "version {packed}, marks {marks}");
+            assert_eq!(record.encode(), bytes, "version {packed}, marks {marks}");
+            assert!(record.storable(), "a build that reads a mark keeps it");
+            for other in [narrow, wide_version] {
+                let bytes = marked(&golden, other, &CHAIN, marks);
+                let read = ShardRecord::decode(&bytes);
+                assert_eq!(read, Err(CodecError::Version), "version {other}");
+            }
+        }
+        let bare = ShardRecord::decode(&marked(&golden, packed, &CHAIN, 0));
+        assert_eq!(bare, Err(CodecError::Version), "version {packed}, no mark");
+        for marks in [4, 5, 8] {
+            let past = ShardRecord::decode(&marked(&golden, packed, &CHAIN, marks));
+            assert_eq!(past, Err(CodecError::Flag), "a mark of no suffix: {marks}");
+        }
+        let wide = marked(&golden, packed, &[[SESSION, 100, 1 << 33, 1 << 33]], 1);
+        let record = ShardRecord::decode(&wide).expect("a packed version holds a wide end");
+        assert_eq!(record.encode(), wide, "version {packed}");
+    }
+}
+
+/// The versions that a decoder of shard versions 2 to 7 takes at each length: its layout's narrow and wide one.
+#[test]
+fn a_marked_record_has_no_version_that_a_decoder_of_versions_2_to_7_takes() {
+    for (golden, narrow, wide_version) in goldens() {
+        let bytes = marked(&golden, narrow + 6, &CHAIN, 2);
+        let record = ShardRecord::decode(&bytes).expect("the marked bytes decode");
+        let stored = record.encode();
+        assert_eq!(stored.len(), golden.len(), "the length stays");
+        let version = u16::from_be_bytes([stored[VERSION_AT], stored[VERSION_AT + 1]]);
+        assert!(version > 7 && version != narrow && version != wide_version);
+    }
+}
+
+#[test]
+fn a_chain_carries_each_mark_with_its_session_and_a_successor_that_changes_one_is_refused() {
+    let (golden, ..) = goldens()[0].clone();
+    let read = |chain: &[[u64; 4]], marks: u8| {
+        let version = if marks == 0 { 2 } else { 8 };
+        ShardRecord::decode(&marked(&golden, version, chain, marks)).expect("the bytes decode")
+    };
+    let prior = read(&CHAIN, 0b10);
+    let whole = suffixes(&CHAIN);
+    let carried = |suffixes: &[Suffix]| {
+        let chain = prior
+            .ancestry
+            .carried(suffixes)
+            .expect("a chain within its cap");
+        (0..MAX_CHAIN).map(|at| chain.packs(at)).collect::<Vec<_>>()
+    };
+    let next = Suffix {
+        session: SESSION + 2,
+        start: 160,
+        certified: 160,
+        end: 170,
+    };
+    let extended = Suffix {
+        end: 180,
+        ..whole[1]
+    };
+    for (what, suffixes, marks) in [
+        ("the same chain", whole.clone(), [false, true, false, false]),
+        (
+            "its first suffix dropped",
+            vec![whole[1]],
+            [true, false, false, false],
+        ),
+        (
+            "its last suffix extended",
+            vec![whole[0], extended],
+            [false, true, false, false],
+        ),
+        (
+            "a suffix behind it",
+            vec![whole[1], next],
+            [true, false, false, false],
+        ),
+        ("its marked suffix dropped", vec![whole[0]], [false; 4]),
+    ] {
+        assert_eq!(carried(&suffixes), marks, "{what}");
+    }
+    assert_eq!(prior.ancestry.carried(&[next; MAX_CHAIN + 1]), None);
+    assert_eq!(read(&CHAIN, 0b10).succeeds(&prior), Ok(()));
+    for marks in [0b00, 0b01, 0b11] {
+        let changed = read(&CHAIN, marks).succeeds(&prior);
+        assert_eq!(changed, Err(SuccessorRule::Ancestry), "marks {marks:#b}");
+    }
+}

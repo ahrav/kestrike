@@ -1704,6 +1704,69 @@ fn a_probe_the_device_never_completes_behind_a_stall_ends_held_one_bound_past_th
     );
 }
 
+/// The owner's turn polls the driver twice: its terminals call ahead of the received packets and its tick behind them.
+/// The terminals call's poll rings the root probe's doorbell and takes no completion, and the owner then stands still for longer than `BOUND` ahead of the turn's tick.
+/// The tick's pick is the first empty, drained pick of a tick behind the submit, so the probe's stamp is the tick's sample: the tick reads the open loading, and the open ends held one bound past that sample.
+#[test]
+fn a_stall_between_the_terminals_call_that_rang_the_doorbell_and_the_turns_tick_spends_none_of_the_bound()
+ {
+    use super::gate_fixture::{ZeroClock, bounds_with, limits, own};
+    const START: u64 = 10;
+    const TICK_AT: u64 = T0 + BOUND + 1;
+    let arena = gate_arena();
+    let storage = plain(2);
+    let bounds = bounds_with(limits(), u64::MAX, 0);
+    let session = crate::storage::next_session();
+    let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
+    let authority = ServingAuthority::new(bounds, machine, Box::new(ZeroClock), session);
+    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    registry.borrow_mut().unrung = true;
+    let time = Rc::new(Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    at(&storage, Some(T0));
+    let probe = (0..ROUNDS)
+        .find_map(|_| {
+            let probe = (submissions(&control).into_iter())
+                .find(|submitted| submitted.reads && submitted.start == 0);
+            if probe.is_none() {
+                tick(&mut volume, &control);
+            }
+            probe
+        })
+        .expect("premise: the root probe is accepted")
+        .token;
+    let unrung = || control.unrung().contains(&probe);
+    assert!(
+        unrung() && outstanding(&volume) == 1,
+        "premise: the probe is outstanding and no pick ran behind its submit"
+    );
+    let mut out = Vec::with_capacity(16);
+    volume.poll_terminals(0, &out);
+    assert!(
+        !unrung() && mapped(&volume, probe) && out.is_empty(),
+        "premise: the terminals call's poll rang the probe's doorbell and took no completion"
+    );
+    control.hold(probe);
+    at(&storage, Some(TICK_AT));
+    time.set(START + BOUND / 1_000 + 1);
+    let _ = volume.poll_storage_prepared(0, &mut out);
+    assert!(
+        volume.pick_drained.get() && out.is_empty(),
+        "premise: the tick's own pick is empty and drained"
+    );
+    let at_the_tick = end(ended(&storage, &volume));
+    at(&storage, Some(TICK_AT + BOUND));
+    ticks(&mut volume, &control, 4);
+    let at_bound = end(ended(&storage, &volume));
+    at(&storage, Some(TICK_AT + BOUND + 1));
+    tick(&mut volume, &control);
+    assert_eq!(
+        [at_the_tick, at_bound, end(ended(&storage, &volume))],
+        [LOADING, LOADING, HELD],
+        "the count runs from the tick behind the stall: that tick and the one a bound later read the open loading, and one nanosecond past that bound the open ends held"
+    );
+}
+
 fn older_read_in_the_later_cell(
     storage: &Storage<TestPlatform>,
     volume: &mut Successor<'_, '_>,

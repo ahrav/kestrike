@@ -1395,6 +1395,51 @@ pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
     storage.registrations().len()
 }
 
+/// Which of `commands`, the captured writes of one record, stand on the medium. The record's first command opens it
+/// with a header of `header` bytes, and `body` is its payload. `before` is the medium ahead of them: the range of a
+/// write that stands holds each payload byte of its segment at its own place, and the range of one that never landed is
+/// as it was.
+pub(crate) fn at_rest(
+    control: &SimControl,
+    before: &[u8],
+    (header, body): (usize, &[u8]),
+    commands: &[CommandToken],
+) -> Vec<bool> {
+    let (capture, medium) = (control.capture(), control.shared_media());
+    let medium = medium.borrow();
+    assert!(!capture.overflow, "the capture holds every submit");
+    let range = |&token: &CommandToken| {
+        let range = (capture.events.iter()).find_map(|event| match event {
+            Captured::Submitted {
+                token: of, device, ..
+            } if *of == token => Some(device.start() as usize..device.end() as usize),
+            _ => None,
+        });
+        range.expect("a captured write")
+    };
+    let ranges: Vec<_> = commands.iter().map(range).collect();
+    let record = ranges.iter().map(|range| range.start).min();
+    let opens = record.expect("a command of the record") + header;
+    let payload = opens..opens + body.len();
+    assert!(
+        ranges.iter().map(|range| range.end).max() >= Some(payload.end),
+        "premise: the commands cover the record"
+    );
+    (ranges.into_iter())
+        .map(|range| {
+            if medium[range.clone()] == before[range.clone()] {
+                return false;
+            }
+            let held = range.start.max(payload.start)..range.end.min(payload.end);
+            assert!(
+                medium[held.clone()] == body[held.start - opens..held.end - opens],
+                "the range {range:?} changed and does not hold its segment of the record"
+            );
+            true
+        })
+        .collect()
+}
+
 /// Whether the allocator's bitmap holds every unit of `units`, a first unit and a count, free, read under one pool hold.
 pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u32)) -> bool {
     let pool = storage.live_pool().expect("a live storage");
@@ -1402,6 +1447,11 @@ pub(crate) fn units_free(storage: &Storage<TestPlatform>, (start, len): (u64, u3
     let free = access.tables().extents().free_set();
     access.release();
     holds_run(&free, (start, len))
+}
+
+/// Whether the allocator's bitmap holds no unit of `units`, a first unit and a count, free.
+pub(crate) fn units_taken(storage: &Storage<TestPlatform>, (start, len): (u64, u32)) -> bool {
+    (start..start + u64::from(len)).all(|unit| !units_free(storage, (unit, 1)))
 }
 
 fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
@@ -1433,7 +1483,11 @@ pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
 }
 
 /// Returns every kept unit of a pool of one-extent objects to the free set and clears the stop of fills, as the free
-/// set that the next attach builds holds them.
+/// set that the next attach builds holds them. Ahead of that it asks the pool for room once: for as long as the
+/// attachment that kept the units lives, its fills are refused [`ReserveError::WritesFailed`], or by the readiness
+/// word where that refuses first.
+///
+/// [`ReserveError::WritesFailed`]: super::ReserveError::WritesFailed
 pub(crate) fn attach_again(storage: &Storage<TestPlatform>) {
     use std::sync::atomic::Ordering;
     let pool = storage.live_pool().expect("a live storage");
@@ -1441,6 +1495,17 @@ pub(crate) fn attach_again(storage: &Storage<TestPlatform>) {
     if kept == 0 {
         return;
     }
+    let refused = storage.reserve(
+        Some(0),
+        Some(1),
+        &mut super::budget::WorkBudget::new(1 << 10),
+    );
+    let word = storage.readiness.fill_refusal();
+    assert_eq!(
+        refused.err(),
+        Some(word.unwrap_or(super::ReserveError::WritesFailed)),
+        "a fill claimed room in a tenure whose fills are stopped"
+    );
     let mut access = pool.lock().expect("the pool gate");
     let mut placed: Vec<(u64, u64)> = (pool.records().iter())
         .filter(|record| {
@@ -1474,6 +1539,13 @@ pub(crate) fn attach_again(storage: &Storage<TestPlatform>) {
     );
     pool.kept_units.store(0, Ordering::Relaxed);
     access.release();
+}
+
+/// Stops the pool's fills as the first refused hold of a failed write does, or lifts that stop.
+pub(crate) fn stop_fills(storage: &Storage<TestPlatform>, stopped: bool) {
+    let pool = storage.live_pool().expect("a live storage");
+    let kept = u64::from(stopped);
+    (pool.kept_units).store(kept, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.

@@ -99,6 +99,8 @@ pub struct ZoneLoop<S, L> {
     /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
+    /// The calls of `observe`, each counted, also where two share a tick.
+    surveys: u64,
     /// The shard the next call's shard reads start at while the directory lists it (READ-ROTATION in `observe`).
     /// `None` in a new loop and behind a call whose store reads read each shard behind its start.
     read_from: Option<Shard>,
@@ -129,6 +131,7 @@ pub struct ZoneLoop<S, L> {
     swept: Option<disks::Sweep>,
     omitted: BTreeMap<crate::failover::records::VolumeId, u64>,
     named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
+    bound: std::collections::BTreeSet<crate::failover::attachments::InstanceId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
     unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     undecoded: Vec<(Key, CodecError)>,
@@ -202,6 +205,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             reports: ReportMemory::default(),
             instances,
             ticks: 0,
+            surveys: 0,
             counted_us: None,
             read_from: None,
             resends: observe::RESENDS_A_TICK,
@@ -230,6 +234,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             swept: None,
             omitted: BTreeMap::new(),
             named: std::collections::BTreeSet::new(),
+            bound: std::collections::BTreeSet::new(),
             barriers: std::collections::BTreeMap::new(),
             unread_now: std::collections::BTreeSet::new(),
             undecoded: Vec::new(),
@@ -298,6 +303,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         builder.errored(self.volumes.errored(self.ticks));
         builder.page_zero(page_zero);
+        builder.attempts_max(self.bounds.config().create_attempts_max);
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
         let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {

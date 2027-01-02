@@ -1,5 +1,6 @@
 use super::standby::{c_holder, nominated, witness_of};
 use super::*;
+use crate::failover::flip::transferred;
 use crate::failover::takeover::tests::taken;
 use crate::host::Inbound;
 use crate::host::supervise::{Core, Event as Supervised, Output, Policy, Terms, Unpublished};
@@ -89,7 +90,7 @@ fn waits(world: &World, link: &Link, started: &Started, ahead: Ahead) -> (Exit, 
         seen.borrow_mut().extend(link.status.take());
         match (ahead, calls) {
             (Ahead::OwnerWrite, 2) => rewrite(&world.store, |record| ShardRecord {
-                standby: None,
+                spare: None,
                 ..record
             }),
             (Ahead::OwnerBump, 2) => rewrite(&world.store, |record| ShardRecord {
@@ -98,7 +99,12 @@ fn waits(world: &World, link: &Link, started: &Started, ahead: Ahead) -> (Exit, 
             }),
             (Ahead::OwnerWrite | Ahead::OwnerBump | Ahead::UnchangedReads, 3)
             | (Ahead::Nothing, 1) => {
-                rewrite(&world.store, |record| taken(&record, c_host()));
+                let moved = |record: ShardRecord| {
+                    let own = (record.shard, Target::of(&record));
+                    transferred(&record, own, c_host())
+                        .expect("a transfer to the designated standby")
+                };
+                rewrite(&world.store, moved);
             }
             (Ahead::ParkedWrite, 1) => {
                 assert_eq!(world.store.release().len(), 1, "the parked write");

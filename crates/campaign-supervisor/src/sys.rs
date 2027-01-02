@@ -6,6 +6,11 @@
 //! comes from [`kept_threads::descriptor`], which owns the value
 //! `pidfd_open` returns only once `/proc` shows it as a process descriptor
 //! of that child; a value that module refuses is neither owned nor closed.
+//!
+//! The wrappers take each answer as the kernel's own: a call that returns
+//! its success value has had its effect. A filter or a tracer that answers
+//! a call with success and leaves out its effect is outside this premise,
+//! and no check of the value's width or sign detects it.
 
 use std::ffi::{CStr, CString};
 use std::fs::File;

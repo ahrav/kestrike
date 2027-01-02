@@ -3692,7 +3692,7 @@ fn a_second_reference_on_an_edged_packet_sends_its_fragment_by_the_copy_and_writ
 #[test]
 fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
     let storage = wide(2, 8);
-    let buffers = arena_with(16, 4);
+    let buffers = arena_with(16, 8);
     let mut dev = Device::new(&storage, &buffers);
     dev.volume.replaced();
     let crc = Crc32c::detect();
@@ -3729,6 +3729,13 @@ fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
         shared.device_held(),
         "premise: the other fill's header command, which reads the shared packet, is out"
     );
+    let theirs_out: Vec<_> = (super::owner_fixture::write_tokens(&dev.control).into_iter())
+        .filter(|&token| dev.control.try_hold(token).is_ok())
+        .collect();
+    assert!(
+        !theirs_out.is_empty(),
+        "premise: the device holds the command back"
+    );
     let mut fill = reserve(&storage, &k, 0, len).unwrap();
     let piece = (IO_UNIT + header, &ours[..first]);
     lend_edged(&mut dev, &mut fill, &shared, piece, (header, true));
@@ -3746,7 +3753,19 @@ fn a_packet_that_another_fill_s_command_reads_takes_no_header_into_its_pad() {
             laid,
         ));
     }
-    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    let progress = fill.progress(&dev.volume);
+    assert_eq!(
+        progress.submitted_units, progress.len_units,
+        "premise: the fill sealed its header and sent every segment"
+    );
+    assert!(
+        shared.bytes()[IO_UNIT..IO_UNIT + header] == [AROUND; 256][..header],
+        "the pad lies as it came behind the seal, while the other fill's command has yet to read it"
+    );
+    for token in theirs_out {
+        dev.control.release(token);
+    }
     settle(&mut dev.volume, &dev.control);
     assert_eq!(
         (

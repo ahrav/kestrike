@@ -4432,7 +4432,8 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         let store = left.volume.0.clone();
         let label = format!("pair dropped {dropped}");
 
-        // The transfer committed over the end, and the reclaim's witness reports the name it read after its write.
+        // The transfer committed between the end's two writes: the end's write-back was refused, and the end returned
+        // `Conflict` and no witness.
         assert_eq!(left.exit, Exit::Stopped, "{label}");
         let kept = |record: &ShardRecord| (record.generation, record.active);
         assert_eq!(kept(&left.record), kept(&before), "{label}");

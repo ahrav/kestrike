@@ -5,7 +5,7 @@
 
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::{
-    Noted, ReconcileError, Reconciler, StandbyGate, Touched, Written,
+    Active, Noted, ReconcileError, Reconciler, StandbyGate, Touched, Written,
 };
 use crate::failover::records::VolumeId;
 use crate::net::ownership::Shard;
@@ -43,7 +43,7 @@ impl Act {
         if receipt.held {
             return Err(ReconcileError::Held);
         }
-        let counted = (others, others > 0);
+        let counted = (others, Active::of(others > 0));
         reconciler.judge_abandon(shard, (receipt, volume), counted, false, noted)?;
         let retired = reconciler.retire_noted(shard, volume, noted)?;
         reconciler.abandon_noted(gate, shard, (receipt, &retired), counted, noted)

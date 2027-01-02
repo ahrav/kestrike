@@ -614,6 +614,66 @@ fn a_sizing_states_the_journal_blocks_a_second_that_a_pressed_pass_of_its_whole_
     }
 }
 
+/// What an owner holds stands apart from what it carries while uploads go on: on 60 GiB the first is the larger. By hand,
+/// for one pass: 3,676,157 objects are 89,664 units at 15,625 ns and 840 ns each, 4.48897 s, and two such passes fill
+/// 65,539 blocks at the 7,300 a second that the owner seals; 14,704,195 objects fill 262,147. On `nvme` a unit takes
+/// 20,480 ns and an object 4,250, and 5,749,423 of them fill 262,147 blocks at 4,800. One object more takes each below its
+/// rate. A block of 4,096 bytes holds 3,980 behind its header. An upload writes 96 of them for its own object and 73 for
+/// each that leaves, or 25 on `nvme`, and one of 253,888 bytes takes 63 units, which 11 of 2,500,000 equal objects hold on
+/// 60 GiB. A count
+/// that drops the walk of the slots, takes one pass for two, prices a local drive as a volume, lets uploads pass what the
+/// owner seals or evicts one object for each upload gives other figures.
+#[test]
+fn a_sizing_counts_what_an_owner_holds_apart_from_what_it_carries_at_the_most_blocks_that_it_seals()
+{
+    let nvme = crate::bind::NvmeBinding::of_kind("nvme");
+    let stated = Some((256_000, 4_194_304_000));
+    let sizing = |keys, gib: u64, object, rates, kind| {
+        let engine = 32 * ENGINE_BYTES;
+        let sizing =
+            super::super::sizing::Sizing::on_kind(gib << 30, keys, object, engine, rates, kind);
+        let sizing = sizing.expect("the sizing plans");
+        let past = sizing.rest > sizing.carried;
+        (past, sizing.carried, sizing.blocks, sizing.uploads)
+    };
+    assert_eq!(
+        sizing(12_000_000, 60, 1_000, stated, None),
+        (true, 3_676_157, (2_236, 7_300), [52_658; 2])
+    );
+    assert_eq!(
+        sizing(12_000_000, 64, 1_000, stated, None),
+        (false, 14_704_195, (8_945, 7_300), [171_917; 2])
+    );
+    assert_eq!(
+        sizing(2_500_000, 60, 253_888, stated, None),
+        (false, 3_676_157, (10_734, 7_300), [171_917, 32_318])
+    );
+    assert_eq!(
+        sizing(3_000_000, 64, 1_000, None, nvme.as_ref()),
+        (false, 5_749_423, (9_199, 4_800), [157_884; 2])
+    );
+}
+
+/// Where the keys outnumber the units of the payload, an upload of the largest object takes the place of no more objects
+/// than it has units, since each holds one or more. 1,048,576 keys on 1 GiB are more than four for each unit. An object
+/// of 1,000 bytes takes one unit and evicts one object, as a small upload does, and one of 9,000 takes three and evicts
+/// three. The share of the keys alone would charge five and thirteen.
+#[test]
+fn an_upload_of_the_largest_object_evicts_no_more_objects_than_it_has_units() {
+    for (object, units) in [(1_000, 1), (9_000, 3)] {
+        let sizing =
+            super::super::sizing::Sizing::of(1 << 30, 1_048_576, object, 32 * ENGINE_BYTES, None);
+        let sizing = sizing.expect("the sizing plans");
+        let most = sizing.blocks.0.min(sizing.blocks.1);
+        let by_hand = [1, units].map(|evicted| most * 3_970 / (96 + 73 * evicted));
+        assert_eq!(
+            sizing.uploads, by_hand,
+            "{object} bytes: {:?}",
+            sizing.blocks
+        );
+    }
+}
+
 #[test]
 fn a_new_volume_of_3_000_000_keys_turns_its_long_region_three_times_at_3_300_blocks_a_second_and_a_standing_one_is_refused_by_capacity()
  {

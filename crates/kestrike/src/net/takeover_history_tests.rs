@@ -70,6 +70,8 @@ mod join_replay;
 mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
+#[cfg(test)]
+test_module! { mod purge_replaced; }
 mod readmitted;
 mod report_match;
 mod second_load;

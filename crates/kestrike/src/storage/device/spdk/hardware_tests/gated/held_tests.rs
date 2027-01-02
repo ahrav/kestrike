@@ -170,7 +170,7 @@ fn past() -> (Vec<Line>, Vec<Asked>) {
     let requests = vec![
         asked(9_999_000, 9_999_500, "hit"),
         asked(9_999_600, 13_001_200, "hit"),
-        asked(13_001_300, 13_001_600, "acked"),
+        asked(13_001_300, 13_001_600, "hit"),
     ];
     (lines, requests)
 }
@@ -207,12 +207,36 @@ fn the_judge_of_a_history_past_the_end_finds_an_admission_between_the_computed_e
             "a judge that counts the window from the first late Report ends it at 10,100,000"
         );
     }
+    let wrong = &["answered wrong"][..];
+    for (op, answer, found) in [
+        ("get", "error", &[][..]),
+        ("get", "acked", wrong),
+        ("get", "hit-judged-error", wrong),
+        ("get", "mismatched", wrong),
+        ("get", "foreign", wrong),
+        ("fill", "refused", &[]),
+        ("fill", "acked", &[behind]),
+        ("fill", "hit", wrong),
+        ("invalidate", "miss", wrong),
+    ] {
+        let mut requests = requests.clone();
+        let planted = Asked {
+            op,
+            ..asked(10_050_000, 10_050_300, answer)
+        };
+        requests.insert(1, planted);
+        assert_eq!(
+            findings(History::Past, &lines, &requests),
+            found,
+            "{op} answered {answer} inside the closed window"
+        );
+    }
     let mut early = requests.clone();
     early.insert(0, asked(9_000_000, 9_000_300, "error"));
     let refused = "refused while the window stood";
     assert_eq!(findings(History::Past, &lines, &early), [refused]);
     let mut slow = requests.clone();
-    slow[2] = asked(13_001_300, 13_200_000, "acked");
+    slow[2] = asked(13_001_300, 13_200_000, "hit");
     let kept = "kept longer than the Report deadline while the window stood";
     assert_eq!(findings(History::Past, &lines, &slow), [kept]);
     let short = &lines[..3];
@@ -263,7 +287,7 @@ fn the_judge_of_a_run_that_ends_ahead_of_the_end_finds_a_request_kept_and_a_requ
 fn the_judge_leaves_out_of_a_request_s_time_the_stretches_in_which_the_owner_picks_no_completion() {
     let (lines, mut requests) = past();
     requests[1].answered_us = 13_199_000;
-    requests[2] = asked(13_199_300, 13_398_300, "acked");
+    requests[2] = asked(13_199_300, 13_398_300, "hit");
     let found = |away: &[(u64, u64)]| {
         judged(History::Past, (&requests, away), &lines, (WINDOW, DEADLINE))
             .unwrap()
@@ -308,7 +332,7 @@ fn the_judge_leaves_out_of_a_request_s_time_the_caller_s_own_wait_for_a_processo
     };
     let kept = |us: u64, unplaced_us: u64| Asked {
         unplaced_us,
-        ..asked(13_001_300, 13_001_300 + us, "acked")
+        ..asked(13_001_300, 13_001_300 + us, "hit")
     };
     assert_eq!(found(kept(199_000, 0), &[]), 1);
     assert_eq!(found(kept(199_000, 99_000), &[]), 0);

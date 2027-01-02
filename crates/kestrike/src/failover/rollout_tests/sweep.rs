@@ -4,7 +4,7 @@ use super::*;
 use crate::failover::arbiter::Partition;
 use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate, row};
-use crate::failover::report::{Ended, HostState, Phase, Reader};
+use crate::failover::report::{Ended, HostState, Phase, Reader, SCHEMA};
 use crate::failover::sim::on_threads;
 use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::host::HostGate;
@@ -22,6 +22,8 @@ const PERIODS_US: [u64; 4] = [1_000_000, 3_250_000, 5_000_000, 10_000_000];
 
 struct Seat {
     agent: Agent,
+    /// One reader takes every report that the agent seals, so two reports of one sequence end the run.
+    reader: Reader,
     own: Host,
     directory: Directory<HostProjection>,
     period_us: u64,
@@ -46,6 +48,7 @@ impl Seat {
         .unwrap();
         Self {
             agent,
+            reader: Reader::default(),
             own,
             directory: directory(1, &[1, 2, 3, 4].map(|number| (host(number), Partition(1)))),
             period_us,
@@ -79,8 +82,8 @@ impl Seat {
         let out = self.agent.turn(now, inputs);
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         if let Some(report) = out.report {
-            let report = Reader::default().accept(&report, reader_key).unwrap();
-            assert_eq!(report.schema, crate::failover::report::SCHEMA);
+            let report = self.reader.accept(&report, reader_key).unwrap();
+            assert_eq!(report.schema, SCHEMA);
             let at = self.sealed.len();
             self.sealed.push((report.host, report.entries.clone()));
             if self.lost != Some(at) {
@@ -368,7 +371,7 @@ fn histories() -> Vec<History> {
         answer,
         moved,
         label,
-        schema: 10,
+        schema: SCHEMA,
         twist: Twist::Plain,
     };
     let (good, taken, lost) = (
@@ -451,6 +454,24 @@ fn histories() -> Vec<History> {
                 Answer::Commit,
                 transfer,
                 lost,
+            )
+        },
+        History {
+            schema: 10,
+            ..plain(
+                "a target of the first labelled schema behind a transfer",
+                Answer::Commit,
+                transfer,
+                good,
+            )
+        },
+        History {
+            schema: 10,
+            ..plain(
+                "a target of the first labelled schema behind its takeover",
+                Answer::TakenOverUnknown,
+                takeover,
+                taken,
             )
         },
         plain(
@@ -570,7 +591,7 @@ enum Releases {
 fn expected(history: &History) -> (Releases, bool, bool) {
     let overtaken = history.answer == Answer::TakenOver;
     let refused = [Answer::Moved, Answer::Unknown { commit: false }].contains(&history.answer);
-    let labelled = history.label == Some(Ended::Takeover) && history.schema == 10;
+    let labelled = history.label == Some(Ended::Takeover) && history.schema >= 10;
     let halts = labelled || (history.moved == Moved::Takeover && overtaken);
     let tickets = refused && history.twist == Twist::Plain;
     let good = history.moved == Moved::Transfer && history.label == Some(Ended::RoleChanged);
@@ -607,7 +628,7 @@ fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved
         let (history, entries) = &histories[at];
         swept_over(history, entries, &ticket)
     });
-    assert_eq!(runs.into_iter().sum::<usize>(), 23 * 308);
+    assert_eq!(runs.into_iter().sum::<usize>(), 25 * 308);
 }
 
 /// Holds each run of `history` over the entries `published` to what [`expected`] reads for it, at every report period
@@ -625,10 +646,10 @@ fn swept_over(history: &History, published: &[VolumeEntry], ticket: &serde_json:
                 let ran = swept(history, published, at, (each, lost), ticket);
                 let tag = format!("{name} at {period_us} phase {phase} each {each} lost {lost}");
                 let moved = history.moved == Moved::Transfer;
-                let schema_10 = history.schema == 10;
+                let labelled = history.schema >= 10;
                 assert!(
-                    moved || !schema_10 || !ran.released,
-                    "STOP: a history verifies in schema 10 where the target's takeover moved the shard: {tag}: {ran:?}"
+                    moved || !labelled || !ran.released,
+                    "STOP: a history verifies in a labelled schema where the target's takeover moved the shard: {tag}: {ran:?}"
                 );
                 let released = match releases {
                     Releases::Every => true,

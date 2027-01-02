@@ -12,7 +12,7 @@ use crate::failover::zone_loop::evidence::{
     ListedVolumeState, VolumeCondition, VolumeJudgement, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{ShardRecords, Source};
-use crate::failover::zone_loop::plan::{Survey, hold_due};
+use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
 use crate::failover::zone_loop::sources::Unreachable;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::tests::world::{Event, Provisioner, Recording, World};
@@ -2207,10 +2207,9 @@ fn two_shards_that_lose_their_volumes_beside_issued_receipts_each_hold_the_other
     }
 }
 
-fn lone_loss_beside_an_unread_neighbor(
-    ticks: u64,
-    unread: impl Fn(u64) -> bool,
-) -> Vec<(ShardState, Option<Blocker>)> {
+/// The steps of `ticks` whose row and whose plan replace shard 2's volume: a plan holds the step where the row reads
+/// it, and nowhere else.
+fn lone_loss_beside_an_unread_neighbor(ticks: u64, unread: impl Fn(u64) -> bool) -> Vec<u64> {
     let mut fixture = roomy_fixture(6, 2);
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
@@ -2219,7 +2218,7 @@ fn lone_loss_beside_an_unread_neighbor(
         replacing(),
         "the warm-up decides the loss"
     );
-    let mut states = Vec::new();
+    let mut decided = Vec::new();
     for step in 0..ticks {
         let number = 11 + step;
         if unread(step) {
@@ -2232,28 +2231,29 @@ fn lone_loss_beside_an_unread_neighbor(
         let survey = surveyed(&mut fixture, START + (100 + step * 10) * S);
         let left = unobserved(&survey, 1).is_some();
         assert_eq!(left, unread(step), "step {step}: shard 1 unread");
-        states.push(state(&survey, 2));
+        let reads = state(&survey, 2) == replacing();
+        let planned = |step: &Step| matches!(step, Step::Replace { shard, .. } if *shard == id(2));
+        let plans = survey.plan().steps.iter().any(planned);
+        assert_eq!(plans, reads, "step {step}: the plan and the row");
+        decided.extend(reads.then_some(step));
     }
-    states
+    decided
 }
 
 #[test]
 fn a_lone_loss_is_decided_only_on_the_second_of_two_ticks_in_a_row_that_read_the_whole_zone() {
-    let decided = |unread: fn(u64) -> bool| {
-        let states = lone_loss_beside_an_unread_neighbor(40, unread);
-        (states.iter())
-            .filter(|state| **state == replacing())
-            .count()
-    };
-    assert_eq!(decided(|_| false), 40, "every tick reads both shards");
+    let decided = |unread: fn(u64) -> bool| lone_loss_beside_an_unread_neighbor(40, unread);
+    let every: Vec<u64> = (0..40).collect();
+    assert_eq!(decided(|_| false), every, "every tick reads both shards");
+    let behind: Vec<u64> = (2..40).step_by(3).collect();
     assert_eq!(
         decided(|step| step % 3 == 0),
-        13,
-        "two whole ticks in three: steps 2, 5, ..., 38 each follow a whole tick"
+        behind,
+        "two whole ticks in three: each decision follows a whole tick"
     );
     assert_eq!(
         decided(|step| step % 2 == 0),
-        0,
+        Vec::<u64>::new(),
         "every second tick leaves shard 1 unread: no whole tick follows a whole tick"
     );
 }

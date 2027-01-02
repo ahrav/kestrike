@@ -807,6 +807,12 @@ fn the_refused_identity_keeps_no_row(free: Free) {
                 Some(Refusal::Busy),
                 "{case}"
             );
+            let asked = [generation, generation + 1, GENERATION_LIMIT];
+            assert_eq!(
+                asked.map(|at| names.vacancy_behind_binding(PEER, wire(SLOT, at))),
+                [Err(Refusal::Stale), Ok(()), Err(Refusal::Exhausted)],
+                "{case}: what the slot answers once the binding is gone"
+            );
             // The bound request sends its terminal: the slot retains its row beside the refused generation.
             names.retain(PEER, SLOT, held, row(held_operation, held_wire, 10));
             let kept = Some(record(held_operation, held_wire));

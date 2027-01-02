@@ -2135,6 +2135,33 @@ fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
     }
 }
 
+/// A read waits in the driver for the turn's ring, and a write stands in its pair's queue unrung.
+#[test]
+fn a_ring_behind_a_sibling_s_loss_with_no_pick_between_sends_nothing() {
+    for (write, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+        let told = format!("write {write}, lost {lost}");
+        let mut drive = lender(&format!("loss-ahead-of-a-ring-{write}-{lost}"));
+        let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+        assert_eq!(sibling.submit(write, 0, 0), Ok(()), "{told}");
+        if lost {
+            SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
+        }
+        let from = calls().len();
+        assert_eq!(sibling.disk.ring(), u32::from(!lost), "{told}");
+        assert_eq!(
+            calls().len() > from,
+            !lost,
+            "{told}: {:?}",
+            &calls()[from..]
+        );
+        let event = lost.then_some(ControllerEvent::Reset);
+        assert_eq!(sibling.disk.controller_event(), event, "{told}");
+        let turned = if lost { Turn::Closing } else { Turn::Lending };
+        assert_eq!(drive.turn(0), turned, "{told}");
+    }
+}
+
 /// A drive of two ranges whose holder read the scripted medium that `seed` left, which the script models.
 fn read_drive(case: &str, seed: impl FnOnce()) -> Lender {
     let (disk, entry) = held(case, 4);

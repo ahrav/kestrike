@@ -18,7 +18,8 @@
 //!   saturating at zero: every retired buffer comes out of data capacity,
 //!   and pool count and control reserve stay as configured. Acquiring a
 //!   data lease and converting a control lease to data both refuse while
-//!   data leases hold `data_cap` or more buffers. While data stays within
+//!   data leases, and buffers whose lease ended under a device's reference,
+//!   hold `data_cap` or more buffers. While data stays within
 //!   the cap and at most `count - control_reserve` buffers have retired,
 //!   `control_reserve` buffers stay available to control use whenever no
 //!   control lease or receive posting holds them.
@@ -197,10 +198,10 @@ impl<'a> PacketPool<'a> {
     ///
     /// # Errors
     ///
-    /// `PacketExhausted` when no buffer is free, for data use when data leases already hold [`data_cap`](Self::data_cap) or more buffers, or while a device mempool serves the kind and alone hands out its buffers.
+    /// `PacketExhausted` when no buffer is free, for data use when data leases and buffers held past their lease's end already hold [`data_cap`](Self::data_cap) or more buffers, or while a device mempool serves the kind and alone hands out its buffers.
     #[inline]
     pub fn acquire(&self, used: PacketUse) -> Result<PacketLease<'_>, PacketExhausted> {
-        if (used == PacketUse::Data && self.data.get() >= self.data_cap()) || self.pool.served() {
+        if (used == PacketUse::Data && !self.data_room()) || self.pool.served() {
             return Err(PacketExhausted { wanted: used });
         }
         let buffer = self
@@ -396,6 +397,12 @@ impl<'a> PacketPool<'a> {
         self.data_cap.saturating_sub(self.pool.retired())
     }
 
+    /// Whether one more data lease stays below the cap. A buffer whose lease ended under a device's reference stays off the free stack, so it takes a place beside the data leases until the last reference returns.
+    #[inline]
+    fn data_room(&self) -> bool {
+        self.data.get() + self.pool.nic_held() < self.data_cap()
+    }
+
     /// The buffers the view keeps from data use, as configured at
     /// [`new`](Self::new); a retirement leaves it unchanged.
     #[inline]
@@ -490,14 +497,14 @@ impl PacketLease<'_> {
     ///
     /// # Errors
     ///
-    /// `PacketExhausted` when data leases already hold [`PacketPool::data_cap`] or more buffers; the lease stays control.
+    /// `PacketExhausted` when data leases and buffers held past their lease's end already hold [`PacketPool::data_cap`] or more buffers; the lease stays control.
     #[inline]
     pub fn retain_as_data(&mut self) -> Result<(), PacketExhausted> {
         if self.used == PacketUse::Data {
             return Ok(());
         }
         let pool = self.pool;
-        if pool.data.get() >= pool.data_cap() {
+        if !pool.data_room() {
             return Err(PacketExhausted {
                 wanted: PacketUse::Data,
             });
@@ -509,7 +516,7 @@ impl PacketLease<'_> {
 
     #[inline]
     pub(super) fn has_data_room(&self) -> bool {
-        self.used == PacketUse::Data || self.pool.data.get() < self.pool.data_cap()
+        self.used == PacketUse::Data || self.pool.data_room()
     }
 
     /// Whether this lease came from `pool`.

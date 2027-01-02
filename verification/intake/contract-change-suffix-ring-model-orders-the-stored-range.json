@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-ring-model-orders-the-stored-range",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-ring-model says that each stored suffix starts at or below its certified end and that this end lies at or below its reserved end, StoredRangeOrdered, which the control suffix-mutant-publish-leaves-the-certified-end breaks. Its search holds 168,506 distinct states, where it held 168,500, since a load that owes nothing opens without its first store write.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record gains a property with its control and loses none. The count moved by histories that the code has and the model lacked."
+  }
+}

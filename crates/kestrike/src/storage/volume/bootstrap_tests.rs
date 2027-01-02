@@ -515,6 +515,49 @@ fn a_probe_read_that_moves_no_byte_is_read_once_more_and_refuses_slot_unreadable
     refuses_at_each_position(UNMOVED, 2);
 }
 
+/// The bytes of the further read decide: over a whole root of another format in slot A whose first read moves no
+/// byte, the probe refuses `ForeignFormat` as it does where that read moves them, admits no format, writes nothing
+/// and leaves the media as it was. A probe that took the block as blank behind the further read would admit a format
+/// over the root.
+#[test]
+fn a_root_of_another_format_whose_first_read_moves_no_byte_is_refused_by_the_bytes_of_the_further_read()
+ {
+    let arena = arena();
+    let store = media(MEDIA);
+    let previous = include_bytes!("../../sim/fixtures/root-empty-range.block");
+    store.borrow_mut()[..previous.len()].copy_from_slice(previous);
+    let before = store.borrow().clone();
+    let storage = plain(2);
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let mut faulted = false;
+    for _ in 0..64 {
+        if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+            break;
+        }
+        if let Some(&(token, 0)) = submitted(&control, Operation::Read).first()
+            && !faulted
+        {
+            control.fault(token, Fault::Status(UNMOVED));
+            faulted = true;
+        }
+        tick(&mut volume, &control);
+    }
+    let refused = MetadataOutcome::ForeignFormat {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    assert_eq!(volume.metadata_outcome(), refused);
+    assert_eq!(volume.format(), Err(refused));
+    assert_eq!(
+        read_starts(&control),
+        [0, 0, 4096],
+        "slot A once more, then slot B"
+    );
+    assert!(writes(&control).is_empty());
+    assert!(*store.borrow() == before, "the refusal left the media");
+}
+
 /// `CLEAN` lists the read offsets in submission order for a successful probe.
 const CLEAN: [u64; 4] = [0, 4096, 0, 4096];
 const FAILED: DeviceStatus = DeviceStatus::Kernel(-5);

@@ -42,6 +42,13 @@ fn errors(replies: &[Header]) -> Vec<Status> {
     replies.iter().filter_map(error).collect()
 }
 
+/// Each PUT reply's kind and request, in the order the peer received them.
+fn listed(replies: &[Header]) -> Vec<(Kind, u64)> {
+    (replies.iter())
+        .map(|reply| (reply.kind, reply.request))
+        .collect()
+}
+
 /// The digest of `body` under the data key of the session `header` names and the body's crc32c: the two words a PUT DATA frame's header and tag hold of its body.
 fn session_words(header: &Header, body: &[u8]) -> Vec<u8> {
     let key = data_key(
@@ -114,6 +121,11 @@ fn consumed_upload(scene: &mut Scene<'_, '_>, object: &[u8], sent: u32) -> (u64,
         "premise: the owner consumed {sent} fragments"
     );
     assert_eq!(scene.live(), 1, "premise: the upload lives");
+    assert_eq!(
+        scene.owner.put_ready_lanes(),
+        [(0, 0)],
+        "premise: the fill consumed the {sent} fragments the ring took, so the lane holds none that waits"
+    );
     (at, serial)
 }
 
@@ -146,10 +158,20 @@ fn a_second_body_of_one_session_digest_and_crc_ends_the_upload_and_the_key_reads
                 [Status::ConflictingData],
                 "fragment {index} of {len} bytes: {replies:?}"
             );
-            assert_eq!(acks(&replies), [], "the second body is not acknowledged");
+            assert_eq!(
+                listed(&replies),
+                [(Kind::PutError, at)],
+                "the second body is answered the upload's one error: {replies:?}"
+            );
             assert_eq!(comparisons(), compared + 1, "one comparison");
             scene.turns(20);
             assert_eq!(scene.live(), 0, "the drain ended");
+            let drained = scene.replies(PEER);
+            assert_eq!(
+                listed(&drained),
+                [],
+                "the drain answers nothing: {drained:?}"
+            );
             assert!(!scene.visible(NAME), "the attempt never published");
             let (outcome, bytes) = scene.read(0, NAME, 0);
             assert_eq!((outcome, bytes), (Some(Outcome::Missing), Vec::new()));
@@ -225,10 +247,10 @@ fn finds_no_attempt(scene: &mut Scene<'_, '_>, (at, serial): (u64, u64), object:
             "the frame reached the PUT core, which declined it"
         );
         let replies = scene.replies(PEER);
-        assert_eq!(acks(&replies), [], "{replies:?}");
-        assert!(
-            !errors(&replies).contains(&Status::ConflictingData),
-            "{replies:?}"
+        assert_eq!(
+            listed(&replies),
+            [],
+            "the declined frame is answered nothing: {replies:?}"
         );
     }
     assert_eq!(comparisons(), compared, "no resend was compared");

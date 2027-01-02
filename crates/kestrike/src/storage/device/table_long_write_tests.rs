@@ -5,11 +5,11 @@ use super::super::ledger::EngineBudget;
 use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
-use super::sim::{Fault, QuiesceMode, SimControl, SimDisk, sim};
+use super::sim::{AtSample, Fault, Injection, QuiesceMode, ScriptReason, SimControl, SimDisk, sim};
 use super::table_tests::{LEN, config};
 use super::{
-    BufferArena, BufferConfig, CommandTable, CommandToken, DeviceRange, DeviceStatus, Failure,
-    Operation, PoolKind, PoolSpec, Refusal, RefusalReason, SubmitRefusal, Terminal,
+    BufferArena, BufferConfig, CommandTable, CommandToken, Completion, DeviceRange, DeviceStatus,
+    Failure, Operation, PoolKind, PoolSpec, Refusal, RefusalReason, SubmitRefusal, Terminal,
 };
 
 const PARTS: u32 = 4;
@@ -190,6 +190,113 @@ fn a_part_that_fails_or_tears_fails_the_command_behind_the_parts_that_land_late(
         };
         assert_eq!((*named, *op), (token, Operation::Write));
         assert_eq!(*failure, Failure::Device, "{fault:?}: a posted error");
+    }
+}
+
+#[test]
+fn a_part_that_reports_more_bytes_than_its_own_fails_the_command_and_moves_none_of_its_own() {
+    for told in [LEN + 512, 2 * LEN, LONG, LONG + LEN] {
+        let arena = arena();
+        let (mut table, control) = table(&arena, LONG);
+        let token = submit(&mut table, &arena, LONG).unwrap();
+        let parts = control.parts(token);
+        control.fault(parts[0], Fault::Status(DeviceStatus::Kernel(told as i32)));
+        parts.iter().for_each(|part| control.post(*part));
+        let ended = polled(&mut table);
+        assert!(
+            matches!(&ended[..], [Terminal::Failed { token: named, failure: Failure::Device, .. }] if *named == token),
+            "{told}: {ended:?}"
+        );
+        assert_eq!(
+            medium(&control),
+            [Some(OLD), Some(NEW), Some(NEW), Some(NEW)],
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn no_completion_is_injected_for_a_command_while_one_of_its_parts_is_out() {
+    let arena = arena();
+    let (mut table, control) = table(&arena, LONG);
+    let token = submit(&mut table, &arena, LONG).unwrap();
+    let whole = Completion {
+        token,
+        status: DeviceStatus::Kernel(LONG as i32),
+    };
+    let mut posted = Vec::new();
+    for part in control.parts(token) {
+        let refused = control.try_inject(whole, Injection::Duplicate);
+        assert_eq!(
+            refused.map_err(|refusal| refusal.reason),
+            Err(ScriptReason::Pending(token))
+        );
+        assert_eq!(polled(&mut table).len(), 0, "a part is out");
+        control.post(part);
+        posted.push(part);
+        for &part in &posted {
+            let named = Completion {
+                token: part,
+                status: DeviceStatus::Kernel(LEN as i32),
+            };
+            assert_eq!(
+                (control.try_inject(named, Injection::Duplicate)).map_err(|refusal| refusal.reason),
+                Err(ScriptReason::Pending(part)),
+                "a part of a command that is out, whether its own end waits for the pick or was picked"
+            );
+        }
+    }
+    let ended = polled(&mut table);
+    assert!(matches!(ended[..], [Terminal::Written { .. }]), "{ended:?}");
+}
+
+#[test]
+fn a_loss_scripted_for_a_pick_or_for_its_clock_sample_comes_with_the_command_s_one_completion() {
+    for len in [LEN, LONG] {
+        for sampled in [false, true] {
+            let arena = arena();
+            let (mut table, control) = table(&arena, LONG);
+            let token = submit(&mut table, &arena, len).unwrap();
+            match sampled {
+                true => control.at_sample(AtSample::Gone),
+                false => control.latch_gone_at_pick(),
+            }
+            let mut out = match len {
+                LONG => control.parts(token),
+                _ => vec![token],
+            };
+            let last = out.pop().expect("the device holds the command");
+            for part in out {
+                control.post(part);
+                assert_eq!(polled(&mut table).len(), 0);
+                control.sampled_now();
+                assert!(!control.gone(), "{len} {sampled}: a part is out");
+            }
+            control.post(last);
+            let ended = polled(&mut table);
+            assert!(matches!(ended[..], [Terminal::Written { .. }]), "{ended:?}");
+            assert_eq!(control.gone(), !sampled, "{len}: behind the pick");
+            control.sampled_now();
+            assert!(control.gone(), "{len} {sampled}: behind the clock sample");
+        }
+    }
+}
+
+#[test]
+fn a_loss_scripted_for_the_second_read_comes_with_that_read_s_one_completion_and_not_with_a_part() {
+    let arena = arena();
+    let (mut table, control) = parted(&arena);
+    control.latch_gone_at_read(2);
+    for nth in 1..=2 {
+        let token = read(&mut table, &arena).unwrap();
+        let parts = control.parts(token);
+        assert_eq!(parts.len(), 4, "premise: one pending record a part");
+        for (at, part) in parts.into_iter().enumerate() {
+            assert!(!control.gone(), "read {nth}: {at} of its parts ended");
+            end(&control, part);
+            assert_eq!(polled(&mut table).len(), usize::from(at == 3));
+        }
+        assert_eq!(control.gone(), nth == 2, "behind read {nth}");
     }
 }
 

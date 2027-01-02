@@ -43,7 +43,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::{Fail, Log, Op};
 use crate::storage::volume_fixture::{attached, config_for, facts_for};
 use crate::storage::{
-    AttachShape, BufferArena, CommandToken, CpuSet, Native, OsCode, PoolKind, Region,
+    AttachShape, BufferArena, CommandToken, CpuSet, Disk, Native, OsCode, PoolKind, Region,
     RegisterError, RetainedMapping, ServingAuthority, SpdkDisk, Storage,
 };
 
@@ -323,6 +323,7 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
         run: Duration::from_millis(50),
         ..QUICK_BOUND
     };
+    let registers = usize::from(!Serving::requested());
     let (outcome, _watchdog) = drive(
         &mut storage,
         &arena,
@@ -336,8 +337,8 @@ fn silent_gate_outcome(config: SoakConfig) -> Result<Option<SoakFailure>, String
     .expect("the controller stopped, so the run hands its outcome and watchdog back");
     assert_eq!(
         gate_commands(),
-        [1, 0, 0],
-        "the gate's one Register reached the device, and no Acquire or Report followed it"
+        [registers, 0, 0],
+        "the gate's one Register reached the device unless a stop stood ahead of the run, and no Acquire or Report followed it"
     );
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
@@ -732,7 +733,7 @@ fn logged_arena(fail: Option<Fail>) -> (BufferArena<TestPlatform>, Log) {
 }
 
 /// The first unmap of a platform, refused with `EBUSY`.
-const REFUSED_UNMAP: Fail = Fail {
+pub(super) const REFUSED_UNMAP: Fail = Fail {
     op: Op::Unmap,
     ordinal: 1,
     code: OsCode(libc::EBUSY),
@@ -1359,7 +1360,7 @@ fn reserved_soak_over<'s, 'a>(
     (soak, control, registry)
 }
 
-fn publish(soak: &mut Reserved<'_, '_>, n: u8) {
+fn publish<D: Disk>(soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>, n: u8) {
     assert_eq!(soak.fill(n), Ok(()));
     for _ in 0..100 {
         if soak.published[usize::from(n)].is_some() {
@@ -1643,7 +1644,16 @@ fn held_following<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
 ) -> (Reserved<'s, 'a>, SimControl, CommandToken) {
     let (mut soak, control, _) = reserved_soak_over(storage, arena, SMALL_BODIES, st1_device());
-    publish(&mut soak, 0);
+    let following = held_behind_a_read(&mut soak, &control);
+    (soak, control, following)
+}
+
+/// Publishes key 0, reads it to its end and holds the following read that the volume sent behind it.
+fn held_behind_a_read<D: Disk>(
+    soak: &mut Soak<'_, '_, TestPlatform, D, Vec<u8>>,
+    control: &SimControl,
+) -> CommandToken {
+    publish(soak, 0);
     assert_eq!(soak.read(0), Ok(()));
     let mut following = None;
     for _ in 0..200 {
@@ -1670,8 +1680,127 @@ fn held_following<'s, 'a>(
         (0, 1, None),
         "premise: the GET ended, and one following read went out behind it"
     );
-    let following = following.expect("premise: the device holds the following read");
-    (soak, control, following)
+    following.expect("premise: the device holds the following read")
+}
+
+/// The soak of an `st1` volume under the authority its shipped run takes: the driver states
+/// [`Reach::Attached`](crate::failover::records::Reach::Attached), no reservation command goes out, and the
+/// shard's record opens the serving window. `run` takes the soak with its following read held.
+fn recorded_following<R>(
+    storage: &Storage<TestPlatform>,
+    arena: &BufferArena<TestPlatform>,
+    lock: &mut OwnerLock,
+    run: impl FnOnce(Soak<'_, '_, TestPlatform, SimDisk, Vec<u8>>, SimControl, CommandToken) -> R,
+) -> R {
+    use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+    let _gated = crate::storage::gated();
+    let serial = crate::bind::serial_of("vol-0a").unwrap();
+    let hdd = binding(DeviceKind::Hdd, 0x8061, &serial);
+    let super::store::Opened {
+        session,
+        mut client,
+        read,
+        ..
+    } = super::store::open_shared(lock, &hdd).unwrap();
+    let (disk, control) = st1_device();
+    control.state_single_reach(own(), crate::failover::records::Reach::Attached);
+    let mut records = crate::host::renewal::Renewal::new(&mut client);
+    records.enroll(Some(read));
+    let clock = OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::default(),
+    };
+    let bounds = bounds_with(limits(), 1 << 40, 0);
+    let authority = super::bound::tenure(bounds, session, own(), Box::new(clock), Some(&records));
+    let clock = ScriptedClock::trusted();
+    let volume = attach(storage, arena, disk, clock, authority, EBS.table_depth)
+        .map_err(|(error, _)| error)
+        .expect("the soak's attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(storage, volume, reader, SMALL_BODIES, Vec::new());
+    soak.device = Some(control.clone());
+    soak.clock = Some(Stepped::by(0, SOAK_STEP));
+    for _ in 0..400 {
+        if soak.live && soak.witnesses.served {
+            break;
+        }
+        let _ = soak.renew(&mut records);
+        soak.poll_with(Some(&mut records));
+    }
+    assert_eq!(
+        (
+            soak.live,
+            soak.witnesses.served,
+            soak.volume.window_basis(),
+            soak.failure()
+        ),
+        (true, true, Some(crate::storage::Basis::Record), None),
+        "premise: a live volume that serves under the window its shard's record opened"
+    );
+    let following = held_behind_a_read(&mut soak, &control);
+    run(soak, control, following)
+}
+
+/// The close of an `st1` run under its shipped authority, over a following read that the device never ends. The
+/// wait for it ends, and the close asks the driver's stop. While the stop stays pending the close keeps the
+/// volume, and the read's buffer stays out of its pool, since the device can still write it. Once the stop is
+/// proven the close drains, and the buffer is back.
+#[test]
+fn a_close_over_a_held_following_read_of_a_recorded_tenure_frees_its_buffer_behind_a_proven_stop_alone()
+ {
+    const PATIENCE: Duration = Duration::from_millis(100);
+    const STEP: u64 = 10_000;
+    let rows = [
+        ("pending", QuiesceMode::Unproven, false),
+        ("proven", QuiesceMode::Reset, true),
+    ];
+    for (stop, mode, proven) in rows {
+        let state = state(&format!("recorded-following-{stop}"));
+        let mut lock = OwnerLock::acquire(&state).unwrap();
+        let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+        let maintenance = EBS.maintenance_pool(DeviceKind::Hdd);
+        let arena = arena_with(TestPlatform::heap(4096), None, maintenance, &EBS, None).unwrap();
+        recorded_following(
+            &storage,
+            &arena,
+            &mut lock,
+            |mut soak, control, following| {
+                let free = arena.report(PoolKind::ReadResponse).free;
+                set_clock(&storage, &[Some(1), Some(1 + 250_000_000)]);
+                control.set_quiesce(mode);
+                soak.config.patience = PATIENCE;
+                let at = soak.now();
+                soak.clock = Some(Stepped::by(at, STEP).within(4_096));
+                let ended = soak.close();
+                assert_eq!(ended.failure, None, "{stop}");
+                assert_eq!(
+                    matches!(ended.closed, Closed::Drained(_)),
+                    proven,
+                    "{stop}: a close drains behind the proven stop alone"
+                );
+                let pool = arena.report(PoolKind::ReadResponse);
+                assert_eq!(
+                    (pool.free, pool.quarantined),
+                    (free + u32::from(proven), 0),
+                    "{stop}: the following read's buffer"
+                );
+                let held = control.held();
+                assert_eq!(
+                    held.iter().any(|held| held.token == following),
+                    !proven,
+                    "{stop}: the device holds the following read"
+                );
+                if !proven {
+                    control.release(following);
+                }
+            },
+        );
+        drop((storage, arena, lock));
+        remove(&state);
+    }
 }
 
 type Turns = Rc<Cell<Option<(u64, u32)>>>;
@@ -1843,6 +1972,52 @@ fn a_close_counts_the_stop_s_patience_from_the_end_of_its_wait_for_a_following_r
         (pool.free, pool.quarantined),
         (held, 0),
         "the device can still write the following read's buffer, so the kept volume holds it out of its pool"
+    );
+    control.release(following);
+}
+
+/// The call that ends the wait for a following read is the one that first asks the driver's stop, and that call
+/// can take longer than the patience by itself. The time inside it counts, so a stop that is pending behind it
+/// gets no second patience: the close ends at once and keeps the volume.
+#[test]
+fn a_first_stop_that_outlasts_the_patience_inside_its_call_gets_no_second_patience() {
+    const PATIENCE: Duration = Duration::from_millis(400);
+    const WAITS: u32 = 3;
+    let storage = Rc::new(soak_storage(&SMALL_BODIES, TestPlatform::heap(4096)));
+    let (arena, stepped) = (sim_arena(), Rc::clone(&storage));
+    let (mut soak, control, following) = held_following(&storage, &arena);
+    set_clock(&storage, &[Some(1)]);
+    control.set_quiesce(QuiesceMode::Unproven);
+    (soak.config.patience, soak.clock) = (PATIENCE, None);
+    let closes = Rc::new(Cell::new(0_u32));
+    let (counted, waiting) = (Rc::clone(&closes), Rc::new(Cell::new(0_u32)));
+    let (waited, device) = (Rc::clone(&waiting), control.clone());
+    super::AT_QUIESCE.set(Some(Box::new(move || {
+        counted.set(counted.get() + 1);
+        if counted.get() <= WAITS {
+            waited.set(waited.get() + u32::from(!device.halted()));
+        } else if counted.get() == WAITS + 1 {
+            // The close that follows reads the platform's clock behind the wait's bound and then asks the stop.
+            set_clock(&stepped, &[Some(1 + 250_000_000)]);
+            crate::storage::test_platform::IN_SAMPLE
+                .set(Some(Box::new(|| std::thread::sleep(PATIENCE * 2))));
+        }
+    })));
+    let ended = soak.close();
+    super::AT_QUIESCE.take();
+    assert_eq!(
+        (waiting.get(), control.halted()),
+        (WAITS, true),
+        "premise: the closes ahead of the stop waited for the following read, and the stop was asked"
+    );
+    assert_eq!(
+        closes.get(),
+        WAITS + 1,
+        "the close asks no further stop behind the one that outlasted the patience"
+    );
+    assert!(
+        matches!(ended.closed, Closed::Retained(_)),
+        "the stop stays unproven, so the close keeps the volume"
     );
     control.release(following);
 }
@@ -3762,7 +3937,7 @@ pub(super) fn smoke_storage() -> Storage<TestPlatform> {
     soak_storage(&SMOKE, TestPlatform::heap(4096))
 }
 
-fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
+pub(super) fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
     let validated = storage_config(config, &QUICK_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the soak's storage configuration");
     let storage = storage_indexed(&validated, &QUICK_BOUND, platform).expect("the soak's storage");

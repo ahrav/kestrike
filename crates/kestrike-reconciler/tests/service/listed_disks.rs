@@ -45,6 +45,7 @@ fn child() {
         scratch: scratch.clone(),
         pause: None,
         block: None,
+        gone: None,
         relist: false,
         unlisted: false,
         uncaused: false,
