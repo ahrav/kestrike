@@ -2008,6 +2008,8 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
             format!("{HOST_KEY_NAME}{STAGING_SUFFIX}"),
         ),
         ("Soak-Store".to_owned(), STORE_DIR.to_owned()),
+        // The file in which a lab owner's supervisor keeps its newest registrant line.
+        ("Registrant".to_owned(), "registrant".to_owned()),
     ];
     let mut results = Vec::new();
     for (name, canonical) in names {
@@ -2735,11 +2737,20 @@ fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
 
 fn reserved_names() -> Vec<String> {
     let mut names = Vec::new();
-    for record in ["mappings", "host.key", "assignment", "authority", REFUSAL] {
+    let fixed = [
+        "mappings",
+        "host.key",
+        "assignment",
+        "authority",
+        "registrant",
+    ];
+    for record in fixed.into_iter().chain([REFUSAL]) {
         names.extend([record.to_owned(), format!("{record}.tmp")]);
     }
     names.extend([
         "Authority".to_owned(),
+        "REGISTRANT".to_owned(),
+        "Registrant.Tmp".to_owned(),
         "HOST.KEY.TMP".to_owned(),
         "mappings.t\u{ad}mp".to_owned(),
         "authority.tmp\u{200b}".to_owned(),

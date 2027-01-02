@@ -122,8 +122,7 @@ use crate::version::DIGEST;
 pub const RECORD_NAME: &str = "supervisor";
 /// The name of the open file in the state directory.
 pub const OPEN_NAME: &str = "open";
-/// The name of the registrant file in the state directory.
-pub const REGISTRANT_NAME: &str = "registrant";
+pub use crate::bind::REGISTRANT_NAME;
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
 /// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).

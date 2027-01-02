@@ -37,8 +37,8 @@ use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable}
 use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
-    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX, kept_record, kept_stage, owner_log_entry, staged_record,
+    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, REGISTRANT_NAME,
+    STAGING_SUFFIX, UNCONFIRMED_PREFIX, kept_record, kept_stage, owner_log_entry, staged_record,
 };
 
 impl Locked<'_> {
@@ -1368,11 +1368,14 @@ fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> St
     }
 }
 
-const FIXED: [&str; 4] = [
+/// The records of a state directory under fixed names: the mappings, the host key, the assignment, the
+/// authority record, and the file in which a lab owner's supervisor keeps its newest registrant line.
+const FIXED: [&str; 5] = [
     MAPPINGS_NAME,
     HOST_KEY_NAME,
     ASSIGNMENT_NAME,
     AUTHORITY_NAME,
+    REGISTRANT_NAME,
 ];
 /// The names told by how they open: a retained record's two prefixes, and the name of the mark of the boot, which
 /// the entry that a removal of the mark sets aside opens with as well.

@@ -553,6 +553,10 @@ mod staging_sweep_tests;
 mod starts;
 #[cfg(test)]
 mod starts_tests;
+/// The name of the registrant file in a state directory, in which a lab owner's supervisor keeps its newest
+/// registrant line (`supervise::Record`). The name stands here since the soak receipt's admission reserves
+/// it in every build, where the supervisor's module is compiled for tests and under the lab cfg alone.
+pub const REGISTRANT_NAME: &str = "registrant";
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
 // lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
 // whose four words of the exercise read that record, end its child and run a bind command.
