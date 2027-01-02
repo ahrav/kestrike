@@ -571,6 +571,8 @@ pub(crate) enum Plant {
     ForgetHole,
     /// Reads each verified block as a command of its own: the block's own LSN stands as its command's start.
     OwnStart,
+    /// A checkpoint row and a journal record each give the tail unit one above the one they state.
+    PlaceOff,
 }
 
 #[cfg(test)]
@@ -581,6 +583,11 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn planted(plant: Plant) -> bool {
     PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+#[cfg(test)]
+pub(super) fn misplaced(unit: u64) -> u64 {
+    unit + u64::from(unit != 0 && planted(Plant::PlaceOff))
 }
 
 /// The end of the delta region of `layout` for `suffix`: its start plus the region's `J` blocks. A replay reads the
@@ -905,7 +912,10 @@ impl Fold {
         if planted(Plant::DropEarlier) {
             table.drop_key(&new.identity.key);
         }
-        match table.insert(new, new.place.filter(|_| self.limits.tails)) {
+        let place = new.place.filter(|_| self.limits.tails);
+        #[cfg(test)]
+        let place = place.map(misplaced);
+        match table.insert(new, place) {
             Placed::Held => {}
             Placed::Excluded => {
                 let pair = (new.deadline_ns, new.lifetime_ms);

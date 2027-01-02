@@ -4,12 +4,13 @@
 //! edited alone agrees: under its unit's checksums computed again, and a byte of a stored checksum under the two
 //! others, so that its unit fails that one checksum. A slot that miscounts its rows is not accepted, and a unit of an
 //! earlier session is refused. The controls run the judge over a block reader that admits a block on its magic alone,
-//! over a reader that skips the write identity of a sealed unit, and over a slot encoder that writes a word behind
-//! each row or leaves its buffer's bytes there.
+//! over a reader that skips the write identity of a sealed unit, over readers that give each place one unit off, and
+//! over a slot encoder that writes a word behind each row or leaves its buffer's bytes there.
 
 use super::super::record::HeaderMismatch;
 use super::super::recovery::checkpoint::{ROW_TAIL, STALE_TAIL, UnitDamage};
 use super::super::recovery::compact_unit_tests::{capacity, compact_slot};
+use super::super::recovery::delta_replay::{PLANT, Plant};
 use super::super::recovery::sealed_tests::skips_identity;
 use super::super::seeded::SplitMix64;
 use super::super::unwritten_armed;
@@ -50,7 +51,7 @@ fn an_atomic_slot_that_records_a_hand_under_each_session_and_a_read_mark_is_acce
         let image = sealed(sealed(image, 0), 2);
         let load = stored.loaded(checkpoint, &image);
         let at = format!("session {session:#x}");
-        assert_eq!(accepted(&load), Some(stored.entries.clone()), "{at}");
+        assert_eq!(accepted(&load), Some(atomic_slot()), "{at}");
         let marked: Vec<usize> = (0..stored.entries.len())
             .filter(|&entry| marks(&load)[entry])
             .collect();
@@ -87,9 +88,10 @@ fn spared(bytes: &[u8], at: usize) -> Vec<u8> {
     bytes
 }
 
-/// Holds that every run of a load over `image` installs `entries`, in order, and that a slot decodes in every unit with
-/// no entry withheld, so ENCODES-BACK bears on it. Unit 0 holds no entry, so the entries alone do not show its loss.
-fn loads_whole(stored: &Generation, image: &[u8], entries: &[CaptureEntry]) {
+/// Holds that every run of a load over `image` installs `entries`, in order and each in its place, and that a slot
+/// decodes in every unit with no entry withheld, so ENCODES-BACK bears on it. Unit 0 holds no entry, so the entries
+/// alone do not show its loss.
+fn loads_whole(stored: &Generation, image: &[u8], entries: &[Placed]) {
     let runs = match stored.format {
         Format::Slot(checkpoint) => {
             let load = stored.loaded(checkpoint, image);
@@ -198,7 +200,7 @@ fn the_generations_that_state_places_hold_the_entries_written_by_hand_in_form_2_
     let expected = [payload(&first), data(&laid[..41]), data(&laid[41..])];
     assert!(payloads(&GENERATIONS[4]) == expected, "the slot");
 
-    let inserted = |(entry, place): &(CaptureEntry, Option<u64>)| {
+    let inserted = |(entry, place): &Placed| {
         let mut body = leading(entry);
         body.extend((entry.extents.len() as u16).to_le_bytes());
         body.extend(entry.extents.iter().flat_map(|bits| bits.to_le_bytes()));
@@ -316,7 +318,7 @@ fn a_sealed_edit_that_the_decoder_accepts_encodes_back() {
         let copy = stored.resealed(&image, &[at]);
         assert!(intact(unit(&copy, at)), "generation {n}");
         let mut entries = stored.entries.clone();
-        entries[entry].key[0] ^= 0x80;
+        entries[entry].0.key[0] ^= 0x80;
         loads_whole(stored, &copy, &entries);
         let agrees = RecoveryVerdict::Agree { installed: true };
         assert_eq!(judge_recovery(&copy), agrees, "generation {n}");
@@ -404,7 +406,7 @@ fn compact(stored: &Generation) -> (Vec<u8>, Vec<CaptureEntry>) {
 fn an_accepted_slot_of_the_compact_form_loads_the_entries_of_its_encoding() {
     for stored in &GENERATIONS[..2] {
         let (image, entries) = compact(stored);
-        loads_whole(stored, &image, &entries);
+        loads_whole(stored, &image, &unplaced(entries));
         assert_eq!(stored.judged(&image), Ok(true), "{:?}", stored.write);
         let installed = stored.write == BlockWrite::Atomic;
         assert_eq!(judge_recovery(&image), RecoveryVerdict::Agree { installed });
@@ -448,7 +450,7 @@ fn a_nonzero_spare_table_entry_is_the_one_difference_an_accepted_unit_may_hold()
 #[test]
 fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_agrees() {
     let walk = |(n, stored): (usize, &Generation)| {
-        let foreign = |entry: &CaptureEntry| !stored.entries.contains(entry);
+        let foreign = |entry: &Placed| !stored.entries.contains(entry);
         let mut edited = 0;
         for place in 0..stored.bytes.len() {
             // The stored checksum that holds the byte, where one does, stays as the edit leaves it.
@@ -567,6 +569,25 @@ fn control_a_reader_that_admits_a_block_on_its_magic_alone_installs_a_foreign_en
     fails_on_magic_alone(&image, foreign);
     fails_on_magic_alone(&spared(&image, 1), foreign);
     fails_on_magic_alone(&flipped(GENERATIONS[2].bytes, INSERT_KEY + 56), foreign);
+}
+
+/// A reader gives each place one unit above the stated one. The slot's first data unit holds a nonzero reserved byte,
+/// so it is damaged, and it stays so once the judge seals it again: no copy of the slot is accepted, ENCODES-BACK
+/// bears on none, and the place of an entry of the intact last unit is held by ENTRIES-OF-THE-STORED-IMAGE alone. Of
+/// the blocks, the last is damaged and the two inserts ahead of it state a place.
+#[test]
+fn control_a_reader_that_gives_each_place_one_unit_off_installs_a_foreign_entry_beside_a_damaged_unit()
+ {
+    let images = [(4, UNIT_LEN + HEADER + 6), (5, UNIT_LEN + HEADER)]
+        .map(|(n, edited): (usize, usize)| flipped(GENERATIONS[n].bytes, edited));
+    let judged = || images.each_ref().map(|image| judge_recovery(image));
+    assert_eq!(judged(), [RecoveryVerdict::Agree { installed: true }; 2]);
+    PLANT.set(Some(Plant::PlaceOff));
+    let planted = judged();
+    PLANT.set(None);
+    let foreign =
+        "a load over damaged units installs an entry that the stored generation does not hold";
+    assert_eq!(planted, [RecoveryVerdict::Fails(foreign); 2]);
 }
 
 /// The same reader admits a block whose header names another key, and one of an earlier session under checksums that

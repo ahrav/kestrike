@@ -4125,7 +4125,10 @@ impl Context {
                 let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
                 for row in packed.chunks_exact(stride) {
                     let word = |at: usize| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
-                    if let Some(place) = TailPlace::new(word(72) >> PLACE_SHIFT) {
+                    let unit = word(72) >> PLACE_SHIFT;
+                    #[cfg(test)]
+                    let unit = super::delta_replay::misplaced(unit);
+                    if let Some(place) = TailPlace::new(unit) {
                         places.row(word(32), place);
                     }
                 }

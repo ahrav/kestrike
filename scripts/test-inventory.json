@@ -9835,6 +9835,7 @@
             "storage::recovery_judge::tests::an_image_of_no_stored_generation_s_length_is_refused_with_no_load",
             "storage::recovery_judge::tests::control_a_reader_that_admits_a_block_on_its_magic_alone_admits_one_that_does_not_encode_back",
             "storage::recovery_judge::tests::control_a_reader_that_admits_a_block_on_its_magic_alone_installs_a_foreign_entry",
+            "storage::recovery_judge::tests::control_a_reader_that_gives_each_place_one_unit_off_installs_a_foreign_entry_beside_a_damaged_unit",
             "storage::recovery_judge::tests::control_a_reader_that_skips_the_write_identity_admits_a_sealed_block_that_does_not_encode_back",
             "storage::recovery_judge::tests::control_a_reader_that_skips_the_write_identity_admits_a_sealed_slot_that_does_not_encode_back",
             "storage::recovery_judge::tests::control_an_encoder_that_leaves_a_word_behind_each_row_does_not_encode_a_slot_back",

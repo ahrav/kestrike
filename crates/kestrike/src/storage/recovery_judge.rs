@@ -8,11 +8,12 @@
 //! agreement, with no load and no property checked.
 //!
 //! - ENTRIES-OF-THE-STORED-IMAGE: where every differing unit is damaged, a load refuses, or each entry it installs
-//!   equals an entry of the stored generation in every field of [`CaptureEntry`]. A slot loads through [`SlotDecode`].
-//!   Blocks replay as one suffix, once with the certified end at the suffix's end and once at its start, so a first
-//!   hole is damage in the one run and can be the tail in the other. A read the load asks for a second time returns the
-//!   same bytes. A load installs what the decode or the replay hands on as installable. The warm attach behind it does
-//!   not run: it refuses a load with a withheld entry and leaves out an entry that is expired or live-only.
+//!   equals an entry of the stored generation in every field of [`CaptureEntry`] and in the place in a shared tail page
+//!   that the load gives it. A slot loads through [`SlotDecode`]. Blocks replay as one suffix, once with the certified
+//!   end at the suffix's end and once at its start, so a first hole is damage in the one run and can be the tail in the
+//!   other. A read the load asks for a second time returns the same bytes. A load installs what the decode or the
+//!   replay hands on as installable. The warm attach behind it does not run: it refuses a load with a withheld entry
+//!   and leaves out an entry that is expired or live-only.
 //! - ENCODES-BACK: an accepted journal block sealed again from its decoded parts equals its bytes, and so does an
 //!   accepted slot of the written form encoded again from its entries, and one of the form that states places from its
 //!   entries and the places its decode read. An accepted slot of the compact form, which no build writes, loads the
@@ -156,12 +157,16 @@ enum Format {
     Blocks(Block),
 }
 
+/// An entry with the unit of the shared tail page that holds its tail, or `None` for one that ends in a unit of its
+/// own.
+type Placed = (CaptureEntry, Option<u64>);
+
 struct Generation {
     bytes: &'static [u8],
     write: BlockWrite,
     format: Format,
     /// The entries of a slot, or the inserts of the blocks' records, in stored order.
-    entries: Vec<CaptureEntry>,
+    entries: Vec<Placed>,
 }
 
 /// The session, shard and capture of both slot generations; the sealed blocks carry the same shard and session.
@@ -187,55 +192,50 @@ static GENERATIONS: LazyLock<[Generation; 6]> = LazyLock::new(|| {
         session: SESSION,
         lsn: 0x21,
     };
-    let entries = |placed: Vec<(CaptureEntry, Option<u64>)>| {
-        placed.into_iter().map(|(entry, _)| entry).collect()
-    };
     [
         Generation {
             bytes: include_bytes!("recovery/fixtures/checkpoint-1.slot"),
             write: BlockWrite::Atomic,
             format: Format::Slot(checkpoint),
-            entries: atomic_slot(),
+            entries: unplaced(atomic_slot()),
         },
         Generation {
             bytes: include_bytes!("recovery/fixtures/checkpoint-sealed-1.slot"),
             write: BlockWrite::Sealed,
             format: Format::Slot(checkpoint),
-            entries: (0..43)
-                .map(|slot| {
-                    numbered(
-                        slot,
-                        0x0203_0405_0607_0831 + u64::from(slot == 1),
-                        8 * slot,
-                        1,
-                    )
-                })
-                .collect(),
+            entries: unplaced((0..43).map(|slot| {
+                numbered(
+                    slot,
+                    0x0203_0405_0607_0831 + u64::from(slot == 1),
+                    8 * slot,
+                    1,
+                )
+            })),
         },
         Generation {
             bytes: include_bytes!("recovery/fixtures/delta-1.blocks"),
             write: BlockWrite::Atomic,
             format: Format::Blocks(atomic),
-            entries: atomic_inserts(),
+            entries: unplaced(atomic_inserts()),
         },
         Generation {
             bytes: include_bytes!("recovery/fixtures/delta-sealed-1.blocks"),
             write: BlockWrite::Sealed,
             format: Format::Blocks(sealed),
-            entries: vec![
+            entries: unplaced([
                 numbered(0, 0x0102_0304_0506_0721, 0, 1),
                 numbered(1, 2, 8, 1),
                 numbered(2, 2, 16, 1),
                 numbered(3, 2, 24, 1),
                 numbered(4, 0x0102_0304_0506_0722, 32, 1),
                 numbered(7, 1, 4096, 600),
-            ],
+            ]),
         },
         Generation {
             bytes: include_bytes!("recovery/fixtures/checkpoint-placed-1.slot"),
             write: BlockWrite::Atomic,
             format: Format::Slot(checkpoint),
-            entries: entries(placed_slot()),
+            entries: placed_slot(),
         },
         Generation {
             bytes: include_bytes!("recovery/fixtures/delta-placed-1.blocks"),
@@ -244,7 +244,7 @@ static GENERATIONS: LazyLock<[Generation; 6]> = LazyLock::new(|| {
                 lsn: 0x0000_0000_F304_0541,
                 ..atomic
             }),
-            entries: entries(placed_inserts()),
+            entries: placed_inserts(),
         },
     ]
 });
@@ -348,7 +348,7 @@ fn atomic_inserts() -> Vec<CaptureEntry> {
 /// The entries of `checkpoint-placed-1.slot`, each with the unit of the tail page that its row states. The second and
 /// the third share one page and hold the fewest and the most tail bytes a row of it takes. The first and the last end
 /// in units of their own.
-fn placed_slot() -> Vec<(CaptureEntry, Option<u64>)> {
+fn placed_slot() -> Vec<Placed> {
     let mut long = vec![0x0000_0260_0000_0800];
     long.extend((1..45).map(|at| 0x0000_0100_0000_0900 + at));
     vec![
@@ -409,7 +409,7 @@ fn placed_slot() -> Vec<(CaptureEntry, Option<u64>)> {
 
 /// The inserts of `delta-placed-1.blocks`, each with the place its record states: a record of kind 4, the new entry of
 /// one of kind 5, and one of kind 1 that spans both blocks. The removal of the second names no entry of these.
-fn placed_inserts() -> Vec<(CaptureEntry, Option<u64>)> {
+fn placed_inserts() -> Vec<Placed> {
     vec![
         (
             CaptureEntry {
@@ -535,7 +535,7 @@ impl Generation {
     fn judged(&self, image: &[u8]) -> Result<bool, &'static str> {
         let differing = self.differing(image);
         let installs = self.installs(image);
-        let foreign = |entry: &CaptureEntry| !self.entries.contains(entry);
+        let foreign = |entry: &Placed| !self.entries.contains(entry);
         let held_to_load = |at: &usize| {
             let (stored, read) = (unit(self.bytes, *at), unit(image, *at));
             !intact(read) || seals_to(stored, read)
@@ -557,9 +557,12 @@ impl Generation {
     }
 
     /// The entries of each load over `image` that installs.
-    fn installs(&self, image: &[u8]) -> Vec<Vec<CaptureEntry>> {
+    fn installs(&self, image: &[u8]) -> Vec<Vec<Placed>> {
         match self.format {
-            Format::Slot(checkpoint) => Vec::from_iter(installed(&self.loaded(checkpoint, image))),
+            Format::Slot(checkpoint) => {
+                let (load, places) = self.placed(checkpoint, image);
+                Vec::from_iter(installed(&load).map(|entries| given(entries, &places)))
+            }
             Format::Blocks(first) => [self.units() as u64, 0]
                 .into_iter()
                 .filter_map(|certified| self.replayed(first, certified, image))
@@ -609,8 +612,9 @@ impl Generation {
     }
 
     /// The live entries of a replay of `bytes` as one suffix from `first` whose first `certified` blocks lie below
-    /// its certified end, or `None` where the report holds the install.
-    fn replayed(&self, first: Block, certified: u64, bytes: &[u8]) -> Option<Vec<CaptureEntry>> {
+    /// its certified end, or `None` where the report holds the install. A replay keeps the places of its records only
+    /// on a volume whose objects share tail pages, so a generation that states one replays as on such a volume.
+    fn replayed(&self, first: Block, certified: u64, bytes: &[u8]) -> Option<Vec<Placed>> {
         let blocks = self.units() as u64;
         let prefix = Layout {
             units: FIRST_SLOT_UNIT + blocks,
@@ -629,10 +633,15 @@ impl Generation {
             *into = *unit(bytes, (lsn - first.lsn) as usize);
             true
         };
-        let bounds = (&prefix, &LIMITS, None);
+        let limits = LoadLimits {
+            tails: self.entries.iter().any(|(_, place)| place.is_some()),
+            ..LIMITS
+        };
+        let places = ReadPlaces::new(limits.slot_count);
+        let bounds = (&prefix, &limits, Some(&places));
         let (live, report, ..) = patch(self.write, reader, bounds, first.lsn, &[suffix], read)
             .expect("the judge's limits are valid");
-        report.installable().then_some(live)
+        report.installable().then(|| given(live, &places))
     }
 
     /// Whether what a decoder accepts of `bytes` encodes back, as ENCODES-BACK states.
@@ -767,6 +776,19 @@ fn placed_cut(stated: &Stated<'_>, place: impl Fn(&CaptureEntry) -> Option<TailP
     }
     cut.save(SideList::default().stating_places((Some(LIMITS.payload_end), true)));
     cut
+}
+
+fn unplaced(entries: impl IntoIterator<Item = CaptureEntry>) -> Vec<Placed> {
+    entries.into_iter().map(|entry| (entry, None)).collect()
+}
+
+/// `entries`, as a load installs them, each with the place that the load read for it.
+fn given(entries: Vec<CaptureEntry>, places: &ReadPlaces) -> Vec<Placed> {
+    let placed = |entry: CaptureEntry| {
+        let place = places.of(&delta::identity_of(&entry));
+        (entry, place.map(TailPlace::unit))
+    };
+    entries.into_iter().map(placed).collect()
 }
 
 fn flat(units: &Units) -> Vec<u8> {
