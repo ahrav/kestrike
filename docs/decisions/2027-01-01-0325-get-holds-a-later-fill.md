@@ -28,3 +28,26 @@ Limits:
 - `check requests` keeps its rule and passes a miss of the fill set under
   each event arm. It reads a status, which does not say whether the `fill`
   ran behind the change, and no pair joins the status for it.
+
+## Superseded
+
+- `crates/kestrike/src/bin/kestrike-client.rs`, the program's text, in the item
+  on `get`, one whole sentence: "Each object put from the change on must read
+  exact at each place of the walk it stands at, a place of before the change
+  among them, and every other ending, and other bytes, fail the step." It still
+  stands, and the sentence ahead of it now says which fill set is held to an
+  exact read.
+
+It can be read of each object that a `fill` writes behind the change, and it is
+false of one. Behind an owner change a `fill` of one seed passes and then a
+`fill` of another, and an object of the first is lost. The start keeps the seed
+of the last whole `fill` alone, so the `get` of the first seed reads that object
+`Missing` and passes. An object that a failed `fill` published is kept by no
+seed either. Two cases show it:
+
+- `native::hosted::words::tests::a_fill_behind_a_move_is_no_proof_for_the_fill_set_of_another_seed`
+- `native::hosted::words::tests::a_fill_between_a_move_and_the_put_that_shows_it_and_a_failed_fill_leave_the_fill_set_free_to_miss`
+
+What a reader loses against the former sentence: an `ok` of `get` shows that the
+fill set of its own seed reads exact where that seed's `fill` was the last whole
+one behind the change, and nothing of the objects of any other `fill`.

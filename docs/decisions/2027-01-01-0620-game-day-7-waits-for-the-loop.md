@@ -131,8 +131,8 @@ makes no write" states the fence that these texts now follow.
 
 ## Superseded
 
-These are the former texts, each with its place. Each is quoted whole, but the
-part of `oracle.expected`, which is an extract. Each is superseded by
+These are the former texts, each with its place. Each is quoted whole, but where
+its line calls it an extract. Each is superseded by
 the text that stands at that place now.
 
 - `verification/readiness/failover.json`, the `meaning` of
@@ -194,7 +194,8 @@ attachments right ahead of its ownership write. Where the control plane is
 denied, the takeover needs no successful call, and it makes that one all the
 same. A denied call holds it back in no case: the marks then decide. A listing
 that is answered refuses it where it shows another instance than the standby's
-own, the lost owner's among them, or leaves the standby's own out
+own, the lost owner's among them, or is wholly readable and leaves the standby's
+own out
 (`Takeover::listing_refuses` in `crates/kestrike/src/failover/takeover.rs`).
 
 What is lost against the former texts: while the deny stands or the reconciler
@@ -209,6 +210,41 @@ no such hit leaves that time unobserved and disproves nothing. The former
 the window's end. What is lost: a pass of GD-7 shows the takeover and the
 completed repair, and need not show that a user's request was served behind
 them.
+
+### The histories that a run of GD-7 grades
+
+The former `oracle.reach` of the package named none of the histories below, so a
+run in one of them was graded. The present one reads the first four as a failed
+injection, and the last leaves the clause on the takeover unobserved. Neither is
+a pass:
+
+- a start of the stopped host's owner process had asked the store for a later
+  attempt of one of its shards by that stop;
+- a volume that the host owns held an ended, detached or marked entry of its
+  attach by that stop, as on a host that was draining;
+- the directory does not hold the stopped host as active through both phases, as
+  where it is being retired;
+- the host's instance runs again ahead of the end of that phase's observation or
+  of the repair behind it;
+- an assumption of the observation's length failed or was not observed, as where
+  a call went unanswered or something outside held a process back.
+
+The case: a host that is draining and still owns shards is stopped. What is
+lost: a run of it graded the takeover under the former text, and a pass of GD-7
+now says nothing of the fence and the takeover in such a history.
+
+### When a stopped host starts again
+
+- The same package, its `restoration`, an extract, the first sentence of the
+  steps: "an operator removes the deny, starts the reconciler and the stopped
+  hosts."
+
+A stopped host that starts ahead of the observation's end can serve its shards
+again on its own host, and the run then shows no takeover. The case: an
+observation ends with a shard not taken over. Under the former words the operator
+starts the host, and under the present ones it stays stopped until the escalation
+rules. What is lost: the zone runs without that host for that time, and a shard
+that nobody took over stays unserved as long.
 
 ### The other hosts of a volume record
 

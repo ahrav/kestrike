@@ -3,26 +3,32 @@
 Where an invalidate that waits unheard makes a WHO HOLDS due at an
 endpoint whose record reads up, and that endpoint holds the slot's route
 when it is read behind the attempt to send the question, the request
-driver reads each endpoint of the slot again. One that then reads as not
+driver reads each other endpoint of the slot. One that then reads as not
 holding the route, and whose record reads up, gets a silence deadline one
 opening time behind the question, or keeps a sooner one that it has. Its
 record goes on reading up, and the session policy's due tick opens it at
 that deadline, as it does for the silence of a get. A record that reads
-down or opening stays as it is.
+down or opening stays as it is. The endpoint that asks gets no deadline,
+also where the route left it between the two reads.
 
-The question takes no record from up. So it begins no standby recovery,
-also where the shared route moves between its reads. The opening at the
-deadline is a leaving, as at any silence deadline: where no other endpoint
-reads up and holds the route at that tick, the slot's standby recovery
-begins there, and an endpoint that lost its session and still reads up
-then opens up to one opening time later than at its next refusal for no
-session.
+The question takes no record from up. At a deadline that such questions
+alone set, that one endpoint is opened: no standby recovery begins, and
+the slot's other endpoints keep their records. Where the silence of a
+request had set a deadline, the opening is a leaving as any, also where a
+question had brought the deadline nearer. It begins the slot's ordinary
+recovery where the slot lists more than one endpoint, the endpoint is
+under no fault of its slot, its generation was seen holding the slot's
+route or it holds it then, and no other endpoint reads up and holds the
+route. Such a recovery goes on with no further request until the READY of
+an endpoint holds the route: behind each READY that does not, that
+endpoint is opened again one opening time later, also at an idle client.
 
 What the policy is shown behind the question acts on the record as with no
 question: a refusal for no session opens at once, a refusal for no route
 takes the record down for one opening time, a READY starts the next
 generation, and a datagram that the endpoint's client accepts clears the
-deadline. The next question sets it again. `Router::show_standbys` of
+deadline. Nothing sets it again but a further question that an invalidate
+makes due. `Router::show_standbys` and `Router::signal` of
 `crates/kestrike/src/net/driver/router.rs` and `Record::questioned` of
 `crates/kestrike/src/net/driver/policy.rs` hold the rule. It asks the
 router's own test for the route, changes no signal and no decision of the
@@ -43,21 +49,24 @@ For a caller:
 
 - With punctual turns, and where a service's purges follow one another
   without a gap at a route holder that reads up, each unheard until it ends
-  more than the question's first wait behind its admission, the opening of
-  the successor's endpoint, where its record reads up, falls due within one
-  question interval, one question's wait and one opening time of the first
-  of them: 24, 9 and 25 ms under the program's values. The handshake comes
-  on top. The bound holds where the route holder reads up until then, the
-  client accepts no datagram of the successor's endpoint behind the question,
-  and no get and no put makes a question due beside the purges: such a question
-  sets nothing while the purge that waits is younger than the first wait, and it
-  starts the 24 ms anew. Turns are punctual where the caller turns the driver at
-  each time at which a question or an opening falls due. The time that
-  `Driver::turn` returns does
-  not name the first question of an invalidate that the same turn sent: it is
-  the earliest of the others, that invalidate's own deadline among them. So a
-  caller that turns at returned times alone can come back at that deadline with
-  no question asked.
+  more than the question's first wait behind its admission, a question falls
+  due within one question interval and one question's wait of the first of
+  them. Where the successor's endpoint reads up at that question, its deadline
+  stands at most one opening time behind it: 24, 9 and 25 ms under the
+  program's values. That holds where no get and no put makes a question due
+  beside the purges: such a question sets nothing while the purge that waits is
+  younger than the first wait, and it starts the 24 ms anew. Turns are punctual
+  where the caller turns the driver at each time at which a question or an
+  opening falls due. The time that `Driver::turn` returns does not name the
+  first question of an invalidate that the same turn sent: it is the earliest of
+  the others, that invalidate's own deadline among them. So a caller that turns
+  at returned times alone can come back at that deadline with no question asked.
+- The successor's endpoint is opened at that deadline where it goes on reading
+  up with it. A real refusal for no route, as that of a request which passes the
+  endpoint over, puts a time of its own in that place, one opening time behind
+  the refusal, and so does a standby recovery that another endpoint's leaving
+  begins. The handshake comes on top of the opening, and an accepted READY that
+  binds the successor's tenure is what finds it.
 - The successor's READY settles no earlier purge by itself. A purge that was
   sent and still waits ends `Failed` once its own endpoint's poll withholds
   the session, which can be one turn behind the READY, where its deadline, a
@@ -83,28 +92,47 @@ For a caller:
   questions' schedule, and what a get, a put and a cancel show the policy,
   stay as they were. The purge is sent once and ends `Acknowledged` on the
   owner's INVALIDATED alone.
-- A datagram that puts the opening off so is one of a few. Behind the route's
-  move the client refuses the replies of the session that the route has left, and
-  a HOLDER counts as no word of its sender. A WRONG OWNER answers a PROBE, which
-  the request driver does not send, and no owner sends a HEARTBEAT or a PROBE
-  REPLY. What is left is a copy of the session's own READY: an owner sends one for
-  each CONFIRM of its handshake that it takes, which is three at the most, and a
-  network can carry one twice.
+- One accepted datagram of the successor's endpoint can take the only opening
+  away. Where no further question falls due, as behind the last purge or while
+  each later purge ends inside the question's first wait, nothing sets another,
+  and that can last for good unless another trigger opens the endpoint. Few
+  datagrams can do it. Behind the route's move the client refuses the replies of
+  the session that the route has left, and a HOLDER counts as no word of its
+  sender. A WRONG OWNER answers a PROBE, which the request driver does not send,
+  and no owner sends a HEARTBEAT or a PROBE REPLY. What is left is a copy of the
+  session's own READY: an owner sends one for each CONFIRM of its handshake that
+  it takes, which is three at the most, and a network can carry one twice.
 - A client with no purge out, and with no opening left by one, sends
   nothing more than it did.
 
 The price stands beside a live owner whose page write takes longer than
-the question's first wait. Where such questions fall due 24 ms apart, the
-standby has no earlier deadline at the first of them, both opening ticks
-run on time and the READY of a standby that answers at a lower tenure
-leaves it up at the second question behind the one that opened it, every
-second question opens it: its openings start 48 ms apart under the
-program's values, and a handshake follows each. Questions further apart can
-each open it. A deadline that stands at the end of the last purge stands
-on. A standby that answers none is tried again inside the policy's
+the question's first wait. Where such questions fall due 24 ms apart, no
+other request passes the standby over, its client accepts no datagram but
+those of its handshakes, the standby has no earlier deadline at the first
+question, both opening ticks run on time and the READY of a standby that
+answers at a lower tenure leaves it up at the second question behind the
+one that opened it, every second question opens it: its openings start
+48 ms apart under the program's values, and a handshake follows each.
+Questions further apart can each open it. A deadline that stands at the end
+of the last purge stands on. A standby that answers none is tried again
+inside the policy's
 backoff from there on, which waits at most 100 ms from a failed opening to
 the next under the program's values, as any listed address with no owner
 process is, also while the client is idle.
+
+Two openings can come later than with no such rule:
+
+- Where a question brings a request's silence deadline nearer, the recovery
+  that its opening can begin comes sooner by as much. An endpoint that reads up
+  is then taken down sooner, so it can be opened later than it would have been,
+  by one opening time at the most: 25 ms under the program's values.
+- A standby whose opening by a question draws no answer reads opening or down
+  from there on. Where the route holder leaves inside that opening, the standby
+  is opened again up to one opening time later than the recovery alone would
+  open it. A request that the standby refuses then finds it on its backoff and
+  opens nothing, so its next opening can come later than that refusal would have
+  brought it, by the backoff ceiling at the most: 100 ms under the program's
+  values.
 
 Three other roads were not taken:
 
@@ -280,13 +308,33 @@ datagram of that endpoint clears it (`decide` of
 Reason: the cure of a client that only invalidates needs an opening that no
 refused request asks for.
 
-What a user pays against the former sentences: an opening that falls due behind
-the last purge, with the retries that any unanswered opening has, and no more.
+What a user pays against the former sentences while the client is quiet: an
+opening of that one endpoint that falls due behind the last purge, with the
+retries that any unanswered opening has. No other endpoint is opened by it. Where
+the silence of a request had set the deadline, the slot's ordinary recovery can
+begin at it, which goes on at an idle client as it did ahead of this decision,
+and a question can have brought its start nearer. What the openings beside
+waiting purges cost stands above, as the price beside a live owner.
 
 ### The time of a planted tree
 
 - `crates/kestrike/src/net/world_tests/suffix/tests.rs`, the comment of
   `planted`: "Trees with one hanging, panicking or dying node under a two-second
   watchdog: that node's loss is the only problem and its subtree reports no
-  leaf." A tree that is not planted to hang keeps the sample's watchdog now, so
-  one that hangs by a new fault ends after 600 seconds and not after two.
+  leaf."
+
+The deadlines count from the root's first fork: a child of the root has the whole
+watchdog, and a child of such a child two thirds of it. Under the former watchdog
+of each planted tree, 2 seconds, that is 2 seconds and 4/3 of a second. What is
+lost, in time to tell a hang:
+
+- In the two trees that hang by design the watchdog is 9 seconds, so the hung
+  child of the root is told after 9 seconds and not after 2, and the nested one
+  after 6 and not after 4/3.
+- The four other trees keep the sample's watchdog of 600 seconds. A child of the
+  root that hangs there by a new fault is told after 600 seconds and not after 2,
+  and a nested one after 400 and not after 4/3.
+
+An honest nested child that needs longer than 4/3 of a second ended as lost under
+the former watchdog, as on a busy host. It passes now where it ends inside its 6
+or 400 seconds.
