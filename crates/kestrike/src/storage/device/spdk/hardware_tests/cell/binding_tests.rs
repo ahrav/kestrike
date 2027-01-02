@@ -410,7 +410,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full` and `payload_parts`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit`, `hold_full`, `payload_parts` and `short_removals`; the suffix limits' `rest_ns`; and the `Disk` methods `long_write`, `service_waits` and `statistics_handle`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Seven entries stand in `LEFT`, each a file outside the binding file and a listed item that it names. The start form compiles those files too, and its build does not pass in them, since the start commit lacks the items. So the case does not hold those items behind the binding file: it holds the tree to that list, and a tree whose start form builds has no entry in it.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -561,6 +561,10 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "volume.payload_parts = parts;\n".to_owned(),
             "volume.payload_parts",
         ),
+        (
+            "volume.short_removals = short;\n".to_owned(),
+            "volume.short_removals",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -645,7 +649,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
-const HEAD_ONLY: [&str; 37] = [
+const HEAD_ONLY: [&str; 38] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -683,6 +687,7 @@ const HEAD_ONLY: [&str; 37] = [
     "service_waits",
     "statistics_handle",
     "volume.payload_parts",
+    "volume.short_removals",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -902,6 +907,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),
+        ("owner.rs".to_owned(), 1),
         ("owner_tests.rs".to_owned(), 6),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("owners.rs".to_owned(), 1),
@@ -3802,6 +3808,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "    Ok(planned(kind, rated)?.shares_tails())\n",
             "}\n",
             "\n",
+            "pub(crate) fn shortens(kind: &str) -> bool {\n",
+            "    DeviceKind::parse(kind).is_some_and(crate::storage::AttachShape::shortens_removals)\n",
+            "}\n",
+            "\n",
             "/// # Errors\n",
             "///\n",
             "/// The refusal of [`planned`].\n",
@@ -4321,6 +4331,10 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "\n",
             "pub(crate) fn shares(_kind: &str, _rated: Option<&Rated>) -> Result<bool, String> {\n",
             "    Ok(false)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn shortens(_kind: &str) -> bool {\n",
+            "    false\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -6056,6 +6070,7 @@ fn the_planned_record_states_each_member_of_the_start_commit_s_store_fixture() {
 
 #[test]
 fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(4_096));
     assert_eq!(
         super::binding::planned_record(),
         crate::storage::store_tests::record()
@@ -10336,16 +10351,19 @@ fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory(
     }
 }
 
+/// The child has one base it can take, the directory `relative`, which is private under every umask: its environment
+/// holds no `HOME`, so a selection that refuses that directory ends the child in its refusal and fails the case.
 #[test]
 fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_in_its_child() {
     let scratch = Scratch::new();
     let outer = scratch.path();
-    std::fs::create_dir(outer.join("relative")).unwrap();
+    super::owner_tests::private(&outer.join("relative"));
     let module = module_path!().split_once("::").expect("a module").1;
     let case = format!("{module}::undo_rolls_the_measure_copy_back_between_the_two_renames_alone");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", &case, "--test-threads=1"]);
     child.current_dir(outer).env("TMPDIR", "relative");
+    child.env_remove("HOME");
     let ran = super::commands_tests::ran_as_a_child(&case, child, true, super::measure::clock_us);
     let (status, text) = ran.unwrap_or_else(|ran| {
         panic!(
@@ -10660,6 +10678,78 @@ fn a_later_block_s_filters_take_the_named_lines_whole_and_leave_every_other_line
         ((Some(0), false, true), Some(6)),
         "a seventh crate under a location the caller's shell holds for grep, the table's line taken out: {output}"
     );
+}
+
+/// The stand-in `mv` of a gate's directory `bin`. A rename whose source's name opens with `$GATE_AT` and a dot
+/// makes `waiting` in the gate and waits up to 120 seconds for `go` there; where none comes it makes `ran-out` and
+/// fails. A released rename and every other one run the next `mv` of the path on the same words.
+const GATED_MV: &str = concat!(
+    "#!/bin/bash\ncase \"${3##*/}\" in \"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
+    "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
+    "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
+    "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
+);
+
+/// The lines that hold the renames of `at` at a gate. They name no path: the caller hands Bash the gate's directory
+/// as the value of `GATE`, so Bash reads no character of the path as source, and a Bash that the script starts and
+/// the stand-in [`GATED_MV`] inherit the value.
+fn gated(at: &str) -> String {
+    format!(
+        concat!(
+            "export GATE_AT={at}\n",
+            "rm -f \"$GATE/waiting\" \"$GATE/go\" \"$GATE/ran-out\"\n",
+            "PATH=\"$GATE/bin:$PATH\"\n",
+        ),
+        at = at
+    )
+}
+
+/// A gate whose directory's name holds a dollar sequence, and one whose name holds double quotes, each hold a
+/// rename in that exact directory and release it there, in the Bash that the case starts and in one that Bash
+/// starts in turn. Lines that wrote the path between double quotes into the script would have Bash expand the one
+/// name and end its string at the other: the stand-in would stand on no path, and the rename would pass unheld.
+#[test]
+fn a_gate_whose_name_holds_a_dollar_sequence_or_double_quotes_holds_a_rename_on_a_direct_and_a_nested_launch()
+ {
+    let scratch = Scratch::new();
+    let script = [&gated("bind"), "mv -T -- bind.staged bind.final\n"].concat();
+    for (launch, source) in [
+        ("direct", script.as_str()),
+        ("nested", "exec setsid bash -c \"$INNER\"\n"),
+    ] {
+        for name in ["gate $HOME", "gate \"quoted\""] {
+            let dir = scratch.path().join(launch);
+            let gate = dir.join(name);
+            std::fs::create_dir_all(gate.join("bin")).unwrap();
+            let named = ahead_on_path(&[&gate.join("bin")]).is_some();
+            assert!(
+                named,
+                "premise: PATH can name a directory below the scratch base"
+            );
+            executable(&gate.join("bin/mv"), GATED_MV);
+            std::fs::write(dir.join("bind.staged"), name).unwrap();
+            let set = [("GATE", gate.as_os_str()), ("INNER", os(&script))];
+            let (ended, held) = std::thread::scope(|scope| {
+                let renaming = scope.spawn(|| ran(&dir, source, &set));
+                let waiting = || gate.join("waiting").exists();
+                while !waiting() && !renaming.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let held = (waiting(), dir.join("bind.staged").exists());
+                std::fs::write(gate.join("go"), "").unwrap();
+                (renaming.join().unwrap(), held)
+            });
+            let row = format!("{launch}, {name}: {}", ended.1);
+            assert_eq!(held, (true, true), "the rename waits in this gate: {row}");
+            let renamed = std::fs::read_to_string(dir.join("bind.final")).ok();
+            assert_eq!(
+                (ended.0, renamed.as_deref()),
+                (Some(0), Some(name)),
+                "{row}"
+            );
+            assert!(!gate.join("ran-out").exists(), "{row}");
+        }
+    }
 }
 
 #[test]
@@ -11180,10 +11270,12 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         }
         launched(&renames);
     };
+    let gate = dir.join("gate");
     let published = |build: &str, setup: &str, tail: &str| {
         let helpers = helpers_of(tail);
         let script = [strict, &helpers, locking, staging, setup, "\n", tail, "\n"].concat();
-        ran(&renames, &script, &[("BUILD", os(build))])
+        let set = [("BUILD", os(build)), ("GATE", gate.as_os_str())];
+        ran(&renames, &script, &set)
     };
     let copies = |kind: &std::path::Path| {
         let of = |name: &str| {
@@ -11242,26 +11334,8 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         ]
     };
     let killed = "mv() { case \"${3##*/}\" in bind.*) kill -KILL $$; sleep 0.2 ;; *) command mv \"$@\" ;; esac; }";
-    let gate = dir.join("gate");
     std::fs::create_dir_all(gate.join("bin")).unwrap();
-    let waits = concat!(
-        "#!/bin/bash\ncase \"${3##*/}\" in \"$GATE_AT\".*)\n  : > \"$GATE/waiting\"\n",
-        "  for _ in {1..12000}; do test ! -e \"$GATE/go\" || break; sleep 0.01; done\n",
-        "  test -e \"$GATE/go\" || { echo \"the wait for the gate's release\" > \"$GATE/ran-out\"; exit 1; } ;;\n",
-        "esac\nPATH=\"${PATH#*:}\" exec mv \"$@\"\n",
-    );
-    executable(&gate.join("bin/mv"), waits);
-    let gated = |at: &str| {
-        format!(
-            concat!(
-                "export GATE=\"{gate}\" GATE_AT={at}\n",
-                "rm -f \"$GATE/waiting\" \"$GATE/go\" \"$GATE/ran-out\"\n",
-                "PATH=\"$GATE/bin:$PATH\"\n",
-            ),
-            gate = gate.display(),
-            at = at
-        )
-    };
+    executable(&gate.join("bin/mv"), GATED_MV);
     let signaled = |signal: &str, at: &str| {
         format!(
             concat!(
@@ -12559,7 +12633,11 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "\n",
         ]
         .concat();
-        let set = [("BUILD", os(build)), ("INNER", os(&inner))];
+        let set = [
+            ("BUILD", os(build)),
+            ("INNER", os(&inner)),
+            ("GATE", gate.as_os_str()),
+        ];
         let (one, sent) = std::thread::scope(|scope| {
             let one = scope.spawn(|| ran(&renames, "exec setsid bash -c \"$INNER\"\n", &set));
             let leader = waited("the binder's gate");
@@ -12596,8 +12674,9 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "\n",
         ]
         .concat();
+        let set = [("BUILD", os(build)), ("GATE", gate.as_os_str())];
         let (one, sent, ended) = std::thread::scope(|scope| {
-            let one = scope.spawn(|| ran(&renames, &script, &[("BUILD", os(build))]));
+            let one = scope.spawn(|| ran(&renames, &script, &set));
             let leader = waited("the held output");
             let sent = ran(&renames, &format!("kill -TERM {leader}\n"), &[]);
             let ended = (0..200).any(|_| {

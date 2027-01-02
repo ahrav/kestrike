@@ -18,10 +18,10 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::super::cell::binding::{Host, OwnerLock};
-use super::super::super::cell::commands::{self, Var, last_open, own_euid, pinned, told};
+use super::super::super::cell::commands::{self, Var, last_open_line, own_euid, pinned, told};
 use super::super::super::cell::exercise::{Exercise, ended, ending, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
@@ -125,7 +125,9 @@ fn asked(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let limit_us = window(clock, base.limit_s).map_err(unmet)?;
     let workload = commands::admitted_workload(&exercise).map_err(refused)?;
-    let (ordinal, open) = last_open(&exercise, &workload).map_err(refused)?;
+    let (ordinal, open, opened) = last_open_line(&exercise, &workload).map_err(refused)?;
+    let opened: Option<Value> = serde_json::from_str(&opened).ok();
+    let launch = opened.and_then(|open| Some(open.get("launch")?.as_str()?.to_owned()));
     let accepted = || unmet(format!("the open of start {ordinal} was refused"));
     let session = open.session.ok_or_else(accepted)?;
     let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
@@ -168,11 +170,13 @@ fn asked(
         }
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
-        let caused = ended(dir, ordinal, base).map_err(unmet)?;
-        let caused = caused.and_then(|(cause, _)| cause);
+        let stated = ended(dir, ordinal, base).map_err(unmet)?;
+        let (caused, of) = stated.map_or((None, None), |(cause, launch, _)| (cause, launch));
+        // The record of an end that names no launch, as an earlier build wrote it, is taken by its number alone.
+        let other = of.filter(|of| launch.as_ref() != Some(of));
         let own = match transfer {
             None => end == Some((0, true)),
-            Some(fault) => caused.as_deref() == Some(fault.cause()),
+            Some(fault) => other.is_none() && caused.as_deref() == Some(fault.cause()),
         };
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
@@ -192,8 +196,11 @@ fn asked(
         if live.is_empty() || !pending {
             let status = end.map(|(status, _)| format!("status {status}"));
             let caused = caused.or(status).unwrap_or("no end record".to_owned());
+            let other =
+                other.map(|id| format!(", stated by another launch than the start's: {id}"));
             return Err(unmet(format!(
-                "start {ordinal} ended by another road than its transfer's: {caused}"
+                "start {ordinal} ended by another road than its transfer's: {caused}{}",
+                other.unwrap_or_default()
             )));
         }
         pause(ASK_AGAIN);

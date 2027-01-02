@@ -3478,7 +3478,8 @@ fn report_grants_no_authority() {
         let mut foreign = fixed(host(2), BOOT, 1);
         let mut reader = Reader::default();
         // A filled driver part on alternate cycles, beside the empty one: every part present, the recovery status
-        // before any attempt included.
+        // before any attempt included. Its count of unanswered commands reads 1, so a producer that acted on a
+        // count above zero would change the snapshot.
         let filled = Observed {
             enumeration: Enumeration::Matches,
             alarm: Some(crate::storage::store::Alarm::Clear),
@@ -3495,7 +3496,7 @@ fn report_grants_no_authority() {
             roll_due: Some(false),
             roll_active: Some(false),
             spent: false,
-            unanswered: Some(0),
+            unanswered: Some(1),
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();

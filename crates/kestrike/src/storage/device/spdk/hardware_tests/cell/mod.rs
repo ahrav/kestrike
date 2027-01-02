@@ -66,6 +66,8 @@ pub(super) mod measure;
 mod measure_steps_tests;
 #[cfg(test)]
 pub(super) mod measure_tests;
+#[cfg(test)]
+pub(super) mod medium;
 pub(super) mod memory;
 #[cfg(test)]
 mod memory_tests;

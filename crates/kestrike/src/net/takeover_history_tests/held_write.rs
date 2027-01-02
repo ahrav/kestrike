@@ -901,13 +901,14 @@ fn failed_beside_its_sibling(kind: Kind, pick: Pick) -> (u32, u64) {
     judge_the_recovery(&format!("{kind:?} Failed under {pick:?}"), &failed);
     let end = failed.lsn.map(|block| (failed.session, block + 1));
     assert_eq!(
-        (
-            failed.served(),
-            failed.report.warm.installed,
-            failed.ends.as_slice()
-        ),
-        ((1..=last).collect(), u64::from(last), end.as_slice()),
-        "{kind:?} Failed under {pick:?}: the objects served, the entries installed and the certified ends offered"
+        (failed.served(), failed.report.warm.installed),
+        ((1..=last).collect(), u64::from(last)),
+        "{kind:?} Failed under {pick:?}: the objects served and the entries installed"
+    );
+    assert_eq!(
+        failed.ends.as_slice(),
+        end.as_slice(),
+        "{kind:?} Failed under {pick:?}: the certified ends offered"
     );
     let read = |seen: Seen| {
         let Gets { hits, missed, .. } = seen.gets;
