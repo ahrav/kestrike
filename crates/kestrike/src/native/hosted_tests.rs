@@ -836,9 +836,9 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 ///
 /// A line names every word it lacks in one sentence, in the usage's order: one word, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first.
 ///
-/// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
+/// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, under `serve` and under `start-fail`, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
 ///
-/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
+/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, or to the validator under `serve` alone, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
 ///
 /// # Panics
 ///
@@ -862,8 +862,8 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
         words
     };
     let line = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-    let over = |pools: &[&str], page: &str| {
-        let mut words = words_over("serve", state, ROUTED, pools);
+    let over = |step: &str, pools: &[&str], page: &str| {
+        let mut words = words_over(step, state, ROUTED, pools);
         let at = words.iter().position(|word| word == "--page").unwrap();
         words[at + 1] = page.into();
         words
@@ -883,7 +883,7 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "--pool: the `ReadResponse` pool's buffers of {bytes} bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
         )
     };
-    let rows: [(&str, Vec<OsString>, String); 18] = [
+    let rows: [(&str, Vec<OsString>, String); 19] = [
         (
             "a value left out at the head of a start's line",
             unvalued("--state"),
@@ -941,42 +941,47 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
         ),
         (
             "a pool's kind given twice",
-            over(&[POOLS[0], POOLS[0]], "2M"),
+            over("serve", &[POOLS[0], POOLS[0]], "2M"),
             "--pool: the list holds the `ReadResponse` pool more than once".to_owned(),
         ),
         (
             "a pool of no buffer",
-            over(&["packet-receive:0x16384"], "2M"),
+            over("serve", &["packet-receive:0x16384"], "2M"),
             "--pool: the `PacketReceive` pool holds no buffer".to_owned(),
         ),
         (
             "a pool whose buffers hold no byte",
-            over(&["read-response:8x0"], "2M"),
+            over("serve", &["read-response:8x0"], "2M"),
             "--pool: the `ReadResponse` pool's buffers hold no byte".to_owned(),
         ),
         (
             "a pool's length that is no power of two",
-            over(&["read-response:8x12288"], "2M"),
+            over("serve", &["read-response:8x12288"], "2M"),
+            misaligned("12288"),
+        ),
+        (
+            "a pool's length that is no power of two, in a start-fail's line",
+            over("start-fail", &["read-response:8x12288"], "2M"),
             misaligned("12288"),
         ),
         (
             "a pool's length below 4,096 bytes",
-            over(&["read-response:8x2048"], "2M"),
+            over("serve", &["read-response:8x2048"], "2M"),
             misaligned("2048"),
         ),
         (
             "a pool's length of two pages of 2 MiB",
-            over(&["read-response:1x4194304"], "2M"),
+            over("serve", &["read-response:1x4194304"], "2M"),
             misaligned("4194304"),
         ),
         (
             "five pools whose bytes pass a count of bytes",
-            over(&huge, "1G"),
+            over("serve", &huge, "1G"),
             "--pool: the pools' bytes, with their padding and rounded up to the page size, `dataplane.page`, overflow".to_owned(),
         ),
         (
             "three pools whose backing passes one mapping's largest extent",
-            over(&huge[..3], "1G"),
+            over("serve", &huge[..3], "1G"),
             "--pool: the pools' backing of 13835058052060938240 bytes passes the largest extent of one mapping, 9223372036854775807 bytes".to_owned(),
         ),
     ];
@@ -984,13 +989,13 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
     let taken: [(&str, Vec<OsString>, u32, u32); 2] = [
         (
             "a length that divides 1 GiB and not 2 MiB, under pages of 1 GiB",
-            over(&["read-response:1x4194304"], "1G"),
+            over("serve", &["read-response:1x4194304"], "1G"),
             1,
             4_194_304,
         ),
         (
             "four buffers of 1 GiB under pages of 1 GiB",
-            over(&["read-response:4x1073741824"], "1G"),
+            over("serve", &["read-response:4x1073741824"], "1G"),
             4,
             1_073_741_824,
         ),
