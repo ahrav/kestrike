@@ -11,18 +11,61 @@ use crate::scan_research_artifacts::Repo;
 
 const TOOL: &str = "abi-generation";
 
-/// The two files the check compares, from the top of a tree.
+/// The three files the check compares, from the top of a tree.
 const ROWS: &str = "crates/kestrike-c/tests/abi/layout.aarch64";
 const HEADER: &str = "crates/kestrike-c/include/kestrike.h";
+const TABLE: &str = "crates/kestrike-c/tests/abi.rs";
 
 /// The committed rows of these cases: one struct of two members.
 const LAID: &str = "struct kestrike_pool size 8 alignment 4\n\
                     field kestrike_pool kind offset 0 width 4 type uint32_t\n\
                     field kestrike_pool count offset 4 width 4 type uint32_t\n";
 
+/// The rows of the struct with a third member, which [`grown`] declares: a layout that a compiler
+/// gives the declaration.
+const GROWN: &str = "struct kestrike_pool size 12 alignment 4\n\
+                     field kestrike_pool kind offset 0 width 4 type uint32_t\n\
+                     field kestrike_pool count offset 4 width 4 type uint32_t\n\
+                     field kestrike_pool buffer_len offset 8 width 4 type uint32_t\n";
+
+/// [`LAID`] with its last row in the rows' older form, which names no type: the same layout in
+/// other bytes, and rows that can stand beside the header of [`header`].
+fn untyped() -> String {
+    swapped(
+        LAID,
+        "count offset 4 width 4 type uint32_t",
+        "count offset 4 width 4",
+    )
+}
+
+/// The table's file of these cases, in the forms of the crate's `abi` target: the four items the
+/// check compares, and one item it does not.
+const TABLED: &str = r#"//! The table of these cases.
+
+/// The prefix every exported name opens with.
+const PREFIX: &str = "kestrike_";
+
+/// The exported names.
+const EXPORTS: [&str; 1] = ["kestrike_version"];
+
+/// The table of values.
+const VALUES: &[Value] = values! {
+    KESTRIKE_OK = 0, boundary::OK;
+    KESTRIKE_REFUSED = 1, boundary::REFUSED;
+    KESTRIKE_OUTCOME_CONTAINED = 13;
+    KESTRIKE_CAUSE_CONTAINED = 4;
+};
+
+/// The rows no Rust item reads.
+const LITERAL: [&str; 2] = ["KESTRIKE_OUTCOME_CONTAINED", "KESTRIKE_CAUSE_CONTAINED"];
+
+/// The calls' types.
+const CALLS: [&str; 1] = ["uint32_t kestrike_version(void)"];
+"#;
+
 /// A header of 21 lines in the forms the crate's `abi` target takes, at the generation `number`.
 /// Its definitions end at line 12, and `more` is the text of line 13.
-fn header(number: u32, more: &str) -> String {
+fn header(number: u64, more: &str) -> String {
     format!(
         "/* A header of these cases. */\n\
          #ifndef KESTRIKE_H\n\
@@ -48,10 +91,24 @@ fn header(number: u32, more: &str) -> String {
     )
 }
 
-/// A repository whose head holds both files at generation 6, and that head's id.
+/// [`header`] with the struct's third member, whose rows are [`GROWN`].
+fn grown(number: u64, more: &str) -> String {
+    let member = "\tuint32_t count;\n";
+    swapped(
+        &header(number, more),
+        member,
+        &format!("{member}\tuint32_t buffer_len;\n"),
+    )
+}
+
+/// A repository whose head holds the three files at generation 6, and that head's id.
 fn pinned(label: &str) -> (Repo, String) {
     let repo = Repo::new(label);
-    let base = repo.commit(&[(HEADER, header(6, "")), (ROWS, LAID.to_owned())]);
+    let base = repo.commit(&[
+        (HEADER, header(6, "")),
+        (ROWS, LAID.to_owned()),
+        (TABLE, TABLED.to_owned()),
+    ]);
     (repo, base)
 }
 
@@ -88,7 +145,7 @@ fn red(run: &Run, lines: &str) {
 #[test]
 fn a_moved_row_with_the_number_left_is_red_and_names_the_rows() {
     let (repo, base) = pinned("generation-row");
-    let head = repo.commit(&[(ROWS, LAID.replace("count offset 4", "count offset 8"))]);
+    let head = repo.commit(&[(ROWS, untyped())]);
     red(
         &check(&repo, &["--base", &base]),
         &format!(
@@ -130,14 +187,15 @@ fn a_lowered_number_is_red_with_no_pin_changed() {
     );
 }
 
-/// A row and a definition that move with the number raised are green, and the report names both
-/// files. A check that is red on every difference fails this change.
+/// A member that joins the struct with its row, and a definition that joins the header, with the
+/// number raised are green, and the report names both files. A check that is red on every
+/// difference fails this change.
 #[test]
 fn pins_that_move_with_the_number_raised_are_green() {
     let (repo, base) = pinned("generation-moved");
     let head = repo.commit(&[
-        (HEADER, header(7, "#define KESTRIKE_PANICKED 2")),
-        (ROWS, LAID.replace("count offset 4", "count offset 8")),
+        (HEADER, grown(7, "#define KESTRIKE_PANICKED 2")),
+        (ROWS, GROWN.to_owned()),
     ]);
     green(
         &check(&repo, &["--base", &base]),
@@ -204,7 +262,7 @@ fn the_number_raised_alone_is_green_and_says_so() {
 fn two_commits_with_no_shared_history_get_no_verdict_and_a_status_of_their_own() {
     let (repo, base) = pinned("generation-roots");
     repo.git(&["checkout", "-q", "--orphan", "apart"]);
-    let head = repo.commit(&[(ROWS, LAID.replace("count offset 4", "count offset 8"))]);
+    let head = repo.commit(&[(ROWS, untyped())]);
     let run = check(&repo, &["--base", &base]);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
@@ -248,9 +306,8 @@ fn a_header_with_an_unclosed_comment_at_the_head_is_refused_with_the_file_and_th
 #[test]
 fn two_changes_that_share_one_number_are_red_at_their_merge_against_its_first_parent() {
     let (repo, base) = pinned("generation-shared");
-    let moved = LAID.replace("count offset 4", "count offset 8");
     repo.git(&["checkout", "-q", "-b", "change"]);
-    let change = repo.commit(&[(ROWS, moved), (HEADER, header(7, ""))]);
+    let change = repo.commit(&[(ROWS, untyped()), (HEADER, header(7, ""))]);
     repo.git(&["checkout", "-q", "main"]);
     let ahead = repo.commit(&[(HEADER, header(7, "#define KESTRIKE_PANICKED 2"))]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &ahead]);
