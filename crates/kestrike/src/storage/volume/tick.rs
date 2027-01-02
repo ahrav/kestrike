@@ -1627,10 +1627,7 @@ fn verify<'a>(
     let noted = (matches!(verdict, Verdict::Header(_) | Verdict::Mismatch { .. })
         && !(matches!(verdict, Verdict::Header(_)) && config.other_format(bytes)))
     .then(|| {
-        let read = match command.tail.apart() {
-            true => &bytes[..command.len as usize],
-            false => bytes,
-        };
+        let read = &bytes[..device_len(command, expected.len_units) as usize];
         Failed::of(command, Some(crc.checksum(read)))
     });
     let (upto, failed) = match verdict {
@@ -1771,6 +1768,14 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
     }
 }
 
+/// The bytes `command` takes from the device, in an extent of `units` units. A command that copied its record's kept last bytes leaves the last unit out.
+pub(super) fn device_len(command: &Command, units: u32) -> u32 {
+    match command.tail {
+        Tail::Kept => units.saturating_sub(1) * IO_UNIT as u32,
+        Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
+    }
+}
+
 fn counted(
     touches: &mut Touches,
     descriptor: &PoolDescriptor,
@@ -1778,10 +1783,7 @@ fn counted(
     record: &ReadRecord<'_>,
     command: &Command,
 ) -> bool {
-    let len = match command.tail {
-        Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
-        Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
-    };
+    let len = device_len(command, record.expected.len_units);
     let Some(range) = descriptor.device_range(command.start_unit, command.offset, len) else {
         return false;
     };

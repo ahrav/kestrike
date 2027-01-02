@@ -2214,7 +2214,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let first = record.expected.position.index == 0;
-        let (command, authority) = (record.command, record.authority);
+        let (mut command, authority) = (record.command, record.authority);
+        // A check compares two sums, so the second read asks for the bytes the first one summed. A failed command has no sum, and its second read asks for every unit.
+        if failed.crc.is_some() {
+            command.len = super::tick::device_len(&command, record.expected.len_units);
+        }
         let Some(object) = record.right else {
             return;
         };
