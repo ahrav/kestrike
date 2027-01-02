@@ -4211,6 +4211,74 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
+/// A REFUSED REPORT ENDS WITH ITS TURN, for a caller that sleeps on its entry: behind the refused report of a start the table would not take back, a caller that waits on that entry's ticket comes back at its deadline by the host's clock, with `Expired` stamped at or behind the deadline by the waiter's own reading, and no other wake returns it. The polling side stands at its shut gate from the refusal's count on, so it makes no turn while the caller waits, and the case reads the caller parked on that entry ahead of its return. The refusal is counted once and the entry stays occupied behind the taken and dropped completion.
+///
+/// The deadline stands 50 ms behind the submit at first. A host that is late leaves the caller no wait: the deadline has passed where the caller reaches its wait, it is not seen parked, and the run shows nothing of a timed wake. The case then starts anew with four times the distance, and a start with the distance of one minute ([`FAR_US`]) that still finds no caller parked fails its premise by name. No run bounds how late the caller returns, but for [`PROMPT`] behind its deadline, which ends a wait that nothing returns.
+///
+/// The case rejects a wait that arranges no timed wake for the entry of a refused start: its caller sleeps until another wake, and none comes.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_waiter_on_the_entry_of_a_refused_start_returns_at_its_deadline_with_no_other_wake() {
+    let mut distance_us = 50_000;
+    loop {
+        let gate: Arc<Gate> = Arc::default();
+        let planted = Some(Plant::UntakenStale);
+        let runtime = link_start(link_config(), planted, &gate, Custody::Lent);
+        let runtime = runtime.expect("the link starts");
+        let handle = runtime.handle();
+        let deadline_us = handle.now_us() + distance_us;
+        let submitted = handle.get(KEY, 0, deadline_us);
+        let lost = submitted.expect("the table takes the get").ticket;
+        let began = Instant::now();
+        while runtime.refused_reports() < 1 {
+            assert!(began.elapsed() < PROMPT, "the polling side reports");
+            gate.passed(1);
+        }
+        // The polling side makes no turn from here on: nothing but the waiter's own timed wake returns it.
+        let shut = gate.stall();
+        let waiting = runtime.handle();
+        let waiter = thread::spawn(move || done(waiting.wait(lost)));
+        let (began, mut slept) = (Instant::now(), false);
+        let returns = PROMPT + Duration::from_micros(distance_us);
+        while !waiter.is_finished() {
+            slept |= handle.parked_on(lost.entry) == 1;
+            assert!(
+                began.elapsed() < returns,
+                "the waiter returns at its deadline with no other wake"
+            );
+            thread::sleep(Duration::from_micros(200));
+        }
+        let expired = waiter.join().expect("the waiter returns");
+        assert_eq!(expired.outcome(), Outcome::Expired);
+        assert!(
+            expired.decided_us() >= deadline_us,
+            "the table wrote the expiry at the caller's deadline: {expired:?}"
+        );
+        assert_eq!(expired.decided_us(), expired.end_us());
+        drop(expired);
+        assert_eq!(runtime.refused_reports(), 1);
+        assert_eq!(
+            handle.counters().entries_in_use,
+            1,
+            "the entry of the start the table refused stays occupied"
+        );
+        drop(shut);
+        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        assert_eq!(report.outcome, Outcome::Stopped);
+        if slept {
+            return;
+        }
+        assert!(
+            distance_us < FAR_US,
+            "premise: the host lets a caller park ahead of a deadline one minute out"
+        );
+        distance_us = (distance_us * 4).min(FAR_US);
+    }
+}
+
 /// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, and the get ends at its own deadline.
 #[cfg_attr(
     miri,
