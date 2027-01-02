@@ -12,8 +12,9 @@
 //! between the designation and the former's drain has the form of a refused transfer as well. Each host's start is held to
 //! the same files: the first one's to those of its own record, the second one's to those that `resolve` read.
 //!
-//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). That start then exits 0,
-//! and every other end of it exits 1, a start that serves among them. So does its host's `stop`.
+//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). That start then exits 0
+//! where its launch ended the unit and handed the device back, and every other end of it exits 1, a start that serves among
+//! them. So does its host's `stop`.
 //!
 //! TRUSTED: the records are taken as the cell wrote them under its locks. One that was altered or taken away by hand is
 //! found only where a check names it.
@@ -27,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::binding::{Host as Machine, OwnerLock, WAITS};
-use super::super::super::cell::commands::{self, Var, pinned, told};
+use super::super::super::cell::commands::{self, UNWOUND, Var, pinned, told};
 use super::super::super::cell::exercise::{
     ending, last_start, opening, ordinals, record_name, reserved, started,
 };
@@ -332,6 +333,11 @@ fn held(exit: i32, base: &Base, start: &Start<'_>) -> Result<i32, String> {
         .and_then(|role| Some((role.waits?, &role.store)))
     {
         waited(base, ordinal, (code, store))?;
+        if !UNWOUND.take() {
+            return Err(format!(
+                "start {ordinal} waited, and its launch did not end the unit or hand the device back"
+            ));
+        }
         (start.returned)()?;
         return Ok(0);
     }

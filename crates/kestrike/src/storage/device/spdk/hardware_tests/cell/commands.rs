@@ -2750,6 +2750,13 @@ pub(crate) fn submit_bound(
     submitted(var, binder, given, units, clock, write_open, release)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether the last launch on this thread that got no served open ended its unit and handed the device back. The
+    /// exit of such a launch is 1 either way.
+    pub(crate) static UNWOUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
 /// record. The unit unsets each name that start owns or the kind reads and the launch leaves unset.
 pub(crate) fn submitted(
@@ -2807,6 +2814,8 @@ pub(crate) fn submitted(
         units.shows(&unit, &Reader(var).path("STATE")?, ordinal, launch)
     });
     let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
+    #[cfg(test)]
+    UNWOUND.set(unwound.is_ok());
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 

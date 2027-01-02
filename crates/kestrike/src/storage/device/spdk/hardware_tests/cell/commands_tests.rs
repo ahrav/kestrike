@@ -16715,6 +16715,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let unwinding = concat!(
         "letceasing=ceasing(ran.as_ref().err(),||{letlaunch=base.launch.as_ref();units.shows(&unit,&Reader(var).path(\"\")?,ordinal,launch)});",
         "letunwound=unwound(ceasing,(units,base,ordinal),&mut||clock(),release);",
+        "#[cfg(test)]UNWOUND.set(unwound.is_ok());",
         "Err(unopened.into_iter().chain(unwound.err()).collect())",
     );
     assert!(behind.ends_with(&format!("{ends}{unwinding}")), "{behind}");

@@ -182,8 +182,8 @@ pub(crate) fn next_start() -> Option<Box<dyn Composes>> {
     armed(|_| Box::new(Next(Composition::fixture((4, 9), 1 << 25))) as Box<dyn Composes>)
 }
 
-/// Whether the tenure ended by the transfer that it was asked for: the store acknowledged it, or the lane reached its store
-/// write, behind the exit's own drain. The serving then closed with no stop request ahead of it.
+/// Whether the tenure ended by the transfer that it was asked for: the store acknowledged it, or the lane reached the store
+/// write that takes its fault, behind the exit's own drain. The serving then closed with no stop request ahead of it.
 pub(crate) fn withdrew() -> bool {
     armed(|tenure| tenure.landed || tenure.faults.reached()) == Some(true)
 }

@@ -8,7 +8,10 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use super::super::super::cell::commands::{PATTERN, lifecycle, stop_run};
+use super::super::super::cell::binding::{Binder, Host as Machine};
+use super::super::super::cell::commands::{
+    PATTERN, UNWOUND, exit_told, lifecycle, opened_by, stop_run, submitted,
+};
 use super::super::super::cell::exercise::{
     Ended, caused_end_record, end_record, ended, pending_end_record, record_name, start_record,
 };
@@ -19,7 +22,9 @@ use super::super::super::cell::ops::Op;
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Arm;
 use super::super::super::cell::state;
-use super::super::super::cell::units::{Live, Stopped as Ceased, Units, unit_name};
+use super::super::super::cell::units::{
+    Live, Runner, Stopped as Ceased, Units, Unlaunched, unit_name,
+};
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, tagged, tenure_as, untouched};
 use super::super::instants::{Given, line as line_of, recorded};
@@ -111,6 +116,26 @@ fn a_transfer_whose_write_took_no_fault_leaves_no_record_and_no_fault() {
     };
     let why = transferred(&absent, true, true).expect("no directory");
     assert!(why.contains("cell-handoff-fault.1"), "{why}");
+
+    // A transfer that the lane submits ahead of the tenure's ask is no end by the fault, which the ask's own still takes.
+    let faults = planted(base);
+    let hook = LANE_HOOK.take().unwrap();
+    let reached = |point| {
+        hook(point);
+        (faults.reached(), FAULT.get())
+    };
+    assert_eq!(reached(Point::TransferSubmitted), (false, None));
+    assert_eq!(reached(Point::Transferred), (false, None));
+    let asked = of.clone();
+    faults.give(Taken {
+        of: asked,
+        transfer,
+    });
+    let armed = Some(Fault::WriteRefused);
+    assert_eq!(reached(Point::TransferSubmitted), (true, armed));
+    assert_eq!(reached(Point::Transferred), (true, None));
+    assert_eq!(stands(), None);
+
     assert_eq!(transferred(base, true, true), None);
     let of = of.clone();
     assert_eq!(stands(), Some(Taken { of, transfer }));
@@ -235,18 +260,22 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
     assert_eq!(twice, (1, false), "a handoff that ended is asked no more");
 }
 
-/// A service manager whose census fails, or that lists the unit given until a stop asks it to end.
+/// A service manager whose census fails, that lists the unit given until a stop asks it to end, or whose unit stays behind
+/// each stop.
 enum Census {
     Unread,
     Lists(Option<String>),
+    Stays(String),
 }
 
 impl Units for Census {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        let Self::Lists(unit) = self else {
-            return Err("no census".to_owned());
+        let unit = match self {
+            Self::Unread => return Err("no census".to_owned()),
+            Self::Lists(unit) => unit.as_ref(),
+            Self::Stays(unit) => Some(&*unit),
         };
-        let live = unit.iter().map(|unit| Live {
+        let live = unit.into_iter().map(|unit| Live {
             unit: unit.clone(),
             state: Some("active".to_owned()),
             named: true,
@@ -255,12 +284,29 @@ impl Units for Census {
     }
 
     fn stop(&mut self, _: &str, _: u64) -> Result<Ceased, String> {
-        *self = Self::Lists(None);
+        if !matches!(self, Self::Stays(_)) {
+            *self = Self::Lists(None);
+        }
         Ok(Ceased::Ended)
     }
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+}
+
+impl Runner for Census {
+    fn run(&mut self, _: &[String]) -> Result<(), Unlaunched> {
+        Ok(())
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        Ok(LIMIT_US)
+    }
+
+    /// A unit that is listed is the launch's own.
+    fn shows(&mut self, _: &str, _: &Path, _: u64, _: Option<&Launch>) -> Result<bool, String> {
+        Ok(!matches!(self, Self::Lists(None)))
     }
 }
 
@@ -285,8 +331,14 @@ fn unformered(text: &str) -> Option<String> {
 }
 
 /// The exit of the start `ordinal` of `cycle`'s host, which is the second one where `second`. Its launch made that start,
-/// returned `exit`, and found the store of `found`.
-fn starts(cycle: &Cycle, (exit, ordinal, second): (i32, u64, bool), found: &[File]) -> i32 {
+/// returned `exit` behind a clean-up that ended well, and found the store of `found`.
+fn starts(cycle: &Cycle, of: (i32, u64, bool), found: &[File]) -> i32 {
+    UNWOUND.set(true);
+    judges(cycle, of, found)
+}
+
+/// [`starts`] behind the word that the launch itself left on its clean-up.
+fn judges(cycle: &Cycle, (exit, ordinal, second): (i32, u64, bool), found: &[File]) -> i32 {
     let start = Start {
         made: Ok(Some(ordinal)),
         second,
@@ -294,6 +346,35 @@ fn starts(cycle: &Cycle, (exit, ordinal, second): (i32, u64, bool), found: &[Fil
         returned: &|| returned(&cycle.setup.lock, Some(BOOT)),
     };
     judged(exit, cycle.base(), &start)
+}
+
+/// Where the clock of [`launches`] ends the wait for an open record.
+const LIMIT_US: u64 = 1_000_000;
+
+/// The exit of a launch of the start `ordinal` over `units`, whose owner left the records that stand. `freed` is whether
+/// the launch's release returned the device.
+fn launches(cycle: &Cycle, ordinal: u64, mut units: Census, freed: bool) -> i32 {
+    let base = cycle.base();
+    let var = |name: &str| {
+        let state = base.state.clone().into_os_string();
+        (name == "KESTRIKE_CELL_STATE").then_some(state)
+    };
+    let host = crate::scratch::own_dir(base.state.parent().unwrap(), "host", 0o700);
+    let binder = Binder::new(Machine::rooted(&host, "i-0", BOOT), base.state.clone());
+    let now = Cell::new(0);
+    let clock = || {
+        now.set(now.get() + LIMIT_US / 4);
+        Some(now.get())
+    };
+    exit_told(submitted(
+        &var,
+        &binder,
+        (base, ordinal, "/cell", "a digest"),
+        &mut units,
+        &clock,
+        |opened| opened_by(opened, &mut Vec::new()),
+        |_| freed,
+    ))
 }
 
 /// The files of `store` with the digest of the first one turned.
@@ -305,8 +386,8 @@ fn another(store: &[File]) -> Vec<File> {
 
 /// The start `ordinal`, which was refused with the code of its wait, and its host's `stop` each exit 0 behind the records
 /// that such a start leaves. Each exits 1 beside a record that tells of another end, the start as well over another store
-/// than `store`, and `stop` as well where it had to end the unit, where its census fails, where the device does not come
-/// back and while another command holds its lock.
+/// than `store` and where its launch could not end the unit or hand the device back, and `stop` as well where it had to end
+/// the unit, where its census fails, where the device does not come back and while another command holds its lock.
 fn each_record_fails_the_wait(cycle: &Cycle, ordinal: u64, code: &str, store: &[File]) {
     let (base, second) = (cycle.base(), code == "Exit::Stopped");
     let at = |kind: &str| base.state.join(record_name(kind, ordinal));
@@ -319,6 +400,17 @@ fn each_record_fails_the_wait(cycle: &Cycle, ordinal: u64, code: &str, store: &[
     let end = end_record(base, ordinal, Ended::Failed);
     state::publish(&base.state, &record_name("end", ordinal), end.as_bytes()).unwrap();
     assert_eq!(both(), (0, 0));
+    let stays = Census::Stays(unit_name(base, ordinal));
+    for (units, freed, exit) in [
+        (stays, true, 1),
+        (Census::Lists(None), false, 1),
+        (Census::Lists(None), true, 0),
+    ] {
+        let launched = launches(cycle, ordinal, units, freed);
+        assert_eq!(launched, 1, "a launch of a refused open");
+        let of = (launched, ordinal, second);
+        assert_eq!(judges(cycle, of, store), exit, "its clean-up");
+    }
     let unread = returned(&cycle.setup.lock, None);
     assert!(unread.unwrap_err().contains("boot id"));
     assert_eq!(

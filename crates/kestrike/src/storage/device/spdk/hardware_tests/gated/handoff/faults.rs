@@ -119,7 +119,8 @@ impl Faults {
         self.standing().given = Some(taken);
     }
 
-    /// Whether the lane reached the transfer's store write, behind the exit's drain and the owner's withdrawal.
+    /// Whether the lane reached the store write of a transfer whose fault was given ahead of it, behind the exit's drain
+    /// and the owner's withdrawal.
     pub(super) fn reached(&self) -> bool {
         self.standing().reached
     }
@@ -131,7 +132,7 @@ impl Faults {
 
     fn submitted(&self) {
         let mut standing = self.standing();
-        standing.reached = true;
+        standing.reached |= standing.given.is_some();
         if let Some(taken) = &standing.given {
             FAULT.set(Some(taken.transfer.fault()));
         }
