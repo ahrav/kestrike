@@ -6,11 +6,14 @@ use super::checkpoint_tests::{canonical, checkpoint, loaded, no_suffix, routing}
 use super::delta::*;
 use super::delta_replay::{Fate, Fold, PLANT, Plant, Seek};
 use super::delta_replay_oracle::{Report, bytes, judged, oracle_patch};
-use super::delta_tests::{SESSION, block, packed_at, packed_in, push, remove, short_body, wide};
+use super::delta_tests::{SESSION, block, packed_at, packed_in, remove, wide};
 use super::held::{Bound, Placed, Table};
 use super::load_guard::LoadLimits;
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
-use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+use crate::bind::NvmeBinding;
+use crate::failover::records::{FIRST_SLOT_UNIT, Layout, MAX_CHAIN, Suffix};
+use crate::host::plan::sizing::Sizing;
+use crate::storage::AttachShape;
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::device::BlockWrite;
 use crate::storage::record::Crc32c;
@@ -628,7 +631,8 @@ enum Act {
 }
 
 /// What an owner makes of its journal: `levels` tenures share `blocks` blocks, and each writes its changes in the
-/// order of `acts` until its suffix is full.
+/// order of `acts` until its suffix is full. `own` gives the entries of the checkpoint the first tenure's session,
+/// as where that tenure filled the pool ahead of its first checkpoint and opened its log at the cut.
 #[derive(Debug, Clone, Copy)]
 struct Mix {
     blocks: u64,
@@ -639,6 +643,7 @@ struct Mix {
     live_only: u64,
     scattered: bool,
     short: bool,
+    own: bool,
     acts: [Act; 4],
 }
 
@@ -676,7 +681,7 @@ impl Owner {
             removed: 0,
         };
         for slot in 0..mix.checkpoint {
-            let entry = owner.entry(slot, SESSION - 1);
+            let entry = owner.entry(slot, SESSION - u64::from(!mix.own));
             owner.joins(&entry, false);
             owner.free.pop_front();
         }
@@ -763,53 +768,8 @@ impl Owner {
         }
     }
 
-    fn fills_short(&mut self, level: Suffix, replay: &mut Replay) {
-        let (mut packer, mut lsn, mut seq) = (Packer::default(), level.start, 0);
-        for turn in 0.. {
-            let acts = self.mix.acts;
-            let chosen = self.chooses(acts[turn % acts.len()], lsn);
-            if chosen == (None, None) {
-                packer.seal();
-                replay.lands(&mut packer, &mut lsn, level.session);
-                continue;
-            }
-            let record = self.record(chosen, level.session);
-            let (new, body) = match &record {
-                Record::Insert(new) => (Some(new), record.body().expect("a shaped entry")),
-                Record::Replace { old, new, .. } => {
-                    (Some(new), short_name(old, level.session, Some(new)))
-                }
-                Record::Remove { identity, .. } => {
-                    (None, short_name(identity, level.session, None))
-                }
-                _ => unreachable!("an owner's record"),
-            };
-            let planned = Packer::plan(BlockWrite::Atomic, packer.open.len(), body.1.len());
-            let ends = lsn + planned.expect("a body of a few parts").0 as u64;
-            if ends >= level.end {
-                break;
-            }
-            push(&mut packer, seq, (body.0, &body.1));
-            seq += 1;
-            if let Some(slot) = chosen.0 {
-                self.leaves(slot, ends + 1);
-            }
-            if let Some(new) = new {
-                self.free.pop_front();
-                self.joins(new, true);
-            }
-            replay.lands(&mut packer, &mut lsn, level.session);
-        }
-        packer.seal();
-        replay.lands(&mut packer, &mut lsn, level.session);
-        assert_eq!(lsn, level.end, "{:?}", self.mix);
-    }
-
     fn fills(&mut self, level: Suffix, layout: &Layout, replay: &mut Replay) {
-        if self.mix.short {
-            return self.fills_short(level, replay);
-        }
-        let mut log = SuffixLog::default();
+        let mut log = SuffixLog::under(self.mix.short);
         let (shard, crc) = (block(0).shard, Crc32c::detect());
         let own = Suffix {
             certified: level.start,
@@ -826,7 +786,7 @@ impl Owner {
             }
             let record = self.record(chosen, level.session);
             match log.append(0, &record) {
-                Ok(_) => replay.takes(&record),
+                Ok(_) => replay.takes(&record, log.short_in()),
                 Err(SuffixRefusal::Reserved | SuffixRefusal::Exhausted) => break,
                 Err(refusal) => panic!("{refusal:?}: {:?}", self.mix),
             }
@@ -845,15 +805,6 @@ impl Owner {
     }
 }
 
-fn short_name(old: &Identity, own: u64, new: Option<&CaptureEntry>) -> (u8, Vec<u8>) {
-    let old = CaptureEntry {
-        allocation: old.allocation,
-        session: old.session,
-        ..CaptureEntry::default()
-    };
-    short_body(&old, Cause::Evict, own, new.map(|new| (new, None)))
-}
-
 type Short = (&'static str, fn(Bound) -> Bound);
 
 struct Replay {
@@ -863,9 +814,13 @@ struct Replay {
 }
 
 impl Replay {
-    fn takes(&mut self, record: &Record) {
-        let (kind, body) = record.body().expect("the owner's record is well formed");
-        let (removed, inserted) = halves(kind, &body, 0).expect("the body decodes");
+    fn takes(&mut self, record: &Record, short: Option<u64>) {
+        let (change, mut body) = (record.change(), Vec::new());
+        let frame = change.frame(short, &mut Vec::new());
+        let (kind, _) = frame.expect("the owner's record is well formed").parts();
+        change.write(short, &mut body);
+        let halves = halves(kind, &body, short.unwrap_or(0));
+        let (removed, inserted) = halves.expect("the body decodes");
         for (_, short) in &mut self.short {
             let fits = short.as_mut().is_none_or(|table| {
                 removed.is_none_or(|(gone, _)| table.exclude(&gone, &mut 0))
@@ -874,18 +829,6 @@ impl Replay {
             if !fits {
                 *short = None;
             }
-        }
-    }
-
-    fn lands(&mut self, packer: &mut Packer, lsn: &mut u64, session: u64) {
-        for payload in packer.sealed.drain(..) {
-            let block = Block {
-                session,
-                ..block(*lsn)
-            };
-            seal_into(Crc32c::detect(), block, &payload, &mut self.unit);
-            self.fold.take(*lsn, 1, &mut self.unit[..]);
-            *lsn += 1;
         }
     }
 
@@ -906,6 +849,15 @@ const NO_GONE: Short = ("the exclusions", |bound| Bound {
 const ONE_EXTENT: Short = ("the extents", |bound| Bound {
     extents: 1,
     ..bound
+});
+/// The most exclusions that leave the bound short by what the table keeps of a short name, 20 bytes, for each entry
+/// of the checkpoint.
+const NO_NAME: Short = ("the short names", |bound| {
+    let bytes = |bound: &Bound| bound.bytes(READ_LEN).expect("the bound fits");
+    let most = bytes(&bound) - bound.entries * (size_of::<Name>() + size_of::<u32>());
+    let fewer = (0..bound.entries).map(|entries| Bound { entries, ..bound });
+    let fewer = fewer.take_while(|fewer| bytes(fewer) <= most).last();
+    fewer.expect("the exclusions are charged more than the names")
 });
 
 /// Replays the log of `mix`, asserts that its table stays below the bound, and returns the names of the bounds of
@@ -983,6 +935,7 @@ const FILL: Mix = Mix {
     live_only: 0,
     scattered: false,
     short: false,
+    own: false,
     acts: [Act::Insert; 4],
 };
 
@@ -1089,6 +1042,36 @@ fn a_full_region_of_short_removals_stays_below_the_bound_at_65_536_and_at_262_14
     }
 }
 
+/// The dearest log in which every record holds a short name. The tenure filled every slot ahead of its first checkpoint
+/// and opened its log at that cut. Once the first slots come back, each record excludes an entry of the checkpoint by
+/// the nine bytes of a name of its own session and brings an entry that stands. In a chain the later tenures name those
+/// entries by 17 bytes. The plan has a slot for each record of its region; a volume of 64 GiB or more would give the
+/// same keys four times the blocks. The reader holds no shared tail, as where the plan's engine budget has no room for
+/// their tables, and its bound is then the lower one.
+#[test]
+fn a_full_region_that_an_nvme_plan_s_log_fills_with_short_names_stays_below_the_bound_and_passes_one_short_by_them()
+ {
+    let drive = NvmeBinding::of_kind("nvme").expect("a kind of the product");
+    let sized = Sizing::on_kind(32 << 30, 2_462_000, 4_096, 1 << 40, None, Some(&drive));
+    let sized = sized.expect("the keys plan");
+    let (blocks, slots) = (sized.delta_blocks, sized.layout.entries as usize);
+    let most = records(blocks, PART_HEADER + SHORT_LEN + INSERT_FIXED + 8);
+    assert!(
+        slots <= most && most - slots < most / 100,
+        "premise: {slots} slots for the {most} records of {blocks} blocks"
+    );
+    let full = Mix {
+        blocks,
+        checkpoint: slots,
+        short: AttachShape::shortens_removals(drive.kind),
+        own: true,
+        ..replaced(slots)
+    };
+    assert_eq!(crowded(full, 0x695, &[NO_NAME]), [NO_NAME.0]);
+    let levels = MAX_CHAIN as u64;
+    crowded(Mix { levels, ..full }, 0x695, &[]);
+}
+
 fn mixed(seed: u64) -> Mix {
     let mut rng = SplitMix64::new(seed);
     let (levels, blocks) = (1 + rng.below(4), 8_192 + rng.below(16_384));
@@ -1104,6 +1087,7 @@ fn mixed(seed: u64) -> Mix {
         live_only: [0, 50, 100][rng.below(3) as usize],
         scattered: rng.below(2) == 0,
         short: false,
+        own: false,
         acts: [(); 4]
             .map(|()| [Act::Insert, Act::Insert, Act::Replace, Act::Remove][rng.below(4) as usize]),
     }
