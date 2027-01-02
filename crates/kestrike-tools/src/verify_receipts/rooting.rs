@@ -561,8 +561,11 @@ fn rooted_at(path: &str, test: bool, target: &str) -> Rooting {
 
 /// `incomparable` supplies the reason for [`Rooting::Unread`] when a claim prevents path
 /// comparison during discovery: the first of `claims` whose path [`components`] returns
-/// `None` for, or whose `path` member has another TOML type.
-fn incomparable(claims: &[&Table], target: &str) -> Option<String> {
+/// `None` for, or whose `path` member has another TOML type. `library` says that the
+/// lookup is of the library alone, which counts no discovered file: a path that is a
+/// string is then left uncompared, since Cargo builds the library whatever file the path
+/// names, and a `path` of another type, with which Cargo takes no manifest, still refuses.
+fn incomparable(claims: &[&Table], target: &str, library: bool) -> Option<String> {
     claims.iter().find_map(|claim| {
         let (kind, table) = (claim.kind, &claim.name);
         match &claim.path {
@@ -570,7 +573,7 @@ fn incomparable(claims: &[&Table], target: &str) -> Option<String> {
                 "gives the {kind} target {table} a path that is no string and leaves {target} \
                  to discovery"
             )),
-            Written::Text(path) if components(path).is_none() => Some(format!(
+            Written::Text(path) if !library && components(path).is_none() => Some(format!(
                 "roots the {kind} target {table} at {path}, which is no package-relative file \
                  path, and leaves {target} to discovery"
             )),
@@ -961,6 +964,7 @@ fn discovered(
     listed: &mut Listed<'_>,
     kind: &str,
     target: &str,
+    asked: Kind,
 ) -> Result<Vec<Candidate>, Stop> {
     let test = kind == "test";
     let on = if test {
@@ -979,7 +983,7 @@ fn discovered(
     if roots.is_empty() && (keyed || !test) {
         return Ok(Vec::new());
     }
-    if let Some(clause) = incomparable(&tables, target) {
+    if let Some(clause) = incomparable(&tables, target, asked == Kind::Library) {
         return Err(Stop::Unread(clause));
     }
     roots.retain(|root| !tables.iter().any(|table| table.claims(&root.path)));
@@ -1078,8 +1082,8 @@ fn candidates(
             });
         }
     }
-    for kind in ["test", "bin"] {
-        found.extend(discovered(declared, listed, kind, target)?);
+    for table in ["test", "bin"] {
+        found.extend(discovered(declared, listed, table, target, kind)?);
     }
     Ok(found)
 }
@@ -1115,7 +1119,9 @@ fn candidates(
 /// [`Rooting::Unbuilt`]. With automatic discovery enabled, the first such table whose path
 /// makes [`components`] return `None`, or whose `path` member has another TOML type, yields
 /// [`Rooting::Unread`] before file inference. The clause names the table in both cases and
-/// includes the path value when it is a string.
+/// includes the path value when it is a string. A [`Kind::Library`] lookup compares no
+/// path of a test or a binary, so beside such a path that is a string it is rooted as
+/// the library's own declaration roots it, and a `path` of another type refuses it too.
 /// A `[[test]]` or `[[bin]]` table whose name, with `_` for each `-`, equals `target` and
 /// whose `required-features` member holds a nonempty array or a value of another type yields
 /// [`Rooting::Unread`] with a clause that names the table, ahead of the library's lookup and

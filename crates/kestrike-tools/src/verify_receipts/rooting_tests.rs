@@ -2296,3 +2296,39 @@ fn a_test_target_of_a_lane_s_command_is_rooted_in_the_package_the_command_names(
     let found = selected(titled, &["src/lib.rs"], "far", Kind::Library);
     assert_eq!(found, Ok(Rooting::First));
 }
+
+/// A lookup of the library alone compares no path of a test: a `--lib` command builds the
+/// library whatever file another `[[test]]` table names, so the library is rooted beside
+/// such a table whose path is a string that no discovery can compare, an absolute path
+/// or one that climbs, to a file that stands. The refusal stays where the comparison is
+/// needed, for a `--test` command and for a command that names no kind, and the library
+/// stays refused beside a table that Cargo takes no manifest with: a `path` of another
+/// type, and a path with no regular file behind it.
+#[test]
+fn a_library_alone_is_rooted_beside_another_table_s_path_that_is_not_compared() {
+    let outside = Scratch::new("rooting-outside");
+    written(&outside.0, &[("other.rs", b"")]);
+    let absolute = format!("'{}'", outside.0.join("other.rs").to_str().unwrap());
+    let other = |path: &str| format!("{OPEN}\n[[test]]\nname = \"other\"\npath = {path}\n");
+    let files: &[&str] = &["src/lib.rs", "tests/other.rs"];
+    let uncompared = |found: Result<Rooting, Fault>| {
+        let tail = "which is no package-relative file path, and leaves far to discovery";
+        matches!(&found, Ok(Rooting::Unread(clause)) if clause.ends_with(tail))
+    };
+    for path in [absolute.as_str(), "\"../far/tests/other.rs\""] {
+        let manifest = other(path);
+        let found = selected(&manifest, files, "far", Kind::Library);
+        assert_eq!(found, Ok(Rooting::First), "{path}");
+        for kind in [Kind::Every, Kind::Test] {
+            let found = selected(&manifest, files, "far", kind);
+            assert!(uncompared(found.clone()), "{path} {kind:?}: {found:?}");
+        }
+    }
+    let untyped = "gives the test target other a path that is no string and leaves far to \
+                   discovery";
+    let found = selected(&other("5"), files, "far", Kind::Library);
+    assert_eq!(found, Ok(unread(untyped)));
+    let absent = "roots the test target other at /tests/other.rs, where no regular file stands";
+    let found = selected(&other("\"/tests/other.rs\""), files, "far", Kind::Library);
+    assert_eq!(found, Ok(unread(absent)));
+}
