@@ -8049,11 +8049,12 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
 /// seconds: `of` reads a regular file alone, so its open of the pipe returns at once. A read that opens whatever
 /// stands at the path waits in that open for a writer that never comes, and a program's word `format-set` does
 /// not end. The read runs on a thread. Behind the wait the case opens the pipe for writing and closes it, so a
-/// read that did wait ends at the pipe's end.
+/// read that did wait ends at the pipe's end. The pipe stands in a directory of the case's own under the
+/// checked scratch base.
 #[test]
 fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_inside_three_seconds() {
     use std::os::unix::fs::OpenOptionsExt;
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "report-exe-pipe", 0o700);
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "report-exe-pipe", 0o700);
     let pipe = dir.join("exe");
     crate::bind::fixture::make_fifo(&pipe);
     let (sent, read) = std::sync::mpsc::channel();
@@ -8097,7 +8098,8 @@ fn a_device_node_where_the_executable_is_read_gives_no_digest() {
 /// `executable_sha256` gives the SHA-256 of the bytes of the regular file at its path, and the error that kept
 /// a digest from being read: the three bytes `abc` give the digest that FIPS 180-4 lists for them, a path with
 /// no entry gives `NotFound`, and `/dev/null` gives an error. The device opens at once and reads as a file of
-/// no bytes, so a read that took a device node would state the digest of no bytes for it.
+/// no bytes, so a read that took a device node would state the digest of no bytes for it. The file stands in a
+/// directory of the case's own under the checked scratch base.
 #[test]
 fn a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error() {
     const ABC: [u8; 32] = [
@@ -8105,7 +8107,11 @@ fn a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error(
         0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
         0x15, 0xad,
     ];
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "report-exe-digest", 0o700);
+    let dir = crate::scratch::own_dir(
+        &crate::bind::fixture::temp_base(),
+        "report-exe-digest",
+        0o700,
+    );
     let file = dir.join("abc");
     std::fs::write(&file, b"abc").unwrap();
     let read = executable_sha256(&file).map_err(|error| error.kind());
