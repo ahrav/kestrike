@@ -25,13 +25,32 @@ shard's standby binds (`standby_awaited`).
   `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
   survey's read of that record and waits `Unlisted` ahead of the call.
 
-Neither asks the asking shard's owner or standby there. On such a
-volume no reading of a lost standby ends the wait: the reconciler holds
-the named shard's record by its own read and holds no reading of the
-caller's for that shard's standby, so a caller that read that standby
-lost cannot be told from one that read an earlier record. The named
-shard's own release of the same entry, which the loop plans beside the
-asking shard's, keeps the end at a lost standby and writes the mark.
+On such a volume the mark waits as well for the row of each other host
+whose live entry holds its enrolled pair and binds an instance
+(`takers` in `reconcile.rs`), whether or not the named shard's record
+names that host. The call reads the named shard's record at no version
+that its write stands on: a designation of that shard that commits
+behind the read names a standby whose row the call never asked a
+listing for, and the write on the volume's record is not turned down by
+it. A designation names no host whose live attach holds no enrolled
+pair in the volume's record (`Reconciler::designate`). So each host
+that the named shard can name standby, while the volume's record stands
+at the version that the write replaces, is one of these hosts, and an
+enrollment behind the call's read of that record fails the write's
+version condition. The reconciler judges them on the record that its
+write replaces and refuses `Stale`; the loop's step judges them on the
+survey's record and listing and waits `Unlisted`, so a host whose row
+stays away costs the asking shard no write of the tick.
+
+Neither asks the asking shard's record for an owner or a standby there:
+a host that it names is awaited only where it is one of those enrolled
+hosts. On such a volume no reading of a lost standby ends the wait: the
+reconciler holds the named shard's record by its own read and holds no
+reading of the caller's for that shard's standby, so a caller that read
+that standby lost cannot be told from one that read an earlier record.
+The named shard's own release of the same entry, which the loop plans
+beside the asking shard's, keeps the end at a lost standby and writes
+the mark.
 
 Reason: two shard records can name one volume active where an earlier
 build stored them, and the volume's record names one of them. The shard
@@ -72,11 +91,22 @@ listing shows its instance again, where the named shard's record names
 another standby or another volume active, where the named owner holds a
 live attach on the volume, and where the entry's host is fenced for the
 takeover (`standby_awaited`, `fence_waits`).
-The loop's step reads the named shard's record from the survey and
-the reconciler from the store, and the two can differ in two ways.
-Where the stored record names a standby that the survey's does not, and
-the newest listing omits that standby's row, `release_attach` refuses
-`Stale`, which reads `Wait(Moved)` and takes one of the tick's writes.
+A host in no role holds the mark the same way: where its attachment is
+gone and the named shard's loop has not yet ended its live, enrolled
+entry, the asking shard's gone mark waits, and the asking shard's
+census slot with it, until the named shard's own release writes the
+mark or that entry is no longer live. A host whose live entry binds no
+instance has no row to wait for, with an enrolled pair or without, as
+on every volume. The named shard's owner is the one that the call's
+read of that shard's record gives.
+The loop's step judges the survey's listing and the survey's read of
+the named shard's record, and the reconciler the newest listing and the
+stored record, so the two can answer differently.
+Where the newest listing omits an awaited row that the survey's
+listing showed, or the stored record names a standby that the survey's
+does not and the newest listing omits that standby's row,
+`release_attach` refuses `Stale`, which reads `Wait(Moved)` and takes
+one of the tick's writes.
 Where the stored record gives the entry's host a role that the survey's
 does not, the exit's check refuses `ForeignVolume`. At
 `Reconciler::detachable` the step reads that alarm ahead of the write's
@@ -89,7 +119,10 @@ The cases: four rows of
 standby omitted, last", the one on a named shard that names another
 volume active, and the two on the asking shard's stored record, which
 names another volume active in the one and whose read fails in the
-other; and, in
+other;
+`a_gone_write_under_another_shard_s_fence_waits_for_each_enrolled_host_of_the_volume_s_record`
+in the same file, with the designation committed inside the call that
+gives the last listing; and, in
 `crates/kestrike/src/failover/zone_loop_tests/last_mark_foreign.rs`,
 `another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`,
 `another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`

@@ -63,7 +63,7 @@ use crate::failover::loss::{FenceMark, Phase, Request};
 use crate::failover::reconcile::{
     Deposition, Displacement, Judged, Leftovers, Listing, ReconcileError, Settle, StandbyGate,
     UNREAD, bound as bound_instance, end_binds, fence_waits, foreign as other_shard,
-    mark_successor, reclaims, shows_marked, standby_awaited, unrecorded as foreign,
+    mark_successor, reclaims, shows_marked, standby_awaited, takers, unrecorded as foreign,
 };
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId, VolumeRecord,
@@ -1382,12 +1382,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let unlisted = |standby: Host| standby_awaited(held, standby, survey);
         // On a volume whose record names another shard that names it active, the fence that this gone mark can
         // complete is that shard's: its owner decides whether a fence waits, and its standby's row is awaited
-        // whatever that host reads, as `Reconciler::release_attach` decides on its own read of that record.
+        // whatever that host reads, with the row of each other host whose live entry holds its enrolled pair
+        // (`takers`), as `Reconciler::release_attach` decides on its own reads of the two records.
         let read = |named| super::actuate::records(tick.view, named);
         let named = held.shard.and_then(read).map(|named| named.record);
         let fence = named.filter(|named| named.shard != shard && named.active == volume);
         let (owner, awaited) = fence.map_or((record.owner, sought), |to| (to.owner, to.standby));
-        if (fenced || fence_waits(held, owner, host)) && awaited.is_some_and(unlisted) {
+        let takers = takers(held, host).filter(|_| fence.is_some());
+        let waits = fenced || fence_waits(held, owner, host);
+        if waits && awaited.into_iter().chain(takers).any(unlisted) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {

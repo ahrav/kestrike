@@ -17580,6 +17580,132 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     assert_eq!(released, (Ok(()), 1, 1, false), "{row}");
 }
 
+/// The takers of a gone mark under another shard's fence. The volume's record names the shard after shard 7,
+/// whose record names the volume active under a marked owner and names no standby. Shard 7's owner stands
+/// marked as well, its candidate's entry is ended with no pair, and one more host holds a live entry with its
+/// enrolled pair and its instance: the one host left unfenced beside the candidate, and one that a designation
+/// can name. The gone mark waits for that host's row whether or not a shard record names the host. Under a
+/// last listing that omits its instance the call refuses `Stale` with no write, also where the other shard's
+/// designation of the host commits inside the callback that gives that listing, behind the call's read of
+/// that shard's record and ahead of its write. Under a last listing that shows the instance the write goes
+/// and the fence reads complete. A wait that takes the standby from the call's read of the other shard's
+/// record writes under the empty listing in both rows, and the fence reads complete beside a host whose row
+/// no listing was asked for; a wait that asks that read again, or the asking shard's owner, still writes in
+/// the row where no record names the host.
+#[test]
+fn a_gone_write_under_another_shard_s_fence_waits_for_each_enrolled_host_of_the_volume_s_record() {
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let (third, marked, taker) = (host(SPARE), host(SPARE + 1), host(SPARE + 2));
+    let other = another_shard().unwrap();
+    let deposed = |store: &Shared, h: u64| {
+        edit_volume(store, active, |held| {
+            let mut next = ended(held, h);
+            next.push(EventKind::Detach, host(h), ERA).unwrap();
+            next
+        });
+    };
+    let world = || {
+        let store = standby_world(&[SPARE, SPARE + 1], &[SPARE + 1]);
+        let seq = latest_seq(&store, SPARE);
+        (reconciler(&store).end_attach(gate, sid(), active, third, seq)).unwrap();
+        deposed(&store, SPARE + 1);
+        let binding = crate::failover::sim::binding(taker);
+        reconciler(&store)
+            .record_standby(gate, sid(), active, taker, ERA, &wide(), &binding)
+            .unwrap();
+        edit_volume(&store, active, |held| {
+            let pair = attach_pair(held, SPARE + 2);
+            held.enroll(taker, pair, &wide()).unwrap().unwrap()
+        });
+        deposed(&store, OWNER);
+        let own = entry_of(&store, SPARE).unwrap();
+        let census = crate::failover::standbys::tests::listing(ZONE, sid(), own);
+        client(&store).create(Key::Standbys(ZONE), census).unwrap();
+        let named = ShardRecord {
+            shard: other,
+            owner: marked,
+            standby: None,
+            spare: None,
+            ..shard_held(&store)
+        };
+        crate::storage::store_tests::seed_shard(&store, named);
+        name_the_active_volume(&store, Some(other));
+        let held = stored_volume(&store, active);
+        let open = held.events.iter().map(|event| event.host);
+        let open: Vec<Host> = open.filter(|&host| !held.fenced(host)).collect();
+        assert_eq!(open, [third, taker], "the hosts left unfenced");
+        assert!(held.enrolled(taker).is_some());
+        store
+    };
+    let shown = vec![instance_of_host(taker).as_str().to_owned()];
+    let stale = || Err(ReconcileError::Stale);
+    for (row, designates, last, expected) in [
+        (
+            "a designation inside the last listing, which omits the host",
+            true,
+            Vec::new(),
+            (stale(), 0, false),
+        ),
+        (
+            "a designation inside the last listing, which shows the host",
+            true,
+            shown.clone(),
+            (Ok(()), 1, true),
+        ),
+        (
+            "a host that no record names, omitted last",
+            false,
+            Vec::new(),
+            (stale(), 0, false),
+        ),
+        (
+            "a host that no record names, listed last",
+            false,
+            shown.clone(),
+            (Ok(()), 1, true),
+        ),
+    ] {
+        let store = world();
+        let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let timed = [400, 700].map(|at| Listing {
+            at,
+            instances: &shown,
+        });
+        // The designation's writer reads the other shard's record ahead of the call, so its write stands on
+        // the version that the call's own read of that record sees.
+        let mut naming = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
+        let read = naming.read::<ShardRecord>(Key::Shard(other)).unwrap();
+        let before = commits(&store, Key::Volume(active));
+        let newest = || {
+            if designates {
+                let target = Target::of(read.value());
+                naming.designate(&read, target, taker).unwrap();
+            }
+            Ok(last)
+        };
+        let held = shard_held(&store);
+        let released = reconciler(&store).release_attach(
+            gate,
+            &held,
+            held.standby,
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            newest,
+        );
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        let complete = stored_volume(&store, active).fenced_beside(taker).is_ok();
+        assert_eq!((released, wrote, complete), expected, "{row}");
+        let named = stored_shard(&store, other).standby;
+        assert_eq!(named, designates.then_some(taker), "{row}: the designation");
+    }
+}
+
 #[test]
 fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_not_reached_its_gone_mark()
  {

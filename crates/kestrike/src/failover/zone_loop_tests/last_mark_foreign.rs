@@ -21,23 +21,36 @@ enum Shown {
     StrayInSurvey,
 }
 
+/// Who holds the roles beside the entry that shard 2 releases.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Roles {
+    /// Shard 1's standby is shard 2's owner.
+    Shared,
+    /// Shard 2 keeps its own owner, which holds a live attach of the volume whose row is listed, and shard 1's
+    /// steps on that host stay out of the plan.
+    Apart,
+    /// As `Apart`, and shard 1's record names no standby, as ahead of a designation: the host that it named
+    /// keeps its live, enrolled attach, and the plan holds no designation of shard 1.
+    Unnamed,
+}
+
 struct Crossed {
     cell: Cell,
     marked: Host,
     standby: Host,
     last: Host,
+    roles: Roles,
     /// Shard 2's owner where it is another host than shard 1's standby.
     apart: Option<Host>,
 }
 
 impl Crossed {
     fn due() -> Self {
-        Self::stood(false)
+        Self::stood(Roles::Shared)
     }
 
-    /// The scene of `due`. With `apart`, shard 2 keeps its own owner, which holds a live attach of the volume
-    /// whose row is listed, and shard 1's steps on that host stay out of the plan.
-    fn stood(apart: bool) -> Self {
+    /// The scene of `due` under `roles`.
+    fn stood(roles: Roles) -> Self {
         let mut cell = Cell::with(6, LATER, true, super::super::config::bounds());
         cell.fixture.waiting = true;
         cell.run_until(80, |cell| {
@@ -49,7 +62,7 @@ impl Crossed {
         let (marked, standby) = (named.owner, named.standby.unwrap());
         let own = cell.shard(LATER).owner;
         let last = free_host(&cell, &[own]);
-        let apart = apart.then_some(own);
+        let apart = (roles != Roles::Shared).then_some(own);
         let mut census = reconciler_client(cell.store());
         let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
         let moved = rehosted(read.value(), shard(LATER), last).unwrap();
@@ -73,6 +86,9 @@ impl Crossed {
             (record.active, record.owner) = (volume(1), apart.unwrap_or(standby));
             record.standby = None;
         });
+        if roles == Roles::Unnamed {
+            plant_shard_at(&cell, 1, |record| record.standby = None);
+        }
         unlist(&mut cell, marked);
         if let Some(owner) = apart {
             list(&mut cell, owner);
@@ -82,6 +98,7 @@ impl Crossed {
             marked,
             standby,
             last,
+            roles,
             apart,
         };
         assert!(crossed.cell.volume(1).live(standby).is_some());
@@ -101,21 +118,23 @@ impl Crossed {
         self.cell.volume(1).fenced_beside(self.standby).is_ok()
     }
 
-    /// `surveyed` leaves shard 2's release the one step of the plan that can close `last`, and holds no step
-    /// of shard 1 on shard 2's owner where that host stands apart.
+    /// `surveyed` leaves shard 2's release the one step of the plan that can close `last`, holds no step of
+    /// shard 1 on shard 2's owner where that host stands apart, and holds no designation of shard 1 where its
+    /// record is to name no standby.
     fn surveyed(&mut self) -> Survey {
         let entries = nominating(&self.cell, self.standby);
         let mut survey = self.cell.survey_of(entries);
         let own = releases(self.last);
-        let apart = self.apart;
-        let displaces = |step: &Step| {
-            let host = match *step {
-                Step::End { host, .. } | Step::Detach { host, .. } => Some(host),
-                _ => None,
+        let (apart, unnamed) = (self.apart, self.roles == Roles::Unnamed);
+        let held_back = |step: &Step| {
+            let displaced = match *step {
+                Step::End { host, .. } | Step::Detach { host, .. } => Some(host) == apart,
+                Step::Designate { .. } => unnamed,
+                _ => false,
             };
-            step.shard() == shard(1) && host.is_some() && host == apart
+            step.shard() == shard(1) && displaced
         };
-        (survey.edit().plan.steps).retain(|step| *step != own && !displaces(step));
+        (survey.edit().plan.steps).retain(|step| *step != own && !held_back(step));
         survey
     }
 
@@ -232,12 +251,15 @@ fn a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_lis
 /// The fence that shard 2's gone write can complete is shard 1's, so the write waits for the row of shard 1's
 /// standby, which reads live here, where a listing omits that row alone: the survey's, or else the one that
 /// `Reconciler::release_attach` takes last. The write lands once the row is listed again, which the loop's own
-/// attach request brings about behind the survey. With `apart`, shard 2's owner is another host than that
-/// standby and its row stands in every listing, so the listing that omits the standby's row is not empty, and
-/// a wait that asks for the row of shard 2's owner in the standby's place finds it and writes.
-fn waits_for_the_named_shard_s_standby_row(surveyed: bool, apart: bool, refusal: Verdict) {
+/// attach request brings about behind the survey. Under `Roles::Apart`, shard 2's owner is another host than
+/// that standby and its row stands in every listing, so the listing that omits the standby's row is not empty,
+/// and a wait that asks for the row of shard 2's owner in the standby's place finds it and writes. Under
+/// `Roles::Unnamed`, shard 1's record names no standby either, and the write waits all the same for the row of
+/// the host whose live attach holds its enrolled pair, the one that shard 1 can name: a wait that takes the
+/// standby from shard 1's record, or asks shard 2's owner, writes.
+fn waits_for_the_named_shard_s_standby_row(surveyed: bool, roles: Roles, refusal: Verdict) {
     use crate::failover::zone_loop::evidence::HostEvidence;
-    let mut crossed = Crossed::stood(apart);
+    let mut crossed = Crossed::stood(roles);
     let standby = crossed.standby;
     let clean = attachments(&mut crossed.cell).clone();
     let beside: Vec<String> = crossed.apart.into_iter().map(row).collect();
@@ -261,29 +283,36 @@ fn waits_for_the_named_shard_s_standby_row(surveyed: bool, apart: bool, refusal:
     let before = commits(&crossed.cell);
     let (_, outcomes) = crossed.actuated(&survey);
     let wrote = commits(&crossed.cell) - before;
-    assert_eq!(wrote, 0, "apart {apart}: a write of the record");
-    assert!(
-        !crossed.complete(),
-        "apart {apart}: the fence reads complete"
-    );
-    assert_eq!(crossed.released(&outcomes), refusal, "apart {apart}");
+    assert_eq!(wrote, 0, "{roles:?}: a write of the record");
+    assert!(!crossed.complete(), "{roles:?}: the fence reads complete");
+    assert_eq!(crossed.released(&outcomes), refusal, "{roles:?}");
+    // The loop sends an attach request for a standby that a record names. Under `Roles::Unnamed` no record
+    // names the host, so the case brings its row back.
+    if surveyed && roles == Roles::Unnamed {
+        list(&mut crossed.cell, standby);
+    }
     let last = crossed.last;
     crossed.until(|cell| cell.volume(1).fenced(last));
-    assert_eq!(crossed.complete(), !apart, "the fence behind the row");
+    let shared = roles == Roles::Shared;
+    assert_eq!(
+        crossed.complete(),
+        shared,
+        "{roles:?}: the fence behind the row"
+    );
     crossed.cell.clean();
 }
 
 #[test]
 fn another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby() {
-    for apart in [false, true] {
-        waits_for_the_named_shard_s_standby_row(true, apart, Verdict::Wait(Reason::Unlisted));
+    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed] {
+        waits_for_the_named_shard_s_standby_row(true, roles, Verdict::Wait(Reason::Unlisted));
     }
 }
 
 #[test]
 fn another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby() {
-    for apart in [false, true] {
-        waits_for_the_named_shard_s_standby_row(false, apart, Verdict::Wait(Reason::Moved));
+    for roles in [Roles::Shared, Roles::Apart, Roles::Unnamed] {
+        waits_for_the_named_shard_s_standby_row(false, roles, Verdict::Wait(Reason::Moved));
     }
 }
 

@@ -2725,7 +2725,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// too the call reads the stored record of `record`'s shard where the write can complete the fence, and
     /// refuses `Conflict` or `SingleReach` for what that record holds by then, or returns the error of that read,
     /// each ahead of the last listing; the census read of `Reconciler::entry_exits`, the two settled listings and
-    /// the last listing stand as on every such volume.
+    /// the last listing stand as on every such volume. There the call also awaits the row of each other host
+    /// whose live entry holds its enrolled pair ([`takers`]): a designation names no host without that pair, so a
+    /// standby that the named shard's record takes behind the read of `Reconciler::entry_exits` is one of them,
+    /// and an enrollment behind the volume read fails this write's version condition.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2801,6 +2804,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             (record.owner, awaited)
         };
         let fence = other.filter(|other| other.active == witness.volume);
+        let crossed = fence.is_some();
         let (owner, standby) = fence.map_or(own, |fence| (fence.owner, fence.standby));
         let waits = fence_waits(held, owner, witness.host);
         if foreign(held, record.shard) || waits {
@@ -2815,7 +2819,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
             let newest = listed_last(held, peers, stated, instance, newest)?;
             let unlisted = |standby: Host| standby_awaited(held, standby, &newest);
-            if waits && standby.is_some_and(unlisted) {
+            let takers = takers(held, witness.host).filter(|_| crossed);
+            if waits && standby.into_iter().chain(takers).any(unlisted) {
                 return Err(ReconcileError::Stale);
             }
         }
@@ -6123,6 +6128,14 @@ pub(crate) fn standby_listed(
 pub(crate) fn standby_awaited(held: &VolumeRecord, standby: Host, listing: &[String]) -> bool {
     let bound = held.live(standby).and_then(|seq| held.event(seq)?.instance);
     bound.is_some_and(|bound| omits(listing, Some(bound)))
+}
+
+/// The hosts other than `host` whose live entry of `held` holds its enrolled pair. A designation names a host
+/// standby only over a volume record that holds that pair (`Reconciler::designate`), so these are the hosts
+/// that a shard record can name standby on the volume while its record stands at the version of `held`.
+pub(crate) fn takers(held: &VolumeRecord, host: Host) -> impl Iterator<Item = Host> + '_ {
+    let enrolled = move |other: &Host| *other != host && held.enrolled(*other).is_some();
+    held.live_hosts().filter(enrolled)
 }
 
 pub(crate) fn bindable(
