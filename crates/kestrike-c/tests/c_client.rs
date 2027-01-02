@@ -175,6 +175,20 @@ fn scripted(own: &Path) -> PathBuf {
     own.join("c_client")
 }
 
+/// The reload host compiled under [`BUILD`] into the directory `own`, beside
+/// the stand-in that a case built there, which the host's load by its own
+/// directory then finds. The compiler writes the program: no thread of this
+/// process holds the file open for a write, which a child that another case
+/// starts meanwhile would keep open across the host's start.
+fn reload_beside(own: &Path) -> PathBuf {
+    let mut compile = Command::new("cc");
+    compile.args(BUILD.split(' ')).arg("-I");
+    compile.arg(shipped::crate_dir().join("include"));
+    compile.arg(shipped::crate_dir().join("native/c_reload.c"));
+    shipped::output(compile.arg("-o").arg(own.join("c_reload")).arg("-ldl"));
+    own.join("c_reload")
+}
+
 /// The bound of a line of the service, which its source states as `TOLD_MS`.
 fn bound() -> Duration {
     let source = fs::read_to_string(shipped::crate_dir().join("native/c_client.c"));
@@ -840,8 +854,8 @@ mod program {
     use super::{
         HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
         asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink,
-        to_the_word, unit, valued,
+        ran, reload, reload_beside, replied, scripted, served, serving, sessionless, shipped,
+        symlink, to_the_word, unit, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1387,8 +1401,7 @@ mod program {
         let ready = scene.state.join("ready").exists();
         assert!(!ready, "a `ready` record stands behind a contained start");
 
-        let host = scene.own.join("c_reload");
-        fs::copy(reload(), &host).expect("the reload host is placed beside the stand-in");
+        let host = reload_beside(&scene.own);
         let mut run = Command::new(&host);
         run.args(scene.words(&scene.key)).env_clear();
         run.env("LD_PRELOAD", scene.own.join("libkestrike_c.so"));
