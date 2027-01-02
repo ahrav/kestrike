@@ -690,7 +690,8 @@ fn compact_context_crc(crc: Crc32c, layout: &RecordLayout, header: &[u8]) -> u32
 
 /// Whether a reader of session `reader` accepts a record whose header names `found` for the index entry naming `named`: the keys are equal and [`accepts`] holds.
 pub(crate) fn admits(found: &RecordIdentity, named: &RecordIdentity, reader: u64) -> bool {
-    found.key == named.key && accepts(compared(found), compared(named), reader)
+    crate::index::same_key(&found.key, &named.key)
+        && accepts(compared(found), compared(named), reader)
 }
 
 /// The allocation word, session and cache version of `identity`, the words [`accepts`] compares.

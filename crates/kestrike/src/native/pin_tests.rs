@@ -13,6 +13,7 @@ use spdk_sys as sys;
 use super::dma::{DmaPort, IovaMode, NativeDma, PosturePort};
 use super::env::{EnvConfig, Environment};
 use super::pin::{self, Hold, KernelRing, PIECE, PinError, PinStep, Pins, Release, Ring, SLOTS};
+use crate::bind::HeldMemory;
 use crate::exact_child;
 use crate::soak::core_below;
 use crate::storage::{HugepageSize, LinuxPlatform, Platform};
@@ -229,7 +230,12 @@ impl Made {
 
     /// Makes the process's ring over this kernel and library, as [`pin::install`] does over the host's.
     pub(crate) fn install(&self) -> Result<bool, PinError> {
-        pin::install_with(|| self.ring(), self.setter())
+        pin::install_with(|| self.ring(), self.setter(), None)
+    }
+
+    /// Makes the process's ring over this kernel and library and installs the check of a held start over `directory`, as [`pin::install`] does for the environment of such a start.
+    pub(crate) fn hold_in(&self, directory: &HeldMemory) -> Result<bool, PinError> {
+        pin::install_with(|| self.ring(), self.setter(), Some(directory))
     }
 
     fn ring(&self) -> Result<Box<dyn Ring + Send>, PinError> {
@@ -289,8 +295,6 @@ fn a_range_is_pinned_in_pieces_of_at_most_one_gibibyte_and_covered_whole() {
     ];
     assert_eq!(journal.events(), pieces);
     assert!(pins.covers(base, len));
-    assert_eq!(pins.cover(base, len), Ok(false), "the range stands");
-    assert_eq!(journal.events(), pieces, "a covered range is pinned once");
     assert!(pins.covers(base + (1 << 30) - PAGE, 2 * PAGE));
     assert!(!pins.covers(base - 1, 2));
     assert!(!pins.covers(base + len - 1, 2));
@@ -426,7 +430,10 @@ fn the_registration_pins_the_arena_ahead_of_its_frame_read_and_its_undo_unpins_i
         let (pin, unpin, read) = (journal.clone(), journal.clone(), journal.clone());
         fake.pins(PinScript {
             pin: Box::new(move |va, len| match refused {
-                Some(code) => Err(code),
+                Some(code) => Err(PinError {
+                    step: PinStep::Arena,
+                    code,
+                }),
                 None => {
                     pin.push(Event::Pin(va, len));
                     Ok(true)
@@ -844,26 +851,48 @@ const MAKER: &str = concat!(
 /// finds no table. The first install makes the ring, gives the library its
 /// hold and answers that its call made it. A second install and a start's
 /// begin meet that ring and answer that they made none, and the begin pins
-/// its arena in it. The end takes the hold away and closes the ring.
+/// its arena in it. An arena that stands is passed over whole, a range of
+/// three pieces as a page: the second ask answers that it pinned nothing
+/// and the ring pins no piece again. The end takes the hold away and
+/// closes the ring.
 ///
 /// The case rejects a call that answers for a ring it met: its caller would
-/// then end a ring whose maker still holds devices on it.
+/// then end a ring whose maker still holds devices on it. It rejects a reuse
+/// that holds for a range of one piece alone.
 #[test]
 fn the_call_that_made_the_ring_is_told_so_and_a_call_that_met_one_is_told_it_made_none() {
     exact_child::run(MAKER, CHILD, || {
         let made = Made::new();
-        assert_eq!(pin::arena(PAGE, PAGE), Err(libc::ENXIO));
+        let ringless = PinError {
+            step: PinStep::Arena,
+            code: libc::ENXIO,
+        };
+        assert_eq!(pin::arena(PAGE, PAGE), Err(ringless));
         assert_eq!(made.install(), Ok(true));
         assert!(made.library.hooks().is_some());
         assert_eq!(made.install(), Ok(false));
         assert_eq!(made.begin(PAGE, PAGE), Ok(false));
         assert_eq!(pin::arena(PAGE, PAGE), Ok(false));
+        let (base, len) = ((7 << 30) - PAGE, (2 << 30) + PAGE);
+        let pieces = [
+            Event::Pin(PAGE, PAGE),
+            Event::Pin(base, 1 << 30),
+            Event::Pin(base + (1 << 30), 1 << 30),
+            Event::Pin(base + (2 << 30), PAGE),
+        ];
+        assert_eq!(pin::arena(base, len), Ok(true));
+        assert_eq!(made.journal.events(), pieces);
+        assert_eq!(pin::arena(base, len), Ok(false), "the range stands");
+        let again = made.journal.events();
+        assert_eq!(again, pieces, "a covered range is pinned once");
         pin::end();
         assert!(
             made.library.hooks().is_none(),
             "the end takes the hold away"
         );
-        assert_eq!(made.journal.events(), [Event::Pin(PAGE, PAGE), Event::End]);
+        let events = made.journal.events();
+        let (pinned, ended) = events.split_at(pieces.len());
+        assert_eq!((pinned, ended), (&pieces[..], &[Event::End][..]));
         assert_eq!(made.begin(PAGE, PAGE), Ok(true), "a ring behind the end");
         pin::end();
     });

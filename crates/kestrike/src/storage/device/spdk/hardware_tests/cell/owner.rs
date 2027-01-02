@@ -466,6 +466,9 @@ impl Shape {
             super::binding::kept_tail(&mut volume, values.kept_bytes);
         }
         super::binding::shared_tail(&mut volume, shared_tails);
+        super::binding::head_form! {
+            volume.short_removals = values.short_removals;
+        }
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
