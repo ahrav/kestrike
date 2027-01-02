@@ -306,6 +306,47 @@ fn each_wait_ends_behind_the_timeout_the_device_states() {
     assert_eq!((writes, pauses), (both, 14));
 }
 
+/// A pause that answers an error ends the walk at the reset, not shown, with that error, at the first pause
+/// of the wait for the reset's begin and at the first pause of the wait for its end, and `DEV_STS` is not read
+/// behind a pause that was not made. The error is the one a host's system call policy gives a wait it turns
+/// down.
+///
+/// The case rejects a wait that goes on reading behind a pause it could not make, and a walk that takes the
+/// end of a wait by an error for the reset's begin or its end.
+#[test]
+fn a_pause_that_answers_an_error_ends_the_walk_not_shown_at_either_wait() {
+    let begun = vec![Act::Control(DEV_RESET)];
+    let ended = vec![Act::Control(DEV_RESET), Act::Control(0)];
+    // The pauses that are made ahead of the one that is turned down, the writes of the walk, and its reads
+    // of `DEV_STS`: one ahead of the write, and one behind each pause that was made.
+    for (made, writes, reads) in [(0, begun, 1), (1, ended, 2)] {
+        let planted = Planted::default();
+        let mut pauses = 0;
+        let pause = |_| {
+            pauses += 1;
+            match pauses > made {
+                true => Err(io::Error::from_raw_os_error(libc::EPERM)),
+                false => Ok(()),
+            }
+        };
+        let walked = super::reset_walked(|| Ok(QUIET), || Ok(()), &planted, pause);
+        let (at, why) = walked.expect_err("a pause was turned down");
+        assert_eq!(at, super::At::Reset, "{made}");
+        let why = crate::native::pci::Unallocated(&why).to_string();
+        assert_eq!(
+            why, "the reset's wait: permission denied (os error 1)",
+            "{made}"
+        );
+        assert_eq!(planted.card.acts(), writes, "{made}");
+        let status = |read: &&Register| **read == Register::DevSts;
+        assert_eq!(
+            planted.reads.borrow().iter().filter(status).count(),
+            reads,
+            "{made}"
+        );
+    }
+}
+
 /// A device that states a reset timeout of 100 ms has each wait last at least that long. The case reads the host's
 /// clock around the walk of a stop, over a device that never shows its reset and over one that never ends it.
 #[test]

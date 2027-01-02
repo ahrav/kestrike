@@ -95,6 +95,11 @@ enum Road {
     /// The clear is shown and the port's driver is the native one: its stop refuses the port's ID, which
     /// names no port of the native layer, and the layer logs that refusal on the stopping thread.
     NativeStop,
+    /// The clear reads back and the function's Transactions Pending reads set: the stop waits for it.
+    Pending,
+    /// The device shows no reset of its own, the kernel resets the function, and the card's registers read
+    /// all ones behind that reset: the stop waits for the read-back.
+    KernelUnread,
 }
 
 /// The command register and the capability list a case's function starts with, as [`Dir::new`] takes them:
@@ -103,7 +108,7 @@ enum Road {
 fn command(road: Road) -> (u16, Option<bool>) {
     match road {
         Road::ZeroCommand => (0, None),
-        Road::KernelReset => (0x0406, Some(true)),
+        Road::KernelReset | Road::KernelUnread => (0x0406, Some(true)),
         _ => (0x0406, Some(false)),
     }
 }
@@ -136,11 +141,17 @@ fn port<'e>(
     let card = Rc::new(Card::default());
     card.driver_stopped();
     card.probed();
-    if matches!(road, Road::KernelReset | Road::NoReset) {
+    if matches!(road, Road::KernelReset | Road::NoReset | Road::KernelUnread) {
         card.resets.set(false);
     }
-    if road == Road::KernelReset {
+    if matches!(road, Road::KernelReset | Road::KernelUnread) {
         card.reset_by_kernel(dir.path());
+    }
+    if road == Road::KernelUnread {
+        card.ones.set(usize::MAX);
+    }
+    if road == Road::Pending {
+        super::pci_tests::set_pending(dir.path(), true);
     }
     let port = EnaPort::detached(function.unwrap(), None, registration, false, supervisor)
         .leased(lease)
@@ -623,6 +634,7 @@ mod refused {
     use std::time::Duration;
 
     use super::{Road, leased, line, port};
+    use crate::bind::tool_tests::refuse;
     use crate::exact_child;
     use crate::instrument::{allocations, refuse_every};
     use crate::native::burst::{Port, Unproven};
@@ -680,6 +692,29 @@ mod refused {
         native: Option<String>,
     }
 
+    /// Whether the kernel grants the stopping thread its waits.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Waits {
+        /// Each wait of the stop is made.
+        Granted,
+        /// The host's system call policy turns each wait of the stopping thread down: a seccomp filter
+        /// of that thread answers `EPERM` for `ppoll`, `nanosleep` and `clock_nanosleep`, from just ahead
+        /// of the stop for the thread's life.
+        TurnedDown,
+    }
+
+    /// [`stopped_under`] with each wait of the stop made.
+    fn stopped_refused(address: &'static str, road: Road) -> Left {
+        stopped_under(address, road, Waits::Granted)
+    }
+
+    /// [`stopped_under`] with each wait of the stop turned down, on a thread of its own: the filter stays
+    /// with the thread that installed it, and the case's thread sleeps again behind the stop.
+    fn stopped_with_no_wait(address: &'static str, road: Road) -> Left {
+        let stopping = std::thread::spawn(move || stopped_under(address, road, Waits::TurnedDown));
+        stopping.join().expect("the stopping thread returns")
+    }
+
     /// Stops a port at `address` that takes `road`, of an environment's record, under the controller
     /// supervisor over two pipes and with a writer lent to it, while the test allocator refuses every
     /// allocation of every thread: from just ahead of the stop until a thread that stands in the
@@ -690,7 +725,10 @@ mod refused {
     /// a flag it sets ahead of its read, and the writer's by the flag its sink sets inside the write of a
     /// first line, where the case holds it until the stop has returned. On the native road the native log's
     /// destination stands over an error stream that takes no byte, with its own thread inside a write.
-    fn stopped_refused(address: &'static str, road: Road) -> Left {
+    ///
+    /// Where `waits` says so, the host's system call policy turns each wait of the stopping thread down
+    /// from just ahead of the refusal.
+    fn stopped_under(address: &'static str, road: Road, waits: Waits) -> Left {
         let mut destination = (road == Road::NativeStop).then(held_destination);
         let (env, arena) = (Environment::detached(), new_arena());
         let mut registration = ready(&env, &arena);
@@ -749,6 +787,15 @@ mod refused {
         }
         assert!(said, "the premise: the case's threads say where they stand");
         assert!(slept, "the premise: the harness's thread sleeps");
+        if waits == Waits::TurnedDown {
+            for call in [
+                libc::SYS_ppoll,
+                libc::SYS_nanosleep,
+                libc::SYS_clock_nanosleep,
+            ] {
+                refuse(call, libc::EPERM);
+            }
+        }
         refuse_every(true);
         let before = allocations();
         let stopped = Port::stop(&mut port);
@@ -899,6 +946,72 @@ mod refused {
             let why = "reset in progress stayed clear in DEV_STS for 100ms; the kernel's reset: unsupported";
             let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], true);
             assert_eq!(left, unshown(ADDRESS, why, card));
+        });
+    }
+
+    /// What a wait that the host's system call policy turns down with `EPERM` reads as in a line.
+    const TURNED_DOWN: &str = "permission denied (os error 1)";
+
+    /// A port whose wait for the function's Transactions Pending is turned down by the host's system call
+    /// policy sends its request once, while the process can get no memory: the clear of bus mastering read
+    /// back, the pause ahead of the second read of Device Status answers the system's error, and the stop
+    /// ends not shown with that error as the clear's reason.
+    ///
+    /// The case rejects a pause that panics on the answer of its system call: under the refusal the
+    /// panic's text ends the child ahead of the port's loss and its request.
+    #[test]
+    fn a_wait_for_transactions_pending_that_is_turned_down_ends_in_the_request() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_wait_for_transactions_pending_that_is_turned_down_ends_in_the_request";
+        const ADDRESS: &str = "0000:7e:03.3";
+        exact_child::run(ID, DEADLINE, || {
+            let left = stopped_with_no_wait(ADDRESS, Road::Pending);
+            let why = format!("the clear of its bus mastering: {TURNED_DOWN}");
+            assert_eq!(left, unshown(ADDRESS, &why, (vec![], true)));
+        });
+    }
+
+    /// A port whose wait for the device's own reset is turned down still tries the kernel's reset and then
+    /// sends its request once, while the process can get no memory: the reset is written, its first pause
+    /// answers the system's error, that walk ends not shown, the kernel's reset is refused for a function
+    /// without function-level reset, and the line names both reasons.
+    ///
+    /// The case rejects a pause of the reset's wait that panics on the answer of its system call, and a
+    /// stop that ends at the first reset's wait with the second reset untried.
+    #[test]
+    fn a_wait_of_the_device_s_reset_that_is_turned_down_is_followed_by_the_kernel_s_reset_and_the_request()
+     {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_wait_of_the_device_s_reset_that_is_turned_down_is_followed_by_the_kernel_s_reset_and_the_request";
+        const ADDRESS: &str = "0000:7e:03.4";
+        exact_child::run(ID, DEADLINE, || {
+            let left = stopped_with_no_wait(ADDRESS, Road::NoReset);
+            let why = format!("the reset's wait: {TURNED_DOWN}; the kernel's reset: unsupported");
+            let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], true);
+            assert_eq!(left, unshown(ADDRESS, &why, card));
+        });
+    }
+
+    /// A port whose wait for the read-back of the kernel's reset is turned down sends its request once,
+    /// while the process can get no memory: the device's own reset ends at its wait, the kernel resets the
+    /// function, the card's registers read all ones behind that, and the pause ahead of the next read
+    /// answers the system's error. The stop ends not shown, though the kernel's write stands in the
+    /// function's `reset` and the card is quiet.
+    ///
+    /// The case rejects a pause between two reads of the kernel's reset that panics on the answer of its
+    /// system call, and a stop that takes a reset it could not read back for a shown one.
+    #[test]
+    fn a_wait_of_the_kernel_s_reset_that_is_turned_down_ends_in_the_request() {
+        const ID: &str = "native::containment_no_memory_tests::refused::a_wait_of_the_kernel_s_reset_that_is_turned_down_ends_in_the_request";
+        const ADDRESS: &str = "0000:7e:03.5";
+        exact_child::run(ID, DEADLINE, || {
+            let left = stopped_with_no_wait(ADDRESS, Road::KernelUnread);
+            let wait = format!("the reset's wait: {TURNED_DOWN}");
+            let why = format!("{wait}; the kernel's reset: {wait}");
+            let card = (vec![Act::Control(DEV_RESET), Act::Control(0)], false);
+            let unshown = Left {
+                reset: true,
+                ..unshown(ADDRESS, &why, card)
+            };
+            assert_eq!(left, unshown);
         });
     }
 

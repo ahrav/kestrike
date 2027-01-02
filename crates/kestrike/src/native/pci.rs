@@ -332,14 +332,14 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
+    /// `TimedOut` where the bit read set at every read. `Unsupported` where the function shows no PCI Express capability, each case of which the doc of [`flr_capable`] names, so that its pending transactions cannot be read. The error of a pause that the host turned down ([`pause`](Self::pause)), with which the wait ends ahead of its bound and no further read is made. Otherwise the I/O error of a read, as of a `config` that ends ahead of the capability.
     pub(crate) fn no_request_pending(&self) -> io::Result<()> {
         let Some(express) = pci_express(&self.config)? else {
             return Err(io::ErrorKind::Unsupported.into());
         };
         for read in 0..PENDING_READS {
             if read > 0 {
-                self.pause();
+                self.pause()?;
             }
             if read_u16(&self.config, express + DEVICE_STATUS)? & TRANSACTIONS_PENDING == 0 {
                 return Ok(());
@@ -348,8 +348,12 @@ impl Command {
         Err(io::ErrorKind::TimedOut.into())
     }
 
-    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread, or, in a case that set one, its closure in the pause's place.
-    fn pause(&self) {
+    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread in [`crate::bind::idle`], or, in a case that set one, its closure in the pause's place. The pause hands the answer of its system call back and panics on none: the standard library's sleep panics where the host's system call policy answers it with an error, and this wait stands on the road of a port's stop, ahead of its request to contain.
+    ///
+    /// # Errors
+    ///
+    /// The error of the pause's system call, as [`crate::bind::idle`] gives it.
+    fn pause(&self) -> io::Result<()> {
         #[cfg(test)]
         if let Some(pause) = self
             .pauses
@@ -367,9 +371,9 @@ impl Command {
                 "the wait for Transactions Pending paused {run} times, past its bound of reads"
             );
             pause();
-            return;
+            return Ok(());
         }
-        std::thread::sleep(PENDING_PAUSE);
+        crate::bind::idle(PENDING_PAUSE)
     }
 
     /// Makes the next bus-master clear run `stall` after its write and before its read-back.
