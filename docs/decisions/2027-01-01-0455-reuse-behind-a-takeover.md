@@ -6,7 +6,9 @@ outstanding writes are proven stopped. It stands for a takeover of a lost host a
 well, and there it is not kept: an external assumption stands in the place of the
 proof. What this file says below is what the code does, and the assumption that it
 rests on. A claim on reuse behind such a takeover is an external assumption and
-names it.
+names it. A change is ordered that keeps the rule: behind such a takeover the load
+keeps back each unit that a write of the lost host can still reach, a unit given
+back with no record of its removal among them, and its design comes first.
 
 Behind a takeover of a lost host the code may hand out every unit that the load
 does not hold, once it admits fills, and asks for no write of the former owner,

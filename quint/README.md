@@ -4946,9 +4946,10 @@ registry entry binds a hand-written test to its
 case, so these witnesses carry no trace-replay credit: a change to a model
 run or to its Rust scenario can leave both suites passing. Registered trace
 replay of these cases against the Rust steps, bound as the session and
-detection replays bind theirs, is not a per-case requirement of the readiness
-gate `trace-replay`: that gate was lifted for the committed traces, not for
-every model case. Of the
+detection replays bind theirs, is part of history-evidence's acceptance, and it
+remains so for the witnessed cases that are still without one. It is not a
+per-case requirement of the readiness gate `trace-replay`: that gate was lifted
+for the committed traces, not for every model case. Of the
 cases that the table below lists, the [preservation replay](#replay-against-the-takeover-histories)
 takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
@@ -5849,14 +5850,16 @@ block of the newest removal recorded at its retirement lies below both the
 durable prefix and the certified end that the store acknowledged; one that waits
 on no record needs neither end. Service may then free the slot's units. The code
 returns the slot earlier in one case: where the record that the store
-acknowledged names a cut past that block, the cut ends the wait, also where the
-certified end of the tenure's own first suffix in that record does not pass the
-block or the record names no such suffix (`certain_end` of
-`crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
-of the cache: the checkpoint that the record names leaves the removed entry out,
-and a load replays no block below the cut, so neither brings that entry back.
-Where no later entry of the key survives, the key misses; a later entry, of the
-key or on the place, is read as itself. Of a shared tail page, returning the slot
+acknowledged names a cut past that block, the cut can meet the test of the
+certified end in that end's place, also where the certified end of the tenure's
+own first suffix in that record does not pass the block or the record names no
+such suffix (`certain_end` of `crates/kestrike/src/storage/checkpoint.rs`). The
+other two tests stand: no right is left on the slot, and the block lies below
+the durable prefix. What makes the earlier return safe for a reader of the
+cache: the checkpoint that the record names leaves the removed entry out, and a
+load replays no block below the cut, so neither brings that entry back. Where no
+later entry of the key survives, the key misses; a later entry, of the key or on
+the place, has its own identity. Of a shared tail page, returning the slot
 releases its hold alone. The page unit is not reusable until its writer and all member holds
 have gone; a warm-load omission mark waits for acknowledgment of the replacement
 Publish or a Confirm that proves it committed. A page write ending in

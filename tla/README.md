@@ -749,16 +749,18 @@ the floor stands fixed at the crash. The issuer's durable write of its last
 generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
 stopped, after which none of them lands (not kept behind a takeover of a lost
-host: no proof stands there, and a step whose effect is proven carries it). That
+host: no proof stands there; the change by which the load behind such a takeover
+keeps back each unit that a write of the lost host can still reach carries it,
+and a step whose effect is proven would). That
 no proof stands there is read in the source, where `hold` of
 `crates/kestrike/src/storage/volume/warm.rs` leaves free every unit that the
 load does not keep and asks for no write of that host, and in the assumption
 named below. The control `displaced-takeover-ends-nothing-payload` of
 `quint/displaced.qnt` shows, in the model, the harm where the device premise is
 dropped, that the steps named next end that host's writes; it says nothing of the
-code. A device run shows its own history and can refute the rule; without the
-proof the claim rests on that named assumption. As the code stands,
-behind a takeover of a lost host the
+code. A device run shows its own history and can refute the device's premise, and
+not the rule; without the proof the claim rests on that named assumption. As the
+code stands, behind a takeover of a lost host the
 step in that proof's place is the detach of that host's instance, which the zone
 loop sends or finds done and two settled listings confirm ahead of the
 takeover's write, or the takeover's preempt where a late attach request brings

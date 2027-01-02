@@ -15,15 +15,17 @@ of `crates/kestrike/src/storage/recovery/durable.rs`). Service may then free
 the slot's units, and a later fill of the tenure can write them.
 
 The code returns the slot earlier in one case: where the record that the store
-acknowledged names a cut past that block, the cut ends the wait, also where the
-certified end of the tenure's own first suffix in that record does not pass the
-block or the record names no such suffix (`certain_end` of
-`crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
-of the cache: the checkpoint that the record names leaves the removed entry
-out, and a load replays no block below the cut, so neither brings that entry
-back. Where no later entry of the key survives, the key misses; a later entry,
-of the key or on the place, is read as itself. That is what the code does, and
-this file makes no rule of it.
+acknowledged names a cut past that block, the cut can meet the test of the
+certified end in that end's place, also where the certified end of the tenure's
+own first suffix in that record does not pass the block or the record names no
+such suffix (`certain_end` of `crates/kestrike/src/storage/checkpoint.rs`). The
+other two tests stand: no right is left on the slot, and the block lies below
+the durable prefix. What makes the earlier return safe for a reader of the
+cache: the checkpoint that the record names leaves the removed entry out, and a
+load replays no block below the cut, so neither brings that entry back. Where no
+later entry of the key survives, the key misses; a later entry, of the key or on
+the place, has its own identity. That is what the code does, and this file makes
+no rule of it.
 
 Of a shared tail page, returning the slot releases its hold alone. The
 page unit is not reusable until its writer and all member holds have gone;

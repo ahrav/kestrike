@@ -23,7 +23,6 @@ Reason: a search of finite depth says nothing of a state that it does not
 reach, so a claim without its bound reads as one over every state.
 
 What stays open: the check remains an open obligation, with the native
-`quint verify --inductive-invariant` form still to run. Whether a step from a
-state outside those bounds keeps `Preserved` is not checked. The Apalache probe
+`quint verify --inductive-invariant` form still to run. The Apalache probe
 that `quint/README.md` reports returned no verdict before it was stopped, and
 the per-action argument of `quint/README.md` is prose.
