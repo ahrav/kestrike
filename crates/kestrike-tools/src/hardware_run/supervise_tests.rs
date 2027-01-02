@@ -3074,7 +3074,7 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
     let turns = |name: &str, length: u64, at: u64| {
         let stream = place.scratch.0.join(name);
         let sought = super::Sought::of(super::Stream::Path(stream.clone()));
-        three_turns(sought, &stream, length, (at, b"READY"))
+        three_turns(sought, &stream, length, &[(at, b"READY")])
     };
     assert_eq!(
         turns("past", budget + 1, 25),
@@ -3089,15 +3089,15 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
 }
 
 /// Three turns of `sought` over `stream`, which it searches for `READY`. Ahead of the first the
-/// stream holds one line of 25 bytes; ahead of the second it reaches `length` bytes, with `text`
-/// written at `at`; ahead of the third the line `READY` is written behind those bytes.
-/// `three_turns` asserts that the first turn finds nothing and returns what the second and the
-/// third find.
+/// stream holds one line of 25 bytes; ahead of the second it reaches `length` bytes, with each
+/// text of `texts` written at its place; ahead of the third the line `READY` is written behind
+/// those bytes. `three_turns` asserts that the first turn finds nothing and returns what the
+/// second and the third find.
 fn three_turns(
     mut sought: super::Sought,
     stream: &Path,
     length: u64,
-    (at, text): (u64, &[u8]),
+    texts: &[(u64, &[u8])],
 ) -> (bool, bool) {
     let ready = Text::from("READY");
     fs::write(stream, "a line ahead of the text\n").expect("the stream is written");
@@ -3105,7 +3105,9 @@ fn three_turns(
     let file = fs::File::options().write(true).open(stream);
     let file = file.expect("the stream opens");
     crate::hit_gate::test_support::sparse(&file, length);
-    file.write_all_at(text, at).expect("the text is written");
+    for (at, text) in texts {
+        file.write_all_at(text, *at).expect("the text is written");
+    }
     let found = sought.holds(&ready);
     crate::hit_gate::test_support::sparse(&file, length + 6);
     file.write_all_at(b"READY\n", length)
@@ -3115,27 +3117,29 @@ fn three_turns(
 
 /// A readiness file is read within the budget of a transcript, as a stream is. A file one byte
 /// past the budget gives the search nothing, also of the line `READY` that stands whole within
-/// the budget, right behind the first turn's bytes, and it is searched no more. A file of
-/// exactly the budget is read to its end: its last line is `READY`, and that line's line feed is
-/// the file's last byte. A search with no budget notes the first, and one that stops a byte
-/// short of the budget misses the second.
+/// the budget, right behind the first turn's bytes, and it is searched no more: the file's last
+/// byte is a line feed, so the line `READY` written behind it is a whole line, which the budget
+/// alone keeps from the third turn. A file of exactly the budget is read to its end: its last
+/// line is `READY`, and that line's line feed is the file's last byte. A search with no budget
+/// notes the first, one that searches a file on behind the turn that found it past the budget
+/// notes the line behind it, and one that stops a byte short of the budget misses the second.
 #[test]
 fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read_to_its_end() {
     let place = Place::new("run-ready-file-budget");
     let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
-    let turns = |name: &str, length: u64, written: (u64, &[u8])| {
+    let turns = |name: &str, length: u64, written: &[(u64, &[u8])]| {
         let file = place.scratch.0.join(name);
         let held = File::create_new(&file).and_then(|_| File::open(&file));
         let held = super::Stream::Lines(held.expect("the file is made and opened"));
         three_turns(super::Sought::of(held), &file, length, written)
     };
     assert_eq!(
-        turns("past", budget + 1, (25, b"READY\n")),
+        turns("past", budget + 1, &[(25, b"READY\n"), (budget, b"\n")]),
         (false, false),
         "a file past the budget: the line within the budget, then one behind it"
     );
     assert_eq!(
-        turns("whole", budget, (budget - 7, b"\nREADY\n")),
+        turns("whole", budget, &[(budget - 7, b"\nREADY\n")]),
         (true, false),
         "a file of the budget: the line ends at its last byte, then one behind the budget"
     );
