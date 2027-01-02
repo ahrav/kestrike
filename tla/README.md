@@ -748,7 +748,12 @@ lives: a response still in a dead incarnation's link is emission only, so
 the floor stands fixed at the crash. The issuer's durable write of its last
 generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
-stopped, after which none of them lands. Behind a takeover of a lost host the
+stopped, after which none of them lands (not kept behind a takeover of a lost
+host: no proof stands there, and the control
+`displaced-takeover-ends-nothing-payload` of `quint/displaced.qnt` shows the
+harm where the steps named next do not end that host's writes; a step whose
+effect is proven, or a device run that shows it, carries it). As the code stands,
+behind a takeover of a lost host the
 step in that proof's place is the detach of that host's instance, which the zone
 loop sends or finds done and two settled listings confirm ahead of the
 takeover's write, or the takeover's preempt where a late attach request brings

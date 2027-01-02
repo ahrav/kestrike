@@ -4666,7 +4666,7 @@ excludes the entry in the model's load and in the code's (`excludedAt` reads
 | `Preserved` | The conjunction of the seven above: the state invariant TLC checks in every reachable state at the bound. |
 | `Retained` | Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss). |
 | `LossIsFaultLocal` | Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged. |
-| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. The last clause is no property of the code, which admits a fill that this model refuses ([the restarts of a chain](#replay-through-the-restarts-of-a-chain)). |
+| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. The code does not keep the last clause where the later fill follows an eviction and neither record reached the device: the earlier entry is loaded again, by `refillNeitherLanded` ([the restarts of a chain](#replay-through-the-restarts-of-a-chain)). The change that holds a fill back while the removal record of its key's former entry is not durable carries it. |
 | `RecoveredInstalled` | Recovery installs exactly the entries it reports recovered. |
 | `RefusalChangesNothing` | A refused fill, replacement, capture or tombstone leaves the state unchanged. |
 | `TenureUnique` | No tenure is issued twice, across store rollback and reopen included. |
@@ -5190,7 +5190,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
-| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal. `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
+| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal (not kept, by `refillNeitherLanded`; the change that gives the code that refusal carries it). `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
 | `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once both the durable prefix and the certain end, the larger of the adopted record's cut and the certified end of the tenure's own first suffix in that record, pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -6733,11 +6733,14 @@ load, since block 2 stands behind a hole of its own command. In
 stored end is the one from the load.
 
 Two of the traces fill a key whose former entry's removal record is not yet
-durable. The code is right to admit that fill: its record stands behind the
-removal's in the one journal. In `refillTombLanded` the removal's block landed
-alone: the load installs nothing and the key misses. In `refillNeitherLanded`
-neither block landed: the load installs the first entry again on its unit, and
-the second entry is not there. The replay compares the resident entries and
+durable. The code admits that fill, which the rule of the preservation model
+forbids (not kept, by the second trace below; the change that holds such a fill
+back carries it): where both changes append a record,
+the refill's follows the removal's in the one journal. In `refillTombLanded` the
+removal's block landed alone: the load installs nothing and the key misses. In
+`refillNeitherLanded` neither block landed: the load installs the first entry
+again on its unit, and the second entry is not there. The replay compares the
+resident entries and
 whether a look-up finds the key, and no payload byte. By the durability
 guarantees a client in that second end that read the newer version before the
 crash can read the older one behind it, with its own exact bytes. That is the stated loss of the unflushed tail, and it brings back no

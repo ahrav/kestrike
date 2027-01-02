@@ -1,5 +1,13 @@
 # 2027-01-01. `quint/displaced.qnt` is the model of a unit's reuse behind a takeover of a lost host
 
+**What this file does not take back, 2027-01-02.** The rule that stood before is
+that a recovered incarnation reuses an extent only once the former owner's
+outstanding writes are proven stopped. It stands for a takeover of a lost host as
+well, and there it is not kept: an external assumption stands in the place of the
+proof. What this file says below is what the code does, and the assumption that it
+rests on. A claim on reuse behind such a takeover is an external assumption and
+names it.
+
 Behind a takeover of a lost host the code may hand out every unit that the load
 does not hold, once it admits fills, and asks for no write of the former owner,
 which is `freeUnit` of `quint/displaced.qnt`. `Free` of `tla/Recovery.tla` reads

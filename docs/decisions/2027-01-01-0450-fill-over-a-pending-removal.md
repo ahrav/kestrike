@@ -1,5 +1,12 @@
 # 2027-01-01. A fill of a key is admitted while its former entry's removal record is not yet durable, and `quint/suffix.qnt` is the model of it
 
+**Taken back as a rule on 2027-01-02.** The rule that stood before is the
+preservation model's: no fill of a key while the removal record of its former
+entry is not durable. Nobody has shown that the code could not keep it, so it
+stands, and the code is to follow. What this file says below is what the code
+does until then. No claim rests on its sentence that the code is right to admit
+such a fill.
+
 A fill of a key whose former entry's removal record is not yet durable is
 admitted, and the code is right to admit it: the fill's record stands behind the
 removal's in the one journal. `quint/suffix.qnt` is the model of this schedule at
