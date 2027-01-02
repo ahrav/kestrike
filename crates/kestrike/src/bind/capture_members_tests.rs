@@ -1,0 +1,791 @@
+//! The capture's IPv4 routes as members of the tool's JSON: the inputs
+//! that a printed listing gives another reading of, and the roads by
+//! which a capture could record a route that is not the device's, miss
+//! one that is, or lose the lock of a metric.
+//!
+//! Each case scripts what the tool prints for the capture's two route
+//! listings, the complete one and the one by the device, as JSON worked
+//! by hand from the tool's source (`print_route` of iproute2, the same
+//! text at 6.2.0 and 6.10.0), and where the case says so the printed
+//! lines of the same host, which a capture of printed words would read.
+//! The fixture's device is `ens6` at the interface index 6, with the
+//! address 10.0.1.5/24, and `ens5` is another device of the host.
+
+use super::eni::EniError;
+use super::fake_links::{self, Link};
+use super::fake_routes4::{self, ROUTES4, ROUTES4_BY, SAVED4};
+use super::fixture::{ENS6_LOCAL, FakeKernel, Fixture};
+
+/// The printed listings of the fixture's device and of the host.
+const PRINTED_BY: &str = "ip -4 -o route show table all dev ens6";
+const PRINTED: &str = "ip -4 -o route show table all";
+
+/// The device's prefix route as a capture records it, and as the tool's
+/// JSON holds it in the complete listing.
+const OWN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003";
+const OWN4: &str = r#"{"type":"1","dst":"10.0.1.0/24","dev":"ens6","table":"254","protocol":"2","scope":"253","prefsrc":"10.0.1.5","metric":1003,"flags":[]}"#;
+/// The local-table entry of the device's address, which shows a listing
+/// to be of every table.
+const LOCAL4: &str = r#"{"type":"2","dst":"10.0.1.5","dev":"ens6","table":"255","protocol":"2","scope":"254","prefsrc":"10.0.1.5","flags":[]}"#;
+
+/// `object`, a route of the complete listing that names the fixture's
+/// device, as the listing by that device holds it: without its `dev`.
+fn by(object: &str) -> String {
+    let named = r#""dev":"ens6","#;
+    assert!(object.contains(named), "premise: {object} names the device");
+    object.replacen(named, "", 1)
+}
+
+/// Scripts `complete` as the objects of the tool's complete JSON listing
+/// and `by_device` as those of its listing by the fixture's device.
+fn script(kernel: &FakeKernel, complete: &[&str], by_device: &[&str]) {
+    let array = |objects: &[&str]| Some(format!("[{}]\n", objects.join(",")));
+    let mut outputs = kernel.outputs.borrow_mut();
+    outputs.insert(ROUTES4.to_owned(), array(complete));
+    outputs.insert(format!("{ROUTES4_BY}ens6"), array(by_device));
+}
+
+/// Scripts the printed listings of the same host: `by_device`, the lines
+/// of the listing by the fixture's device, and `complete`, the lines of
+/// the complete listing ahead of the local-table entry of the device's
+/// address. The tool's JSON stays as the case scripted it.
+fn print(kernel: &FakeKernel, by_device: &str, complete: &str) {
+    let mut outputs = kernel.outputs.borrow_mut();
+    outputs.insert(PRINTED_BY.to_owned(), Some(by_device.to_owned()));
+    outputs.insert(PRINTED.to_owned(), Some(format!("{complete}{ENS6_LOCAL}")));
+}
+
+/// The routes a capture of the fixture's device records.
+fn captured(fixture: &Fixture, kernel: &FakeKernel) -> Result<Vec<String>, EniError> {
+    (fixture.host.net_state(kernel, "ens6")).map(|state| state.routes)
+}
+
+fn refused(detail: &'static str) -> Result<Vec<String>, EniError> {
+    Err(EniError::Unverifiable(detail))
+}
+
+fn recorded(routes: &[&str]) -> Result<Vec<String>, EniError> {
+    Ok(routes.iter().map(|route| (*route).to_owned()).collect())
+}
+
+/// A program's annotation behind an encapsulation is one string of the
+/// encapsulation's object, whatever words it spells, and takes no member
+/// of its route: the capture tells a route with a program by that member,
+/// in the route's own encapsulation and in a next hop's, and refuses it
+/// with `routes` on whatever device it stands, as the base refused every
+/// route whose printed line held a program. A release reads the printed
+/// listing, in which no word behind a program's name can be told from
+/// the route's own, so a host that holds such a route binds no ENI. The
+/// rows: another device's route whose annotation spells the fixture's
+/// device, a table and a metric; one whose annotation spells the
+/// device's whole prefix route; the program on a route of the device; in
+/// a next hop on the device; and in a next hop on another device. The
+/// control is the same route of another device with an encapsulation
+/// that names no program, which leaves the capture as it is without it
+/// and the record with the device's one route. A capture that read the
+/// annotation's words would take the first row's route for the device's
+/// own under the metric 5.
+#[test]
+fn a_program_s_annotation_behind_an_encapsulation_is_one_member_and_refuses_on_any_device() {
+    let encapsulated = |block: &str, dev: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.60.0.0/16","encap":{{"encap_type":{block}}},"gateway":"10.0.0.1","dev":"{dev}","table":"254","protocol":"3","scope":"0","flags":[]}}"#
+        )
+    };
+    let program = |name: &str| format!(r#""bpf","in":"{name}","headroom":0"#);
+    let hops = |first: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.61.0.0/16","table":"254","protocol":"3","scope":"0","flags":[],"nexthops":[{{"encap":{{"encap_type":"bpf","in":"audit dev ens6"}},"gateway":"10.0.1.1","dev":"{first}","weight":1,"flags":[]}},{{"gateway":"10.0.0.1","dev":"ens5","weight":1,"flags":[]}}]}}"#
+        )
+    };
+    let spelled = "audit dev ens6 table 254 metric 5";
+    let whole = "x 10.0.1.0/24 dev ens6 proto kernel scope link src 10.0.1.5 metric 1003";
+    let own = encapsulated(&program("audit"), "ens6");
+    let rows = [
+        (
+            "an annotation that spells the device, a table and a metric",
+            encapsulated(&program(spelled), "ens5"),
+            None,
+            format!("10.60.0.0/16  encap bpf in {spelled} headroom 0 via 10.0.0.1 dev ens5 \n"),
+            refused("routes"),
+        ),
+        (
+            "an annotation that spells the device's prefix route",
+            encapsulated(&program(whole), "ens5"),
+            None,
+            format!("10.60.0.0/16  encap bpf in {whole} headroom 0 via 10.0.0.1 dev ens5 \n"),
+            refused("routes"),
+        ),
+        (
+            "the program on a route of the device",
+            own.clone(),
+            Some(by(&own)),
+            String::new(),
+            refused("routes"),
+        ),
+        (
+            "the program in a next hop on the device",
+            hops("ens6"),
+            None,
+            String::new(),
+            refused("routes"),
+        ),
+        (
+            "the program in a next hop on another device",
+            hops("ens5"),
+            None,
+            String::new(),
+            refused("routes"),
+        ),
+        (
+            "the control: an encapsulation that names no program",
+            encapsulated(r#""mpls","dst":"100""#, "ens5"),
+            None,
+            "10.60.0.0/16  encap mpls 100 via 10.0.0.1 dev ens5 \n".to_owned(),
+            recorded(&[OWN]),
+        ),
+    ];
+    for (name, route, own, printed, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let by_device: Vec<String> = [by(OWN4), by(LOCAL4)].into_iter().chain(own).collect();
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, &route, LOCAL4], &by_device);
+        print(&kernel, &format!("{OWN} \n"), &printed);
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
+/// A host that names a protocol `nexthop`, a scope `dev` and a table
+/// `metric`, and whose devices are named `nexthop`, `metric` and `dev`,
+/// prints those words where the printed reader takes attributes. Under
+/// `-N` each is a number and a device's name is one string: the device's
+/// route under the protocol the host names `nexthop` is recorded as
+/// `proto 99`, its route at the scope the host names `dev` as `scope
+/// 77`, the routes of the three devices are no route of the fixture's
+/// device, and a route of another device in the table the host names
+/// `metric`, at the destination of a recorded route, stands under no key
+/// of the main table. No name of the host's files reaches the record.
+#[test]
+fn a_protocol_a_scope_a_table_and_a_device_named_by_the_tool_s_words_are_numbers_and_one_string() {
+    let fixture = Fixture::new(512);
+    let kernel = fake_routes4::kernel(&fixture.host);
+    for (index, name) in [(2001, "nexthop"), (2002, "metric"), (2003, "dev")] {
+        let link = Link::ether(index, name, "0a:00:00:00:20:01");
+        (kernel.addressed.borrow_mut()).insert(name.to_owned(), link);
+    }
+    let protocol = r#"{"type":"1","dst":"10.9.0.0/16","gateway":"10.0.1.1","dev":"ens6","table":"254","protocol":"99","scope":"0","flags":[]}"#;
+    let scope = r#"{"type":"1","dst":"10.8.0.0/16","dev":"ens6","table":"254","protocol":"3","scope":"77","flags":[]}"#;
+    let others = [
+        r#"{"type":"1","dst":"10.70.0.0/16","dev":"nexthop","table":"254","protocol":"3","scope":"253","flags":[]}"#,
+        r#"{"type":"1","dst":"10.71.0.0/16","dev":"metric","table":"254","protocol":"3","scope":"253","metric":7,"flags":[]}"#,
+        r#"{"type":"1","dst":"10.72.0.0/16","dev":"dev","table":"254","protocol":"3","scope":"253","flags":[]}"#,
+        r#"{"type":"1","dst":"10.9.0.0/16","gateway":"10.0.0.1","dev":"ens5","table":"7","protocol":"3","scope":"0","flags":[]}"#,
+    ];
+    let complete: Vec<&str> = ([OWN4, protocol, scope].into_iter())
+        .chain(others)
+        .chain([LOCAL4])
+        .collect();
+    let by_device = [by(OWN4), by(protocol), by(scope), by(LOCAL4)];
+    let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+    script(&kernel, &complete, &by_device);
+    print(
+        &kernel,
+        &format!("{OWN} \n10.9.0.0/16 via 10.0.1.1 proto nexthop \n10.8.0.0/16 scope dev \n"),
+        "10.70.0.0/16 dev nexthop scope link \n10.71.0.0/16 dev metric scope link metric 7 \n\
+         10.72.0.0/16 dev dev scope link \n10.9.0.0/16 via 10.0.0.1 dev ens5 table metric \n",
+    );
+    assert_eq!(
+        captured(&fixture, &kernel),
+        recorded(&[
+            OWN,
+            "10.9.0.0/16 via 10.0.1.1 proto 99",
+            "10.8.0.0/16 scope 77"
+        ])
+    );
+}
+
+/// A host's names files can give a value the spelling of another's
+/// number, and rename the values the tool holds names for: here table 7
+/// is named `254`, protocol 99 is named `2`, scope 77 is named `253`,
+/// and protocol 2, scope 253 and table 255 are renamed `core`, `wire`
+/// and `near`. Its printed listing shows the device's own route under
+/// protocol 99 and scope 77 as `proto 2 scope 253`, the words of a
+/// kernel route at link scope, and a route of another device in table 7
+/// as `table 254`, a route of the main table under the device's key.
+/// Under `-N` the same routes are their numbers, and the capture records
+/// what a host with no names file records: the prefix route under the
+/// binder's own names of 2 and 253, and the other route as `proto 99
+/// scope 77`. The second host prints the same routes with no names file.
+#[test]
+fn a_names_file_that_respells_and_renames_values_changes_no_word_of_the_record() {
+    let own = r#"{"type":"1","dst":"10.9.0.0/16","dev":"ens6","table":"254","protocol":"99","scope":"77","flags":[]}"#;
+    let other = r#"{"type":"1","dst":"10.9.0.0/16","gateway":"10.0.0.1","dev":"ens5","table":"7","protocol":"3","scope":"0","flags":[]}"#;
+    let printed = [
+        (
+            "10.0.1.0/24 proto core scope wire src 10.0.1.5 metric 1003 \n\
+             10.9.0.0/16 proto 2 scope 253 \n\
+             local 10.0.1.5 table near proto core scope host src 10.0.1.5 \n",
+            "10.9.0.0/16 via 10.0.0.1 dev ens5 table 254 \n",
+        ),
+        (
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 \n\
+             10.9.0.0/16 proto 99 scope 77 \n\
+             local 10.0.1.5 table local proto kernel scope host src 10.0.1.5 \n",
+            "10.9.0.0/16 via 10.0.0.1 dev ens5 table 7 \n",
+        ),
+    ];
+    let records = printed.map(|(by_device, complete)| {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let listed = [by(OWN4), by(own), by(LOCAL4)];
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, own, other, LOCAL4], &listed);
+        print(&kernel, by_device, complete);
+        captured(&fixture, &kernel)
+    });
+    let expected = recorded(&[OWN, "10.9.0.0/16 proto 99 scope 77"]);
+    assert_eq!(records, [expected.clone(), expected]);
+}
+
+/// A type of service under a name of the host's file is the number the
+/// tool prints for it under `-N`, `0x` and two hexadecimal digits, and
+/// the record holds that form. A route of another device under the same
+/// destination, type of service and metric stands under the recorded
+/// route's key and refuses the capture, whatever name either listing
+/// printed the type of service under, and a type of service in another
+/// form than the tool's, as a tool without `-N` prints a name, refuses.
+#[test]
+fn a_type_of_service_is_its_number_in_the_record_and_in_the_key() {
+    let serviced = |tos: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.9.0.0/16","tos":"{tos}","gateway":"10.0.1.1","dev":"ens6","table":"254","protocol":"3","scope":"0","flags":[]}}"#
+        )
+    };
+    let other = r#"{"type":"1","dst":"10.9.0.0/16","tos":"0x10","gateway":"10.0.0.1","dev":"ens5","table":"254","protocol":"3","scope":"0","flags":[]}"#;
+    let elsewhere = other.replace("0x10", "0x20");
+    let rows = [
+        (
+            "0x10",
+            None,
+            recorded(&[OWN, "10.9.0.0/16 tos 0x10 via 10.0.1.1"]),
+        ),
+        (
+            "0x10",
+            Some(elsewhere.as_str()),
+            recorded(&[OWN, "10.9.0.0/16 tos 0x10 via 10.0.1.1"]),
+        ),
+        ("0x10", Some(other), refused("routes")),
+        ("lowdelay", None, refused("routes")),
+        ("16", None, refused("routes")),
+        ("0X10", None, refused("routes")),
+    ];
+    for (tos, beside, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let own = serviced(tos);
+        let complete: Vec<&str> = ([OWN4, own.as_str()].into_iter())
+            .chain(beside)
+            .chain([LOCAL4])
+            .collect();
+        let by_device = [by(OWN4), by(&own), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        print(
+            &kernel,
+            &format!("{OWN} \n10.9.0.0/16 tos lowdelay via 10.0.1.1 \n"),
+            "10.9.0.0/16 tos 0x10 via 10.0.0.1 dev ens5 \n",
+        );
+        assert_eq!(
+            captured(&fixture, &kernel),
+            expected,
+            "{tos} beside {beside:?}"
+        );
+    }
+}
+
+/// The members `vrftable` and `endpoint` of an encapsulation stand in
+/// the encapsulation's object: the table of a `seg6local` action and the
+/// name of its program are no table and no word of the route. A route of
+/// another device whose action names a table leaves the capture as it is
+/// without it, in whatever table the action names, and the same route of
+/// the device refuses. A route whose action names a program refuses on
+/// either device, as every route with a program does, whatever the
+/// program's name spells.
+#[test]
+fn the_members_vrftable_and_endpoint_of_an_encapsulation_are_none_of_the_route() {
+    let action = |members: &str, dev: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.62.0.0/16","encap":{{"encap_type":"seg6local",{members}}},"dev":"{dev}","table":"254","protocol":"3","scope":"253","flags":[]}}"#
+        )
+    };
+    let vrftable = r#""action":"End.DT4","vrftable":"255""#;
+    let endpoint = r#""action":"End.BPF","endpoint":"x table 255 dev ens6 metric 1003""#;
+    let rows = [
+        (vrftable, "ens5", recorded(&[OWN])),
+        (endpoint, "ens5", refused("routes")),
+        (vrftable, "ens6", refused("routes")),
+        (endpoint, "ens6", refused("routes")),
+    ];
+    for (members, dev, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let route = action(members, dev);
+        let own = (dev == "ens6").then(|| by(&route));
+        let by_device: Vec<String> = [by(OWN4), by(LOCAL4)].into_iter().chain(own).collect();
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, &route, LOCAL4], &by_device);
+        assert_eq!(captured(&fixture, &kernel), expected, "{members} on {dev}");
+    }
+}
+
+/// A listing of one table prints no `table` member on any route: the
+/// tool looks the word `all` up among the host's table names before it
+/// reads it as every table. A route without the member refuses the
+/// capture with `tables`, wherever it stands and whatever else it holds:
+/// in a complete listing no route of which holds one, on one route of
+/// another device among routes that hold theirs, and in the listing by
+/// device beside a complete listing that holds each. A listing in which
+/// every route holds the member and none stands outside the main table
+/// is refused with `tables` as well, by the judgment the base made of
+/// printed words: no route shows the listing to be of every table.
+#[test]
+fn a_route_that_lacks_its_table_member_refuses_the_capture_with_tables() {
+    let tableless = |object: &str| {
+        let (table, main) = (r#""table":"254","#, r#""table":"255","#);
+        assert!(
+            object.contains(table) || object.contains(main),
+            "premise: {object}"
+        );
+        object.replacen(table, "", 1).replacen(main, "", 1)
+    };
+    let other = r#"{"type":"1","dst":"10.70.0.0/16","dev":"ens5","table":"254","protocol":"3","scope":"253","flags":[]}"#;
+    let whole = vec![by(OWN4), by(LOCAL4)];
+    let bare: Vec<String> = whole.iter().map(|object| tableless(object)).collect();
+    let rows: [(&str, Vec<String>, Vec<String>, _); 5] = [
+        (
+            "the control",
+            vec![OWN4.to_owned(), other.to_owned(), LOCAL4.to_owned()],
+            whole.clone(),
+            recorded(&[OWN]),
+        ),
+        (
+            "no route of either listing holds its table",
+            vec![tableless(OWN4), tableless(other), tableless(LOCAL4)],
+            bare.clone(),
+            refused("tables"),
+        ),
+        (
+            "one route of another device lacks its table",
+            vec![OWN4.to_owned(), tableless(other), LOCAL4.to_owned()],
+            whole,
+            refused("tables"),
+        ),
+        (
+            "the listing by device lacks its tables",
+            vec![OWN4.to_owned(), other.to_owned(), LOCAL4.to_owned()],
+            bare,
+            refused("tables"),
+        ),
+        (
+            "each route holds its table and none stands outside main",
+            vec![OWN4.to_owned(), other.to_owned()],
+            vec![by(OWN4)],
+            refused("tables"),
+        ),
+    ];
+    for (name, complete, by_device, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let complete: Vec<&str> = complete.iter().map(String::as_str).collect();
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
+/// A route of the device with the metric `mtu 1400` and the metric 7, as
+/// the complete listing holds it: the tool's JSON prints no member for a
+/// metric's lock.
+const METERED: &str = r#"{"type":"1","dst":"10.9.0.0/16","gateway":"10.0.1.1","dev":"ens6","table":"254","protocol":"3","scope":"0","metric":7,"flags":[],"metrics":[{"mtu":1400}]}"#;
+
+/// The message of that route in the route dump with its `mtu` locked, as
+/// the dump's reader hands it on: the bytes of `saved_tests::LOCKED`,
+/// worked by hand from the kernel's layout, with the sequence number and
+/// the port as zeros. The lock mask is the attribute `0800010004000000`,
+/// the bit at the number 2 of `mtu`, and the device's index the last
+/// attribute, `0800040006000000`.
+const LOCKED: &str = "58000000180022000000000000000000\
+                      02100000fe03000100000000\
+                      08000f00fe000000080001000a0900000800060007000000\
+                      1400080008000100040000000800020078050000\
+                      080005000a0001010800040006000000";
+/// The same message with no lock: its metrics hold the `mtu` alone.
+const UNLOCKED: &str = "50000000180022000000000000000000\
+                        02100000fe03000100000000\
+                        08000f00fe000000080001000a0900000800060007000000\
+                        0c0008000800020078050000\
+                        080005000a0001010800040006000000";
+
+/// The lock of a metric stands in the route's message of the route dump
+/// and in no member of the tool's JSON, so one listing is two routes:
+/// the capture asks for the dump where a route of the device holds
+/// metrics, and records `mtu lock 1400` behind a message that locks the
+/// metric and `mtu 1400` behind one that does not. The route has to meet
+/// exactly one message, by type, destination, type of service, table,
+/// metric and the device's index. The capture refuses with `routes`
+/// where none meets it, as where the route changed between the listing
+/// and the dump or the dump names another device, where two meet it,
+/// where the mask locks a metric the route does not hold or the reader
+/// knows no name for, and where a line is cut short; and with `ip`
+/// where the dump's run fails. A capture that took the lock from the
+/// JSON would record the first two rows alike, and one that took the
+/// first message of the destination would record a lock of another
+/// route.
+#[test]
+fn the_lock_of_a_metric_is_read_from_the_one_message_of_the_dump_that_names_the_route() {
+    let locked = "10.9.0.0/16 via 10.0.1.1 metric 7 mtu lock 1400";
+    let unlocked = "10.9.0.0/16 via 10.0.1.1 metric 7 mtu 1400";
+    let changed = LOCKED.replace("0800060007000000", "0800060008000000");
+    let elsewhere = LOCKED.replace("0800040006000000", "0800040005000000");
+    let unheld = LOCKED.replace("0800010004000000", "0800010004040000");
+    let unknown = LOCKED.replace("0800010004000000", "0800010004001000");
+    let cut = &LOCKED[..LOCKED.len() - 8];
+    let rows: [(&str, Option<String>, _); 10] = [
+        (
+            "a locked metric",
+            Some(format!("{LOCKED}\n")),
+            recorded(&[OWN, locked]),
+        ),
+        (
+            "the metric with no lock",
+            Some(format!("{UNLOCKED}\n")),
+            recorded(&[OWN, unlocked]),
+        ),
+        ("a dump of no route", Some(String::new()), refused("routes")),
+        (
+            "the route under another metric",
+            Some(format!("{changed}\n")),
+            refused("routes"),
+        ),
+        (
+            "the route on another device",
+            Some(format!("{elsewhere}\n")),
+            refused("routes"),
+        ),
+        (
+            "two messages of the route",
+            Some(format!("{LOCKED}\n{UNLOCKED}\n")),
+            refused("routes"),
+        ),
+        (
+            "a lock on a metric the route does not hold",
+            Some(format!("{unheld}\n")),
+            refused("routes"),
+        ),
+        (
+            "a lock on a metric of no name",
+            Some(format!("{unknown}\n")),
+            refused("routes"),
+        ),
+        (
+            "a message cut short",
+            Some(format!("{cut}\n")),
+            refused("routes"),
+        ),
+        ("a failed run of the dump", None, refused("ip")),
+    ];
+    for (name, dump, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let by_device = [by(OWN4), by(METERED), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, METERED, LOCAL4], &by_device);
+        (kernel.outputs.borrow_mut()).insert(SAVED4.to_owned(), dump);
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+        let dumps = (kernel.runs.borrow().iter())
+            .filter(|run| *run == SAVED4)
+            .count();
+        assert_eq!(dumps, 1, "{name}: the runs of the dump");
+    }
+    // A route of another device with metrics asks for no dump: its lock is no word of a record.
+    let fixture = Fixture::new(512);
+    let kernel = fake_routes4::kernel(&fixture.host);
+    let other = METERED.replace(r#""dev":"ens6""#, r#""dev":"ens5""#);
+    let other = other.replace("10.9.0.0/16", "10.70.0.0/16");
+    let other = other.replace(r#""gateway":"10.0.1.1","#, r#""gateway":"10.0.0.1","#);
+    let by_device = [by(OWN4), by(LOCAL4)];
+    let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+    script(&kernel, &[OWN4, &other, LOCAL4], &by_device);
+    (kernel.outputs.borrow_mut()).insert(SAVED4.to_owned(), None);
+    assert_eq!(captured(&fixture, &kernel), recorded(&[OWN]));
+    assert!(!kernel.runs.borrow().iter().any(|run| run == SAVED4));
+}
+
+/// The listing by device is a check of the complete listing and never
+/// the source of a route. The two have to hold the same routes of the
+/// device: the capture refuses with `routes` a route that the listing by
+/// device alone holds, which a capture of the complete listing alone
+/// would leave out of the record, a route whose metrics differ between
+/// the two, a route of the listing by device that names a device, and a
+/// route of another table that the listing by device alone holds. An
+/// entry the kernel derives from the device's address counts in neither:
+/// the listing by device may lack it. A listing by device outside the
+/// form refuses as the complete one does, and its failed run refuses
+/// with `ip`.
+#[test]
+fn the_listing_by_device_checks_the_complete_listing_and_is_no_source_of_a_route() {
+    let extra =
+        r#"{"type":"1","dst":"10.8.0.0/16","table":"254","protocol":"3","scope":"253","flags":[]}"#;
+    let policy = extra.replace(r#""table":"254""#, r#""table":"7""#);
+    let named = by(OWN4).replacen(r#""table""#, r#""dev":"ens5","table""#, 1);
+    let other_mtu = by(METERED).replace("1400", "1500");
+    let rows: [(&str, &[&str], Option<Vec<String>>, _); 8] = [
+        (
+            "the control",
+            &[OWN4, LOCAL4],
+            Some(vec![by(OWN4), by(LOCAL4)]),
+            recorded(&[OWN]),
+        ),
+        (
+            "no derived entry by device",
+            &[OWN4, LOCAL4],
+            Some(vec![by(OWN4)]),
+            recorded(&[OWN]),
+        ),
+        (
+            "a route by device alone",
+            &[OWN4, LOCAL4],
+            Some(vec![by(OWN4), extra.to_owned()]),
+            refused("routes"),
+        ),
+        (
+            "metrics that differ",
+            &[OWN4, METERED, LOCAL4],
+            Some(vec![by(OWN4), other_mtu]),
+            refused("routes"),
+        ),
+        (
+            "a device in the listing by device",
+            &[OWN4, LOCAL4],
+            Some(vec![named]),
+            refused("routes"),
+        ),
+        (
+            "a route of another table by device alone",
+            &[OWN4, LOCAL4],
+            Some(vec![by(OWN4), policy]),
+            refused("routes"),
+        ),
+        (
+            "an element that is no object",
+            &[OWN4, LOCAL4],
+            Some(vec![by(OWN4), "7".to_owned()]),
+            refused("routes"),
+        ),
+        ("a failed run", &[OWN4, LOCAL4], None, refused("ip")),
+    ];
+    for (name, complete, by_device, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let listed = by_device.clone().unwrap_or_default();
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        script(&kernel, complete, &listed);
+        if by_device.is_none() {
+            (kernel.outputs.borrow_mut()).insert(format!("{ROUTES4_BY}ens6"), None);
+        }
+        (kernel.outputs.borrow_mut()).insert(SAVED4.to_owned(), Some(format!("{UNLOCKED}\n")));
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
+/// A route's device is the link of its `dev` in the link array of the
+/// program of the links and the IPv4 rules, another process than the
+/// route listing's. Here the fixture's device and `ens5` swap their
+/// names between the two: the link listing still holds `ens6` at the
+/// index 6, and the route listings, taken behind the swap, print the
+/// other device's route `10.77.0.0/16` under `ens6`, in the complete
+/// listing and in the listing by `ens6`, and the local-table entries of
+/// the device's address under `ens5`. Joined by name, the other device's
+/// route is the device's in both listings. A rename moves the host's
+/// count of uevents, and the capture returns no state under a count that
+/// moved across its listings: it ends at `name`. The control is the same
+/// listings under a still count, which a capture with no such count
+/// takes: it records the other device's route.
+#[test]
+fn two_links_that_swap_their_names_between_the_link_listing_and_the_route_listing_end_at_name() {
+    let other = r#"{"type":"1","dst":"10.77.0.0/16","dev":"ens6","table":"254","protocol":"3","scope":"253","flags":[]}"#;
+    let own = [
+        r#"{"type":"2","dst":"10.0.1.5","dev":"ens5","table":"255","protocol":"2","scope":"254","prefsrc":"10.0.1.5","flags":[]}"#,
+        r#"{"type":"3","dst":"10.0.1.255","dev":"ens5","table":"255","protocol":"2","scope":"253","prefsrc":"10.0.1.5","flags":[]}"#,
+    ];
+    let swapped = |moved: bool| {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        // The device's address makes no prefix route, so its own routes are the two entries
+        // of the local table.
+        let address = fake_links::ens6_address().flag("noprefixroute");
+        fake_links::script_addresses(&kernel, &fake_links::ens6(), &[address]);
+        script(&kernel, &[other, own[0], own[1]], &[&by(other)]);
+        if moved {
+            let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+            let renamed = Box::new(move || std::fs::write(&counter, "7066\n").unwrap());
+            kernel
+                .during_run
+                .replace(Some((ROUTES4.to_owned(), renamed)));
+        }
+        captured(&fixture, &kernel)
+    };
+    assert_eq!(
+        swapped(false),
+        recorded(&["10.77.0.0/16 scope link"]),
+        "the control: the same listings under a still count"
+    );
+    assert_eq!(swapped(true), refused("name"));
+}
+
+/// The tool prints an encapsulation as an object from 6.3.0 on. At
+/// 6.2.0 the member `encap` is a string and the encapsulation's own
+/// members stand beside the route's, where a member of the route's name
+/// would be the encapsulation's: a route with a string `encap` refuses
+/// the capture with `routes`, on whatever device it stands.
+#[test]
+fn a_string_encap_the_form_of_6_2_refuses_the_capture_on_whatever_device() {
+    for dev in ["ens5", "ens6"] {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let route = format!(
+            r#"{{"type":"1","dst":"10.60.0.0/16","encap":"bpf","in":"audit","headroom":0,"gateway":"10.0.0.1","dev":"{dev}","table":"254","protocol":"3","scope":"0","flags":[]}}"#
+        );
+        let by_device = [by(OWN4), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, &route, LOCAL4], &by_device);
+        assert_eq!(captured(&fixture, &kernel), refused("routes"), "{dev}");
+    }
+}
+
+/// A member the capture decides from holds a number of its own width and
+/// no other: a metric, the id of a nexthop object and the value of a
+/// metric of the device's route each refuse the capture with `routes`
+/// where the number holds a sign, a fraction or an exponent or passes 32
+/// bits, on whatever device the route stands for the first two. So a
+/// change of such a number between two runs of the listing is a change
+/// of its digits, which the settled run compares. A member the capture
+/// reads nothing of, as `expires` of another device's route, may hold a
+/// signed number; on a route of the device it is a member outside those
+/// a release replays, and refuses.
+#[test]
+fn a_number_the_capture_decides_from_is_read_by_its_digits_or_refuses() {
+    let other = |members: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.70.0.0/16","dev":"ens5","table":"254","protocol":"3","scope":"253",{members}"flags":[]}}"#
+        )
+    };
+    let own = |metrics: &str| METERED.replace(r#"{"mtu":1400}"#, metrics);
+    let expiring = OWN4.replacen(r#""flags":[]"#, r#""flags":[],"expires":-5"#, 1);
+    let rows: [(String, Option<String>, _); 11] = [
+        (other(r#""metric":4294967295,"#), None, recorded(&[OWN])),
+        (other(r#""metric":4294967296,"#), None, refused("routes")),
+        (other(r#""metric":-1,"#), None, refused("routes")),
+        (other(r#""metric":1.5,"#), None, refused("routes")),
+        (other(r#""metric":1e3,"#), None, refused("routes")),
+        (other(r#""nhid":-1,"#), None, refused("routes")),
+        (other(r#""nhid":4294967296,"#), None, refused("routes")),
+        (other(r#""expires":-5,"#), None, recorded(&[OWN])),
+        (
+            own(r#"{"mtu":-1}"#),
+            Some(by(&own(r#"{"mtu":-1}"#))),
+            refused("routes"),
+        ),
+        (
+            own(r#"{"mtu":1.4e3}"#),
+            Some(by(&own(r#"{"mtu":1.4e3}"#))),
+            refused("routes"),
+        ),
+        (expiring.clone(), None, refused("routes")),
+    ];
+    for (route, by_own, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        // The last row's route stands in the device's prefix route's place.
+        let prefix = if route == expiring {
+            by(&expiring)
+        } else {
+            by(OWN4)
+        };
+        let complete: Vec<&str> = match route == expiring {
+            true => vec![&route, LOCAL4],
+            false => vec![OWN4, &route, LOCAL4],
+        };
+        let by_device: Vec<String> = [prefix, by(LOCAL4)].into_iter().chain(by_own).collect();
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        (kernel.outputs.borrow_mut()).insert(SAVED4.to_owned(), Some(format!("{UNLOCKED}\n")));
+        assert_eq!(captured(&fixture, &kernel), expected, "{route}");
+    }
+}
+
+/// The fixture prints a case's printed routes in the tool's other forms,
+/// and the capture's words for a route are the words the tool prints for
+/// it. For the host of `fake_routes4::PRINTED`, whose routes iproute2
+/// 6.10.0 printed in each form, the fixture's rendering of the printed
+/// lines is the JSON that build printed for the complete listing, byte
+/// for byte, and its rendering of the listing by the device is what the
+/// build printed for `dev ens6`, the device's objects in their order
+/// without their `dev`. Over the build's JSON without the device's two
+/// routes of the table 10000, which refuse a capture, the capture
+/// records the device's four routes of the main table in the words of
+/// the build's printed listing by device: the record of a host with no
+/// names file is the record a capture of printed words wrote.
+#[test]
+fn the_capture_records_the_words_a_build_of_the_tool_printed_for_the_same_routes() {
+    let (printed, listed) = (fake_routes4::PRINTED, fake_routes4::LISTED);
+    assert_eq!(fake_routes4::listed(&[], printed), listed);
+    // The lines of the device as the listing by device prints them: without ` dev ens6`.
+    let own: Vec<String> = (printed.lines())
+        .filter(|line| line.contains(" dev ens6 "))
+        .map(|line| line.replacen(" dev ens6 ", " ", 1))
+        .collect();
+    let objects: Vec<String> = (listed
+        .trim_end()
+        .trim_start_matches('[')
+        .trim_end_matches(']'))
+    .split("},{")
+    .map(|object| {
+        let object = object.trim_start_matches('{').trim_end_matches('}');
+        format!("{{{object}}}")
+    })
+    .collect();
+    assert_eq!(objects.len(), 11, "premise: the build's eleven routes");
+    let of_device = |object: &&String| object.contains(r#""dev":"ens6","#);
+    let by_device: Vec<String> = (objects.iter().filter(of_device))
+        .map(|object| by(object))
+        .collect();
+    assert_eq!(
+        fake_routes4::listed_by("ens6", &(own.join("\n") + "\n")),
+        format!("[{}]\n", by_device.join(","))
+    );
+    let main = |object: &&String| !object.contains(r#""table":"10000""#);
+    let complete: Vec<&str> = (objects.iter().filter(main)).map(String::as_str).collect();
+    let by_device: Vec<&str> = (by_device.iter().filter(main))
+        .map(String::as_str)
+        .collect();
+    let fixture = Fixture::new(512);
+    let kernel = fake_routes4::kernel(&fixture.host);
+    script(&kernel, &complete, &by_device);
+    let expected: Vec<String> = (own.iter())
+        .filter(|line| !line.contains(" table "))
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    assert_eq!(
+        expected,
+        [
+            "default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 512",
+            "10.0.0.2 via 10.0.1.1 proto dhcp src 10.0.1.5 metric 512",
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 512",
+            "10.0.1.1 proto dhcp scope link src 10.0.1.5 metric 512",
+        ],
+        "premise: the main-table lines of the build's listing by device"
+    );
+    assert_eq!(captured(&fixture, &kernel), Ok(expected));
+}
