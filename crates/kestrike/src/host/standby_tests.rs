@@ -1322,12 +1322,13 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
 }
 
 /// A takeover whose attach refuses for a recorded size or sector size other than the volume's, behind its
-/// acknowledged compare-and-swap, asks the same-host restart, and its report alone names the cause: the attempt's
-/// recovery part, sealed in an entry and decoded, reads kind `takeover`, the check `geometry-mismatch` and the
-/// next step `restart`. The attempt ends in a rerun and not held, no counted row of the catalog fires on its
-/// entry, `hold-device` among them, and the next role read is the restart. Controls: a kernel binding reads
-/// `driver` and a connect that the transport fails reads `ready`, each with the same next step and no firing. A
-/// sequence that reads the size error as no driver condition reports it as `ready`.
+/// acknowledged compare-and-swap, asks the same-host restart. The attempt returns a recovery part, and the case
+/// puts that part into an owner's entry that it builds: sealed and decoded, that entry reads kind `takeover`,
+/// the check `geometry-mismatch` and the next step `restart`. The attempt ends in a rerun and not held, no
+/// counted row of the catalog fires on the built entry, `hold-device` among them, and the next role read is the
+/// restart. Controls: a kernel binding reads `driver` and a connect that the transport fails reads `ready`, each
+/// with the same next step and no firing. A sequence that reads the size error as no driver condition reports
+/// it as `ready`.
 #[test]
 fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_names_the_mismatch() {
     use crate::failover::report::alarm_tests::{
