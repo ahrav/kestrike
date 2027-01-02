@@ -157,11 +157,11 @@ impl Slow<'_> {
 }
 
 #[test]
-fn the_reported_starts_fit_in_the_reported_time_and_the_longest_span_holds_none() {
+fn the_printed_time_holds_every_reported_start_and_the_printed_span_none() {
     const STILL: (Duration, u32) = (Duration::ZERO, 0);
     // For each reading of the clock, what passes ahead of its instant and behind it.
     type Turn = [(Duration, u32); 2];
-    let rows: [(&str, &[Turn]); 2] = [
+    let rows: [(&str, &[Turn]); 3] = [
         (
             "ten tasks start ahead of each of the first two instants",
             &[[(1000 * MS, 10), (500 * MS, 1)]; 2],
@@ -169,6 +169,16 @@ fn the_reported_starts_fit_in_the_reported_time_and_the_longest_span_holds_none(
         (
             "one task starts behind the first instant",
             &[[STILL, (500 * MS, 1)]],
+        ),
+        (
+            "one task starts inside the first millisecond, and the series takes a part of a millisecond more",
+            &[
+                [STILL; 2],
+                [
+                    (Duration::from_micros(200), 1),
+                    (Duration::from_micros(300), 0),
+                ],
+            ],
         ),
     ];
     for (name, turns) in rows {
@@ -179,13 +189,13 @@ fn the_reported_starts_fit_in_the_reported_time_and_the_longest_span_holds_none(
             log: RefCell::default(),
         };
         host.pass(STILL);
-        let (mut turns, ended) = (turns.iter(), Cell::default());
+        let (mut turns, instants) = (turns.iter(), RefCell::new(Vec::new()));
         let elapsed = || {
             let [ahead, behind] = *turns.next().unwrap_or(&[STILL; 2]);
             host.pass(ahead);
             let instant = host.now.get();
             host.pass(behind);
-            ended.set(instant);
+            instants.borrow_mut().push(instant);
             instant
         };
         let pause = |span| {
@@ -193,24 +203,58 @@ fn the_reported_starts_fit_in_the_reported_time_and_the_longest_span_holds_none(
             Ok(())
         };
         let read = found(series(&fixture.host, 1000 * MS, elapsed, pause));
-        let (log, end) = (host.log.borrow(), ended.get());
+        let report = read.report(300 * MS);
+        let [_, printed, starts, longest, ..] = numbers(&report)[..] else {
+            panic!("{name}: {report}");
+        };
+        let [printed, longest] = [printed, longest].map(Duration::from_millis);
+        let (log, instants) = (host.log.borrow(), instants.borrow());
+        let end = *instants.last().expect("the series read the clock");
         let inside = (log.iter())
-            .filter(|start| end - read.elapsed < **start && **start <= end)
+            .filter(|start| end.saturating_sub(printed) < **start && **start <= end)
+            .count();
+        // Each count stands between two instants. A start behind the second instant of the first count and ahead of the
+        // first instant of the last one moved a count.
+        let counts = instants.as_chunks::<2>().0;
+        let (first, last) = (counts[0], counts[counts.len() - 1]);
+        let counted = (log.iter())
+            .filter(|start| first[1] < **start && **start <= last[0])
             .count();
         assert!(
-            read.starts <= inside as u64,
-            "{name}: {read:?} reports more starts than the {inside} of its time"
+            (counted as u64..=inside as u64).contains(&starts),
+            "{name}: {report} {inside} starts stand in the printed time, and {counted} moved a count"
+        );
+        assert!(
+            read.elapsed <= printed && printed < read.elapsed + MS,
+            "{name}: {report} {read:?}"
         );
         let bounds = [&[Duration::ZERO], log.as_slice(), &[end]].concat();
         let quiet = bounds
             .windows(2)
             .map(|pair| pair[1].saturating_sub(pair[0]));
         let quiet = quiet.max().expect("two bounds");
+        // Two counts with no start from ahead of the one to behind the other are equal, so a span joins them.
+        let still = |from: &[Duration; 2], to: &[Duration; 2]| {
+            !(log.iter()).any(|start| from[0] < *start && *start <= to[1])
+        };
+        let joined = (counts.iter().enumerate())
+            .flat_map(|(at, from)| counts[at + 1..].iter().map(move |to| (from, to)))
+            .filter(|(from, to)| still(from, to))
+            .map(|(from, to)| to[0].saturating_sub(from[1]));
+        let joined = joined.max().expect("two counts with no start between them");
         assert!(
-            read.longest <= quiet,
-            "{name}: {read:?} names a longer span than the host's longest, {quiet:?}"
+            joined < longest + MS && longest <= quiet,
+            "{name}: {report} the host was quiet for {quiet:?} at the longest, and {joined:?} of it between two \
+             equal counts"
         );
     }
+}
+
+/// The whole numbers of `text`, in order.
+fn numbers(text: &str) -> Vec<u64> {
+    text.split(|letter: char| !letter.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .collect()
 }
 
 #[test]

@@ -54,6 +54,8 @@ impl Series {
         }
     }
 
+    /// The time of the series is rounded up to whole milliseconds and the longest span down, so the printed time holds
+    /// every start that the line counts and the printed span holds none.
     #[must_use]
     pub fn report(&self, ran: Duration) -> String {
         let span = match self.span(ran) {
@@ -67,7 +69,7 @@ impl Series {
              window: {} ms, the {} ms the command ran over {WINDOWS}\n\
              span: {span}\n",
             self.readings,
-            self.elapsed.as_millis(),
+            self.elapsed.as_nanos().div_ceil(1_000_000),
             self.starts,
             self.longest.as_millis(),
             (ran / WINDOWS).as_millis(),
