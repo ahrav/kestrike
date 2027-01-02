@@ -1747,18 +1747,41 @@ fn store_read_section(readme: &str) -> &str {
 
 /// The item's request names its table by the name alone, and its reply holds no `TableId`. It rejects a text that
 /// gives the reply to the table of the `instance:` line, in the help and in each of the README's two places, and one
-/// that calls that line the proof of the place.
+/// that calls that line the proof of the place. The README's rule for a miss is read to the end of its rule for the
+/// `instance:` line, and holds what that check does not see and the stop beside known work on the table.
 #[test]
 fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it() {
     let readme = runbooks_readme();
     let readme = store_read_section(&readme);
     let miss = "and the key the read asked for";
+    let named = "no table instance";
+    let unseen = "This check does not see a table that was deleted";
+    let stop = "Where somebody is at such work, or was since the reconciler wrote its line, take the reply as a \
+                record that cannot be read";
     let places = [
-        ("the help on a miss", HELP, miss, "`item unreadable`"),
-        ("README on a miss", readme, miss, "hold the"),
-        ("README on the line", readme, "journal). Equal,", "Another"),
+        (
+            "the help on a miss",
+            HELP,
+            miss,
+            "`item unreadable`",
+            &[named][..],
+        ),
+        (
+            "README on a miss",
+            readme,
+            miss,
+            "A decoded record proves",
+            &[named, unseen, stop][..],
+        ),
+        (
+            "README on the line",
+            readme,
+            "journal). Equal,",
+            "Another",
+            &[named][..],
+        ),
     ];
-    for (place, page, from, to) in places {
+    for (place, page, from, to, held) in places {
         let words: Vec<&str> = page.split_whitespace().collect();
         let page = words.join(" ").replace("`TableId`", "TableId");
         let (_, behind) = page.split_once(from).expect(place);
@@ -1773,10 +1796,9 @@ fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it(
                 "{place} gives the reply to the table described: {given}"
             );
         }
-        assert!(
-            said.contains("no table instance"),
-            "{place} leaves out that the reply names no table: {said}"
-        );
+        for words in held {
+            assert!(said.contains(words), "{place} leaves out `{words}`: {said}");
+        }
     }
 }
 
