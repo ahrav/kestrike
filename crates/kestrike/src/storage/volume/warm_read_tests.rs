@@ -1173,7 +1173,8 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
 
 /// A device status fault on the read at each position of a warm attach over a three-object checkpoint and one planted
 /// suffix block leaves that unit or block unread: the attempt ends `Unloadable(Unreadable)` with no device write, no
-/// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
+/// resident entry, no slot of the pool holding a row and the media unchanged, and a clean attach after it loads
+/// warm. The faulted attach retries no read,
 /// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
 /// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
 /// block's read, then one read per slot unit, so the sweep faults each of those reads once under each of its two
@@ -1315,6 +1316,11 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
                 assert_eq!(volume.readiness(), State::Withheld, "read {n}");
                 assert_eq!(writes(control), 0, "read {n}");
                 assert_eq!(resident(storage), 0, "read {n}: nothing installed");
+                assert_eq!(
+                    member_rows(storage).len(),
+                    0,
+                    "read {n}: no slot of the refused storage holds a row"
+                );
             });
             assert!(
                 *store.borrow() == before,
@@ -8471,6 +8477,8 @@ struct Shown {
     outcome: MetadataOutcome,
     /// The entries the pool holds resident behind the attach.
     resident: usize,
+    /// The slots of the pool that hold a row behind the attach, by a walk of every slot's step word.
+    rows: usize,
     /// The identities a capture pass drains behind an open attach: the installed set.
     installed: Vec<Identity>,
     /// The volume's own drop rule over the recovery report.
@@ -8507,6 +8515,7 @@ impl Shown {
         Self {
             outcome,
             resident: resident(storage),
+            rows: member_rows(storage).len(),
             installed,
             droppable: volume.recovery.warm_droppable(),
             warm: volume.recovery_record().warm,
@@ -8831,7 +8840,8 @@ impl Given {
 ///
 /// # Errors
 ///
-/// The first reading that differs, in this order: a row that refuses leaves no resident entry; the outcome is the
+/// The first reading that differs, in this order: a row that refuses leaves no resident entry and no slot of the
+/// pool holding a row; the outcome is the
 /// case's; an open attach installs exactly the untouched set, each entry once, so no entry of the damage set; the
 /// four counts and the form are the case's, and the recovery report counts as many entries installed as the pool
 /// holds resident; the attach's report and the medium's first hole, as the test's reader decodes it, show
@@ -8843,10 +8853,10 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     let untouched: Vec<Identity> = clean.filter(|entry| !damage.contains(entry)).collect();
     let (outcome, stated, cost) = walk.shows;
     let refuses = outcome != OPEN;
-    if refuses && shown.resident != 0 {
-        let resident = shown.resident;
+    if refuses && (shown.resident != 0 || shown.rows != 0) {
+        let (resident, rows) = (shown.resident, shown.rows);
         return Err(format!(
-            "a row that refuses installs nothing: {resident} entries are resident"
+            "a row that refuses installs nothing: {resident} entries are resident and {rows} slots hold a row"
         ));
     }
     if shown.outcome != outcome {
