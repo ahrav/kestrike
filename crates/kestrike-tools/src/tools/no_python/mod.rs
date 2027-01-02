@@ -178,7 +178,9 @@ fn help() -> String {
          {FOUND} bytes together, which can end a range whose files, sources and trees each\n\
          fit their own bound, where the repository's history is cut at a commit of the\n\
          range, or on BASE's side where a commit of the range may stand below the cut,\n\
-         where the range's list of commits changed while the tool read it, where a commit that\n\
+         where the range's list of commits changed while the tool read it, where the list of\n\
+         the commits at which a shallow BASE's history ends names another count of them than\n\
+         Git gives, where a commit that\n\
          Git lists with no parent, in the range or at an end of BASE's history in a shallow\n\
          repository, is stored with no whole header, where COMMIT or BASE names no single\n\
          commit, where a ref line has another form than Git writes and where the listing of a\n\
