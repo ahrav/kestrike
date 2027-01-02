@@ -7,6 +7,7 @@
 
 use super::hold_order::{acknowledge, covered};
 use super::readmitted::restart_of;
+use super::stale_owner::counts;
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::storage::page_coverage::{Interval, encode_entries};
@@ -161,11 +162,6 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
     // The owner declines a wire INVALIDATE of a principal that may not upload.
     world.uploads = true;
     let page = world.page_key(MEMBER);
-    let writes_of_page = |world: &World| {
-        let store = world.records.0.borrow();
-        let replied = store.replied.get(&page).copied().unwrap_or(0);
-        (store.commit_count(&page), replied)
-    };
     let (answer, loaded) = serve_taken(&mut world, c_host(), |world, c, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise, {row}: C loads");
         let opened = c.open_suffix(&world.records);
@@ -189,7 +185,7 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
         }
         let held = c.owner.held_invalidations();
         assert_eq!(held, 1, "premise, {row}: C's owner holds the INVALIDATE");
-        let before = writes_of_page(world);
+        let before = counts(&world.records, page);
         world.records.schedule(Arm::Timeout { commit: committed });
         let (mut client, mut acknowledged) = (store_client(&world.records), Vec::new());
         let now = c.time();
@@ -200,7 +196,7 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
             c.step();
         }
         assert_eq!(
-            writes_of_page(world),
+            counts(&world.records, page),
             (before.0 + usize::from(committed), before.1),
             "premise, {row}: the page write committed as the row says and its reply is unknown"
         );
@@ -265,10 +261,12 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
 }
 
 /// A start leaves out each version that a committed coverage entry of its key contains, both ends included, whether or
-/// not its owner answered, and no other nonzero version of the key. The property is RETAINED-OR-REFUSED of the warm load
-/// over CARRY-FORWARD of the coverage, and the obligation record
-/// `unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal` states it for an
-/// unanswered INVALIDATE. Each row publishes the member at one version of its key.
+/// not its owner answered. It restores another nonzero version of the key where the entry has not expired, its page is
+/// not saturated and no other rule of the load takes the entry out. The property is RETAINED-OR-REFUSED of the warm
+/// load over CARRY-FORWARD of the coverage. The obligation record
+/// `unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal` covers one member
+/// at version 0 that the loaded checkpoint captured. This test adds members at versions 2 to 6 that the suffix brings
+/// back, and no record holds those. Each row publishes the member at one version of its key.
 ///
 /// The load's count of omitted entries shows that no lost record kept a missed one out. No count names the cover: an
 /// entry with an absent expiry pair counts as a covered one does. So each missed version has a second row, whose page

@@ -235,7 +235,7 @@ fn commits(records: &Shared) -> usize {
 }
 
 /// The page's commit and acknowledged-reply counts.
-fn counts(records: &Shared, key: Key) -> (usize, usize) {
+pub(super) fn counts(records: &Shared, key: Key) -> (usize, usize) {
     let store = records.0.borrow();
     (
         store.commit_count(&key),
