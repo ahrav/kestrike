@@ -1666,18 +1666,19 @@ impl<'m> PutCore<'m> {
         requests: &Requests<C, Put<'_, '_, P>>,
         fill: (ShardIndex, u64),
     ) -> bool {
-        let mut from = 0;
-        while let Some(slot) = next_set(&self.occupied, from) {
-            from = slot + 1;
-            if let Some(id) = requests.table().live_id(slot)
-                && let Some(Request::Put(put)) = requests.table().get(id)
-                && let Some(Stage::Filling(_, held) | Stage::Draining(held, _)) = &put.stage
-                && (held.shard(), held.serial()) == fill
-            {
-                return true;
-            }
-        }
-        false
+        self.producer(requests, fill).is_some()
+    }
+
+    /// The live PUT that holds `fill`, a shard and a serial.
+    fn producer<'r, 's, 'a, C, P: Platform>(
+        &self,
+        requests: &'r Requests<C, Put<'s, 'a, P>>,
+        fill: (ShardIndex, u64),
+    ) -> Option<&'r Put<'s, 'a, P>> {
+        self.uploads(requests).find(|put| {
+            matches!(&put.stage, Some(Stage::Filling(_, held) | Stage::Draining(held, _))
+                if (held.shard(), held.serial()) == fill)
+        })
     }
 
     /// The live PUTs, in slot order.
@@ -1708,6 +1709,16 @@ impl<'m> PutCore<'m> {
     ) -> u32 {
         let waits = |put: &&Put<'s, 'a, P>| self.awaits_client(put, volume);
         self.uploads(requests).filter(waits).count() as u32
+    }
+
+    /// Whether the live PUT that holds `fill`, a shard and a serial, waits for its client alone.
+    pub(super) fn fill_awaits_client<'s, 'a, C, P: Platform, D: Disk>(
+        &self,
+        requests: &Requests<C, Put<'s, 'a, P>>,
+        volume: &Volume<'s, 'a, P, D>,
+        fill: (ShardIndex, u64),
+    ) -> bool {
+        (self.producer(requests, fill)).is_some_and(|put| self.awaits_client(put, volume))
     }
 
     /// Whether `put` waits for its client alone: it was granted and its client has yet to send the PREPARE, or its fill took every fragment ahead of one that its client has yet to send. Such a fill has no write out and none refused and staged, and no fragment of its lane owes its check. A PUT that waits for room, for the journal, for its class or for a write waits for the owner.

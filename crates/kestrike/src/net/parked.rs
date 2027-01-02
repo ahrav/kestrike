@@ -650,6 +650,28 @@ impl<'s, P: Platform> Parked<'s, P> {
         self.count == 0
     }
 
+    /// The parked GETs that have not `ended` and whose fill, a shard and a
+    /// serial, `waits`. It asks `waits` once for each tracked fill and once
+    /// for each GET whose fill is untracked.
+    pub(super) fn behind(
+        &self,
+        ended: impl Fn(RequestId) -> bool,
+        waits: impl Fn((ShardIndex, u64)) -> bool,
+    ) -> u32 {
+        let tracked = (self.fills).map(|tracked| tracked.is_some_and(|held| waits(held.fill)));
+        let behind = |(slot, entry): (usize, &Option<Entry<'s, P>>)| {
+            entry.as_ref().is_some_and(|entry| {
+                let waits = match self.follows(slot) {
+                    Some(k) => tracked[k],
+                    None => waits((entry.follower.shard(), entry.follower.serial())),
+                };
+                waits && !ended(entry.request)
+            })
+        };
+        let entries = self.entries.iter().enumerate();
+        entries.filter(|&entry| behind(entry)).count() as u32
+    }
+
     /// Whether the pass of a turn at `now_us` under the owner's read
     /// `admission` has work: an owed visit, a check under way or due, or a
     /// changed admission.

@@ -2708,14 +2708,23 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// The live requests that wait for their clients alone: each PUT that waits for its client's PREPARE or for a
-    /// fragment its client has yet to send. The owner's status leaves them out of its open work, so a stall of the
-    /// owner's own work shows at its peers, and a client's silence reads as no stall of the owner. While a reply waits
-    /// for its send none counts, since a client can wait for that reply.
+    /// fragment its client has yet to send, and each GET parked behind such a PUT. The owner's status leaves them out
+    /// of its open work, so a stall of the owner's own work shows at its peers, and a client's silence reads as no
+    /// stall of the owner. While a reply waits for its send none counts, since a client can wait for that reply.
     pub fn awaiting_clients(&self) -> u32 {
         if self.serve.holds_replies() {
             return 0;
         }
-        self.put.awaiting_clients(&self.requests, &self.volume)
+        let (put, requests, volume) = (&self.put, &self.requests, &self.volume);
+        let uploads = put.awaiting_clients(requests, volume);
+        if uploads == 0 || self.parked.is_empty() {
+            return uploads;
+        }
+        let parked = self.parked.behind(
+            |id| requests.get_is_ended(id),
+            |fill| put.fill_awaits_client(requests, volume, fill),
+        );
+        uploads + parked
     }
 
     /// The lifetime count includes completed GETs, errors, GETs superseded after all their fragments were sent,

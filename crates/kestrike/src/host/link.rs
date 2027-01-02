@@ -310,8 +310,8 @@ pub struct Status {
     pub completions: u64,
     /// `pending` counts the payload and metadata commands the owner's command table holds pending or abandoned and
     /// the owner's live GETs and PUTs, which a heartbeat header carries as its pending count. While the owner holds no
-    /// reply that waits for its send, it leaves out each PUT that waits for its client alone
-    /// ([`Owner::awaiting_clients`](crate::net::Owner::awaiting_clients)).
+    /// reply that waits for its send, it leaves out each PUT that waits for its client alone and each GET parked
+    /// behind one ([`Owner::awaiting_clients`](crate::net::Owner::awaiting_clients)).
     /// A reservation command counts in it in one state alone: a Report that the serving machine timed out at its
     /// deadline and that the table still holds, from the deadline pass that timed it out until its late terminal or
     /// until the stopped drain delivers it. So an owner with no payload or metadata command, no such live request

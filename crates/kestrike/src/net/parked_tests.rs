@@ -1367,7 +1367,8 @@ fn a_local_fill_published_through_the_owner_wakes_its_follower_at_once() {
 /// any departure owe every entry a visit; once every entry's fill is
 /// tracked, a departure owes its own fill's follower alone. The due set and
 /// the tracking stay consistent with the entries through every park, visit
-/// and take.
+/// and take. The count of the GETs behind the fills that wait takes a tracked
+/// fill's follower and an untracked one's alike.
 #[test]
 fn the_parked_table_owes_every_entry_for_a_fill_it_does_not_track() {
     use super::parked::{CHECK_US, Entry, Parked};
@@ -1406,6 +1407,11 @@ fn the_parked_table_owes_every_entry_for_a_fill_it_does_not_track() {
         (follower.shard(), follower.serial())
     };
     let fills_of: Vec<_> = ids.iter().map(|&slot| fill_of(slot, &parked)).collect();
+    // The fourth fill is tracked and the fifth is not. Of the two GETs behind them the fourth's has ended.
+    let waits = |fill| fills_of[3..].contains(&fill);
+    let ended = |id: RequestId| usize::from(id.slot()) == ids[3];
+    assert_eq!(parked.behind(|_| false, waits), 2);
+    assert_eq!(parked.behind(ended, waits), 1);
     // Every pass visits what is owed, one entry at a time, and returns the visited slots.
     let pass = |parked: &mut Parked<'_, TestPlatform>, now_us: u64| {
         let mut visited = Vec::new();

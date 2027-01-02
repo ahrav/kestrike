@@ -2368,6 +2368,17 @@ fn a_put_that_lacks_a_fragment_of_its_client_reads_no_stall_at_the_standby() {
     );
 }
 
+/// A GET of the key such an upload fills parks behind it. It waits for what the upload waits for, its client, and it
+/// is no open work of the owner either.
+#[test]
+fn a_get_parked_behind_a_put_that_waits_on_its_client_reads_no_stall_at_the_standby() {
+    assert_eq!(
+        readings(&waited_under_watch(Waits::Data, true, false)),
+        ALIVE,
+        "an owner whose read waits for a client's upload reads alive at its standby"
+    );
+}
+
 /// The control: A's agent turns over statuses whose `pending` holds every live request, the upload that waits on its
 /// client among them. C's detector then counts the windows of the wait as stalled, and C no longer vouches for A.
 #[test]
