@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1081,7 +1081,13 @@
       escalate to `{escalation_owner}` with what the command printed.
 
     A `Dependency failed` or `Failed to start` record behind the ending shows a start that the service manager
-    did not count as made: start nothing and escalate to `{escalation_owner}` with the records.
+    did not count as made: start nothing and escalate to `{escalation_owner}` with the records. The two
+    records differ in what ran. A `Dependency failed` record has no `Starting` record of its own ahead of it:
+    the service manager started no process for that start, and the record shows no run. A `Failed to start`
+    record that stands behind a `Starting` record and an ending of the list above, with no `Started` line
+    between the three, closes a run whose start did not count: the unit's main process ended ahead of the
+    count, by the ending that the list reads. Record the three records whole, as that run's identity. It
+    counts as a run for the rule of two runs in a row below, and the escalation names it as one.
 
     The wait, for row 4. Make the read again every 15 s. Where the reply still fits row 4 at 300 s behind
     the first reply that did (the unit's `TimeoutStopSec`; a job that waits in the queue has no time limit
@@ -1139,11 +1145,34 @@
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
     to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
-    line as the first one behind the earlier run's ending. Where the recorded reply holds an
+    line as the first one behind the earlier run's ending, or where the later run's start did not count and
+    the read prints that run's `Starting` record as the first one behind the earlier run's ending, then the
+    run's ending with no `Started` line between the two, and a `Failed to start` record behind that ending.
+    A run whose start did not count is counted by those three records: it has no `Started` line, and its
+    ending reads by the journal read's list as every run's does. A `Dependency failed` record is no run: it
+    counts as none, and it neither makes nor breaks a row. Where the recorded reply holds an
     `InvocationID`, the journal read with `INVOCATION_ID=<InvocationID>` behind
-    `UNIT=kestrike-reconciler.service` prints the records of that run alone, with its `Started` line where its start counted. A
-    later run that stands in no row with the
-    recorded one is a first run, by the row of its own reply.
+    `UNIT=kestrike-reconciler.service` prints the records of that run alone, with its `Started` line where its start counted.
+    Where its start did not count, that read prints the run's `Starting` record, its ending and its
+    `Failed to start` record, and for this rule it counts on `journal=0` and those three, with no `Started`
+    line. The later run's records, as the journal read prints them behind the earlier run's ending under the
+    unit's `Type=exec`:
+
+    | The later run's records | Its ending | What this step says of it |
+    | --- | --- | --- |
+    | A `Started` line, then `Main process exited, code=exited, status=<n>/<NAME>` with an `<n>` of 1 or of another status outside 2 to 4 and 126 | An exit behind a start that counted. | The second run: the two stand in a row, and the Deviation stops the unit. |
+    | A `Started` line, then `Main process exited, code=killed` or `code=dumped` | A death by a signal behind a start that counted. | The second run, as in the row above. |
+    | A `Started` line, then `Deactivated successfully.` with no `Stopping` line ahead of it | An end that the journal read takes as row 8, with which of its two endings unread. | The second run, as a run of row 8. |
+    | A `Started` line, then `Stopping` and `Deactivated successfully.` | A stop. | Not a second run of this rule, which counts no stop. |
+    | A `Started` line, then an exit 2, 3, 4 or 126 | An exit that the unit does not restart, behind a start that counted. | Not a second run of this rule. The Deviation's case of the same status again holds as it reads, and else that exit's branch. |
+    | A `Starting` record and no `Started` line, then `Main process exited, code=exited, status=<n>/<NAME>` with an `<n>` of 1 or of another status outside 2 to 4 and 126, then `Failed to start` | An exit of a run whose start did not count, the status 203 of a file that could not be executed among them. | The second run: the two stand in a row, and the Deviation stops the unit. |
+    | A `Starting` record and no `Started` line, then `Main process exited, code=killed` or `code=dumped`, then `Failed to start` | A death by a signal of a run whose start did not count. | The second run, as in the row above. |
+    | A `Starting` record and no `Started` line, then an exit 2, 3, 4 or 126, then `Failed to start` | An exit that the unit does not restart, of a run whose start did not count. | Not a second run of this rule. Start nothing and escalate with the records; the Deviation's case of the same status again holds as it reads, and that exit's branch reads the run by its `InvocationID`. |
+    | A `Starting` record and a `Failed to start` record with no ending of the list between them | No ending is read. | No run is shown, and the exit is unread: start nothing and escalate with the records. |
+    | A `Dependency failed` record with no `Starting` record of its own | The service manager started no process. | No run: it counts as none. Start nothing and escalate with the records. |
+    | Any other records, a `Failed to start` record with no `Starting` record ahead of it among them | The records are not the ones that this table reads. | No run is read by this rule, and the exit is unread: start and repair nothing, and escalate with what the command printed. |
+
+    A later run that stands in no row with the recorded one is a first run, by the row of its own reply.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with
     `stage: Connect`, read the line's `step` with its `kind` ahead of any start and make the two reads of
     [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage) on `{reconciler_host}`, a few
@@ -2010,6 +2039,14 @@
     refused as well. The line belongs to the run that
     printed it: match it to that run by the `Started` line ahead of it and the `Main process exited` line
     behind it, as the journal read above takes the run that opens at the last `Started` line alone.
+    A run whose start did not count has no `Started` line: match the line to that run by its
+    `InvocationID`, the one of the reply that holds the exit 126.
+    `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> -n 50 --no-pager` prints the program's lines of that
+    run alone, the refusal among them, and the journal read with `INVOCATION_ID=<InvocationID>` prints the
+    run's `Starting` record, its `Main process exited` line and its `Failed to start` record. Where the reply
+    holds no `InvocationID`, or the two reads do not print the refusal and those three records under it, the
+    line is matched to no run: record what was printed, and the exit goes by this branch's last sentence, as
+    one with no line.
     Where a later run of the unit is active, a refusal of an earlier run calls for no repair and no start:
     this step gives a running unit no start, and a hold of step R1 stands as the Action reads it. A run that
     exits 126 with another line or with none goes by the next branch's record and its escalation, with no
@@ -2048,7 +2085,8 @@
   The restore of a directory file keeps `{directory_lock}` past this Timeout, until the restore's own edit ends.
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
-  outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
+  outside 2 to 4 and 126 or by a signal, whether or not the two match and whether or not the service manager
+  counted the later run's start: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
   on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
   many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
