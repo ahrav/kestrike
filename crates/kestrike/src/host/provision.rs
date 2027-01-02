@@ -65,7 +65,13 @@
 //!   ([`removed_entry`]), so neither command removes an entry its own paths run through. It refuses as
 //!   well an entry of the page exchange's directory whose name opens as a request's or an answer's does:
 //!   a serving owner removes each such entry at its start, whatever file it is, so a configuration or a
-//!   key file there would go with the next start. That directory is told by its device and inode, read
+//!   key file there would go with the next start. The start removes what the directory lists, so the walk
+//!   judges the entry and not the path's spelling of it ([`swept`]): it lists that directory for such names
+//!   and refuses an entry that is one of them by device and inode, under whatever name the path gives it,
+//!   and a listing or a look that fails refuses the path. A name that links nothing has no numbers and is
+//!   judged by its spelling alone: in an exchange's directory that gives a name a second spelling, a file
+//!   that `init` has yet to write can be admitted under a spelling that the directory then lists as a
+//!   request's. That directory is told by its device and inode, read
 //!   through the held state directory with no link followed, as the store directory is: under the
 //!   state directory's own entry the reserved name refuses the path, and a second name of the directory,
 //!   as a mount gives one, names the same directory. Where no directory stands under the exchange's name
@@ -89,7 +95,10 @@
 //!   admission does not see as they stand. Another configuration's store directory is told by its name
 //!   beside that configuration's lock file, where the own one is told by identity: a mount that shows that
 //!   store directory under another name shows neither the name nor the lock's file, a file under it is
-//!   admitted, and that configuration's reset removes it. And the lock's own name is refused by its ASCII
+//!   admitted, and that configuration's reset removes it. Another configuration's page exchange is told
+//!   the same way, by the name `page-requests` beside that configuration's lock file: under a second name
+//!   of that directory a file whose name opens as a request's or an answer's does is admitted, and that
+//!   configuration's owner removes it at its start. And the lock's own name is refused by its ASCII
 //!   case variants, while the premise of no case folding is the state directory's alone: in a keys
 //!   directory apart from it that folds names beyond ASCII, a name the directory reads as the lock's is
 //!   admitted while no entry stands under the lock's name, `init` writes the key file there, and each later
@@ -265,15 +274,17 @@ enum Unplaced {
     /// own path, where a `proc` file system is mounted at the file's name itself, or where its resolution
     /// cannot be read, as one that runs through a name that links nothing with a component behind it.
     Above(Place, PathBuf),
-    /// The path runs through an entry that `init`, `reset` or a serving owner's start removes, a link or not:
-    /// an entry of the state
-    /// directory under a name the owner uses there or under a staging name, an entry of the store
-    /// directory, or an entry of the page exchange's directory whose name opens as a request's or an
-    /// answer's does. In another configuration's state directory it is an entry under such a name. An entry under
+    /// The path runs through an entry that `init` or `reset` removes, a link or not: an entry of the state
+    /// directory under a name the owner uses there or under a staging name, or an entry of the store
+    /// directory. In another configuration's state directory it is an entry under such a name. An entry under
     /// a displaced name of the record writer is refused with them in both directories: the name is reserved
     /// whether a record of that name stands or not, and no command removes the entry. A path through such a
     /// name is refused where nothing stands under the name as well.
     Through(Place, PathBuf),
+    /// The path runs through an entry of the page exchange's directory that a serving owner's start removes,
+    /// a link or not: an entry under a name that opens as a request's or an answer's does, whether one
+    /// stands there or not, or an entry that the directory lists under such a name ([`swept`]).
+    Swept(Place, PathBuf),
     /// The path's last component is a link, which the loader does not follow: the path names no file a start
     /// reads, whatever the link names.
     Link(Place, PathBuf),
@@ -329,7 +340,12 @@ impl fmt::Display for Unplaced {
             }
             Self::Through(place, entry) => write!(
                 f,
-                "the path of {place} runs through {}, an entry under a name reserved for an owner's entries or a record write's, an entry of the store directory, or a request or an answer of the page exchange's directory, where a record write, a reset or an owner's start removes entries",
+                "the path of {place} runs through {}, an entry under a name reserved for an owner's entries or a record write's, or an entry of the store directory, where a record write or a reset removes entries",
+                entry.display()
+            ),
+            Self::Swept(place, entry) => write!(
+                f,
+                "the path of {place} runs through {}, a request or an answer of the page exchange's directory, or an entry that the directory lists as one, which an owner's start removes",
                 entry.display()
             ),
             Self::Link(place, link) => write!(
@@ -470,6 +486,40 @@ fn exchange_of(state: &HeldDirectory) -> io::Result<Option<Identity>> {
     }
 }
 
+/// Whether a serving owner's start removes the entry under `name` of `exchange`, the held directory of
+/// the page exchange, or would remove a file written there. The name opens as a request's or an answer's
+/// does, which is the whole judgment of a name that links nothing; or the entry under it is, by device and
+/// inode, an entry that the directory lists under such a name. The start unlinks what the directory lists
+/// (`Exchange::begin` of `bind::supervise::page`), so an entry is judged by the listing and not by the
+/// spelling a path reached it by: a directory that folds names gives a listed entry a second spelling,
+/// and an entry with two links is refused under each of them.
+///
+/// # Errors
+///
+/// The error of the listing, and of a look at `name` or at a listed name that failed otherwise than by
+/// finding nothing. Each caller refuses its path on it.
+fn swept(exchange: &HeldDirectory, name: &OsStr) -> io::Result<bool> {
+    if exchanged(name.as_bytes()) {
+        return Ok(true);
+    }
+    let numbers = |entry: &std::fs::Metadata| (entry.dev(), entry.ino());
+    let entry = match exchange.link_metadata(name) {
+        Ok(entry) => numbers(&entry),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for listed in exchange.names_where(exchanged)? {
+        match exchange.link_metadata(&listed) {
+            Ok(listed) if numbers(&listed) == entry => return Ok(true),
+            Ok(_) => {}
+            // An entry that went between the listing and the look is none the path runs through.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `dir` holds the owner lock's file, which tells a configuration's state directory: an entry of any
 /// kind under the lock's name, looked up through the held descriptor with no link followed. A directory, a
 /// link and what a mount over the name shows tell one as a regular file does. The look names no path, so
@@ -512,13 +562,65 @@ struct Places {
     locks: PathBuf,
 }
 
+impl Places {
+    /// The places of `config` on `host`, read through `held`, the state directory at the canonical path
+    /// `canonical`, with the store directory held where one stands. The admission builds its places here
+    /// and nowhere else, so what the walk of each path is held to is what this read found. The store
+    /// directory is opened through the held state directory with no link followed. One that is absent is
+    /// no store yet.
+    ///
+    /// # Errors
+    ///
+    /// `State` for a state directory whose identity cannot be read, with the store's path for an entry
+    /// under the store's name that is no directory or that cannot be opened or read, and with the
+    /// exchange's path for a look at the page exchange's name that failed otherwise than by finding
+    /// nothing.
+    fn read(
+        config: &Config,
+        (canonical, held): (&Path, &HeldDirectory),
+        host: &Host,
+    ) -> Result<(Self, Option<HeldDirectory>), Unplaced> {
+        let unheld = |_| Unplaced::State(canonical.to_path_buf());
+        let state = held.metadata().map_err(unheld)?;
+        let state = (state.dev(), state.ino());
+        let named = canonical.join(STORE_DIR);
+        let stored = match held.subdirectory(OsStr::new(STORE_DIR)) {
+            Ok(stored) => Some(stored),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Unplaced::State(named)),
+        };
+        let store = match stored.as_ref().map(HeldDirectory::metadata).transpose() {
+            Ok(store) => store.map(|store| (store.dev(), store.ino())),
+            Err(_) => return Err(Unplaced::State(named)),
+        };
+        // An owner's start removes the requests and the answers of the page exchange's directory, which the
+        // walk of each path tells by its identity, as it tells the store directory.
+        let exchange = exchange_of(held).map_err(|_| Unplaced::State(canonical.join(PAGE_NAME)))?;
+        // The staging-name check applies only in the key file's parent directory.
+        let beside = config.keys.parent().zip(config.keys.file_name());
+        let staged = beside.and_then(|(above, name)| {
+            let mut staged = name.to_owned();
+            staged.push(STAGING_SUFFIX);
+            identity(above).ok().map(|above| (above, staged))
+        });
+        let places = Self {
+            state,
+            store,
+            exchange,
+            staged,
+            locks: host.under_root(Path::new(DEVICE_LOCKS)),
+        };
+        Ok((places, stored))
+    }
+}
+
 /// The first entry the resolution of `path` reads that `init`, `reset` or a serving owner's start removes,
 /// a link or not: an entry of
 /// the state directory under a reserved name ([`reserved`]), the local records a reset unlinks and
 /// the staging names a record write unlinks among them, an entry of the store directory, whose
-/// every regular file a reset removes, an entry of the page exchange's directory whose name opens as a
-/// request's or an answer's does, each of which a serving owner removes at its start (`Exchange::begin` of
-/// `bind::supervise::page`), or the entry under the key file's staging name beside the key file,
+/// every regular file a reset removes, an entry of the page exchange's directory that a serving owner
+/// removes at its start ([`swept`]): one under a name that opens as a request's or an answer's does, and
+/// one that the directory lists under such a name, whatever name the path gives it, or the entry under the key file's staging name beside the key file,
 /// in any ASCII case. The exchange's directory is told as the store directory is, by its identity, so an
 /// entry of it is returned under whatever name the path reaches that directory. A path that runs through
 /// such an entry is
@@ -536,9 +638,29 @@ struct Places {
 /// # Errors
 ///
 /// The error of a look, `NotFound` for a name that links nothing with a component left behind it among
-/// them, of a link's read, of a directory's open or identity or of the look for the owner
-/// lock's file ([`locked`]), and `InvalidInput` behind forty links.
+/// them, of a link's read, of a directory's open or identity, of the look for the owner
+/// lock's file ([`locked`]) or of the exchange's listing ([`swept`]), and `InvalidInput` behind forty links.
 fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
+    Ok(removed_by(path, places)?.map(|(entry, _)| entry))
+}
+
+/// Who removes an entry that the walk of a path returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Remover {
+    /// `init` or `reset`, or a record write: an entry under a reserved name, an entry of the store
+    /// directory, or the entry under the key file's staging name.
+    Command,
+    /// A serving owner's start, from the page exchange's directory ([`swept`]).
+    Start,
+}
+
+/// The entry that [`removed_entry`] returns for `path`, with who removes it, so a refusal says which. An
+/// entry that both a command and a start remove is the command's.
+///
+/// # Errors
+///
+/// As [`removed_entry`].
+fn removed_by(path: &Path, places: &Places) -> io::Result<Option<(PathBuf, Remover)>> {
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()
@@ -562,10 +684,12 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
             };
             if (reserved(&part) && (within == places.state || locked(&above)?))
                 || Some(within) == places.store
-                || (Some(within) == places.exchange && exchanged(part.as_bytes()))
                 || places.staged.as_ref().is_some_and(staged)
             {
-                return Ok(Some(next));
+                return Ok(Some((next, Remover::Command)));
+            }
+            if Some(within) == places.exchange && swept(&above, &part)? {
+                return Ok(Some((next, Remover::Start)));
             }
         }
         let looked = match std::fs::symlink_metadata(&next) {
@@ -709,9 +833,10 @@ fn placed(
     }
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
     // place itself keeps the refusal that says which.
-    match removed_entry(path, places) {
+    match removed_by(path, places) {
         Ok(None) => {}
-        Ok(Some(entry)) => return Err(Unplaced::Through(place, entry)),
+        Ok(Some((entry, Remover::Command))) => return Err(Unplaced::Through(place, entry)),
+        Ok(Some((entry, Remover::Start))) => return Err(Unplaced::Swept(place, entry)),
         Err(_) => return Err(Unplaced::Above(place, path.to_path_buf())),
     }
     // The loader opens the file with no final link followed, so a path whose last component is a link names
@@ -1060,7 +1185,7 @@ impl Provision {
     /// remove; for the configuration and then for the key file, `Path`,
     /// `Staging`, `Above`, `LockName`, `Budget`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
     /// `Entry`,
-    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through` and `Link`;
+    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through`, `Swept` and `Link`;
     /// for the key file, `Unstaged`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
@@ -1076,36 +1201,8 @@ impl Provision {
         // the configuration.
         let unheld = |_| Unplaced::State(canonical.clone());
         let held = HeldDirectory::open(&canonical).map_err(unheld)?;
-        let state = held.metadata().map_err(unheld)?;
-        let state = (state.dev(), state.ino());
-        let named = canonical.join(STORE_DIR);
-        let stored = match held.subdirectory(OsStr::new(STORE_DIR)) {
-            Ok(stored) => Some(stored),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return Err(Unplaced::State(named)),
-        };
-        let store = match stored.as_ref().map(HeldDirectory::metadata).transpose() {
-            Ok(store) => store.map(|store| (store.dev(), store.ino())),
-            Err(_) => return Err(Unplaced::State(named)),
-        };
-        // An owner's start removes the requests and the answers of the page exchange's directory, which the
-        // walk of each path tells by its identity, as it tells the store directory.
-        let exchange =
-            exchange_of(&held).map_err(|_| Unplaced::State(canonical.join(PAGE_NAME)))?;
-        // The staging-name check applies only in the key file's parent directory.
-        let beside = config.keys.parent().zip(config.keys.file_name());
-        let staged = beside.and_then(|(above, name)| {
-            let mut staged = name.to_owned();
-            staged.push(STAGING_SUFFIX);
-            identity(above).ok().map(|above| (above, staged))
-        });
-        let places = Places {
-            state,
-            store,
-            exchange,
-            staged,
-            locks: host.under_root(Path::new(DEVICE_LOCKS)),
-        };
+        let (places, stored) = Places::read(config, (&canonical, &held), host)?;
+        let state = places.state;
         match removed_entry(&config.state, &places) {
             Ok(None) => {}
             Ok(Some(entry)) => return Err(Unplaced::State(entry)),

@@ -1,8 +1,9 @@
 //! The cases of the page exchange: a word's request taken once and its answer read back, two requests at
 //! once, the requests the owner's side removes with no answer, what its start removes, a word that no owner
 //! answers, a directory of another mode, a start over a held state directory that was renamed away, and a
-//! state directory that carries the set-group-ID bit.
-//! Each case stands in a state directory of its own. A word's
+//! start under a state directory that carries the set-group-ID bit.
+//! Each case stands in a state directory of its own, of mode 0700 whole, whatever bits the scratch
+//! directory above it would hand down. A word's
 //! clock is the case's, and the case plays the other side inside the word's pause, between two of its
 //! looks, so no case waits on a thread or on real time.
 
@@ -13,23 +14,37 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::super::super::fixture::temp_base;
+use super::super::super::fixture::{euid, temp_base};
 use super::super::super::held_directory::HeldDirectory;
-use super::{
-    DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked, private_directory,
-};
+use super::{DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked};
 
 /// A reading's three lines, as an answer holds them.
 const PAGE: &str = "{\"page\":\"open\",\"asked_us\":1,\"returned_us\":2,\"sequence\":1}\n{\"page_read_latency\":[]}\n{\"page_write_latency\":[]}\n";
 
-/// A private directory of the case's own, which stands for a state directory.
+/// A private directory of the case's own, which stands for a state directory. Its mode is set to 0700
+/// whole behind its creation: a directory made under a scratch directory that carries the set-group-ID bit
+/// inherits that bit, and a case that is not about the bit stands under a parent of ordinary mode.
 fn state(tag: &str) -> PathBuf {
-    crate::scratch::own_dir(&temp_base(), tag, 0o700)
+    let state = crate::scratch::own_dir(&temp_base(), tag, 0o700);
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).expect("the directory's mode");
+    state
 }
 
 /// The state directory at `state`, held, as an owner's start is handed the one its lock holds.
 fn held(state: &Path) -> HeldDirectory {
     HeldDirectory::open(state).expect("the state directory is held")
+}
+
+/// A word's clock that reads `first_us` and stands one second further at each later read. A word's
+/// deadline is its first reading and five seconds, so a word that no answer reaches ends its wait, and its
+/// case, at the ninth reading.
+fn stepping(first_us: u64) -> impl FnMut() -> Option<u64> {
+    let mut next_us = first_us;
+    move || {
+        let now_us = next_us;
+        next_us += 1_000_000;
+        Some(now_us)
+    }
 }
 
 /// The names of the entries of `dir`, sorted.
@@ -92,7 +107,7 @@ fn a_word_s_request_is_taken_once_and_its_answer_comes_back_whole() {
             assert_eq!(placed, (0o600, vec![answer.clone()]));
         }
     };
-    let answered = asked(&state, ("span-1", Edge::Open), || Some(40_000_000), serve);
+    let answered = asked(&state, ("span-1", Edge::Open), stepping(40_000_000), serve);
     assert_eq!(answered.expect("an answer"), PAGE.as_bytes());
     let request = Request {
         id,
@@ -139,7 +154,7 @@ fn two_requests_at_once_are_handed_on_by_their_deadlines_and_each_gets_its_own_a
                 .push((request.run, request.edge, request.deadline_us));
         }
     };
-    let answered = asked(&state, ("span-1", Edge::Open), || Some(95_000_000), serve);
+    let answered = asked(&state, ("span-1", Edge::Open), stepping(95_000_000), serve);
     assert_eq!(answered.expect("an answer"), b"{\"answers\":\"span-1\"}\n");
     let handed = [
         ("span-2".to_owned(), Edge::Close, 99_999_999),
@@ -254,12 +269,16 @@ fn a_request_that_is_cut_of_another_form_or_under_another_name_is_removed_and_ne
 /// request and answer that stands in it, staging entries of either among them, and no other entry. A
 /// directory that others can read, and a file under the directory's name, refuse both sides with every
 /// entry left; a word reads a state directory with no exchange directory as one no owner has served. A
-/// start that kept an earlier incarnation's request would answer it under a later driver's numbers.
+/// start that kept an earlier incarnation's request would answer it under a later driver's numbers. Each
+/// word of the case is refused ahead of its first pause, so a pause fails the case at once: a word that
+/// took a refused directory would otherwise look for its answer for ever on the case's clock, which stands
+/// still.
 #[test]
 fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_mode_refuses_both_sides()
  {
     let state = state("page-start");
-    let silent = || asked(&state, ("span-1", Edge::Open), || Some(1), |_| ());
+    let unpaused = |_: Duration| panic!("a word that is refused pauses");
+    let silent = || asked(&state, ("span-1", Edge::Open), || Some(1), unpaused);
     assert!(matches!(silent(), Err(Unanswered::Absent)), "no directory");
     drop(Exchange::begin(&held(&state)).expect("the owner's side begins"));
     let exchange = state.join(DIRECTORY_NAME);
@@ -314,7 +333,8 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
 /// took it and answered nothing; and the unlink's error, where the entry under the request's name is a
 /// directory that the case put there. A clock that gives no reading at a look ends the wait there, with an
 /// outcome of its own and after no pause, and is no wait that ran to its end. A clock that gives no
-/// reading for the deadline and a run of another form place nothing. A word that returned an answer it did
+/// reading for the deadline and a run of another form place nothing, and a pause of such a word fails the
+/// case at once. A word that returned an answer it did
 /// not read, left its request for a later owner, read a clock with no reading as a wait that passed, or
 /// said that an owner took a request whose withdrawal failed, would fail here.
 #[test]
@@ -371,11 +391,13 @@ fn a_word_that_no_owner_answers_withdraws_its_request_and_says_what_the_withdraw
         "{unread:?}"
     );
     assert_eq!((reads.get(), names(&exchange)), (2, Vec::new()));
-    let unread = asked(&state, ("span-1", Edge::Open), || None, |_| ());
+    // A word that is refused ahead of its request places nothing and pauses nowhere.
+    let refused_pause = |_: Duration| panic!("a word that is refused pauses");
+    let unread = asked(&state, ("span-1", Edge::Open), || None, refused_pause);
     assert!(matches!(unread, Err(Unanswered::Refused(_))), "{unread:?}");
     let named = |error: &io::Error| error.kind() == io::ErrorKind::InvalidInput;
     for run in ["", "Span", "span_1", &"s".repeat(65)] {
-        let refused = asked(&state, (run, Edge::Open), || Some(1), |_| ());
+        let refused = asked(&state, (run, Edge::Open), || Some(1), refused_pause);
         assert!(
             matches!(&refused, Err(Unanswered::Refused(error)) if named(error)),
             "{run:?}: {refused:?}"
@@ -421,18 +443,23 @@ fn the_owner_s_side_begins_in_the_directory_it_holds_and_not_in_the_one_under_it
     fs::remove_dir_all(base).expect("the case's directory is removed");
 }
 
-/// Both sides take the exchange of a state directory that carries the set-group-ID bit, which the admission
-/// of a state directory does not judge. Under a state directory of mode 02700 the directory that the
-/// owner's start makes inherits the bit and reads 02700; the start holds it, and a word placed by the
-/// command's side gets the answer the owner's side wrote. The bit opens the directory to no group: at the
-/// modes 02750 and 0750 the same directory refuses both sides. The rule is one over a mode and two users:
-/// the permission bits 0700 and the state directory's user, whatever bits stand above them, so a directory
-/// of another user is refused at each of those modes. The rule is asked by its numbers there, since a
-/// caller with no capability over a second user can give no directory away. A hold that judged the bits
-/// above the permission bits would refuse the directory its own start made, and one that dropped the
-/// group's bits or the user with them would take a directory that a group reads or that another user owns.
+/// An owner's start sets the mode 0700, whole, on the exchange's directory that it has just made, and sets
+/// no mode on one that stood. Under a state directory of mode 02700, which the admission of a state
+/// directory takes, a directory that is made inherits the set-group-ID bit. The start's directory reads
+/// 0700 all the same, both sides hold it, and a word gets the answer the owner's side wrote. The word's
+/// clock steps a second a read, so a word that no owner's side answered would end its wait, and the case,
+/// with no answer. A directory that stands under the exchange's name at the modes 02700, 01700, 04700,
+/// 02750 and 0750
+/// refuses both sides, as every mode but 0700 does, and keeps its mode and its entry: the start sets a mode
+/// only behind its own creation. A word that is refused pauses nowhere, and a pause there fails the case
+/// at once. The hold is also asked with the user that the case states: the state directory's user, as the
+/// standard library reads it, holds the directory and is the user its files are held to, and the user one
+/// above it, and root where the case does not run as root, are refused the same directory. A start that
+/// left the inherited bit would refuse the directory it had made, and so would the word; one that set the
+/// mode on a directory that stood would take a directory whose mode no start of this owner made; and a
+/// hold that compared the directory's user with itself would take the directory for a stranger.
 #[test]
-fn both_sides_take_a_state_directory_of_mode_02700_and_refuse_a_group_s_access_and_another_user() {
+fn a_start_sets_the_mode_0700_whole_on_the_exchange_it_makes_and_no_mode_on_one_that_stood() {
     let state = state("page-setgid");
     let mode = |path: &Path| fs::metadata(path).expect("an entry").mode() & 0o7777;
     let set = |path: &Path, mode: u32| {
@@ -442,7 +469,11 @@ fn both_sides_take_a_state_directory_of_mode_02700_and_refuse_a_group_s_access_a
     assert_eq!(mode(&state), 0o2700, "the state directory keeps the bit");
     let owner = Exchange::begin(&held(&state));
     let exchange = state.join(DIRECTORY_NAME);
-    assert_eq!(mode(&exchange), 0o2700, "the directory inherits the bit");
+    assert_eq!(
+        mode(&exchange),
+        0o700,
+        "the start's directory carries no inherited bit"
+    );
     let serve = |_: Duration| {
         let owner = owner.as_ref().expect("the owner's side");
         if let Some(request) = owner.take() {
@@ -451,39 +482,86 @@ fn both_sides_take_a_state_directory_of_mode_02700_and_refuse_a_group_s_access_a
                 .expect("the answer is placed");
         }
     };
-    let answered = asked(&state, ("span-1", Edge::Open), || Some(40_000_000), serve);
+    let answered = asked(&state, ("span-1", Edge::Open), stepping(40_000_000), serve);
     let taken = (
         owner.as_ref().map(drop).map_err(io::Error::kind),
         answered.map_err(|unanswered| format!("{unanswered:?}")),
     );
     assert_eq!(taken, (Ok(()), Ok(PAGE.as_bytes().to_vec())));
-    for shared in [0o2750, 0o750] {
-        set(&exchange, shared);
+    drop(owner);
+    let left = "request-1-1";
+    by_hand(&exchange, left, "left by an earlier incarnation\n", 0o600);
+    let unpaused = |_: Duration| panic!("a word that is refused pauses");
+    for stood in [0o2700, 0o1700, 0o4700, 0o2750, 0o750] {
+        set(&exchange, stood);
         let begun = Exchange::begin(&held(&state))
             .map(drop)
             .map_err(|error| error.kind());
-        assert_eq!(begun, Err(io::ErrorKind::PermissionDenied), "{shared:o}");
-        let word = asked(&state, ("span-1", Edge::Open), || Some(1), |_| ());
+        assert_eq!(begun, Err(io::ErrorKind::PermissionDenied), "{stood:o}");
+        let word = asked(&state, ("span-1", Edge::Open), || Some(1), unpaused);
         let refused = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
         assert!(
             matches!(&word, Err(Unanswered::Refused(error)) if refused(error)),
-            "{shared:o}: {word:?}"
+            "{stood:o}: {word:?}"
+        );
+        assert_eq!(
+            (mode(&exchange), names(&exchange)),
+            (stood, vec![left.to_owned()]),
+            "{stood:o}: the directory that stood keeps its mode and its entry"
         );
     }
-    // The rule by its numbers, over a directory's mode with its file type, its owner and the state
-    // directory's user.
-    const USER: u32 = 1000;
-    for above in [0o040000, 0o042000, 0o041000, 0o044000] {
-        assert!(private_directory(above | 0o700, USER, USER), "{above:o}");
-        assert!(!private_directory(above | 0o750, USER, USER), "{above:o}");
-        assert!(!private_directory(above | 0o701, USER, USER), "{above:o}");
-        assert!(!private_directory(above | 0o500, USER, USER), "{above:o}");
-        for stranger in [0, USER + 1] {
-            assert!(
-                !private_directory(above | 0o700, stranger, USER),
-                "{above:o} of {stranger}"
-            );
+    // The hold with the user the case states, over the directory at mode 0700 again.
+    set(&exchange, 0o700);
+    let user = fs::metadata(&state).expect("the state directory").uid();
+    let begun = Exchange::begin(&held(&state)).map(|begun| begun.user);
+    assert_eq!(begun.map_err(|error| error.kind()), Ok(user));
+    let held_to = |stated: u32| {
+        let hold = Exchange::held_of(&held(&state), stated);
+        hold.map(|hold| hold.user).map_err(|error| error.kind())
+    };
+    assert_eq!(held_to(user), Ok(user), "the state directory's user");
+    for stranger in [user + 1, 0] {
+        if stranger != user {
+            let refused = Err(io::ErrorKind::PermissionDenied);
+            assert_eq!(held_to(stranger), refused, "the user {stranger}");
         }
     }
+    fs::remove_dir_all(state).expect("the case's directory is removed");
+}
+
+/// The word's withdrawal of its own request is an attempt by one unlink. Where the directory refuses that
+/// unlink, the request stands behind the word, and the word says that the withdrawal failed and with what
+/// error. The case takes the write permission of the exchange's directory away inside the word's first
+/// pause, behind the word's open of it, so no owner's side and no word can remove an entry, and gives it
+/// back behind the word. The word's wait runs to its end with no answer, its outcome carries the refused
+/// unlink, and its own request, of the five lines of its form, is the directory's one entry. The case
+/// asserts nothing where it runs as root, whom no permission of a directory refuses. A word that said its
+/// request was withdrawn, or gone, over an unlink that was refused would fail here.
+#[test]
+fn a_word_whose_withdrawal_the_directory_refuses_leaves_its_request_standing_and_says_so() {
+    let state = state("page-refused-unlink");
+    drop(Exchange::begin(&held(&state)).expect("the owner's side begins"));
+    if euid() == 0 {
+        fs::remove_dir_all(state).expect("the case's directory is removed");
+        return;
+    }
+    let exchange = state.join(DIRECTORY_NAME);
+    let set = |mode: u32| {
+        fs::set_permissions(&exchange, fs::Permissions::from_mode(mode))
+            .expect("the directory's mode");
+    };
+    let clock = stepping(40_000_000);
+    let unwithdrawn = asked(&state, ("span-1", Edge::Open), clock, |_| set(0o500));
+    set(0o700);
+    let refused = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+    assert!(
+        matches!(&unwithdrawn, Err(Unanswered::Silent(Withdrawn::Failed(error))) if refused(error)),
+        "{unwithdrawn:?}"
+    );
+    let own = format!("request-45000000-{}", std::process::id());
+    assert_eq!(names(&exchange), std::slice::from_ref(&own));
+    let left = fs::read_to_string(exchange.join(&own)).expect("the request");
+    let id = format!("45000000-{}", std::process::id());
+    assert_eq!(left, form(&id, "span-1", "open", 45_000_000));
     fs::remove_dir_all(state).expect("the case's directory is removed");
 }

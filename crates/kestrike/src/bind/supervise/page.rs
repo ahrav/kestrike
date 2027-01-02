@@ -3,10 +3,8 @@
 //! which that owner hands its answer back. The module holds both sides and opens no device: the reading
 //! itself is the ask's (`storage::device::page_reading`), which the owner's serving turns run.
 //!
-//! The directory is [`DIRECTORY_NAME`] in the state directory, of the permission bits `0o700` and of the
-//! state directory's user. The bits of its mode above `0o777` are not judged, as the admission of a state
-//! directory judges none of them: a directory that is made under a state directory of mode `0o2700`
-//! inherits the set-group-ID bit. A request is the file `request-ID` and its answer the file `answer-ID`. `ID` is the request's
+//! The directory is [`DIRECTORY_NAME`] in the state directory, of mode `0o700` and of the state directory's
+//! user. A request is the file `request-ID` and its answer the file `answer-ID`. `ID` is the request's
 //! deadline and the asking process's ID, joined by a hyphen, so two words that ask at once place two names.
 //! A request holds five lines, `form 1`, `id ID`, `run NAME`, `at open` or `at close`, and `deadline_us N`:
 //! `NAME` is 1 to 64 lower-case letters, digits and hyphens, and `N` a reading of the boot clock in
@@ -30,7 +28,18 @@
 //!   directory it is handed, the one its caller holds the owner lock of, and looks no path up. A state
 //!   directory that was renamed behind its lock is still the one the start works in, and a directory that
 //!   took its path keeps every entry. The word's side holds no lock and opens the state directory by its
-//!   path.
+//!   path, so it reaches whichever exchange that path names at its open, with whatever owner's side serves
+//!   that one. The lock covers the state directory and not the directory under the exchange's name: that
+//!   each state directory has a directory of its own there, one that no other state directory shows under
+//!   that name, as a mount over the name would, is a premise that no code checks. Two state directories
+//!   that show one directory there share its requests, and the start of each removes what stands in it.
+//! - MADE-AT-0700: the owner's start sets the mode `0o700`, whole, on a directory that it has just made,
+//!   through a descriptor of that directory: a directory made under a state directory that carries the
+//!   set-group-ID bit inherits the bit, and a creation's mode passes through the process's umask. The
+//!   start sets no mode on a directory that stood, which is held to the rule as it stands and refused
+//!   under any other mode. The descriptor is opened by the name right behind the creation, with no link
+//!   followed; a directory that the same user puts under the name between the two is not told from the
+//!   one the start made.
 //! - NO-ANSWER-TO-THE-UNREAD: a request that is cut, of another form, under another name than its `id`
 //!   or otherwise not the text [`Request`] writes is removed and handed to nobody.
 //! - OWN-REQUEST-GONE: the word's side withdraws its own request at its end, by an unlink. Where no answer
@@ -46,9 +55,10 @@
 //! deadline and remove any file; the directory is held to the state directory's user and to no group.
 
 use std::ffi::{OsStr, OsString};
+use std::fs::Permissions;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -157,14 +167,6 @@ fn private(meta: &std::fs::Metadata, user: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == user
 }
 
-/// Whether a directory of the mode `mode` that `owner` owns is the exchange's under a state directory of
-/// `user`: its permission bits, the ones under `0o777`, are `0o700`, and `owner` is `user`. The admission
-/// of a state directory holds that directory to the same bits and judges none above them, so neither does
-/// this rule.
-fn private_directory(mode: u32, owner: u32, user: u32) -> bool {
-    mode & 0o777 == 0o700 && owner == user
-}
-
 /// Writes `bytes` as the file `name` of `directory` through the private record writer (WHOLE-FILES).
 ///
 /// # Errors
@@ -200,12 +202,22 @@ impl Exchange {
     /// # Errors
     ///
     /// The lookup's error, `NotFound` where no entry stands under the name, and `PermissionDenied` for a
-    /// directory whose permission bits are not `0o700` or of another user than the state directory's
-    /// ([`private_directory`]).
+    /// directory of another mode than `0o700` or of another user than the state directory's.
     fn held(state: &HeldDirectory) -> io::Result<Self> {
+        let user = state.metadata()?.uid();
+        Self::held_of(state, user)
+    }
+
+    /// The exchange's directory in the held state directory `state`, held to `user`, the user that
+    /// [`held`](Self::held) reads of the state directory.
+    ///
+    /// # Errors
+    ///
+    /// As [`held`](Self::held), with `user` in the place of the state directory's user.
+    fn held_of(state: &HeldDirectory, user: u32) -> io::Result<Self> {
         let directory = state.subdirectory(OsStr::new(DIRECTORY_NAME))?;
-        let (own, user) = (directory.metadata()?, state.metadata()?.uid());
-        if !private_directory(own.mode(), own.uid(), user) {
+        let own = directory.metadata()?;
+        if own.mode() & 0o7777 != 0o700 || own.uid() != user {
             let refused = format!(
                 "the directory {DIRECTORY_NAME} is not of mode 0700 and of its state directory's user"
             );
@@ -215,18 +227,25 @@ impl Exchange {
     }
 
     /// The owner's side at its start, over the held state directory `state`, the one its caller holds the
-    /// owner lock of: it makes the directory where none stands and removes every request and answer in it,
+    /// owner lock of: it makes the directory where none stands, sets the mode of the directory it made
+    /// (MADE-AT-0700), and removes every request and answer in it,
     /// staging entries of either among them (NOTHING-OLDER). It looks no path up, so it works in the
     /// directory `state` holds, whatever stands under that directory's path by then (HELD-START).
     ///
     /// # Errors
     ///
-    /// The error of the directory's creation, of its hold ([`held`](Self::held)), of its listing or of a
+    /// The error of the directory's creation, of the open or the mode of the directory it made, of its
+    /// hold ([`held`](Self::held)), of its listing or of a
     /// removal that failed otherwise than by finding nothing.
     pub fn begin(state: &HeldDirectory) -> io::Result<Self> {
-        match state.make_directory(OsStr::new(DIRECTORY_NAME), 0o700) {
-            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-            _ => {}
+        let name = OsStr::new(DIRECTORY_NAME);
+        match state.make_directory(name, 0o700) {
+            Ok(()) => {
+                let made = state.subdirectory(name)?.readable()?;
+                made.set_permissions(Permissions::from_mode(0o700))?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
         let begun = Self::held(state)?;
         for name in begun.directory.names_where(exchanged)? {

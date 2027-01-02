@@ -1,4 +1,4 @@
-# 2027-01-01. An owner's start cleans the page exchange of the state directory that its lock holds, the admission refuses a file that start would remove, and the exchange judges a directory's permission bits alone
+# 2027-01-01. An owner's start cleans the page exchange of the state directory that its lock holds, the admission refuses an entry that start would remove, and the start sets the mode of the exchange it makes
 
 ## Which directory an owner's start cleans
 
@@ -23,82 +23,133 @@ through its held directory for the same reason.
 What it changes: an owner whose state directory was renamed behind its
 lock cleans and serves the exchange of the directory it locked. The word
 `page` holds no lock and opens the state directory by the configured
-path, as before, so behind such a rename it reads the directory under
-that path, meets no owner's side there and ends with no answer.
+path, as before. It reaches whichever exchange that path names when the
+word opens it: where an exchange stands there, the word places its
+request in it, and the owner's side that serves that exchange takes the
+request.
+
+What it rests on: the owner lock covers the state directory and not the
+directory under the name `page-requests`. That each state directory has
+a directory of its own there is a premise, and no code checks it. Two
+state directories that show one directory under that name, as a mount
+over the name would, share its requests. The start of each removes what
+stands in it, a request placed through one can be answered by the other's
+owner, and a run's opening page can then come from the other's volume. A
+`page-requests` directory of its own for each state directory is the
+operator's to keep, and `docs/runbooks/failover/RB-activation.md` says so.
 
 Not shown: the case holds a directory, renames it and puts a second one
 under its path, each with a request and an answer, and reads the two
-listings behind the start. The line that hands the helper the lock's
-directory is held by the text of the owner's file. No owner was run on a
-device for this decision.
+listings behind the start. No case puts two state directories over one
+exchange. The line that hands the helper the lock's directory is held by
+the text of the owner's file. No owner was run on a device for this
+decision.
 
-## What the admission refuses, and why by identity
+## What the admission refuses, and why by the entry
 
 The admission of a lab configuration's places (`Provision::admitted` of
 `crates/kestrike/src/host/provision.rs`) refuses a configuration or a key
 file whose path runs through an entry of the page exchange's directory
-under a name that opens with `request-` or `answer-`. It reads the
-device and the inode of the directory `page-requests` through the held
-state directory, with no link followed, and its walk of each path
-compares them with each directory the path runs through, as it compares
-the store directory's. Where no directory stands under the exchange's
-name there is none to compare. The refusal is the one the admission has
-for a path through an entry that is removed, with the entry's path, and
-its sentence now names the exchange and an owner's start beside a record
-write and a reset.
+that an owner's start removes. It reads the device and the inode of the
+directory `page-requests` through the held state directory, with no link
+followed, and its walk of each path compares them with each directory the
+path runs through, as it compares the store directory's. Where no
+directory stands under the exchange's name there is none to compare.
 
-Reason: an owner's start unlinks every entry of that directory whose
-name opens so, whatever the entry is, so a key file or a configuration
-there goes with the next start. Under the state directory's own entry the
-name `page-requests` already refuses the path. A second name of the same
-directory, as a mount gives one, shows neither that name nor the state
-directory above it, and the device and the inode are what the two names
-share. The store directory is told the same way for the same reason.
+In that directory the walk judges the entry and not the path's spelling
+of it (`swept`). A name that opens with `request-` or `answer-` is
+refused whether an entry stands under it or not. Under any other name
+the walk looks the entry up, lists the directory for the names that open
+so, and refuses the entry where it is one of the listed ones by device
+and inode. A listing or a look that fails refuses the path. The refusal
+has a sentence of its own, with the entry's path: the path runs through
+a request or an answer of the page exchange's directory, or an entry
+that the directory lists as one, which an owner's start removes. The
+sentence of a path through an entry that `init` or `reset` removes
+reads as it did.
+
+Reason: an owner's start unlinks every entry that the directory lists
+under a name that opens so, whatever the entry is, so a key file or a
+configuration there goes with the next start. Under the state
+directory's own entry the name `page-requests` already refuses the path.
+A second name of the same directory, as a mount gives one, shows neither
+that name nor the state directory above it, and the device and the inode
+are what the two names share. The store directory is told the same way
+for the same reason. A rule on the path's spelling alone is not enough
+there: the state directory's premise of no case folding does not cover a
+directory that is mounted over the exchange's name. In one that folds
+names, a key file stored as `request-keys` and named by the
+configuration as `REQUEST-keys` passed such a rule, the owner's start
+loaded it, and that start's helper then removed it.
 
 What it costs: a file named so in a directory that is the exchange by
 its numbers is refused by each lab word that takes the admission, `init`,
 `reset` and the owner's own `run` among them, where before it was
-admitted and lost at the owner's next start. `principals.1` and every
-other name there are admitted as before.
+admitted and lost at the owner's next start. An entry that has a second
+link under a request's or an answer's name in that directory is refused
+under each of its names, though a start removes the listed name alone.
+`principals.1` and every other name there are admitted as before.
 
-Not shown: the case mounts nothing. It gives the walk the identity of an
-ordinary directory as the exchange's, and it reads the admission's own
-reading of the identity in a state directory: a directory, a name that
-links nothing, a file and a link. No case shows the exchange under a
-second name of a real mount. An exchange that an owner's start makes
-behind the admission was compared with no path, as a store directory
-made behind it is not.
+What it leaves: a name that links nothing has no numbers, so a file that
+`init` has yet to write is judged by its spelling alone. In an exchange's
+directory that gives a name a second spelling, such a file can be
+admitted under a spelling that the directory then lists as a request's.
+An exchange that an owner's start makes behind the admission was
+compared with no path, as a store directory made behind it is not.
 
-## Which bits of the mode the exchange judges
+Not shown: the case mounts nothing and no directory of it folds names.
+It takes the places from the function that the admission builds them
+with, gives the exchange its second name by a rename behind that read,
+and gives one entry two spellings by a second link. It reads the
+admission's own reading of the identity in a state directory: a
+directory, a name that links nothing, a file and a link. No case shows
+the exchange under a second name of a real mount, or in a directory that
+folds names.
 
-Both sides of the exchange hold its directory to the permission bits
-`0700`, the bits of its mode under `0777`, and to the state directory's
-user (`Exchange::held` of `crates/kestrike/src/bind/supervise/page.rs`).
-The bits above them, the set-user-ID, set-group-ID and sticky bits, are
-not judged. The rule is the one the admission of a state directory has
-for that directory's mode (`admitted_directory` of
-`crates/kestrike/src/bind/authority.rs`), so the state directory and its
-child are held to one rule. A request and an answer stay held to the
-whole mode `0600`, as before.
+## The mode of the exchange's directory, and who sets it
 
-Reason: the exchange compared the whole mode with `0700`. A state
-directory of mode `02700` passes its admission, and a directory made
-under it inherits the set-group-ID bit, so the owner's start refused the
-directory it had just made, and the word `page` refused it as well: no
-page was answered under such a state directory. The bit gives a group no
-access to the directory. It decides the group of what is made there, and
-each file of the exchange is made at mode `0600`.
+Both sides of the exchange hold its directory to the mode `0700`, whole,
+and to the state directory's user (`Exchange::held` of
+`crates/kestrike/src/bind/supervise/page.rs`), as before. An owner's
+start that makes the directory now sets that mode on it, whole, through
+a descriptor of the directory it has just made. It sets no mode on a
+directory that stood.
 
-What it keeps: a directory that its group or others can access, one
-whose owner lacks a permission bit and one of another user than the
-state directory's are refused by both sides, as before, and the refusal's
-words are unchanged.
+Reason: a state directory of mode `02700` passes its admission, and a
+directory made under it inherits the set-group-ID bit. The owner's start
+refused the directory it had just made, and the word `page` refused it
+as well: no page was answered under such a state directory. The fault
+was the mode of the directory that the start made, so it is cured where
+that mode is made. The rule on the directory stays whole. A comparison
+of the permission bits alone would also take a directory that stands
+there with the set-user-ID, the set-group-ID or the sticky bit from
+another hand, and a mode set on a directory that stood would take one
+that no start of this owner made.
+
+What an operator sees: the two acts are two calls. A start that ends
+between the making of the directory and the setting of its mode leaves a
+directory of the inherited mode, and each later start refuses it, as
+each start did under such a state directory before this decision. The
+owner says on standard error that the page helper refuses its directory
+and that no page is answered, and serves on. The word `page` ends with
+status 1 and says that the directory is not of mode 0700 and of its
+state directory's user. `docs/runbooks/failover/RB-activation.md` says
+what to read and to do then.
+
+What it leaves: the descriptor is opened by the name right behind the
+creation, with no link followed. A directory that the same user puts
+under the name between the two calls is not told from the one the start
+made.
 
 Not shown: the case makes a state directory of mode `02700`, lets the
-start make the exchange, asks a word through it and sets the exchange to
-`02750` and `0750`. No case gives a directory to another user, which
-takes a capability over a second user; the rule's refusal of another
-user is asked by its numbers.
+start make the exchange, reads its mode as `0700` and asks a word
+through it. It then sets the exchange to `02700`, `01700`, `04700`,
+`02750` and `0750`
+with an entry in it, and reads the refusal of both sides and the mode
+and the entry behind each refused start. No case gives a directory to
+another user, which takes a capability over a second user; the hold is
+asked with a user that the case states. No case ends a start between the
+two calls.
 
 ## What this adds to
 
@@ -107,8 +158,13 @@ that opens "A lab build of the owner's program answers
 `kestrike-owner page --config FILE --run NAME --at open|close`". That
 entry says that the exchange is files of the state directory's
 `page-requests`, of mode 0700 and the state directory's user, and that
-the owner's side removes every request and answer at its start. The
-directory's rule is now the third part's, the permission bits 0700 with
-the bits above them not judged, and the start's removals are in the
-directory of the first part, the one the owner lock holds. The rest of
-that entry stands.
+the owner's side removes every request and answer at its start. Both
+sentences stand. The start's removals are in the directory of the first
+part, the one the owner lock holds, and the start sets the mode of a
+directory that it makes. The rest of that entry stands.
+
+What the three parts do not touch: how a request and its answer are
+told to belong together. A request's `ID` is its deadline and its word's
+process ID, and an answer that the owner's side writes behind its word's
+last look stands until that owner's next start. Both are as that entry
+and the exchange's own text leave them.

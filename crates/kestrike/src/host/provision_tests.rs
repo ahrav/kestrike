@@ -2213,18 +2213,34 @@ fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
     }
 }
 
-/// PLACES-BEFORE-LOCK: an entry of the page exchange's directory whose name opens as a request's or an
-/// answer's does is one that a serving owner removes at its start, and the admission refuses a file of the
-/// configuration there. The exchange is told by its directory's device and inode. The case gives the walk
-/// the identity of the files' directory as the exchange's: `request-keys` and `answer-keys` there are
-/// returned by the walk and refused as a path through an entry that is removed, in the refusal's own
-/// words, and `principals.1`, which no start removes, is admitted. The same two names are admitted where
-/// the admission holds no exchange and where the exchange is another directory. The identity is read
-/// through the held state directory with no link followed: a directory under the exchange's name gives its
-/// own numbers, and a name that links nothing, a file under it and a link to the files' directory give
-/// none. A walk that told the exchange by the state directory's entry `page-requests` alone would admit a
-/// key file that an owner's start removes through another name of that directory, and a reading that
-/// followed the link would refuse the files of a directory that no start cleans.
+/// PLACES-BEFORE-LOCK: an entry of the page exchange's directory that a serving owner removes at its start
+/// is refused as a file of the configuration, and so is a path through one. The places are the
+/// admission's own: the case calls the function that builds them, for the rig's configuration and over
+/// the rig's state directory, and reads the exchange's identity in what it returns. That identity is read
+/// through the held state directory with no link followed: a directory under the exchange's name gives
+/// its own numbers, and a name that links nothing, a file under it and a link to a directory give none.
+///
+/// A case mounts nothing, so it gives the exchange its second name by a rename behind the places' read:
+/// under `second` of the files directory the directory is the exchange by its numbers and shows neither
+/// the name `page-requests` nor the state directory above it. There `request-keys` and `answer-keys`,
+/// which stand, and `request-new`, which links nothing, are returned by the walk and refused as a path
+/// through an entry that an owner's start removes, in that refusal's own sentence; a path through an entry
+/// that a command removes has another sentence, and the case holds both to their words. `principals.1`, which stands, and
+/// `Request-new`, which links nothing, are names that no start removes and are admitted.
+///
+/// A start removes what the directory lists under a request's or an answer's name, whatever spelling a
+/// path reached that entry by. No directory of a case folds names, so the case gives one entry two
+/// spellings by a second link: `REQUEST-keys` is the file that the directory lists as `request-keys`, and
+/// `REQUEST-way` is the link that it lists as `request-way`. The key file and the configuration under
+/// `REQUEST-keys` and a key file through `REQUEST-way` are refused. A directory whose listing is refused
+/// refuses a path through it. Under places that were read while no directory stood under the exchange's
+/// name, and under places whose exchange is another directory, each of those names is admitted.
+///
+/// A walk that told the exchange by the state directory's entry `page-requests` alone would admit a key
+/// file that an owner's start removes through another name of that directory; one that judged the path's
+/// spelling and not the entry would admit `REQUEST-keys` and `REQUEST-way`; an admission that read the
+/// identity and held its walk to none would admit each refused name; and a reading that followed the link
+/// would refuse the files of a directory that no start cleans.
 #[test]
 fn a_file_that_an_owner_s_start_would_remove_from_the_page_exchange_is_refused_by_the_directory_s_identity()
  {
@@ -2232,56 +2248,104 @@ fn a_file_that_an_owner_s_start_would_remove_from_the_page_exchange_is_refused_b
     let state = fs::canonicalize(rig.state.path("")).unwrap();
     let files = fs::canonicalize(rig.files.path("")).unwrap();
     let user = user().unwrap();
-    let places = |exchange: Option<&Path>| Places {
-        state: identity(&state).unwrap(),
-        store: None,
-        exchange: exchange.map(|exchange| identity(exchange).unwrap()),
-        staged: None,
-        locks: PathBuf::new(),
-    };
-    let judged = |name: &str, places: &Places| {
-        let path = files.join(name);
-        let walked = removed_entry(&path, places).map_err(|error| error.kind());
-        (
-            walked,
-            placed(Place::Keys, &path, places, user, &[]).map(drop),
-        )
-    };
-    let admitted = (Ok(None), Ok(()));
-    for name in ["request-keys", "answer-keys"] {
-        let through = files.join(name);
-        let refused = Err(Unplaced::Through(Place::Keys, through.clone()));
-        let removed = (Ok(Some(through)), refused);
-        assert_eq!(judged(name, &places(Some(&files))), removed, "{name}");
-        assert_eq!(judged(name, &places(None)), admitted, "{name}, no exchange");
-        let elsewhere = judged(name, &places(Some(&state)));
-        assert_eq!(elsewhere, admitted, "{name}, another exchange");
-    }
-    assert_eq!(judged("principals.1", &places(Some(&files))), admitted);
-    let through = files.join("request-keys");
-    assert_eq!(
-        Unplaced::Through(Place::Keys, through.clone()).to_string(),
-        format!(
-            "the path of the principal key file runs through {}, an entry under a name reserved for an \
-             owner's entries or a record write's, an entry of the store directory, or a request or an \
-             answer of the page exchange's directory, where a record write, a reset or an owner's start \
-             removes entries",
-            through.display()
-        )
-    );
-    // The admission's own reading of the exchange's identity, in the rig's state directory.
+    let (_, config) = rig.configured("owner.conf", &files.join("principals.1"), &[]);
     let held = HeldDirectory::open(&state).unwrap();
+    // The places as the admission builds them, and its own reading of the exchange's identity.
+    let built = || {
+        let places = Places::read(&config, (&state, &held), &Host::system());
+        places.map(|(places, _)| places).expect("the places")
+    };
     let read = || exchange_of(&held).map_err(|error| error.kind());
     let exchange = state.join("page-requests");
+    let private = |dir: &Path| fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
     assert_eq!(read(), Ok(None), "a name that links nothing");
+    let unheld = built();
+    assert_eq!(unheld.exchange, None, "places with no exchange");
     fs::write(&exchange, b"a file under the exchange's name").unwrap();
     assert_eq!(read(), Ok(None), "a file under the name");
     fs::remove_file(&exchange).unwrap();
     symlink(&files, &exchange).unwrap();
     assert_eq!(read(), Ok(None), "a link to a directory under the name");
     fs::remove_file(&exchange).unwrap();
-    fs::DirBuilder::new().mode(0o700).create(&exchange).unwrap();
-    assert_eq!(read(), Ok(Some(identity(&exchange).unwrap())));
+    private(&exchange);
+    let numbers = identity(&exchange).unwrap();
+    assert_eq!(read(), Ok(Some(numbers)));
+    let places = built();
+    assert_eq!(places.exchange, Some(numbers), "the admission's places");
+    // The exchange under a second name, and another directory under the exchange's own.
+    let second = files.join("second");
+    fs::rename(&exchange, &second).unwrap();
+    assert_eq!(identity(&second).unwrap(), numbers);
+    private(&exchange);
+    let elsewhere = built();
+    assert_ne!(elsewhere.exchange, Some(numbers), "another exchange");
+    for name in ["request-keys", "answer-keys", "principals.1"] {
+        fs::write(second.join(name), b"1=00\n").unwrap();
+    }
+    fs::hard_link(second.join("request-keys"), second.join("REQUEST-keys")).unwrap();
+    private(&files.join("way"));
+    symlink(files.join("way"), second.join("request-way")).unwrap();
+    fs::hard_link(second.join("request-way"), second.join("REQUEST-way")).unwrap();
+    let judged = |place: Place, path: &Path, places: &Places| {
+        let walked = removed_entry(path, places).map_err(|error| error.kind());
+        (walked, placed(place, path, places, user, &[]).map(drop))
+    };
+    let admitted = (Ok(None), Ok(()));
+    let refused = |place: Place, entry: PathBuf| {
+        let through = Err(Unplaced::Swept(place, entry.clone()));
+        (Ok(Some(entry)), through)
+    };
+    let removed = [
+        ("request-keys", "request-keys"),
+        ("answer-keys", "answer-keys"),
+        ("request-new", "request-new"),
+        ("REQUEST-keys", "REQUEST-keys"),
+        ("REQUEST-way/keys", "REQUEST-way"),
+    ];
+    for (name, entry) in removed {
+        let path = second.join(name);
+        let wanted = refused(Place::Keys, second.join(entry));
+        assert_eq!(judged(Place::Keys, &path, &places), wanted, "{name}");
+        let unheld = judged(Place::Keys, &path, &unheld);
+        assert_eq!(unheld, admitted, "{name}, no exchange");
+        let elsewhere = judged(Place::Keys, &path, &elsewhere);
+        assert_eq!(elsewhere, admitted, "{name}, another exchange");
+    }
+    let path = second.join("REQUEST-keys");
+    let wanted = refused(Place::Configuration, path.clone());
+    assert_eq!(judged(Place::Configuration, &path, &places), wanted);
+    for name in ["principals.1", "Request-new"] {
+        let kept = judged(Place::Keys, &second.join(name), &places);
+        assert_eq!(kept, admitted, "{name}");
+    }
+    let through = second.join("request-keys");
+    assert_eq!(
+        Unplaced::Swept(Place::Keys, through.clone()).to_string(),
+        format!(
+            "the path of the principal key file runs through {}, a request or an answer of the page \
+             exchange's directory, or an entry that the directory lists as one, which an owner's start \
+             removes",
+            through.display()
+        )
+    );
+    assert_eq!(
+        Unplaced::Through(Place::Keys, through.clone()).to_string(),
+        format!(
+            "the path of the principal key file runs through {}, an entry under a name reserved for an \
+             owner's entries or a record write's, or an entry of the store directory, where a record \
+             write or a reset removes entries",
+            through.display()
+        )
+    );
+    // A directory that its user may search and not list: the listing is refused, and so is the path.
+    if user != 0 {
+        let mode = |mode: u32| fs::set_permissions(&second, fs::Permissions::from_mode(mode));
+        mode(0o300).unwrap();
+        let unlisted = removed_entry(&second.join("principals.1"), &places);
+        mode(0o700).unwrap();
+        let unlisted = unlisted.map_err(|error| error.kind());
+        assert_eq!(unlisted, Err(io::ErrorKind::PermissionDenied));
+    }
 }
 
 /// PLACES-BEFORE-LOCK: in the device lock directory a configuration's own path and its key file are refused
