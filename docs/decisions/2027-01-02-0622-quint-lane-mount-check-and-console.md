@@ -8,12 +8,22 @@ console file `quint.txt` under the entry policy of `step`. The judge's
 This amends the entry of 2026-12-26 in [Decisions](../DECISIONS.md) that
 opens "A review of the four entries of this date above on the lanes'
 evidence changes the word `evidence` of `lane-read` and
-`scripts/rust-lane.sh` in sixteen places". That entry stays as it is. For
-the Quint lane two clauses of its limits now hold for a mount that the
-look does not find, and for no other: "every removal crosses a bind mount
-of the same file system" and "a mount at `quint` or under `tlc/` is not
-refused". The clause on `tlc/`, the tree of the `tlc` lane's own output,
-stands.
+`scripts/rust-lane.sh` in sixteen places". That entry keeps its bytes. Two
+clauses of its limits are NOT KEPT, each for one input:
+
+- "every removal crosses a bind mount of the same file system": NOT KEPT
+  for a bind mount of a directory of the same file system that stands
+  below the Quint tool cache entry when the lane looks: the lane ends at
+  the look and removes nothing of the entry. Case: the row of the Quint
+  tool cache entry of
+  `a_quint_lane_ends_ahead_of_the_removal_of_a_tree_that_holds_a_mount` of
+  `crates/kestrike-tools/tests/rust_lane_quint.rs`.
+- "a mount at `quint` or under `tlc/` is not refused": NOT KEPT for a
+  mount that stands at `quint` of the evidence when the lane looks: the
+  lane ends at the look and removes nothing of the tree. Case: the row of
+  the runner's earlier output of
+  `a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree`
+  of the same file.
 
 ## The removals
 
