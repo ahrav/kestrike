@@ -193,9 +193,9 @@ use crate::bind::supervise::{
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
     HOST_KEY_NAME, HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings,
-    MappingsError, NvmeBinding, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
-    Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach,
-    private_canonical_outside_proc, sweep,
+    MappingsError, NvmeBinding, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, REMOVING_SUFFIX,
+    STAGING_SUFFIX, Taken, Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach,
+    private_canonical_outside_proc, removal_name, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -252,6 +252,9 @@ enum Unplaced {
     /// The file's name is a staging name of the record writer, which a record write removes, or a displaced
     /// name of the record writer, which a record write uses beside a record's name: both in any directory.
     Staging(Place),
+    /// The file's name is one at which the removal of a record sets the record aside, in any directory: the
+    /// record writer writes no file under it.
+    SetAside(Place),
     /// A directory above the file fails the walk: the first path that another user can write or retarget, that
     /// cannot be read, that is no directory, or that stands at or below a `proc` file system; or the file's
     /// own path, where a `proc` file system is mounted at the file's name itself, or where its resolution
@@ -312,6 +315,12 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} ends in {STAGING_SUFFIX:?} or {DISPLACED_SUFFIX:?}, in some ASCII case, which the record writer reserves for its own entries"
+                )
+            }
+            Self::SetAside(place) => {
+                write!(
+                    f,
+                    "the name of {place} ends in {REMOVING_SUFFIX:?}, in some ASCII case, which the removal of a record reserves for the entry that it sets aside"
                 )
             }
             Self::Above(place, path) => {
@@ -462,7 +471,8 @@ fn locked(dir: &HeldDirectory) -> io::Result<bool> {
 
 /// Whether `name` is one a file of the state directory may not stand under: a name that is not plain ASCII or
 /// ends in a period or a space, which a directory that folds names could read as an entry of the owner's, an
-/// entry of the owner's ([`entry`]), or a staging name or a displaced name of the record writer in any
+/// entry of the owner's ([`entry`]), or a staging name or a displaced name of the record writer, or the name
+/// at which a removal sets a record aside, in any
 /// ASCII case (`check_record_name`), whether a record of that name stands or not.
 fn reserved(name: &OsStr) -> bool {
     let spelled = name.as_bytes();
@@ -598,7 +608,10 @@ fn placed(
         _ => return Err(Unplaced::Path(place)),
     };
     if check_record_name(name).is_err() {
-        return Err(Unplaced::Staging(place));
+        return Err(match removal_name(name) {
+            true => Unplaced::SetAside(place),
+            false => Unplaced::Staging(place),
+        });
     }
     // The walk takes a file of the user's as its last component. The record writer opens that component as
     // a directory, so a file there holds no file to write. The directory is held from the walk on, by the

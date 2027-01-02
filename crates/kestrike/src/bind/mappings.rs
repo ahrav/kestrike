@@ -115,6 +115,13 @@ pub(crate) fn removing(name: &OsStr) -> OsString {
     removing
 }
 
+/// Whether `name` ends in [`REMOVING_SUFFIX`] by the match of [`check_record_name`], which refuses it for that
+/// suffix: a caller that refuses what the record writer refuses says by this which suffix it was.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) fn removal_name(name: &OsStr) -> bool {
+    suffixed(name.as_bytes(), REMOVING_SUFFIX).is_some()
+}
+
 /// The cause an acquisition of the owner lock carries where an entry at the removal's own name is not taken back
 /// as the directory's record: the name, what refused in the words of its own text, and the refusal itself where
 /// it is an I/O error, so that a caller reads the refusal of trust or of the file system that stands behind it.

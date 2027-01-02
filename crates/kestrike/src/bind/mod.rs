@@ -674,6 +674,8 @@ pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS, 
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use mappings::{REMOVING_SUFFIX, removal_name};
 pub use mark_guard::{Custody, Unguarded, guarded};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;

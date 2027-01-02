@@ -1528,6 +1528,24 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         let refused = with_keys(staged.clone());
         assert_eq!(refused, Some(Unplaced::Staging(Place::Keys)), "{staged:?}");
     }
+    // The name at which a removal sets a record aside is refused with its own words, in any ASCII case and in
+    // any directory, and a name that holds the suffix's letters short of its end is admitted.
+    for set_aside in [
+        state.join("mappings.removing"),
+        rig.files.path("principals.REMOVING"),
+    ] {
+        let refused = with_keys(set_aside.clone());
+        let told = refused.as_ref().map(ToString::to_string);
+        assert_eq!(
+            (
+                refused,
+                told.is_some_and(|told| told.contains("\".removing\""))
+            ),
+            (Some(Unplaced::SetAside(Place::Keys)), true),
+            "{set_aside:?}"
+        );
+    }
+    assert_eq!(with_keys(rig.files.path("principals.removing.1")), None);
     assert_eq!(with_keys(state.join("principals.1")), None);
     // The state directory reached under another spelling is the state directory still.
     let alias = rig.files.path("alias");
