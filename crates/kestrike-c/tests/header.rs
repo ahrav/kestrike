@@ -655,7 +655,9 @@ mod interface {
     /// the item's `#[unsafe(no_mangle)]` or behind it. Ahead of the root's
     /// first item it ends the opening with more than the refusal; ahead of
     /// a later item it ends the item ahead with more than its one guarded
-    /// call; behind the mark it opens the item's signature with other words
+    /// call, and the refusal names that item, which the case reads from
+    /// the root and not from a list of its own; behind the mark it opens
+    /// the item's signature with other words
     /// than an export's. A root that took such a pair would export one type
     /// in the build the `abi` target reads and another in the release
     /// build.
@@ -670,17 +672,18 @@ mod interface {
         ];
         let opening = "the root opens with more or less than";
         let item = "an exported item of another form: `";
-        let ahead_of_version = opening.to_owned();
-        let ahead_of_release = format!("{item}pub unsafe extern \"C\" fn kestrike_lent_put(");
         let behind =
             |name: &str| format!("{item}#[cfg(debug_assertions)] pub extern \"C\" fn {name}(");
-        for (name, ahead) in [
-            ("kestrike_version", ahead_of_version),
-            ("kestrike_lent_release", ahead_of_release),
-        ] {
+        for name in ["kestrike_version", "kestrike_lent_release"] {
             let from = root.find(&format!("{mark}pub extern \"C\" fn {name}("));
             let from = from.unwrap_or_else(|| panic!("the root exports {name}"));
             let to = from + root[from..].find("\n}\n").expect("the item's end") + 3;
+            let before = root[..from]
+                .rfind(mark)
+                .map(|at| &root[at + mark.len()..from]);
+            let before = before.and_then(|item| item.split_inclusive('(').next());
+            let ahead = before.map_or(opening.to_owned(), |signature| format!("{item}{signature}"));
+            assert_eq!(before.is_none(), name == "kestrike_version", "{name}");
             let first = &root[from + mark.len()..to];
             let second = first.replacen("32 {\n", "64 {\n", 1);
             assert_ne!(second, first, "{name} answers a number of 32 bits");

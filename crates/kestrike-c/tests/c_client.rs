@@ -4,9 +4,9 @@
 //!
 //! The target is the two programs' build: it compiles `native/c_client.c`
 //! and `native/c_reload.c` against `include/kestrike.h` under [`BUILD`] and
-//! leaves each, with this process's copy of the library that
-//! [`shipped::library`] builds, in one bundle, a directory that the sweep
-//! of the helper's copies does not reach. The service
+//! leaves each, with a second name of the library that
+//! [`shipped::library`] builds, in one bundle, a directory of the
+//! checkout's build directory. The service
 //! is linked against that library; the reload host names none and loads it
 //! through `dlopen`.
 //!
@@ -78,7 +78,7 @@ const PROGRAMS: [(&str, &[&str]); 2] = [
     ("c_reload", &["-ldl"]),
 ];
 
-/// Makes the bundle in the directory `bundle`: `library`, a copy of the
+/// Makes the bundle in the directory `bundle`: `library`, the
 /// shipped library, under the library's own file name as a second name of
 /// that one file, and the two programs of [`PROGRAMS`], each compiled from
 /// `native/<name>.c` against the header under [`BUILD`] and linked against
@@ -90,7 +90,7 @@ const PROGRAMS: [(&str, &[&str]); 2] = [
 fn bundled(bundle: &Path, library: &Path) {
     let own = shipped::own_dir("c_client");
     let linked = fs::hard_link(library, own.join(shipped::LIBRARY));
-    linked.expect("the copy gets its second name");
+    linked.expect("the library gets its second name");
     for (name, link) in PROGRAMS {
         let mut compile = Command::new("cc");
         compile.args(BUILD.split(' ')).arg("-I");
@@ -109,18 +109,15 @@ fn bundled(bundle: &Path, library: &Path) {
 }
 
 /// The bundle of this process, made once: the directory `bundle` in the
-/// checkout's build directory, beside its directory of copies, with the
-/// two programs and this process's copy of the shipped library. The sweep
-/// of the copies looks below the directory of copies alone, so the bundle
+/// checkout's build directory, with the two programs and a second name of
+/// the shipped library. The bundle
 /// stands behind the run, for an operator, until the next run of this
 /// target makes its own there.
 fn bundle() -> &'static Path {
     static BUNDLE: OnceLock<PathBuf> = OnceLock::new();
     BUNDLE.get_or_init(|| {
-        let library = shipped::library();
-        let shared = library.ancestors().nth(3);
-        let bundle = shared.expect("the build's directory").join("bundle");
-        bundled(&bundle, library);
+        let bundle = shipped::target().join("bundle");
+        bundled(&bundle, shipped::library());
         bundle
     })
 }
@@ -862,23 +859,21 @@ mod program {
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::thread;
-    use std::time::Duration;
 
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
         HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, bundle, bundled, checked, client, complete, entries, filled, held, idle,
-        keyed, nonce, probed, ran, reload, replied, scripted, served, serving, sessionless,
-        shipped, symlink, valued,
+        asked, bound, bundle, checked, client, complete, entries, filled, held, idle, keyed, nonce,
+        probed, ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink,
+        valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
-    /// stand in the bundle beside the shipped library, this process's copy
+    /// stand in the bundle beside the shipped library, the build's file
     /// under its second name there: the three entries of the bundle, whose
-    /// directory the case prints, and the library the one file of the copy,
-    /// by device and number. The service needs that library, by
+    /// directory the case prints, and the library the one file the build
+    /// left, by device and number. The service needs that library, by
     /// its bare file name, and the reload host needs none; each binds every
     /// symbol at its load; the loader keeps the library mapped behind its
     /// last handle, which the reload host's
@@ -894,7 +889,7 @@ mod program {
         let copy = one(shipped::library());
         assert!(
             copy.is_some() && one(&bundle().join(shipped::LIBRARY)) == copy,
-            "the bundle's library is this process's copy"
+            "the bundle's library is the file the build left"
         );
         let dynamic = |file: &Path| {
             let mut read = Command::new("readelf");
@@ -915,66 +910,6 @@ mod program {
         let kept = |line: &str| line.contains("(FLAGS_1)") && line.contains("NODELETE");
         assert!(library.lines().any(kept), "the flags of: {library}");
         assert_eq!(ran(client(), &[]).0, Some(2));
-    }
-
-    /// The bundle outlives the snapshot it was made from, and the next
-    /// build of it replaces it whole. In a build directory of the case's
-    /// own a bundle is made from a snapshot of the shipped library. The
-    /// snapshot's holder goes, and a later snapshot's sweep removes that
-    /// snapshot: the bundle's three files stand as they stood, its library
-    /// the file the first snapshot held, by device and number, and its
-    /// service starts and reaches its own refusal. A second bundle, from
-    /// the later snapshot, leaves three other files under the three names
-    /// and no fourth, its library the later snapshot's. A target that
-    /// places its programs in its copy's directory loses them, or their
-    /// library, to the sweep of the next run.
-    #[test]
-    fn the_bundle_outlives_its_snapshot_and_the_next_build_replaces_it_whole() {
-        let own = shipped::own_dir("c_client");
-        let (shared, bundle) = (own.join("shared"), own.join("shared/bundle"));
-        let take = || {
-            let built = || Ok(shipped::library().to_path_buf());
-            let taken = shipped::snapshot(&shared, built, |from, to| fs::copy(from, to));
-            taken.expect("a snapshot of the shipped library")
-        };
-        let identity = |file: &Path| {
-            let file = fs::metadata(file);
-            let file = file.unwrap_or_else(|error| panic!("a file of the bundle: {error}"));
-            (file.dev(), file.ino())
-        };
-        let names = ["c_client", "c_reload", shipped::LIBRARY];
-        let files = || names.map(|name| identity(&bundle.join(name)));
-        let (first, holder) = take();
-        bundled(&bundle, &first);
-        let made = files();
-        assert_eq!(made[2], identity(&first), "the bundle's library");
-        drop(holder);
-        // A child that another case starts holds a copy of the dropped
-        // handle from its fork to its exec, so a sweep can find the first
-        // snapshot held once more: the case takes snapshots until one's
-        // sweep has removed it.
-        let swept = (0..500).find_map(|_| {
-            let taken = take();
-            let gone = !first.exists();
-            gone.then_some(taken).or_else(|| {
-                thread::sleep(Duration::from_millis(10));
-                None
-            })
-        });
-        let (second, _holder) = swept.expect("the first snapshot stands with no holder");
-        assert_eq!(files(), made, "the bundle behind the sweep of its snapshot");
-        assert_eq!(ran(&bundle.join("c_client"), &[]).0, Some(2));
-        bundled(&bundle, &second);
-        let replaced = files();
-        assert_eq!(
-            replaced[2],
-            identity(&second),
-            "the second bundle's library"
-        );
-        let kept: Vec<_> = (0..3).filter(|at| replaced[*at] == made[*at]).collect();
-        assert!(kept.is_empty(), "files of the first bundle stand: {kept:?}");
-        assert_eq!(entries(&bundle), names, "the bundle's entries");
-        fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 
     /// A line either program refuses ends it at status 2 with its usage

@@ -11358,11 +11358,6 @@
             "pins::the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition",
             "pins::control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro",
             "pins::on_aarch64_the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone",
-            "pins::the_library_is_copied_while_the_build_s_lock_is_held",
-            "pins::of_two_builders_each_copies_the_file_its_own_build_left",
-            "pins::a_snapshot_that_cannot_be_claimed_is_an_error_of_the_call",
-            "pins::a_copy_stays_while_a_process_holds_it_and_goes_once_none_does",
-            "pins::the_sweep_takes_a_snapshot_of_the_helper_s_alone_and_follows_no_link",
             "pins::a_linked_probe_is_held_to_the_file_its_loader_maps",
             "pins::a_file_whose_name_holds_a_backslash_reads_the_digest_of_its_bytes",
             "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
@@ -11392,7 +11387,6 @@
           ],
           "tests": [
             "program::the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load",
-            "program::the_bundle_outlives_its_snapshot_and_the_next_build_replaces_it_whole",
             "program::a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect",
             "program::a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand",
             "program::a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused",
@@ -11439,9 +11433,12 @@
           "tests": [
             "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
             "library::control_each_check_fails_on_its_planted_defect",
-            "library::a_library_below_a_target_triple_s_directory_is_found_by_the_build_s_message",
             "library::a_library_under_another_name_or_recorded_name_is_refused_ahead_of_any_copy",
-            "library::a_library_s_path_is_decoded_as_json_writes_it"
+            "library::a_library_outside_the_build_s_own_directory_is_turned_away",
+            "library::a_library_s_path_is_decoded_as_json_writes_it",
+            "library::a_library_that_loads_in_its_build_s_place_alone_is_read_there",
+            "library::the_build_s_lock_is_exclusive_through_the_build_and_shared_until_its_holder_ends",
+            "library::a_build_that_another_run_replaces_ahead_of_the_shared_lock_is_built_again"
           ]
         }
       }
