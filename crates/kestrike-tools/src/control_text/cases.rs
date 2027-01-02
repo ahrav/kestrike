@@ -15,7 +15,7 @@ use unicode_normalization::{UnicodeNormalization, is_nfc};
 use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::code;
 
-use super::declarations::{VISIBLE, blank, inline_modules, visibility};
+use super::declarations::{VISIBLE, blank, blanks, inline_modules, visibility};
 use super::generated::{KEYWORDS, attributed, starts_item};
 use super::items::{identifier, listed_name};
 use super::roots::LIMIT;
@@ -159,17 +159,34 @@ enum Declared<'a> {
 /// the name the compiler gives it, the identifier behind the keyword without its `r#` and
 /// in NFC, the offset its item starts at, at its visibility, and its keyword. So
 /// `static r#NAME` and a name that U+212A spells for `K` are declarations of the plain name.
+///
+/// A keyword heads a declaration where the declaration's colon follows its name. The
+/// `const` of a pointer type has a type behind it and no colon: `*const r#NAME` declares
+/// nothing, and a type of the name stands in another namespace than a constant of it. A
+/// plain name behind the keyword and spaces counts without the colon as well, as it did
+/// while a name was read as ASCII letters behind spaces, so no text that was refused for
+/// such a name is taken for it: a constant beside a plain pointee of its name stays one
+/// that is declared twice.
 fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::Match<'_>)> {
     #[cfg(test)]
     SCANNED.with(|read| read.set(read.get() + masked.len()));
     DECLARED.captures_iter(masked).filter_map(|declared| {
         let head = declared.get_match();
-        let (_, word) = identifier(&masked[head.end()..])?;
+        let keyword = declared.get(1)?;
+        let (raw, word) = identifier(&masked[head.end()..])?;
+        let named = head.end() + 2 * usize::from(raw) + word.len();
+        let behind = masked[named..].trim_start_matches(blanks);
+        let declares = behind.starts_with(':') && !behind.starts_with("::");
+        let marked = masked[keyword.end()..head.end()].contains(['\u{200e}', '\u{200f}']);
+        let plain = !raw && !marked && word.is_ascii();
+        if !declares && !plain {
+            return None;
+        }
         let name = match is_nfc(word) {
             true => Cow::Borrowed(word),
             false => Cow::Owned(word.nfc().collect()),
         };
-        Some((name, head.start(), declared.get(1)?))
+        Some((name, head.start(), keyword))
     })
 }
 
