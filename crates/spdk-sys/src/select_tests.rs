@@ -92,14 +92,26 @@ fn selected(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> Vec<Str
 /// inventory serves read the shipped names out of whatever the directory holds, so each of
 /// them passes a tracked eighth record.
 ///
-/// The case holds where Git lists a tracked file of the directory, and passes with nothing
-/// held where it lists none: on a host with no `git`, in a tree that stands in no repository,
-/// as a copy that `git archive` wrote, in a repository that refuses the listing, and in one
-/// that tracks no file of the directory. No other case of the crate asks Git about the
-/// checkout, and each of them passes in such a tree.
+/// The case holds where Git lists a tracked file of the directory. Where it lists none, it
+/// has looked at nothing: on a host with no `git`, in a tree that stands in no repository, as
+/// a copy that `git archive` wrote, in a repository that refuses the listing, and in one that
+/// tracks no file of the directory. It then says so in one line on standard error, which
+/// names the cause, and passes, as every other case of the crate passes in such a tree; it
+/// fails with that line where `KESTRIKE_REQUIRE_BODY` asks for the case's body.
 #[test]
 fn git_tracks_the_seven_shipped_install_records_and_no_other() {
     const INSTALLS: &str = "src/generated/installs/";
+    let unlooked = |why: String| {
+        let line = std::format!(
+            "not run: {why}, so the names that Git tracks under {INSTALLS} were not compared \
+             with the seven shipped ones"
+        );
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "{line}"
+        );
+        std::eprintln!("{line}");
+    };
     let listed = Command::new("git")
         .args(["ls-files", "-z", "--", INSTALLS])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -107,8 +119,17 @@ fn git_tracks_the_seven_shipped_install_records_and_no_other() {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .output();
-    let Some(listed) = listed.ok().filter(|listed| listed.status.success()) else {
-        return;
+    let listed = match listed {
+        Ok(listed) if listed.status.success() => listed,
+        Ok(listed) => {
+            let said = String::from_utf8_lossy(&listed.stderr);
+            let said = said.lines().next().unwrap_or_default();
+            return unlooked(std::format!(
+                "`git ls-files` ended at {}: {said}",
+                listed.status
+            ));
+        }
+        Err(error) => return unlooked(std::format!("`git` did not start: {error}")),
     };
     let tracked: BTreeSet<String> = listed
         .stdout
@@ -121,7 +142,7 @@ fn git_tracks_the_seven_shipped_install_records_and_no_other() {
         })
         .collect();
     if tracked.is_empty() {
-        return;
+        return unlooked("Git tracks no file of the directory here".to_string());
     }
     let shipped: BTreeSet<String> = SHIPPED.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(tracked, shipped);
