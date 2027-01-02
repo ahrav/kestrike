@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 63 |
+| Revision | 64 |
 | Status | DRAFT |
 | Outcome | The stall's cause is named and removed by the act its section states, and the loop's own reclamation frees the slot; this runbook has no reclaim command. |
 | Applies to / excludes | A shard whose standby attach is closed by an attach bound, and the three stalls an operator can act on. Excludes a full census ([RB-census](RB-census.md)). |
@@ -777,7 +777,8 @@ repeat: a serving owner whose `entries.registrants` reads `ended-registrant` ove
   this step targets, which the shard record names neither owner nor standby, that role is `Unnamed`, whose wait
   issues no Register, or for a retired volume `Retired`, which ends the incarnation with `Exit::Retired` and
   parks the process: it holds no device and issues only role reads (`Exit::parks` in `host/exit.rs`, `wait` in
-  `host/serve.rs`). Neither registers, so the restart brings back no registration under the ended key. In the
+  `host/serve.rs`). That is not kept yet in one case: a park over a live attachment entry holds its controller
+  and its port, stopped. Neither registers, so the restart brings back no registration under the ended key. In the
   second, where the stop turned the host's health bit false and a takeover committed, a restart returns nothing
   of it: the next incarnation reads the records the takeover wrote, and a host the record no longer names owner
   takes no tenure. No step returns a committed takeover;
@@ -789,7 +790,13 @@ repeat: a serving owner whose `entries.registrants` reads `ended-registrant` ove
   restart refuses `Local::Ended` at its first read of the two records, with no flip and no recovery hint, and
   the incarnation ends `Exit::Refused` and parks (`Restart::run` and `disposition` in `failover/restart.rs`,
   `restart_exit` in `host/recover.rs`, `Exit::parks` in `host/exit.rs`): no report reads the volume's entry
-  `serving`, and no wait brings it. Another host's takeover recovers the shard: that of a standby the record
+  `serving`, and no wait brings it. Under the one program that calls the sequence outside test code, the lab
+  owner's `run`, no park runs behind that refusal, and none stays over an entry that ends under it: the
+  incarnation ends behind its proven stop, its release detaches the controller, and the next start reads the
+  ended entry ahead of its device claim, claims nothing and waits with no device and no parked status until the
+  record gives the host a live entry again (`refused`, `ahead` and `wait` in `host/unattached.rs`, the park's
+  guard in `incarnate` and `parked` in `host/incarnation.rs`).
+  Another host's takeover recovers the shard: that of a standby the record
   names with its pair enrolled on a live attach, or, with none such, that of a host the loop attaches fresh to
   the retained volume and designates, which `need-fresh` counts. `owner-attach-ended` counts the shard in both
   cases, and the parked owner can turn the host's health bit false once a standby is named
