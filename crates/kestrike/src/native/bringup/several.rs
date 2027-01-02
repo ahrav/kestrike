@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use super::{
     Cause, DataplaneConfig, Held, Native, ReleaseReport, ReleaseStage, Slot, Stages, Start,
-    StartError, Unstopped, behind, in_time, shortage,
+    StartError, Unstopped, Watch, behind, in_time, shortage,
 };
 use crate::bind::{
     BootMark, BootMarkRefusal, HeldRanges, HeldStart, Mappings, NodePages, OwnerLock,
@@ -31,7 +31,7 @@ use crate::native::ena::unstopped;
 use crate::native::env::{EnvConfig, EnvError, Environment, Registrations};
 use crate::native::handoff::Handoff;
 use crate::native::registration::{ArenaRegistration, DeviceStopped, Unregistered};
-use crate::native::watchdog::{Supervisor, Watchdog};
+use crate::native::watchdog::Supervisor;
 use crate::storage::device::Native as Driver;
 use crate::storage::{
     BufferArena, BufferConfig, Drive, EngineBudget, IO_UNIT, Platform, PoolKind, PoolSpec,
@@ -349,7 +349,7 @@ enum Short<E> {
     Close(several::Held),
 }
 
-type Down<E> = Result<Option<Watchdog>, Short<E>>;
+type Down<E> = Result<Option<Watch>, Short<E>>;
 
 type Ended<R, E> = (Result<R, StartError<E>>, Down<E>);
 

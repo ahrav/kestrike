@@ -61,9 +61,9 @@
 //!   stop that a body makes of a port it took back itself stands ahead of
 //!   the release, under no deadline. A start of several owners reserves
 //!   no worker: it arms its watchdog where it takes one, behind its stops.
-//! - Every exit behind the teardown watchdog's arming that returns reads
-//!   the deadline. A release that runs to its end reads it at the
-//!   environment's finish, and a stage the deadline passed ahead of is
+//! - Every exit behind the teardown watchdog's arming reads the deadline.
+//!   A release that runs to its end reads it at the environment's finish,
+//!   and a stage the deadline passed ahead of is
 //!   not admitted. Such a hold starts no stage, and a port the release
 //!   still holds is dropped there. A port that never started holds no
 //!   receive pool, and its drop stops and resets nothing: the function
@@ -94,9 +94,14 @@
 //!   refusal left running: where the deadline has passed by then, the
 //!   watchdog asks the supervisor to contain before the release returns,
 //!   and the held outcome keeps the stage and its own cause. An unwind out
-//!   of a watched stage is no such exit: it drops the watchdog with no
-//!   read of the deadline, so where the clock has crossed and the worker
-//!   has not yet published the expiry, nothing is asked. A port whose stop
+//!   of a watched stage reads the deadline as well: each frame of the
+//!   release holds the watchdog in a value whose drop makes the final
+//!   checkpoint, and the unwind drops that value behind the port that the
+//!   unwound stage still held, so behind that port's own drop. Where the
+//!   clock has crossed by then and the worker has not yet published the
+//!   expiry, the checkpoint latches it, and the watchdog asks the
+//!   supervisor to contain before the unwind leaves the frame. That
+//!   asking does not show that a stop in flight finished. A port whose stop
 //!   fails in the release asks the supervisor itself, on the calling
 //!   thread, as it does under a recovery's watch; the watchdog asks beside
 //!   it only at or behind its own deadline, which runs from the release's
@@ -2216,7 +2221,7 @@ where
             let (body, devices) = match env.unheld() {
                 // The environment is live and not ready: its probe ran, so the stop of what it was allowed stands ahead of its finish, as for a start that attached no port.
                 Some(refused) => {
-                    let stopped = start.halted(&env, watch.begin());
+                    let stopped = start.halted(&env, Watch::begin(watch));
                     let refused = StartError::Environment(EnvError::Pin(refused));
                     (Err(refused), stopped)
                 }
@@ -2341,6 +2346,30 @@ fn behind<E>(watchdog: &Watchdog, refused: Refused<E>) -> Refused<E> {
     refused
 }
 
+/// The teardown watchdog of a release whose deadline has begun, as each frame of the release holds it. EVERY EXIT BEHIND THE TEARDOWN WATCHDOG'S ARMING READS THE DEADLINE: where this value drops, it makes the watchdog's final checkpoint, a read of the clock under the watchdog's lock, ahead of the watchdog's own drop, which reads no clock. A return has made that checkpoint already, at the environment's finish or through [`behind`], and the drop then finds the decision made. An unwind out of a watched stage drops this value as it passes the frame that holds it, behind the drop of a port that the unwound stage still held, so a deadline that passed inside that stage or inside that port's drop is latched there also where the worker has not published it, and the watchdog asks the supervisor to contain before its drop returns. The checkpoint says nothing of the call that unwound: an expiry does not show that a stop in flight finished.
+struct Watch(Watchdog);
+
+impl Watch {
+    /// Begins the deadline of the worker that the start reserved, by [`Reserved::begin`].
+    fn begin(watch: Reserved) -> Self {
+        Self(watch.begin())
+    }
+}
+
+impl std::ops::Deref for Watch {
+    type Target = Watchdog;
+
+    fn deref(&self) -> &Watchdog {
+        &self.0
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.disarm();
+    }
+}
+
 /// One start's fixed inputs and the release stages that completed so far.
 struct Start<'s, P, S> {
     stages: &'s mut S,
@@ -2409,7 +2438,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         watch: Reserved,
     ) -> (
         Result<R, StartError<C::Error>>,
-        Result<Watchdog, Refused<C::Error>>,
+        Result<Watch, Refused<C::Error>>,
     )
     where
         's: 'e,
@@ -2420,13 +2449,13 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let mut registration = match self.stages.register(env, arena, config.dma) {
             Ok(registration) => registration,
             Err(error) => {
-                let release = self.halted(env, watch.begin());
+                let release = self.halted(env, Watch::begin(watch));
                 return (Err(StartError::Registration(error)), release);
             }
         };
         caller.completed(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
-            let (unattached, watchdog) = ([None, None, None], watch.begin());
+            let (unattached, watchdog) = ([None, None, None], Watch::begin(watch));
             let release =
                 self.descend(env, caller, registration, false, None, unattached, watchdog);
             return (Err(StartError::CallerAttach(error)), release);
@@ -2447,7 +2476,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
-                let (unattached, watchdog) = ([None, None, None], watch.begin());
+                let (unattached, watchdog) = ([None, None, None], Watch::begin(watch));
                 let release =
                     self.descend(env, caller, registration, true, None, unattached, watchdog);
                 return (Err(StartError::PortAttach(error)), release);
@@ -2480,7 +2509,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         };
         // Every outcome behind the port's attach hands the port to the one release. THE RELEASE BEGINS WHERE THE START ENDS: its deadline is begun here, ahead of its first stage, which is the burst's hand-back where the body handed its transport back.
         let (outcome, port, watchdog) = match started {
-            Err(error) => (Err(error), port, watch.begin()),
+            Err(error) => (Err(error), port, Watch::begin(watch)),
             Ok(rig) => {
                 let over = port::Over {
                     arena,
@@ -2500,7 +2529,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     body,
                     |_, _, returned| port::Left(returned),
                 );
-                let watchdog = watch.begin();
+                let watchdog = Watch::begin(watch);
                 let port = port::port_of(self.stages, &mut self.ran, returned);
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);
@@ -2527,7 +2556,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// was the first stage, and else ahead of this call, so ahead of the
     /// caller's stop where the caller's stage attached and ahead of the
     /// port's stop stage where it did not. Returns the watchdog, which the environment's
-    /// finish reads. EVERY EXIT UNDER THE WATCHDOG THAT RETURNS READS THE
+    /// finish reads. EVERY EXIT UNDER THE WATCHDOG READS THE
     /// DEADLINE: a stage that refuses, the lease a failed attach of the
     /// caller's kept among them, leaves through [`behind`], behind the drop
     /// of a port the refusal left running, whose stop so stands under the
@@ -2545,8 +2574,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         attached: bool,
         port: Option<(EnaPort<'_>, Option<DeviceId>)>,
         pools: Pools<'_>,
-        watchdog: Watchdog,
-    ) -> Result<Watchdog, Refused<C::Error>> {
+        watchdog: Watch,
+    ) -> Result<Watch, Refused<C::Error>> {
         let released = self.released(env, caller, registration, attached, port, pools, &watchdog);
         match released {
             Ok(()) => Ok(watchdog),
@@ -2644,10 +2673,10 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     }
 
     /// Arms a teardown watchdog where the stage takes one, for a start that reserved none ahead of its probe: a refusal holds the release at `stage`.
-    fn watchdog<E>(&mut self, stage: ReleaseStage) -> Result<Watchdog, Refused<E>> {
+    fn watchdog<E>(&mut self, stage: ReleaseStage) -> Result<Watch, Refused<E>> {
         self.stages
             .watchdog(self.config.teardown, Arc::clone(&self.supervisor))
-            .map(Reserved::begin)
+            .map(Watch::begin)
             .map_err(|error| (stage, Cause::Watchdog(error.kind())))
     }
 
@@ -2661,8 +2690,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// stop is not called. A stop that gives no proof holds the release
     /// at the port's stop, with the stop's own cause. A hold, the gate's and that of a
     /// stop that gives no proof, leaves through [`behind`], as every exit
-    /// behind the arming that returns does.
-    fn halted<E>(&mut self, env: &Environment, watchdog: Watchdog) -> Result<Watchdog, Refused<E>> {
+    /// behind the arming that returns does; an unwind out of the stop makes
+    /// the same checkpoint where this frame drops the watchdog ([`Watch`]).
+    fn halted<E>(&mut self, env: &Environment, watchdog: Watch) -> Result<Watch, Refused<E>> {
         let stage = ReleaseStage::PortStop;
         let stopped = in_time(&watchdog, stage).and_then(|()| self.stop_allowed(env, false));
         match stopped {
@@ -2743,7 +2773,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         &mut self,
         env: Environment,
         view: Option<PacketPool<'_>>,
-        watchdog: Option<Watchdog>,
+        watchdog: Option<Watch>,
     ) -> Result<(), Refused<E>> {
         let stage = ReleaseStage::EnvironmentFinish;
         let watchdog = match watchdog {

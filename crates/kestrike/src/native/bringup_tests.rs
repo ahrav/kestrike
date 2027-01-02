@@ -244,6 +244,8 @@ pub(super) enum Plant {
     StalledStop,
     /// The caller's stop refuses, and the port's driver, which the port's drop then stops, stays in that stop as under [`Plant::StalledStop`], with the scripted clock passed inside it where a watchdog's deadline runs by then.
     StalledDrop,
+    /// The port's stop stage is admitted, the scripted clock reaches the teardown watchdog's deadline inside it with the worker left in its wait, so no expiry is published, and the stage then unwinds.
+    CrossedStopUnwinds,
     /// The script builds the header pool over the caller's device id.
     ForeignPool,
     /// The caller's stop returns a proof from another registration's device lease.
@@ -1262,6 +1264,13 @@ impl Stages<TestPlatform> for Scripted {
         self.script.stop(StopCall::Port);
         // A planted refusal stands in the port's driver, so the port's own stop meets it.
         self.script.down(ReleaseStage::PortStop);
+        if self.script.plants(Plant::CrossedStopUnwinds) {
+            // The clock reaches the deadline inside the admitted stage, with the worker left in its wait, and the stage unwinds with the port still in the release's hands.
+            let clock = self.script.deadline.borrow();
+            let clock = clock.as_ref().expect("the release began its deadline");
+            clock.cross();
+            panic!("the scripted port's stop unwinds behind the deadline");
+        }
         if self.script.plants(Plant::NoRepeat) {
             return Err(Unproven);
         }
@@ -1394,7 +1403,8 @@ impl Stages<TestPlatform> for Scripted {
                 | Plant::Cross(_)
                 | Plant::Late(_)
                 | Plant::StalledStop
-                | Plant::StalledDrop,
+                | Plant::StalledDrop
+                | Plant::CrossedStopUnwinds,
             ) => reserved_for(deadline, supervisor),
             // THE TEARDOWN'S CLOCK STANDS STILL WHERE NO PLANT MOVES IT: the scripted clock stays at its first reading, so the worker finds no deadline passed however long a thread of the case pauses, and a case that counts the askings of a port alone counts no asking of the watchdog beside them.
             _ => {
@@ -4810,6 +4820,57 @@ fn a_body_that_unwinds_runs_no_release_stage() {
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
     assert_eq!(process.supervisor.requests(), 0);
+    assert_eq!(
+        process.stages.pci.command() & BUS_MASTER,
+        0,
+        "the dropped port cleared bus mastering"
+    );
+}
+
+/// A DEADLINE THAT PASSED IS NOT TAKEN BACK BY AN UNWIND: a served start hands its transport back, its caller's stop gives its proof, and its port's stop stage is admitted inside the deadline. The scripted clock reaches the deadline inside that stage, with the worker left in its wait, so no expiry is published, and the stage then unwinds. The unwind drops the started port, which stops as its drop stops it and whose driver reads the deadline still running at its call, and then the frame that holds the release's watchdog, whose drop makes the final checkpoint: the supervisor is asked once, by the watchdog, behind the port's own stop, which proved itself and asked nothing. The stage's panic leaves the call, no stage behind the port's stop was called, nothing is unmapped and the arena stays mapped.
+///
+/// The case rejects a release whose watchdog drops behind an unwind with no read of its clock: the worker then finds the deadline ended, and nothing is asked. It rejects as well a checkpoint made ahead of the port's drop, under which the driver reads an expiry at its call.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unwind_out_of_an_admitted_stop_reads_the_deadline_that_crossed_inside_it() {
+    let mut process = Process::new();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::CrossedStopUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the stage's panic leaves the call");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    let unwinds = "the scripted port's stop unwinds behind the deadline";
+    assert_eq!(text, Some(unwinds), "the stage's own panic");
+    let log = process.script.log.take();
+    let ahead = [
+        ReleaseStage::PortBack,
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+    ];
+    assert_eq!(downs(&log), ahead, "no stage behind the port's stop");
+    assert_eq!(
+        process.supervisor.requests(),
+        1,
+        "the watchdog asked once, at the unwind's checkpoint"
+    );
+    let stops = [
+        StopCall::Back,
+        StopCall::Caller,
+        StopCall::Port,
+        StopCall::Driver,
+    ];
+    assert_eq!(
+        *process.script.stops.borrow(),
+        stops.map(|stop| (stop, Watched::Running)),
+        "each stop, the drop's among them, reads its deadline running: no expiry is published ahead of the port's drop"
+    );
+    assert_eq!(process.unmaps(), 0, "no unmap call");
+    assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
     assert_eq!(
         process.stages.pci.command() & BUS_MASTER,
         0,

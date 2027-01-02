@@ -22,7 +22,9 @@
 //! A drop that follows no checkpoint ends the deadline with no clock
 //! reading, so an owner makes the final checkpoint at every exit of the
 //! work its deadline bounds, an error's among them, as the bring-up's
-//! release does behind each watched stage that refuses. The loop's time
+//! release does behind each watched stage that refuses and, through the
+//! drop of the value it holds its watchdog in, behind a stage that
+//! unwinds. The loop's time
 //! source and timed wait are one [`Timer`] bound when the worker starts.
 //!
 //! In-place recovery reuses one worker across its episodes through
