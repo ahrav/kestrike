@@ -278,16 +278,30 @@ impl Host for Fake {
 pub(super) const LIMIT: u64 = 50_000;
 /// The monotonic instant of a reader's construction, ten seconds before every snapshot's `as_of`.
 const CONSTRUCTED: u64 = MONO - 11 * NANOS_PER_SECOND;
-/// The monotonic instant of the first reading of a reader that [`reader_over`] builds, one second behind its construction and nine seconds before every snapshot's `as_of`: that reader's second floor.
+/// The monotonic instant of the first reading of a reader that [`primed_over`] builds, one second behind its construction and nine seconds before every snapshot's `as_of`: that reader's second floor.
 const FLOORED: u64 = CONSTRUCTED + NANOS_PER_SECOND;
 
-/// [`reader_over`] the image of `fields`.
+/// A reader built over a segment the daemon wrote before construction, then advanced to `fields`, which the daemon wrote after.
 fn reader(fields: Fields) -> Reader<Fake> {
-    reader_over(image(fields))
+    let mut host = Fake::holding(before_construction(fields));
+    host.then([Some(image(fields))]);
+    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+}
+
+/// A reader whose daemon wrote `image` after construction, as [`reader`] builds one from fields.
+fn reader_over(image: Vec<u8>) -> Reader<Fake> {
+    let mut host = Fake::holding(before_construction(SYNCED));
+    host.then([Some(image)]);
+    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+}
+
+/// [`primed_over`] the image of `fields`.
+fn primed(fields: Fields) -> Reader<Fake> {
+    primed_over(image(fields))
 }
 
 /// A reader built over a segment the daemon wrote before construction, which its first reading read at `FLOORED`, setting its second floor there; the segment then advanced to `image`, which the daemon wrote behind that reading, and the clocks to `MONO`.
-fn reader_over(image: Vec<u8>) -> Reader<Fake> {
+fn primed_over(image: Vec<u8>) -> Reader<Fake> {
     let mut host = Fake::constructing(before_construction(SYNCED));
     host.at(FLOORED);
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
@@ -320,7 +334,7 @@ fn cause(reading: Reading) -> Option<Untrusted> {
 /// A synchronized snapshot one second old with a 500 µs bound and 50,000 ppb drift reads `REAL` within 550,000 ns.
 #[test]
 fn a_synchronized_snapshot_grows_its_bound_from_as_of_by_the_drift() {
-    let read = reader(SYNCED).read();
+    let read = primed(SYNCED).read();
     assert_eq!(
         read,
         Reading {
@@ -335,12 +349,12 @@ fn a_synchronized_snapshot_grows_its_bound_from_as_of_by_the_drift() {
         drift_ppb: 50_000_000,
         ..SYNCED
     };
-    assert_eq!(reader(fine).read().latest, REAL + 500_001);
+    assert_eq!(primed(fine).read().latest, REAL + 500_001);
 }
 
 #[test]
 fn a_free_running_snapshot_is_trusted() {
-    let read = reader(Fields {
+    let read = primed(Fields {
         status: 2,
         ..SYNCED
     })
@@ -418,14 +432,27 @@ fn each_snapshot_condition_reads_untrusted_by_its_cause() {
         ),
     ] {
         assert_eq!(cause(reader(fields).read()), Some(expected));
+        assert_eq!(
+            cause(primed(fields).read()),
+            Some(expected),
+            "behind a first reading that set the second floor"
+        );
     }
-    // The void-after instant itself is still trusted.
+    // The void-after instant itself is still trusted: by each check at a reader's first reading, which the condition behind the checks refuses, and by a reading behind that one.
     let edge = Fields {
         void_after: MONO,
         ..SYNCED
     };
-    assert_eq!(cause(reader(edge).read()), None);
+    assert_eq!(
+        cause(reader(edge).read()),
+        Some(Untrusted::NoWriterUpdate),
+        "a first reading that every check passes"
+    );
+    assert_eq!(cause(primed(edge).read()), None);
     let mut absent = reader(SYNCED);
+    absent_marker(&mut absent);
+    assert_eq!(cause(absent.read()), Some(Untrusted::MarkerUnavailable));
+    let mut absent = primed(SYNCED);
     absent_marker(&mut absent);
     assert_eq!(cause(absent.read()), Some(Untrusted::MarkerUnavailable));
 }
@@ -434,10 +461,10 @@ fn absent_marker(reader: &mut Reader<Fake>) {
     reader.host_mut().marker = None;
 }
 
-/// Planted `TrustDisrupted`: a reader that trusts a disrupted status fails the disruption check by name.
-fn disruption_check() -> Result<(), &'static str> {
+/// Planted `TrustDisrupted`: a reader that trusts a disrupted status fails the disruption check by name. `build` gives the reader: [`reader`], whose first reading judges the disrupted body, or [`primed`], whose second does.
+fn disruption_check(build: fn(Fields) -> Reader<Fake>) -> Result<(), &'static str> {
     match cause(
-        reader(Fields {
+        build(Fields {
             status: 3,
             ..SYNCED
         })
@@ -449,15 +476,27 @@ fn disruption_check() -> Result<(), &'static str> {
     }
 }
 
+/// A disrupted body reads `Disrupted` at a reader's first reading, the first that judges an ordered snapshot, and behind one.
 #[test]
 fn a_disrupted_snapshot_is_untrusted() {
-    assert_eq!(disruption_check(), Ok(()));
+    assert_eq!(disruption_check(reader), Ok(()));
+    assert_eq!(disruption_check(primed), Ok(()));
 }
 
+/// The planted reader passes the disrupted status. Behind a first reading its next reading is trusted, which the check names. At a reader's first reading every check then passes and the condition behind the checks refuses the pair, so that reading shows no trust to name.
 #[test]
 fn a_reader_that_trusts_a_disrupted_status_fails_the_disruption_check() {
     let _planted = plant(Plant::TrustDisrupted);
-    assert_eq!(disruption_check(), Err("a disrupted snapshot was trusted"));
+    assert_eq!(
+        disruption_check(primed),
+        Err("a disrupted snapshot was trusted")
+    );
+    let first = reader(Fields {
+        status: 3,
+        ..SYNCED
+    })
+    .read();
+    assert_eq!(cause(first), Some(Untrusted::NoWriterUpdate));
 }
 
 /// A snapshot the daemon wrote before construction shows no writer update at the reader's first reading, which sets the second floor; once the daemon writes again, behind that reading, the reading is trusted.
@@ -565,7 +604,7 @@ fn a_torn_wiped_or_short_body_fails_its_attempt() {
 #[test]
 fn an_even_nonzero_generation_with_a_zero_low_byte_or_at_the_top_of_the_range_is_trusted() {
     for generation in [0x0100, 0xFFFE] {
-        let read = reader(Fields {
+        let read = primed(Fields {
             generation,
             ..SYNCED
         })
@@ -582,7 +621,7 @@ fn an_even_nonzero_generation_with_a_zero_low_byte_or_at_the_top_of_the_range_is
 /// One attempt between two headers of different even generations is a retry that is not short, whether the body between them is the new update's or is torn between the old update and the new; one between two headers of one even nonzero generation returns that generation and the body's fields.
 #[test]
 fn an_attempt_retries_between_unequal_generations_and_returns_the_body_between_equal_ones() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     let newer = Fields {
         generation: 6,
@@ -625,7 +664,7 @@ fn an_attempt_retries_between_unequal_generations_and_returns_the_body_between_e
 /// A reading whose attempts all straddle an update keeps the cached snapshot's body, not the body read between the two generations. A reading whose first attempt straddles two updates and whose second reads the last one whole comes from that last body alone.
 #[test]
 fn a_body_read_between_two_generations_is_never_adopted() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     let cached = reader.read();
     assert_eq!(
         (cause(cached), cached.latest),
@@ -665,7 +704,7 @@ fn a_body_read_between_two_generations_is_never_adopted() {
 /// An odd generation during a write fails every attempt of the reading, which then re-evaluates the cached snapshot: still trusted while its void-after holds, and stale once it passes.
 #[test]
 fn odd_generations_retry_then_reevaluate_the_cached_snapshot() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     let writing = image(Fields {
         generation: 5,
@@ -691,7 +730,7 @@ fn odd_generations_retry_then_reevaluate_the_cached_snapshot() {
 /// Read jitter between the bracket's three samples widens it without moving the offset's true value, so it stays trusted; a resume moves boot time ahead of monotonic time and reads suspended.
 #[test]
 fn a_jittered_bracket_stays_trusted_and_a_resume_reads_suspended() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     // The reader stalls 20 µs between each pair of samples: m1 = 2 s, b = 2 s + 20 µs + offset, m2 = 2 s + 40 µs.
     let host = reader.host_mut();
@@ -720,7 +759,7 @@ fn a_jittered_bracket_stays_trusted_and_a_resume_reads_suspended() {
 /// A bracket wider than the validated limit fails its attempt; with every bracket that wide the reading has no bounded offset.
 #[test]
 fn a_bracket_wider_than_its_limit_fails_the_attempt() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     let wide = [
         MONO + 5 * NANOS_PER_SECOND,
@@ -1064,7 +1103,7 @@ fn the_decoders_read_each_field_at_its_offset() {
 /// A suspend after the daemon wrote a generation the reader has not read yet shows in the first bracket after the resume, so that generation reads suspended; the daemon's next write after the resume is trusted.
 #[test]
 fn a_suspend_before_a_generation_is_first_read_reads_suspended() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     // The daemon writes generation 6 at `as_of = MONO + 1 s`, then the host sleeps for an hour.
     let written = Fields {
@@ -1101,7 +1140,7 @@ fn a_suspend_before_a_generation_is_first_read_reads_suspended() {
 
 #[test]
 fn a_restarted_daemon_at_a_cached_generation_replaces_the_body() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     let wiped = {
         let mut bytes = image(SYNCED);
@@ -1143,7 +1182,7 @@ fn a_zero_generation_at_either_end_of_an_attempt_ends_the_held_snapshot() {
         ("closing", [&whole, &whole, &wiped]),
     ];
     for (end, reads) in scripts {
-        let mut reader = reader(SYNCED);
+        let mut reader = primed(SYNCED);
         assert_eq!(cause(reader.read()), None, "premise: a trusted body");
         for _ in 0..3 {
             let attempt = reads.iter().map(|image| Some((*image).clone()));
@@ -1160,7 +1199,7 @@ fn a_zero_generation_at_either_end_of_an_attempt_ends_the_held_snapshot() {
 /// A short read fails one attempt and a later attempt of the same reading succeeds; a short read beside a cached snapshot re-evaluates the snapshot.
 #[test]
 fn a_short_read_fails_one_attempt() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     let short = image(SYNCED)[..40].to_vec();
     // The first attempt reads the short file three times, the second the full one.
     let host = reader.host_mut();
@@ -1175,7 +1214,7 @@ fn a_short_read_fails_one_attempt() {
 /// A short body read still reads the closing header, so every attempt makes three segment reads: three reads of a 40-byte segment, whose body read is short, then three reads of the full one.
 #[test]
 fn a_short_body_read_still_reads_the_closing_header() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     let short = image(SYNCED)[..40].to_vec();
     let host = reader.host_mut();
     host.images.clear();
@@ -1189,7 +1228,7 @@ fn a_short_body_read_still_reads_the_closing_header() {
 /// A consistent newer body replaces the cached one even when every bracket of its reading is too wide, so its own status decides.
 #[test]
 fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     assert_eq!(cause(reader.read()), None);
     let host = reader.host_mut();
     host.then([Some(image(Fields {
@@ -1210,7 +1249,7 @@ fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
 /// A snapshot adopted under a jittered bracket keeps trusting a later tight bracket at the true offset.
 #[test]
 fn a_snapshot_adopted_under_jitter_stays_trusted() {
-    let mut reader = reader(SYNCED);
+    let mut reader = primed(SYNCED);
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 40_000]);
     assert_eq!(cause(reader.read()), None);
@@ -1346,7 +1385,7 @@ fn a_refused_consistent_body_leaves_no_older_snapshot_to_trust() {
         (malformed, Untrusted::Malformed),
         (unsupported, Untrusted::Unsupported),
     ] {
-        let mut reader = reader(SYNCED);
+        let mut reader = primed(SYNCED);
         assert_eq!(
             cause(reader.read()),
             None,
@@ -1409,18 +1448,20 @@ fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_suppor
             (Some(MARKER ^ (1 << 63)), MarkerRead::Mismatch),
             (None, MarkerRead::Unreadable),
         ] {
-            let mut reader = reader(fields);
-            reader.host_mut().marker = device;
-            assert_eq!(
-                cause(reader.read()),
-                Some(expected),
-                "the reading keeps the earlier check's cause with the device at {device:?}"
-            );
-            assert_eq!(
-                reader.inputs(),
-                (true, answer),
-                "behind {expected:?} with the device at {device:?}"
-            );
+            for build in [reader, primed] {
+                let mut reader = build(fields);
+                reader.host_mut().marker = device;
+                assert_eq!(
+                    cause(reader.read()),
+                    Some(expected),
+                    "the reading keeps the earlier check's cause with the device at {device:?}"
+                );
+                assert_eq!(
+                    reader.inputs(),
+                    (true, answer),
+                    "behind {expected:?} with the device at {device:?}"
+                );
+            }
         }
     }
     // One reader over one snapshot answers by the device as it stands at each call, over the marker's whole width.
@@ -1435,8 +1476,7 @@ fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_suppor
 /// With no snapshot a marker the device gives has nothing to be compared with and reads unjudged, and a device that gives none reads unreadable. No snapshot stands before the first reading, over an absent segment, and behind a consistent body the reader refused.
 #[test]
 fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
-    let mut unread = Reader::new(Fake::holding(SYNCED), ClockScale::UtcSmeared, 3, LIMIT)
-        .expect("a valid reader");
+    let mut unread = reader(SYNCED);
     assert_eq!(
         unread.inputs(),
         (false, MarkerRead::Unjudged),
@@ -1445,7 +1485,18 @@ fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
     assert_eq!(
         cause(unread.read()),
         Some(Untrusted::NoWriterUpdate),
-        "premise: the first reading reads the segment whole and sets the floor"
+        "premise: the first reading reads the segment whole, and the condition behind the checks refuses it"
+    );
+    assert_eq!(unread.inputs(), (true, MarkerRead::Equal));
+    unread.host_mut().then([Some(image(Fields {
+        generation: 6,
+        as_of: MONO,
+        ..SYNCED
+    }))]);
+    assert_eq!(
+        cause(unread.read()),
+        None,
+        "premise: the reading is trusted"
     );
     assert_eq!(unread.inputs(), (true, MarkerRead::Equal));
 
@@ -1498,7 +1549,7 @@ fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
         (Some(image(SYNCED)), Some(MARKER)),
     ];
     let run = |asks: bool| {
-        let mut reader = reader(SYNCED);
+        let mut reader = primed(SYNCED);
         let mut readings = Vec::with_capacity(steps.len());
         for (update, device) in &steps {
             if let Some(update) = update {
@@ -1547,7 +1598,7 @@ fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
 fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
     let trusted = image(SYNCED);
     assert_eq!(
-        cause(reader_over(trusted.clone()).read()),
+        cause(primed_over(trusted.clone()).read()),
         None,
         "premise: the unchanged image reads trusted"
     );
@@ -1561,6 +1612,11 @@ fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
         let mut changed = trusted.clone();
         assert_ne!(changed[at], byte, "premise: offset {at} changes");
         changed[at] = byte;
+        assert_eq!(
+            cause(primed_over(changed.clone()).read()),
+            Some(expected),
+            "behind a first reading, one changed byte of the body, at offset {at}, left the reading trusted or named another cause"
+        );
         assert_eq!(
             cause(reader_over(changed).read()),
             Some(expected),
@@ -1759,7 +1815,7 @@ fn trusting() -> (Reader<Fake>, Rc<Cell<u64>>) {
 #[test]
 fn a_recorded_host_trusts_only_a_snapshot_written_at_or_behind_its_writer_s_admission() {
     assert_eq!(
-        cause(reader(SYNCED).read()),
+        cause(primed(SYNCED).read()),
         None,
         "control: a host that rests on no record trusts the body written behind its first reading"
     );
@@ -2294,6 +2350,121 @@ fn behind_a_detected_suspend_a_snapshot_trusted_ahead_of_it_and_the_pair_found_a
     }
 }
 
+/// Behind a shown suspend the date that counts is the second monotonic sample of the bracket that showed it, also where that bracket's two samples differ, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date. The boot clock gains one second, and the bracket of the reading 1 ms on takes its first sample at 1 ms and its second 20 µs later: it shows the suspend over generation 4, which reads `Suspended`. Read 2 ms on, a body dated at that bracket's first sample and one dated 10 µs later, between the two samples, lie before the floor of the checks and read `Suspended`; a body dated at the second sample passes the checks and is refused by the condition behind them, as `NoWriterUpdate`; and a body dated 1 ns after the second sample, read 100 ms on, behind the hold that the checks keep on the admitting host, is trusted. A reader that keeps the first sample of that bracket trusts the body dated at the second.
+#[test]
+fn behind_a_suspend_shown_by_a_bracket_with_two_samples_the_second_sample_is_the_date_that_counts()
+{
+    const GAP: u64 = 20_000;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = trusting_at_its_date(recorded);
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        reader.host_mut().jitter.push_back(GAP);
+        now.set(MONO + MS);
+        assert_eq!(
+            (cause(reader.read()), now.get()),
+            (Some(Untrusted::Suspended), MONO + MS + GAP),
+            "writer {recorded:?}, premise: generation 4 at the bracket that shows the suspend, whose samples stand 20 µs apart"
+        );
+        let (first, second) = (MONO + MS, MONO + MS + GAP);
+        let mut judged = |generation: u16, as_of: u64, at: u64| {
+            reader.host_mut().current = Some(image(update(generation, as_of)));
+            now.set(at);
+            cause(reader.read())
+        };
+        assert_eq!(
+            [
+                judged(6, first, MONO + 2 * MS),
+                judged(8, first + GAP / 2, MONO + 2 * MS),
+                judged(10, second, MONO + 2 * MS),
+                judged(12, second + 1, MONO + 102 * MS),
+            ],
+            [
+                Some(Untrusted::Suspended),
+                Some(Untrusted::Suspended),
+                Some(Untrusted::NoWriterUpdate),
+                None,
+            ],
+            "writer {recorded:?}: bodies dated at the first sample, between the two, at the second and 1 ns after it"
+        );
+    }
+}
+
+/// The pair whose judgment set the second floor stays refused across an unordered attempt at its own date, on a host with no recorded writer as on one that admits its writer. The clock stands at the date of generation 4 through three readings. The first judges generation 4: every check passes, and the condition behind the checks refuses the pair. The second takes an unordered attempt over the same bytes: they pass the floor's check and read `UnorderedWriter`, the cause of the check that fails, and the reader keeps its pair. The third is ordered again and is the first that judges an ordered snapshot behind the unordered attempt: it sets both floors at the same date, keeps the same pair and refuses it. Generation 6 with that date, read 100 ms on, is trusted. On the admitting host the checks hold the first and the third reading, and the case ends each hold by failing the next clock sample. A reader that lets its pair go at an unordered attempt trusts generation 4 at the third reading, and one that judges the condition ahead of the writer's order names `NoWriterUpdate` at the second.
+#[test]
+fn the_pair_that_set_the_second_floor_stays_refused_across_an_unordered_attempt_at_its_own_date() {
+    const DATED: u64 = CONSTRUCTED + 35 * MS;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded,
+            ..ticking(update(4, DATED), &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        now.set(DATED);
+        let first = cause(reader.read());
+        if recorded.is_some() {
+            unheld(&mut reader);
+        }
+        reader.host_mut().unordered = true;
+        let unordered = cause(reader.read());
+        reader.host_mut().unordered = false;
+        let third = cause(reader.read());
+        reader.host_mut().current = Some(image(update(6, DATED)));
+        now.set(DATED + 100 * MS);
+        let update = cause(reader.read());
+        assert_eq!(
+            [first, unordered, third, update],
+            [
+                Some(Untrusted::NoWriterUpdate),
+                Some(Untrusted::UnorderedWriter),
+                Some(Untrusted::NoWriterUpdate),
+                None,
+            ],
+            "writer {recorded:?}: generation 4 at its date, the same bytes behind an unordered attempt, the same bytes behind the next ordered one, and generation 6 with that date"
+        );
+    }
+}
+
+/// The reader keeps one pair beside its second floor, so a pair that a later reading displaced is judged by its date alone if it returns: a stated limit, on a host with no recorded writer as on one that admits its writer. The clock stands at the date of generation 4 through four readings. The first judges generation 4 and keeps it as the pair; the condition behind the checks refuses it. Each attempt of the second reads a header of generation zero, so the next ordered snapshot sets both floors anew. The third judges generation 6, dated at the same instant, keeps it in the place of generation 4 and refuses it. Generation 4 then returns with every byte it had: it is dated at both floors and is no longer the kept pair, and the fourth reading trusts it, with its bound of 500,000 ns at its own date. On the admitting host the case ends the hold of the first and of the third reading by failing the next clock sample. A reader that keeps every pair it has refused refuses generation 4 at the fourth reading.
+#[test]
+fn a_pair_displaced_by_a_second_pair_at_the_same_date_is_judged_by_its_date_if_it_returns() {
+    const DATED: u64 = MONO;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded,
+            ..ticking(update(4, DATED), &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        now.set(DATED);
+        let mut judged = |generation: u16| {
+            reader.host_mut().current = Some(image(update(generation, DATED)));
+            let reading = reader.read();
+            if recorded.is_some() {
+                unheld(&mut reader);
+            }
+            reading
+        };
+        let refused = Reading::untrusted(Untrusted::NoWriterUpdate);
+        assert_eq!(
+            [judged(4), judged(0), judged(6), judged(4)],
+            [
+                refused,
+                Reading::untrusted(Untrusted::NoSnapshot),
+                refused,
+                Reading {
+                    earliest: REAL - 500_000,
+                    latest: REAL + 500_000,
+                    trust: Trust::Trusted,
+                },
+            ],
+            "writer {recorded:?}: generation 4, three attempts at generation zero, generation 6 with the same date, and generation 4 again"
+        );
+    }
+}
+
 #[test]
 fn a_restarted_writer_is_trusted_only_behind_its_own_admission_and_update() {
     let (mut reader, now) = trusting();
@@ -2346,7 +2517,7 @@ fn a_sample_that_spans_its_writer_s_end_is_refused_and_drops_the_held_snapshot()
 
 #[test]
 fn a_trusted_sample_is_held_for_100_ms_on_a_recorded_host_and_an_untrusted_verdict_ends_the_hold() {
-    let mut unrecorded = reader(SYNCED);
+    let mut unrecorded = primed(SYNCED);
     let before = unrecorded.host_mut().segment_reads;
     for reads in [3, 6] {
         assert_eq!(cause(unrecorded.read()), None);
@@ -2775,6 +2946,38 @@ fn the_pair_last_found_ahead_is_the_one_the_reader_keeps() {
     );
 }
 
+/// A snapshot that the reader's first reading found ahead of the clock also set the second floor, so it stays refused where a later find displaced it from the memory of the pair found ahead, on a host with no recorded writer as on one that admits its writer. Generation 4, dated four seconds behind construction, stands in the segment at the first reading, which reads `Malformed`: that reading is the first that judges an ordered snapshot, and it keeps generation 4 as the pair that set the second floor. Generation 6, dated one second behind construction, is found ahead 500 ms on and takes the place of generation 4 in the memory of the pair found ahead. Five seconds behind construction generation 4 stands in the segment again with every byte it had: the writer-update check judges it by its `as_of` alone and passes it, and the condition behind the checks refuses it. A reader with the checks alone trusts bytes that stood in the segment before its first reading.
+#[test]
+fn a_snapshot_found_ahead_at_the_first_reading_and_displaced_by_a_later_find_stays_refused_if_it_returns()
+ {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded,
+            ..ticking(update(4, CONSTRUCTED + 4 * SECOND), &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        let first = cause(reader.read());
+        reader.host_mut().current = Some(image(update(6, CONSTRUCTED + SECOND)));
+        now.set(CONSTRUCTED + 500 * MS);
+        let second = cause(reader.read());
+        reader.host_mut().current = Some(image(update(4, CONSTRUCTED + 4 * SECOND)));
+        now.set(CONSTRUCTED + 5 * SECOND);
+        let returned = cause(reader.read());
+        assert_eq!(
+            [first, second, returned],
+            [
+                Some(Untrusted::Malformed),
+                Some(Untrusted::Malformed),
+                Some(Untrusted::NoWriterUpdate),
+            ],
+            "writer {recorded:?}: generation 4 ahead of the clock at the first reading, generation 6 ahead of it 500 ms on, and generation 4 again one second past its `as_of`"
+        );
+    }
+}
+
 #[test]
 fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     let newer = Fields {
@@ -2808,8 +3011,20 @@ fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     );
 }
 
-/// A reader on a host with no recorded writer whose first reading, at `CONSTRUCTED`, read a body written before construction and set its floor there; the clocks then stand at `MONO` and the segment holds generation 4, dated one second before.
 fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded: None,
+        ..ticking(before_construction(SYNCED), &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    now.set(MONO);
+    reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
+    (reader, now)
+}
+
+/// A reader on a host with no recorded writer whose first reading, at `CONSTRUCTED`, read a body written before construction and set its second floor there; the clocks then stand at `MONO` and the segment holds generation 4, dated one second before.
+fn unrecorded_primed() -> (Reader<Fake>, Rc<Cell<u64>>) {
     let now = Rc::new(Cell::new(CONSTRUCTED));
     let host = Fake {
         recorded: None,
@@ -2826,6 +3041,7 @@ fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
     (reader, now)
 }
 
+/// An attempt longer than one second yields no body. A reader that has read nothing is left with no snapshot behind three such attempts, and a reader that holds the body its first reading read judges that body again.
 #[test]
 fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
     const OVER: u64 = NANOS_PER_SECOND + 1;
@@ -2843,6 +3059,16 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
         let (mut reader, _now) = unrecorded();
         let host = reader.host_mut();
         (host.stall_ns, host.stall_closing, host.check_ns) = (stall_ns, stall_closing, check_ns);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "three attempts, each longer than a second by {slow}"
+        );
+        assert_eq!(reader.host_mut().segment_reads, 9, "{slow}");
+
+        let (mut reader, _now) = unrecorded_primed();
+        let host = reader.host_mut();
+        (host.stall_ns, host.stall_closing, host.check_ns) = (stall_ns, stall_closing, check_ns);
         let before = host.segment_reads;
         assert_eq!(
             cause(reader.read()),
@@ -2852,7 +3078,7 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
         assert_eq!(reader.host_mut().segment_reads - before, 9, "{slow}");
     }
 
-    let (mut reader, _now) = unrecorded();
+    let (mut reader, _now) = unrecorded_primed();
     reader.host_mut().stall_ns = NANOS_PER_SECOND;
     let clock_reads = reader.host_mut().clock_reads;
     let reading = reader.read();
@@ -2872,7 +3098,7 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
 #[test]
 fn a_refusal_read_by_an_attempt_longer_than_one_second_ends_the_held_snapshot() {
     fn holding() -> (Reader<Fake>, Rc<Cell<u64>>) {
-        let (mut reader, now) = unrecorded();
+        let (mut reader, now) = unrecorded_primed();
         assert_eq!(cause(reader.read()), None);
         (reader, now)
     }
@@ -2913,13 +3139,8 @@ fn a_refusal_read_by_an_attempt_longer_than_one_second_ends_the_held_snapshot() 
 
 #[test]
 fn a_short_read_by_an_attempt_longer_than_one_second_reads_missing() {
-    let now = Rc::new(Cell::new(MONO));
-    let host = Fake {
-        current: Some(image(SYNCED)[..79].to_vec()),
-        recorded: None,
-        ..ticking(SYNCED, &now)
-    };
-    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    let (mut reader, _now) = unrecorded();
+    reader.host_mut().current = Some(image(SYNCED)[..79].to_vec());
     reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
     assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
 }
@@ -3122,6 +3343,52 @@ fn the_start_s_wait_passes_a_trusted_reading_wider_than_its_caller_admits() {
 
     let (_, pauses) = waited(vec![bounded(5 * MS, 6)], thirty);
     assert_eq!(pauses, Vec::new(), "a reading exactly 10 ms wide");
+
+    // The same waits over a reader that has read nothing. The wait's first reading passes every check, and the condition behind the checks refuses the pair it judged, so the wait goes on to the writer's next publication.
+    let unrecorded = |fields: Fields, now: &Rc<Cell<u64>>| Fake {
+        recorded: None,
+        ..ticking(fields, now)
+    };
+    let narrows = |now: &Rc<Cell<u64>>| {
+        let mut host = unrecorded(wide, now);
+        host.then(std::iter::repeat_n(Some(image(wide)), 6).chain([Some(image(narrow))]));
+        host
+    };
+    let (mut reader, pauses) = waited_within(narrows, thirty, true, None, WIDTH);
+    assert_eq!(
+        pauses,
+        vec![SHORT; 2],
+        "two readings of the pair that the wait's first reading judged"
+    );
+    let reading = reader.read();
+    assert_eq!(reading.trust, Trust::Trusted);
+    assert!(reading.latest - reading.earliest <= WIDTH, "{reading:?}");
+
+    let stays = |now: &Rc<Cell<u64>>| unrecorded(wide, now);
+    let (mut reader, pauses) = waited_within(stays, Duration::from_millis(30), true, None, WIDTH);
+    assert_eq!(pauses, vec![SHORT; 3], "the bound ends the wait");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "the pair that the wait's first reading judged, with no publication behind it"
+    );
+
+    let exact = |now: &Rc<Cell<u64>>| {
+        let stood = bounded(5 * MS, 6);
+        let next = Fields {
+            bound: (5 * MS) as i64,
+            ..update(8, MONO + 10 * MS)
+        };
+        let mut host = unrecorded(stood, now);
+        host.then(std::iter::repeat_n(Some(image(stood)), 3).chain([Some(image(next))]));
+        host
+    };
+    let (_, pauses) = waited_within(exact, thirty, true, None, WIDTH);
+    assert_eq!(
+        pauses,
+        vec![SHORT],
+        "one pause ahead of the writer's next publication, which reads exactly 10 ms wide"
+    );
 }
 
 /// Each simulated reading uses the same image for all three segment reads. Readings are 10 ms apart; `turns` is the first synchronized reading's zero-based index.
@@ -4131,6 +4398,32 @@ fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
     assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
     std::thread::sleep(TICKS);
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+}
+
+/// A body that stood in the segment's file when the reader opened, dated 50 ms ahead of the clock, is trusted by no reading once the clock has passed its date: nothing wrote the file behind the reader's construction. The reader's first reading, 80 ms behind its construction, judges that body under the writer's order. Every check passes, and the condition behind the checks refuses the pair, at that reading and at the next.
+#[test]
+fn a_body_that_stood_in_a_real_file_ahead_of_the_clock_at_construction_is_trusted_by_no_reading() {
+    use super::clock::PhysicalClock;
+
+    let live = Live::shared("segment-v2-stood");
+    live.device();
+    let mut reader = live.behind(|| {
+        super::segment_v2::SegmentV2::stamped(
+            std::fs::File::open(&live.segment).ok(),
+            std::fs::File::open(&live.marker).ok(),
+            3,
+            100_000_000,
+        )
+    });
+    assert_eq!(reader.writer(), ClockWriter::Target);
+    for reading in ["first", "second"] {
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "the {reading} reading of the body that stood at construction"
+        );
+        std::thread::sleep(TICKS);
+    }
 }
 
 /// A disk-backed segment can retain a body from an earlier boot whose `as_of` falls after reader construction. Without a writer record, every read therefore settles as `UnorderedWriter`.
@@ -5198,7 +5491,7 @@ fn same_verdict(
 #[test]
 fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
     let wide = soak_contract(10_000_000);
-    let trusted = reader(SYNCED).read();
+    let trusted = primed(SYNCED).read();
     assert_eq!(trusted.trust, Trust::Trusted);
     let (status, line) = same_verdict(&wide, Some(MONO), &trusted);
     assert_eq!(status, 0, "{line}");

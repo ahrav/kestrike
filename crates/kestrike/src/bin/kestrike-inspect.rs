@@ -140,7 +140,7 @@ mod clock_probe {
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
     //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
     //! which stands. It is the first reading of the word's reader, which is trusted on neither target, whether or not it
-    //! judges an ordered snapshot and so sets that reader's floor, so the run does not end 0.
+    //! judges an ordered snapshot and so sets that reader's second floor, so the run does not end 0.
     //!
     //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
@@ -2472,7 +2472,8 @@ mod clock_probe_tests {
     //! lines `report` prints with the exit status they stand for, how long `take` goes on reading, what `words`
     //! takes from a command line, the wait that `wait` builds from it, the word `time_ns` gives for a process's `ns`
     //! directory, and the report `reported` writes over two
-    //! inputs that give nothing and over a fresh body that the case stores behind its reader's first reading.
+    //! inputs that give nothing and over fresh bodies that the case stores from the pauses of a run that waits and
+    //! ahead of a run of one reading.
 
     use std::cell::{Cell, RefCell};
     use std::ffi::OsString;
@@ -3534,26 +3535,43 @@ mod clock_probe_tests {
     const BOUND: u64 = 500_000;
     const MARKER: u64 = 0xD15C;
 
-    /// A fresh body with an equal marker, through the word's own report, in one thread and with no pause. The
-    /// case's reader takes its first reading ahead of the report: that reading sets the reader's floor and trusts
-    /// nothing, so the report's one reading is the first that can be trusted. The daemon's stand-in then stores
-    /// the fresh body through a shared mapping that stored before the reader opened, as the daemon stores it: a
-    /// write call moves the file's status-change time, across which an x86-64 reader trusts no body. The
-    /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
-    /// pause of the host, so neither the bracket of the reader's construction nor that of a reading rests on how
-    /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
-    /// bound wide: with that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1
-    /// as wider. A third run is given no bound, by `--no-wait-bound`, beside the first as its numeric control: the
-    /// same fresh reading inside the width prints behind the word `blocked`, and the run ends 1. On AArch64 the
-    /// reader withholds trust by the writer's order, and each run ends 1 behind two passing reads, the run with no
-    /// bound as failed with that cause and not as blocked.
+    /// [`fresh_segment`] under `generation`.
+    fn published(generation: u16, as_of: u64) -> Vec<u8> {
+        let mut bytes = fresh_segment(as_of);
+        bytes[14..16].copy_from_slice(&generation.to_le_bytes());
+        bytes
+    }
+
+    /// A fresh body with an equal marker, through the word's own report, in one thread, with an elapsed time and
+    /// pauses that only the case moves. The daemon's stand-in stores each body through a shared mapping that
+    /// stored before every reader of the case opened, as the daemon stores it: a write call moves the file's
+    /// status-change time, across which an x86-64 reader trusts no body. Each store carries a generation of its
+    /// own and is dated at the monotonic instant of the store. Each run opens its reader over a body of a known
+    /// generation, stored and dated before that reader's construction. The bracket limit it gives the reader is
+    /// an hour, wider than any pause of the host, so neither the bracket of the reader's construction nor that of
+    /// a reading rests on how soon the case's thread runs again between two clock samples.
+    ///
+    /// Two runs wait up to 20 ms. Their first reading judges the body that stood before the reader's
+    /// construction, which reads `NoWriterUpdate`, and each pause of the wait stores another body. On x86-64 the
+    /// second reading is trusted and twice the bound wide: with that width given the run ends 0 as inside behind
+    /// two readings and one pause, and with a width one nanosecond short each later reading is wider and the run
+    /// ends 1 at its bound behind three readings and two pauses.
+    ///
+    /// Two runs take one reading, under `--wait-ms 0`, the numeric one-shot, and under `--no-wait-bound`. Behind
+    /// the reader's construction and ahead of the report the stand-in stores a body, which that one reading
+    /// judges. The reading is the reader's first: on x86-64 each check passes, the reader refuses the snapshot
+    /// that its first reading judges, and the one-shot ends 1 with `NoWriterUpdate`; the run with no bound prints
+    /// the same reading behind the word `blocked` and ends 1.
+    ///
+    /// On AArch64 the case's files have no recorded writer, so the reader withholds trust by the writer's order
+    /// from every body dated behind its construction, and no run shows a trusted report there: the waits end 1 at
+    /// their bound with `UnorderedWriter` behind two passing reads, three readings and two pauses, the one-shot
+    /// ends 1 with that cause, and the run with no bound prints it behind the word `blocked`.
     #[test]
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::fs::MetadataExt;
-
-        use kestrike::storage::PhysicalClock;
 
         let anonymous = |name: &std::ffi::CStr| {
             // SAFETY: `name` ends in a NUL byte, and the descriptor the call returns belongs to the file made of it alone.
@@ -3591,11 +3609,16 @@ mod clock_probe_tests {
             )
         };
         assert_ne!(mapped, libc::MAP_FAILED, "{}", io::Error::last_os_error());
-        let store = |image: Vec<u8>| {
+        let generation = Cell::new(0u16);
+        // Stores a body of the next even generation, dated at this instant, and returns that generation.
+        let publish = || {
+            generation.set(generation.get() + 2);
+            let image = published(generation.get(), monotonic_ns());
             assert_eq!(image.len(), 80);
             // SAFETY: `mapped` is the writable mapping of 80 bytes made above, `image` holds 80 bytes, and no
             // reference is made into the mapping.
             unsafe { std::ptr::copy_nonoverlapping(image.as_ptr(), mapped.cast::<u8>(), 80) };
+            generation.get()
         };
         let changed = || {
             let meta = std::fs::metadata(&segment).unwrap();
@@ -3603,18 +3626,19 @@ mod clock_probe_tests {
         };
         // The mapping's first store precedes every reader of the case. The reader on x86-64 asks the coarse clock
         // whether a later change could share the file's last stamp, so 30 ms pass behind that store.
-        store(fresh_segment(monotonic_ns()));
+        publish();
         let stored = monotonic_ns();
         while monotonic_ns() < stored + 30_000_000 {
             std::hint::spin_loop();
         }
+        let stamp = changed();
         let arch = std::env::consts::ARCH;
-        for (width, inside, mode, bound) in [
-            (2 * BOUND, true, "--wait-ms 0", "wait-ms=0"),
-            (2 * BOUND - 1, false, "--wait-ms 0", "wait-ms=0"),
-            (2 * BOUND, true, "--no-wait-bound", "no-wait-bound"),
+        for (width, mode, bound, waits) in [
+            (2 * BOUND, "--wait-ms 20", "wait-ms=20", true),
+            (2 * BOUND - 1, "--wait-ms 20", "wait-ms=20", true),
+            (2 * BOUND, "--wait-ms 0", "wait-ms=0", false),
+            (2 * BOUND, "--no-wait-bound", "no-wait-bound", false),
         ] {
-            let blocked = mode == "--no-wait-bound";
             let settings = format!(
                 "--scale utc-smeared --read-attempts 3 --bracket-limit-ns 3600000000000 --max-uncertainty-ns {width} {mode}"
             );
@@ -3630,19 +3654,13 @@ mod clock_probe_tests {
                     .chain(settings.split(' ').map(OsString::from)),
             )
             .unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (mut reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
-            assert_eq!(
-                reader.read().trust,
-                Trust::Untrusted(Untrusted::NoWriterUpdate),
-                "premise: the reader's first reading reads the body stored before it opened"
-            );
-            let before = changed();
-            store(fresh_segment(monotonic_ns()));
-            assert_eq!(
-                changed(),
-                before,
-                "premise: a store through a mapping that stored before leaves the file's status-change time"
-            );
+            // The body that stands when the run's reader opens.
+            let stood = publish();
+            let (reader, inputs) = reader(&words).unwrap_or_else(|refusal| panic!("{refusal}"));
+            if !waits {
+                publish();
+            }
+            let (elapsed, pauses) = (Cell::new(Duration::ZERO), Cell::new(0u32));
             let mut out = Vec::new();
             let status = reported(
                 &words,
@@ -3653,10 +3671,26 @@ mod clock_probe_tests {
                     inputs,
                 },
                 &mut out,
-                || Duration::ZERO,
-                |_| panic!("one reading is followed by no pause"),
+                || elapsed.get(),
+                |time| {
+                    assert!(waits, "one reading is followed by no pause");
+                    pauses.set(pauses.get() + 1);
+                    elapsed.set(elapsed.get() + time);
+                    publish();
+                },
             )
             .unwrap();
+            assert_eq!(
+                changed(),
+                stamp,
+                "premise: a store through a mapping that stored before leaves the file's status-change time"
+            );
+            let stores = if waits { pauses.get() } else { 1 };
+            assert_eq!(
+                u32::from(generation.get() - stood),
+                2 * stores,
+                "premise: each store behind the reader's construction carried a generation of its own"
+            );
             let out = String::from_utf8(out).unwrap();
             let lines: Vec<&str> = out.lines().collect();
             assert_eq!(lines.len(), 4, "{out}");
@@ -3667,29 +3701,56 @@ mod clock_probe_tests {
                 )
             );
             assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");
-            if cfg!(target_arch = "x86_64") {
-                let judged = if inside { "inside" } else { "wider" };
-                let verdict = if blocked { "blocked " } else { "" };
-                assert!(
-                    lines[3].starts_with(&format!(
-                        "read=3 {verdict}trust=trusted cause=none earliest="
-                    )),
-                    "{out}"
-                );
-                assert!(
-                    lines[3].ends_with(&format!(" width={judged} readings=1 waited-ms=0")),
-                    "{out}"
-                );
-                assert_eq!(status, u8::from(!inside || blocked), "{out}");
+            let third = writerless(&format!("{}\n", lines[3]));
+            let third = third.trim_end();
+            let blocked = if mode == "--no-wait-bound" {
+                "blocked "
             } else {
-                let verdict = if blocked { "blocked " } else { "" };
+                ""
+            };
+            if cfg!(target_arch = "x86_64") {
+                let inside = width == 2 * BOUND;
+                if waits {
+                    let (judged, readings, waited) = if inside {
+                        ("inside", 2, 10)
+                    } else {
+                        ("wider", 3, 20)
+                    };
+                    assert!(
+                        third.starts_with("read=3 trust=trusted cause=none earliest="),
+                        "{out}"
+                    );
+                    assert!(
+                        third.ends_with(&format!(
+                            " width={judged} readings={readings} waited-ms={waited}"
+                        )),
+                        "{out}"
+                    );
+                    assert_eq!(
+                        (status, pauses.get()),
+                        (u8::from(!inside), readings - 1),
+                        "{out}"
+                    );
+                } else {
+                    assert_eq!(
+                        third,
+                        format!(
+                            "read=3 {blocked}trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=1 waited-ms=0"
+                        ),
+                        "{out}"
+                    );
+                    assert_eq!(status, 1, "{out}");
+                }
+            } else {
+                let (readings, waited) = if waits { (3, 20) } else { (1, 0) };
                 assert_eq!(
-                    writerless(&format!("{}\n", lines[3])),
+                    third,
                     format!(
-                        "read=3 {verdict}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
-                    )
+                        "read=3 {blocked}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings={readings} waited-ms={waited}"
+                    ),
+                    "{out}"
                 );
-                assert_eq!(status, 1);
+                assert_eq!((status, pauses.get()), (1, readings - 1), "{out}");
             }
         }
         // SAFETY: `mapped` is the mapping made above, which nothing else holds.
