@@ -373,7 +373,9 @@ fn an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_e
 /// at each reading. The controller can then still write every outstanding buffer, so the end neither returns
 /// nor unwinds: it writes the trial's line, with the stop's failure as its fault and both writes in flight,
 /// and the record's end, and then parks with its table, its registration and every buffer held. The run is on
-/// a thread of its own and is read at its park, through the connect module's held hook.
+/// a thread of its own and is read at its park, through the connect module's held hook, which also reads how
+/// many reads of the registers the stop made: nine, its patience of ten seconds on that clock, so a stop that
+/// parked ahead of its patience is told from this one.
 /// The case runs in a child of its own, since a refused detach keeps its controller for the process's life.
 #[test]
 fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() {
@@ -471,17 +473,28 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
             });
             let (dir, made, said) = (rig.dir.clone(), rig.made, rig.lines.clone());
             connect::HELD.set(Some(Box::new(move |why: &str| {
+                // The register reads the stop made ahead of its park: the script queued 64 of them.
+                let read = 64 - SCRIPT.with_borrow(|script| script.registers.len());
                 let (_, lines) = record_in(&dir, "restart");
                 let said = String::from_utf8(said.0.borrow().clone()).unwrap();
                 // The rig stays with this thread, which never returns, so its drop never runs: the record is
                 // read whole here, behind its end, and the hook removes the directory the rig made.
                 remove_made(&dir, made);
-                parking.send((why.to_owned(), lines, dir, said)).unwrap();
+                parking
+                    .send((why.to_owned(), lines, dir, said, read))
+                    .unwrap();
             })));
             ended(&mut side, (registration, table), &arena, &mut trial, writer);
         });
         let parked = parked.recv_timeout(deadline / 4);
-        let (why, lines, dir, said) = parked.expect("the end parks behind its record's end");
+        let (why, lines, dir, said, read) = parked.expect("the end parks behind its record's end");
+        // The clock reads a second later at each reading and the stop's patience is ten seconds: the stop reads
+        // its clock once ahead of its first call and once ahead of each later one, so nine later calls stand
+        // inside the patience, each with one read of the registers, and the tenth reading ends the wait.
+        assert_eq!(
+            read, 9,
+            "the stop read the registers through its patience ahead of its park"
+        );
         assert!(!dir.exists(), "the parked run leaves no record directory");
         let unproven = "the earlier incarnation's stop stayed unproven: Unproven { ";
         assert!(why.starts_with(unproven), "{why}");
@@ -510,7 +523,9 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
 /// The restart form's device steps, scripted. The earlier incarnation's bring-up fails with `unready` where the
 /// history holds one; else its driver comes up in a scripted table, under a Report that shows the own pair as
 /// the one holder. The successor's registration fails, with the arena kept where `retained`, and is kept in
-/// `refused` as it failed. No history reaches a restart. `asked` counts the bring-ups the trials asked.
+/// `refused` as it failed. The script refuses that registration whatever is attached, so the step itself asks
+/// that the earlier incarnation's address is detached by then, and fails its case where it is not. No history
+/// reaches a restart. `asked` counts the bring-ups the trials asked.
 struct Histories<'a> {
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -543,6 +558,12 @@ impl<'a> Incarnations<'a, 'a, Scripted> for Histories<'a> {
     }
 
     fn register(&mut self) -> Result<ArenaRegistration<'a>, RegistrationError> {
+        // The script refuses whatever is attached, so the helper holds the form's order itself: a successor
+        // registers only behind the earlier incarnation's detach.
+        assert!(
+            !address_attached(&self.address),
+            "the successor registers behind the earlier incarnation's detach"
+        );
         let refused = registration_tests::refused(self.env, self.arena, self.retained);
         self.refused = Some(refused);
         Err(refused)
