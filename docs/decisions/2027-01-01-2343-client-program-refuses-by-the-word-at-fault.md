@@ -9,26 +9,29 @@ and the usage, ahead of every lock, record and count.
   spelled exactly as a word of its step, by the name of the word that
   takes it: `--page takes a value, not the word --node`. Before, it took
   the argument behind a known word as that word's value, so a word whose
-  value was left out took the next word, and the refusal named what
-  stood behind that: `0 is no word of this step`. The test is the step's
-  own list of words, for a start, a request word and `check requests`
-  alike.
+  value was left out took the next word, and the refusal could name what
+  stood behind that: `--page --node 0` read `0 is no word of this step`.
+  On a line that gave every word a value, as `--hugepage-dir --node`
+  beside a `--node 0`, it took the word as the value and named nothing.
+  The test is the step's own list of words, for a start, a request word
+  and `check requests` alike.
 - **Every missing word in one refusal.** A line that lacks required
   words is refused once, for every such word, in the usage's order: one
   word `is required`, two as `--seed and --limit-ms are required` and
   more as `--mappings, --pool and --no-iommu are required`. The parse
   asks this of each step that takes more than one required word: a
-  start, a request word and `check requests`, whose `--arm` may be left
-  out. Before, each missing word took a run of its own. A line that
-  lacks a word and also holds a word given twice or outside its grammar
-  is refused for the missing word; before, the first of the two in the
-  reader's order was named. The reader's own refusals still stand ahead
-  of the missing words: it cuts the line into words and refuses a word
-  that is no word of the step, that is no text, or that has no value or
-  a word of the step in its value's place. So does the refusal of words
-  behind `--` in a start's line and in a `check requests`'s. A request
-  word that gives `--state` names its missing words ahead of its
-  refusal of `--`.
+  start, a request word and `check requests`, whose list of missing
+  words holds no `--arm`. Before, a refusal named one missing word, so
+  the missing words were learned one a run. A line that lacks a word and
+  also holds a word given twice or outside its grammar is refused for
+  the missing word; before, of two such faults the one that the parse's
+  checks reached first was named, in the order of its checks and not of
+  the line or the usage. The reader still cuts the line into words ahead
+  of the missing words and refuses a word that is no word of the step,
+  that is no text or that has no value; it now refuses a word of the
+  step in a value's place there as well. So does the refusal of `--` in
+  a start's line and in a `check requests`'s. A request word that gives
+  `--state` names its missing words ahead of its refusal of `--`.
 - **The arena's validator at the parse.** The parse calls
   `BufferConfig::validate` on the buffer configuration a start's words
   give, the one function the bring-up and the hosted configuration call,
@@ -36,9 +39,9 @@ and the usage, ahead of every lock, record and count.
   by the name of the word that gave the refused value and the sentence
   the hosted module words for that error
   (`crates/kestrike/src/native/hosted/worded.rs`). Before, such a line
-  passed the parse: the start took its locks, removed the earlier
-  start's `end` and `ready` records and ended at status 1, with an `end`
-  record whose `failed` read `Arena` where it got that far.
+  passed the parse, and a start that got past its credential and its
+  locks removed the earlier start's `end` and `ready` records and ended
+  at status 1 with an `end` record whose `failed` read `Arena`.
 
 Which word each refusal of the validator names:
 
@@ -53,16 +56,18 @@ Which word each refusal of the validator names:
 | `BackingOverflow` | `--pool` | Yes, as five pools of 4,294,967,295 buffers of 1 GiB under pages of 1 GiB. |
 | `BackingTooLarge` | `--pool` | Yes, as three such pools. |
 
-A length that does not divide the page size names `--pool` and not
-`--page`: the error carries the pool's kind and length, and its sentence
-names the page size's field, `dataplane.page`, and no size.
+A length that does not divide the page size, where that is the
+validator's refusal, names `--pool` and not `--page`: the sentence of
+the case's line names the pool's kind, its length of 4,194,304 bytes,
+the least length of 4,096 bytes and the page size's field,
+`dataplane.page`, and not the page size that the line chose.
 
 The invariant: the arena's bounds are stated once, in its validator.
 
 Reason: a refusal that names a rightly given value sends an operator to
-the wrong word; a line that lacks twenty words took twenty runs to
-complete; and a start whose pools the validator refuses removed the
-records of the start before it ahead of its own refusal.
+the wrong word; a line that lacks twenty words named them one a run;
+and a start whose pools the validator refuses could remove the records
+of the start before it ahead of its own refusal.
 
 What it costs. A value spelled exactly as a word of its step was taken
 and is refused. No step needs that spelling: a value is an absolute
@@ -70,13 +75,38 @@ path, a number or a fixed token, and the values of `--peer` and `--pool`
 are none of these and no word either. The texts offer no other spelling
 for a directory of such a name, since each directory word takes an
 absolute path and the hosted configuration refuses a relative hugepage
-directory. A start whose pools the validator refuses writes no `end`
-record and removes none: the `ready` and `end` records of the start
-before it stand byte for byte.
+directory. A command line whose pools the validator refuses ends where
+the program reads its words, ahead of the start, so it writes no `end`
+record and removes none. Behind each of the case's two such runs the
+two planted records alone stand in the state directory, byte for byte,
+and the mappings' directory holds no entry.
+
+What this decision does not keep. Three sentences of the program's text
+before it are not kept, each for one input, and each holds for every
+other input. The program's text said that words which give the arena no
+valid configuration end the start at status 1 with an `end` record
+whose `failed` reads `Arena`: for a command line whose `--pool` words
+give the arena no valid configuration, an operator who relied on that
+now gets a status 2 in the place of the status 1, no `end` record of
+the refused start, and the earlier start's records still in place, so
+a `check` behind the refused line judges that earlier start; the
+sentence holds for a start that is built with such an arena by other
+means. The parse's text said that a refusal names the first word that
+is missing, repeated, unknown or outside its grammar: for a line that
+lacks a required word and also holds a word given twice or outside its
+grammar, or, for a request word, a `--`, an operator now gets the list
+of every missing word in the place of that other word's sentence, at
+status 2 as before. The reader's text said that each word takes one
+value: for a value spelled exactly as a word of its step, an operator
+now gets a status 2 with the name of the word that takes the value; for
+`--hugepage-dir`, whose value the parse took and the hosted
+configuration refused as no absolute path, that is a status 2 in the
+place of a status 1, with no `end` record of the refused start and the
+earlier start's records still in place.
 
 Not shown: the cases run the parse and, for four lines, the built
-program where no mappings file stands. No start was run on a device for
-this decision. The rows of the two largest refusals hold on a host
+program where no mappings file stands. These cases run no start on a
+device. The rows of the two largest refusals hold on a host
 whose `usize` is 64 bits wide.
 
 Rejected:
@@ -84,10 +114,10 @@ Rejected:
 - A test of a pool's length at the parse. It would state the bound a
   second time, and it would know one page size.
 - `--page` as the word of a length that does not divide the page size.
-  The validator's one error for a pool's length carries the pool's kind
-  and its length, and its sentence is the same for a length that is no
-  power of two, for one below 4,096 bytes and for one that does not
-  divide the page size.
+  For a length above zero that fails the rule, the validator's one
+  error carries the pool's kind and its length, and its sentence is one
+  template for a length that is no power of two, for one below 4,096
+  bytes and for one that does not divide the page size.
 - `--` as a word of every step for the reader's test of a value. `stop
   --state -- <words>` still reads the word behind `--` as no word of the
   step, as before: `--` stands in no step's list of words.

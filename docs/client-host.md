@@ -238,13 +238,20 @@ A client that asks more slots than the owner gives holds the owner's count in
 flight, and its receive buffers stay sized by what it asked.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
-the page size. The program refuses any other length where it reads its words:
-the start exits 2 with the usage line, takes no lock and writes or removes no
-record. A length that the `--pool` word's grammar does not take, as one with
-a leading zero, is refused by `--pool does not take` and the word's value. A
-length that the grammar takes and the rule does not is refused by `--pool: `
-and the arena's validator's sentence, as is every `--pool` word that the
-validator refuses.
+the page size. A start refuses any other length ahead of its first stage.
+NOT KEPT as the start's own refusal for a command line whose `--pool` words
+give such a length: the program refuses the line where it reads its words, so
+the start exits 2 ahead of every effect, with no lock taken and no record
+written or removed, where the start's own refusal ended at status 1 with an
+`end` record whose `failed` reads `Arena`; the sentence stays kept for a start
+that is built with such an arena by other means. An operator corrects the word
+that the refusal names and starts again; the records of the start before it
+still stand. The program writes its sentence and the usage line as a best
+effort. Where the pool's value is what the program refuses first, a length
+that the `--pool` word's grammar does not take, as one with a leading zero, is
+refused by `--pool does not take` and the word's whole value, and a length
+that the grammar takes and the rule does not, once the line reaches the
+arena's validator, by `--pool: ` and the validator's first sentence.
 
 ## Hugepages
 

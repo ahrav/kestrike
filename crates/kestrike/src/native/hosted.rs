@@ -52,12 +52,12 @@
 //!   words. The reader refuses such a value by the name of the word that
 //!   takes it: a word whose value was left out is then named itself,
 //!   where the word behind it would else be read as its value and the
-//!   refusal would name a rightly given value. A line that lacks words
+//!   refusal could name the value behind that. A line that lacks words
 //!   its step requires is refused once, for every such word, in the
 //!   usage's order. The reader's refusals stand ahead of that one: it
 //!   cuts the line into words and refuses a word that is no word of the
 //!   step, that is no text, or that has no value or a word of the step
-//!   in its value's place. So does the refusal of words behind `--` in
+//!   in its value's place. So does the refusal of `--` in
 //!   a start's line and in a `check requests`'s. Behind it stand the
 //!   refusal of a word that is given twice or is outside its grammar
 //!   and a request word's refusal of `--`.
@@ -223,9 +223,12 @@
 //!   spell them. `failed` also spells the three stages the hosted start
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
 //!   reads `unstarted` for a start that reached no stage, one the hosted
-//!   configuration's checks refused among them; a start whose arena has no
-//!   valid configuration reads the arena's stage, and no command line gives
-//!   one, since the parse refuses such words (WORDS). A served start that
+//!   configuration's checks refused among them; an arena the words give no
+//!   valid configuration reads the arena's stage. NOT KEPT for a command
+//!   line: the parse refuses words that give the arena no valid
+//!   configuration (WORDS), at status 2 with no record written, so no
+//!   command line gives that reading; it stays kept for a start that is
+//!   built with such an arena by other means. A served start that
 //!   came up and whose service of the request words then failed reads
 //!   `Service` there beside `ready=true`: ready is a fact of the start's
 //!   history, and the verdict is held to both. `start_us` runs from
@@ -827,9 +830,11 @@ pub(crate) struct Start {
 impl Start {
     /// The pages of the words' size that the arena's stage maps: the
     /// validated configuration's backing length over the page's bytes, which
-    /// divide it. `None` for a start whose arena has no valid configuration,
-    /// which the bring-up refuses ahead of every stage and which no command
-    /// line gives: [`parse`] refuses such words by the same validator.
+    /// divide it. `None` for words that give the arena no valid
+    /// configuration, which the bring-up refuses ahead of every stage.
+    /// NOT KEPT for a command line: [`parse`] refuses such words by the same
+    /// validator, so no command line gives `None`; it stays kept for a
+    /// start that is built with such an arena by other means.
     pub(crate) fn backing(&self) -> Option<u64> {
         let arena = self.config().arena.validate().ok()?;
         u64::try_from(arena.backing_len() / arena.hugepage().bytes()).ok()
@@ -996,7 +1001,7 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. WORDS: a value spelled exactly as a name of `known` is refused by the name of the word that takes it, so a word whose value was left out is the word its refusal names.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. NOT KEPT for a value spelled exactly as a name of `known`: the reader refuses it by the name of the word that takes it (WORDS), where this sentence takes each argument behind a name as that name's value; it stays kept for every other value.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -1112,13 +1117,17 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The line's refusal, as a sentence for the program's error stream: a
-/// first word that is no step; the first word that is unknown to its
-/// step, has no value or has a word of its step in its value's place;
-/// every required word the line lacks, in the usage's order; the first
-/// word that is repeated or outside its grammar; or, for a start whose
-/// words give the arena no valid configuration, the arena's validator's
-/// sentence behind the name of the word that gave the refused value.
+/// The first word that is no step, missing, repeated, unknown to its step
+/// or outside its grammar, as a sentence for the program's error stream.
+/// NOT KEPT for a line that lacks words its step requires: the refusal
+/// names every such word, in the usage's order, ahead of a word that is
+/// repeated or outside its grammar and of a request word's refusal of
+/// `--`; it stays kept for every other line, where the first check that
+/// fails returns, which need not be the leftmost word at fault. Two kinds
+/// of refusal stand beside those: a word that has a word of its step in
+/// its value's place, by its own name, and a start whose words give the
+/// arena no valid configuration, by the arena's validator's sentence
+/// behind the name of the word that gave the refused value.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
