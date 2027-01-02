@@ -43,7 +43,7 @@ fn act(step: impl FnOnce() + 'static) -> Act {
 }
 
 /// The simulated rig's driver behind a double that adds reservation commands, which the simulated device has none of.
-struct Doubled {
+pub(super) struct Doubled {
     control: Control,
     pair: Pair,
     limits: ReservationLimits,
@@ -59,7 +59,7 @@ struct Doubled {
     asked: [Cell<bool>; 2],
 }
 
-fn doubled() -> Doubled {
+pub(super) fn doubled() -> Doubled {
     Doubled {
         control: registry(),
         pair: own(),
@@ -128,13 +128,39 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 
 /// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
 /// first one.
-const WAIT: Duration = Duration::from_secs(30);
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 /// Eleven seconds of the turn clock, in microseconds: past the ten of the open's bound.
 const PAST: u64 = 11_000_000;
 
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
 fn shape() -> Shape {
     small(24, &[(48, 241_011)], RECORD).unwrap()
+}
+
+/// The bound of a case whose tenure ends by itself, counted from the first look.
+struct Bound {
+    within: Duration,
+    since: Option<Instant>,
+    passed: bool,
+}
+
+impl Bound {
+    fn of(within: Duration) -> Self {
+        Self {
+            within,
+            since: None,
+            passed: false,
+        }
+    }
+
+    /// Whether this look or one ahead of it found the bound passed. The watch of a case looks in each of its calls and
+    /// stops the tenure at it, and the case looks once more behind the tenure's end, since that end can come in the turn
+    /// of the stop or behind it and read as the one that the case expects.
+    fn passed(&mut self) -> bool {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        self.passed |= since.elapsed() > self.within;
+        self.passed
+    }
 }
 
 /// What a case does to the turn clock of its thread, at the source that the tenure reads.
@@ -153,9 +179,12 @@ enum Plant {
 thread_local! {
     /// The thread's plant, and the number of the tenure's own reading that it begins at.
     static PLANT: Cell<Option<(u32, Plant)>> = const { Cell::new(None) };
+    /// The readings of the thread's turn clock through [`planted`].
+    static READINGS: Cell<u32> = const { Cell::new(0) };
 }
 
 fn planted() -> Option<u64> {
+    READINGS.set(READINGS.get() + 1);
     let ticks = boot_ticks();
     let begun = PLANT.get().filter(|(from, _)| OWN.get() >= *from);
     match begun.map(|(_, plant)| plant) {
@@ -230,7 +259,8 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
                 FAULT.set(Some(Fault::WriteRefused));
                 Instant::now()
             });
-            if let Some(checkpoint) = turn.checkpoint()
+            if turn.behind
+                && let Some(checkpoint) = turn.checkpoint()
                 && checkpoint.session == turn.session
                 && named.last() != Some(&checkpoint)
             {
@@ -265,24 +295,25 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
 }
 
 /// A write of the metadata area that ends otherwise than written ends a tenure's second use of its slots, and the case
-/// plants that end at the first turn. A layout of `slots` checkpoint slots then takes as many passes, since each pass
-/// writes a slot of its own and none is freed. The start behind them finds no slot and is the tenure's one refused
-/// start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to stop. The store then
-/// names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots are the least
-/// that a layout holds, and four are not.
+/// plants that end at the first turn. It does so in two ways: in each call of the watch, so ahead of the first duties' turn
+/// already, and once behind that turn, so over duties that started clean. A layout of `slots` checkpoint slots then takes
+/// as many passes, since each pass writes a slot of its own and none is freed. The start behind them finds no slot and is
+/// the tenure's one refused start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to
+/// stop. The store then names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots
+/// are the least that a layout holds, and four are not.
 /// The pool stays empty, so the passes behind the first come due by the time ceiling in the start commit's tree and by an
 /// owed publication in this one, where the duties start a pass at the ceiling only over a change.
 #[test]
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let shape = shape();
     let arena = shape.arena(TestPlatform::heap(4096));
-    for slots in [3, 4] {
+    for (slots, ahead) in [(3, true), (4, true), (3, false), (4, false)] {
         let setup = owner_setup();
         let plan = Plan::new(&shape, &[24], 24, slots).unwrap();
         assert_eq!(plan.layout.slots, slots);
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
-        let (mut captures, mut serving) = (None, None);
+        let (mut captures, mut serving, mut planted) = (None, None, false);
         let ended = tenure(
             &mut rig,
             &doubled(),
@@ -290,7 +321,10 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             &stop,
             &mut |turn| {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
-                turn.stray();
+                if ahead || (turn.behind && !planted) {
+                    turn.stray();
+                    planted = true;
+                }
                 turn.owed.set(true);
                 if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
                     stop.store(true, Ordering::Release);
@@ -298,7 +332,9 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             },
         );
         let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
-        assert_eq!((ended, captures), (Ok(spent), Some((Some(1), Some(0)))));
+        let refused = Some((Some(1), Some(0)));
+        let arm = format!("{slots} slots, planted ahead of the duties' turn: {ahead}");
+        assert_eq!((ended, captures), (Ok(spent), refused), "{arm}");
         assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
         let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
         let record = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
@@ -359,31 +395,37 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
 
 /// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
 /// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
-/// watched. The first watched turn sets it ahead of the capture pool's start, and then no second turn is watched.
-/// `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread.
+/// watched. The first call of the watch sets it ahead of the capture pool's start, and then neither the duties' turn
+/// behind that call nor a second call runs. The second call sets it behind the first duties' turn, and then no later turn
+/// is watched. `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread,
+/// until the case asks it to stop behind a thousand calls.
+///
+/// `calls` states the calls of the watch ahead of the duties' turn and those behind it.
 #[test]
 fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     for flag in [&INLINE_RECOVERY, &PARK_RECOVERY] {
-        for at_start in [true, false] {
+        for (planted, calls) in [(None, [0, 0]), (Some(false), [1, 0]), (Some(true), [1, 1])] {
             let setup = owner_setup();
             let mut rig = Sim::shaped(&arena, &shape);
             let _cleared = Cleared(flag);
-            if at_start {
+            if planted.is_none() {
                 rig.watch = Some(Box::new(|started| flag.set(started.is_some())));
             }
-            let (stop, mut watched) = (AtomicBool::new(false), 0);
+            let (stop, mut watched) = (AtomicBool::new(false), [0, 0]);
             let records = owner_records(&setup);
-            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
-                watched += 1;
-                flag.set(true);
-                stop.store(watched > 1_000, Ordering::Release);
+            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+                watched[usize::from(turn.behind)] += 1;
+                if planted == Some(turn.behind) {
+                    flag.set(true);
+                }
+                stop.store(watched[0] > 500, Ordering::Release);
             });
             let itself = "the thread runs a lane or a helper's job itself".to_owned();
-            assert_eq!(ended, Ok(Exit::Fault(itself)));
-            assert_eq!(watched, u32::from(!at_start));
+            assert_eq!(ended, Ok(Exit::Fault(itself)), "planted at {planted:?}");
+            assert_eq!(watched, calls, "planted at {planted:?}");
             assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
         }
     }
@@ -481,6 +523,46 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
     assert_eq!((cut.unproven, watched), (false, false));
     let late = "the owner came live past the open's bound".to_owned();
     assert_eq!(run(Some(3)), (Ok(Exit::Fault(late)), false));
+}
+
+/// The serving loop reads its turn clock once between the hooks of two turns. The tenure rests on it at its teardown: a
+/// reading with no hook since the one before it stands behind the last turn, and there the tenure drops what the link
+/// holds toward the client. A loop that read twice would drop the owner's datagrams while it serves.
+///
+/// Each turn calls the watch twice, ahead of the duties' turn and behind it. The case counts the two apart and stops at
+/// the hundredth of either, so a tenure that leaves one of them out fails the case. It also holds each call to where it
+/// stands in its turn, and not to its label alone: the call ahead of the duties' turn is the first one behind a reading of
+/// the loop's clock, and the one behind that turn follows it with no reading between. A tenure that names each call for the
+/// other has the same counts and fails at its first call. So does one that serves past the case's bound. The case does not
+/// show what the duties did between the two calls.
+#[test]
+fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
+    let setup = owner_setup();
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+    let _clocked = Clocked::by(None);
+    let (mut read, mut calls, mut bound) = (None, [0, 0], Bound::of(WAIT));
+    let mut last = None;
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+        let readings = READINGS.get();
+        match turn.behind {
+            false => assert_ne!(Some(readings), last, "no reading ahead of a first call"),
+            true => assert_eq!(Some(readings), last, "a reading ahead of a second call"),
+        }
+        last = Some(readings);
+        if !turn.behind
+            && let Some(last) = read.replace(readings)
+        {
+            assert_eq!(readings - last, 1, "behind {calls:?} calls");
+        }
+        calls[usize::from(turn.behind)] += 1;
+        stop.store(calls.contains(&100) || bound.passed(), Ordering::Release);
+    });
+    assert_eq!((ended, calls), (Ok(Exit::Stopped), [100, 100]));
+    assert!(!bound.passed(), "a hundred turns behind the case's bound");
 }
 
 /// Each thing that the tenure asks of its thread, its rig, its adapter and its state directory is asked ahead of the
@@ -863,10 +945,11 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 /// Another served tenure ends inside the owner's last release. Its device goes behind the pick of the owner's close, which
 /// returns nothing, and unwinds at its next pick. That one is the release's where the close finds no command outstanding,
 /// since a drain would pick ahead of the release, inside a boundary of its own. A Report comes due by the boot clock, so
-/// any turn of a late thread can submit one. The first watched turn therefore has the driver refuse each later Report as
-/// a full queue does, the second one's pick takes a Report of the first, and the tenure stops there. The release's pick
-/// lies outside the serving loop's own unwind boundary, with the driver in the owner's hands. No stop is counted, the rig
-/// contains once, and the cut reads unproven.
+/// any turn of a late thread can submit one. The case therefore serves two turns and acts in the call of the watch behind
+/// the duties' turn, the last one of each. The first turn's has the driver refuse each later Report as a full queue does.
+/// The second turn's poll takes a Report of the first, and its watch plants the unwind and stops the tenure. The release's
+/// pick lies outside the serving loop's own unwind boundary, with the driver in the owner's hands. No stop is counted, the
+/// rig contains once, and the cut reads unproven.
 ///
 /// A last tenure ends in its bring-up. The attach has taken the driver, and the bring-up unwinds at its next step, the
 /// issue of the storage's facade, with the volume that holds the driver in its hands. The rig stops no driver and
@@ -932,17 +1015,20 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     rig.watch = Some(Box::new(move |control| started.set(control.cloned())));
     let released = doubled();
     let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
-    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |_| {
+    let mut watched = 0;
+    let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |turn| {
         let mut registry = released.control.borrow_mut();
-        if registry.refuse.replace(RefusalReason::QueueFull).is_none() {
-            return;
+        let refusal = RefusalReason::QueueFull;
+        if turn.behind && registry.refuse.replace(refusal).is_some() {
+            let control = device.take().expect("the started driver's control");
+            assert_eq!(control.outstanding(), 0, "a data command at the stop");
+            control.unwind_next(Some(Unwind::Pick));
+            registry.gone_at_pick = Some((control, true));
+            stop.store(true, Ordering::Release);
         }
-        let control = device.take().expect("the started driver's control");
-        assert_eq!(control.outstanding(), 0, "a data command at the stop");
-        control.unwind_next(Some(Unwind::Pick));
-        registry.gone_at_pick = Some((control, true));
-        stop.store(true, Ordering::Release);
+        watched += 1;
     });
+    assert_eq!(watched, 4, "a call of the watch unwound");
     assert_eq!(ended, Err(Cut::unproven("the owner's release unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));
 
