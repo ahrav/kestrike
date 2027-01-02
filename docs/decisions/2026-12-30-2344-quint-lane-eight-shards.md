@@ -59,18 +59,31 @@ Rejected:
   the deadline needs.
 
 Limits. The forecast is one run on one host, with 650 cases measured
-and the rest forecast, and the figure for 16 cores is reckoned. No run
-in eight shards stands behind the figures for eight shards. The first
-run in eight shards on a host ended with one shard red on one case. Its
-cause is not known: that case passed when run alone at the same commit
-on the same host. The
+and the rest forecast, and the figure for 16 cores is reckoned. One
+whole run in eight shards stands, and it is not behind the figures for
+eight shards, which stay the forecast's. On 31 December 2026 one host
+ran the eight shards at `7ee720860fc7`: each shard ended at 0, the
+4,068 cases of that commit's registry ended as the registry declares
+them, the join ended at 0, and the lane's judge credited the run at
+that commit. The run earns credit at that commit alone. Between that
+commit and `d515c942e546`, the head on which this was written, the
+registry, the runner, the judge and the lane script differ. No model
+differs, and the workflow does not. The registry there holds 4,072
+cases, four more, and pins another version of Node. The run held none
+of the four. The first run in eight shards on a host, at
+`029f74258402`, ended with shard 7 red on one case,
+`keyops-RemovalLegal`. That case passed when run alone at the same
+commit on the same host, and it passed in shard 7 of the whole run at
+`7ee720860fc7`. Its log in the red run was not read, so the cause is
+not known. Where the case falls again, the lane ends red, as for any
+case. The
 figures for four shards are sums of the table and no measurement. A
 stored run in two shards earns credit at the commit it was made at
 alone, as every stored run does: the judge holds a run to the tools
 crate and the workflow of the judging checkout. A host run still starts
 each shard within 605 minutes of the second its name states.
 
-This amends four entries of [the decisions page](../DECISIONS.md):
+This amends five entries of [the decisions page](../DECISIONS.md):
 
 - 2026-12-28, "A shard's runner of the `quint` lane has 410 minutes,
   where it had 360": its rejection of a third shard no longer stands.
@@ -81,3 +94,9 @@ This amends four entries of [the decisions page](../DECISIONS.md):
   join it credits holds eight host shards, where it held two.
 - 2026-12-17, "The Quint join's evidence artifact carries both raw
   shard runs to the gate": the artifact carries eight raw shard runs.
+- 2026-12-08, "The `quint` lane builds the tools binary in a directory
+  of its own": one premise of its reason changes. The reason says that
+  the two shards of a host run start side by side in one checkout. A
+  host run has eight shards, which start together or in smaller groups.
+  Each shard still builds into a directory of its own, and that
+  decision stands.
