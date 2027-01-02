@@ -939,14 +939,15 @@ fn a_single_read_lost_in_the_tick_before_is_sent_once_where_its_second_send_woul
     assert_eq!(*calls.borrow(), sent);
 }
 
+/// The answers of one call of an exchange.
+type Reply = Vec<Result<Option<super::Item>, Fault>>;
+
+/// The keys of each call of an exchange, as a case shares them with the exchange.
+type Sent = std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>;
+
 /// A client over an exchange that answers each call with the next of `replies` and logs each call's keys.
-fn replying(
-    replies: Vec<Vec<Result<Option<super::Item>, Fault>>>,
-) -> (
-    Client<Dynamo<Replies>, MemLog>,
-    std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
-) {
-    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+fn replying(replies: Vec<Reply>) -> (Client<Dynamo<Replies>, MemLog>, Sent) {
+    let calls = Sent::default();
     let replies = Replies {
         replies: replies.into(),
         calls: std::rc::Rc::clone(&calls),
