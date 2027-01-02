@@ -30,8 +30,8 @@
 
 use super::super::ExtentReservation;
 use super::super::checkpoint::PossiblyNamed;
-use super::super::device::sim::SimControl;
-use super::super::device::{BufferArena, IO_UNIT, PoolKind, Refusal};
+use super::super::device::sim::{Captured, SimControl};
+use super::super::device::{BufferArena, IO_UNIT, Operation, PoolKind, Refusal};
 use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::step;
@@ -319,6 +319,46 @@ struct Polled {
     fills: Vec<usize>,
     /// Unit reads submitted.
     unit_reads: u64,
+    /// Each command that the device accepted, in the order of the submits: its operation, its first device byte
+    /// and its bytes.
+    commands: Vec<(Operation, u64, u32)>,
+}
+
+/// Every command that the device accepted since its capture was last emptied, in the order of the submits: its
+/// operation, its first device byte and its bytes.
+fn accepted_commands(control: &SimControl) -> Vec<(Operation, u64, u32)> {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    (capture.events.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted {
+                operation, device, ..
+            } => Some((*operation, device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A serving clock at time zero, as the fixture's own, that scripts the device where the volume reads it. A flush
+/// reads the serving clock ahead of each run's submit, so the reading that finds `writes` writes accepted at the
+/// device arms the refusals for the submits behind them.
+struct RefusingBehind {
+    control: SimControl,
+    /// The device's count of accepted writes from which the refusals are armed.
+    writes: usize,
+    /// The refusals of `QueueFull` still to arm.
+    refusals: std::cell::Cell<usize>,
+}
+
+impl super::authority::ServingClock for RefusingBehind {
+    fn now_us(&self) -> Option<u64> {
+        if self.control.accepted(Operation::Write) >= self.writes {
+            for _ in 0..self.refusals.take() {
+                (self.control).refuse_next(super::volume_tests::queue_full());
+            }
+        }
+        Some(0)
+    }
 }
 
 /// An `hdd` volume whose attach facts hold the shares of a queue of 48 commands, polled under `tick`.
@@ -353,16 +393,21 @@ fn attach_with_shares<'s, 'a>(
 }
 
 /// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, with two fill runs
-/// open and one unit read staged, while the device answers its next `refusals` submits with `QueueFull`: the
-/// driver's word for a fill that the shares hold back and for a command that finds the queue full. Returns what
-/// each poll did, and whether each run's unit holds its own bytes once every command has ended.
-fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
+/// open and one unit read staged, under a submit burst of `burst`. The device accepts `behind` writes of the polls
+/// and then answers its next `refusals` submits with `QueueFull`: the driver's word for a fill that the shares
+/// hold back and for a command that finds the queue full. Returns what each poll did, and whether each run's unit
+/// holds its own bytes once every command has ended.
+fn held_back_polls(burst: u32, (behind, refusals): (usize, usize)) -> ([Polled; 2], bool) {
     use super::super::volume_fixture::{device_byte, settle};
     use super::volume_tests::{queue_full, storage_changed};
     use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
     let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
+    let tick = super::TickConfig {
+        submit_burst: burst,
+        ..TICK
+    };
+    let (mut volume, control) = attach_with_shares(&storage, &arena, tick);
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         default_prefix_layout(),
@@ -382,13 +427,23 @@ fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
     }
     assert_eq!(volume.waiting_runs(), 2, "premise: two runs wait");
     let start = |index: usize| device_byte(&storage, sets[index].0.locator());
-    for _ in 0..refusals {
-        control.refuse_next(queue_full());
+    if behind == 0 {
+        for _ in 0..refusals {
+            control.refuse_next(queue_full());
+        }
+    } else {
+        volume.set_serving_clock(Box::new(RefusingBehind {
+            control: control.clone(),
+            writes: control.accepted(Operation::Write) + behind,
+            refusals: std::cell::Cell::new(refusals),
+        }));
     }
+    control.clear_capture();
     let mut out = Vec::with_capacity(16);
     let polls = [(); 2].map(|()| {
         let refused = super::volume_tests::refused(&control);
         let writes = accepted_writes(&control).len();
+        let commands = accepted_commands(&control).len();
         let unit_reads = volume.report().metadata_submitted;
         let _ = volume.poll_storage(0, &mut out);
         let fills = accepted_writes(&control)[writes..]
@@ -402,7 +457,93 @@ fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
             refused: super::volume_tests::refused(&control) - refused,
             fills,
             unit_reads: volume.report().metadata_submitted - unit_reads,
+            commands: accepted_commands(&control).split_off(commands),
         }
+    });
+    settle(&mut volume, &control);
+    let whole = runs.iter().all(|&index| {
+        let unit = control.device(start(index), IO_UNIT);
+        unit.iter().all(|&byte| byte == paint(index))
+            && (volume.write_progress(sets[index].1)).is_some_and(|progress| progress.is_ready())
+    });
+    drop(out);
+    drop(volume);
+    drop(sets);
+    (polls, whole)
+}
+
+/// Two polls of the volume of [`held_back_polls`], two fill runs open and one unit read staged, while the command
+/// table and not the device queue refuses the flush. Eight reads of one unit that the case submits through the
+/// table itself hold every table slot, where the volume counts none of them; the device ends three of them ahead
+/// of the first poll, so the first poll's flush finds the table full and its pick behind the flush frees three
+/// slots. Returns, for each poll, the runs that its flush kept behind a refusal and what the poll did at the
+/// device, and whether each run's unit holds its own bytes once every command has ended.
+fn table_refused_polls() -> ([(u64, Polled); 2], bool) {
+    use super::super::device::DeviceRange;
+    use super::super::volume_fixture::{device_byte, settle};
+    use super::volume_tests::storage_changed;
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
+    let arena = arena_with(2, 17);
+    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        default_prefix_layout(),
+        None,
+    );
+    assert!(
+        volume.stage_unit_read(&possible, (0, 0)).is_ok(),
+        "premise: a unit read stages"
+    );
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+    let runs = [0, 2];
+    for index in runs {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(volume.waiting_runs(), 2, "premise: two runs wait");
+    for slot in 0..u64::from(DEPTH) {
+        let buffer = arena
+            .acquire(PoolKind::ReceiveWrite)
+            .expect("a free receive buffer");
+        let range = DeviceRange::new(slot * IO_UNIT as u64, IO_UNIT as u32).expect("one unit");
+        assert!(
+            volume.table.submit_read(buffer, range).is_ok(),
+            "premise: the table takes read {slot}"
+        );
+    }
+    assert_eq!(
+        volume.table_report().free_slots,
+        0,
+        "premise: the eight reads hold every slot of the table"
+    );
+    control.tick(3);
+    control.clear_capture();
+    let start = |index: usize| device_byte(&storage, sets[index].0.locator());
+    let mut out = Vec::with_capacity(16);
+    let polls = [(); 2].map(|()| {
+        let refused = super::volume_tests::refused(&control);
+        let kept = volume.report().writes_refused;
+        let unit_reads = volume.report().metadata_submitted;
+        let commands = accepted_commands(&control).len();
+        let writes = accepted_writes(&control).len();
+        let _ = volume.poll_storage(0, &mut out);
+        let fills = accepted_writes(&control)[writes..]
+            .iter()
+            .map(|&(at, _)| {
+                (runs.iter().position(|&index| start(index) as u64 == at))
+                    .expect("each write the device accepted is one of the two runs")
+            })
+            .collect();
+        let polled = Polled {
+            refused: super::volume_tests::refused(&control) - refused,
+            fills,
+            unit_reads: volume.report().metadata_submitted - unit_reads,
+            commands: accepted_commands(&control).split_off(commands),
+        };
+        (volume.report().writes_refused - kept, polled)
     });
     settle(&mut volume, &control);
     let whole = runs.iter().all(|&index| {
@@ -422,26 +563,52 @@ fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
 /// step as a journal write and a pass's command do. The refused run stands first again with its bytes: the next
 /// poll submits it ahead of the run behind it. With no refusal, the control, one poll submits both runs and the
 /// unit read. Where the queue is full, the unit read's own submit is refused next and the poll submits nothing.
+/// The runs a flush sends are not counted against the submit burst: under a burst of one, a poll whose first run
+/// leaves and whose second is held back still submits the unit read, and the held run leaves at the next poll.
+/// Where the command table refuses the run, the second control, the poll submits nothing more, though table
+/// slots come free behind its flush.
 #[test]
 fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_command_its_place() {
-    let sent = |refused, fills: &[usize], unit_reads| Polled {
+    let unit = IO_UNIT as u32;
+    // The first device byte of each run's unit: the payload follows the 16 units of the prefix, and the runs are
+    // the one-unit sets at payload units 0 and 2.
+    let run_at = [16 * 4096, 18 * 4096];
+    // The first device byte of the staged read: unit 0 of slot 0 is unit 9 of the prefix, behind the eight units
+    // of the root area and the unit of the activation record.
+    let unit_read_at = 9 * 4096;
+    // A poll that sends its fills first, each run's one unit, and the unit read behind them.
+    let sent = |refused, fills: &[usize], unit_reads: u64| Polled {
         refused,
         fills: fills.to_vec(),
         unit_reads,
+        commands: (fills
+            .iter()
+            .map(|&run| (Operation::Write, run_at[run], unit)))
+        .chain((0..unit_reads).map(|_| (Operation::Read, unit_read_at, unit)))
+        .collect(),
     };
-    // The refusals the device holds, and what the first and the second poll do.
+    // The tick's submit burst, the writes that the device accepts ahead of its refusals, the refusals, and what
+    // the first and the second poll do.
     let rows = [
-        (0, [sent(0, &[0, 1], 1), sent(0, &[], 0)]),
-        (1, [sent(1, &[], 1), sent(0, &[0, 1], 0)]),
-        (2, [sent(2, &[], 0), sent(0, &[0, 1], 1)]),
+        (8, (0, 0), [sent(0, &[0, 1], 1), sent(0, &[], 0)]),
+        (8, (0, 1), [sent(1, &[], 1), sent(0, &[0, 1], 0)]),
+        (8, (0, 2), [sent(2, &[], 0), sent(0, &[0, 1], 1)]),
+        (1, (1, 1), [sent(1, &[0], 1), sent(0, &[1], 0)]),
     ];
-    for (refusals, polls) in rows {
+    for (burst, (behind, refusals), polls) in rows {
         assert_eq!(
-            held_back_polls(refusals),
+            held_back_polls(burst, (behind, refusals)),
             (polls, true),
-            "{refusals} refusals: the polls, and each run's unit whole at the end"
+            "a burst of {burst}, {refusals} refusals behind {behind} accepted writes: the polls, and each run's \
+             unit whole at the end"
         );
     }
+    assert_eq!(
+        table_refused_polls(),
+        ([(1, sent(0, &[], 0)), (0, sent(0, &[0, 1], 1))], true),
+        "the table refuses the first poll's flush: the runs that each poll's flush kept, the polls, and each \
+         run's unit whole at the end"
+    );
 }
 
 /// What one step of the refused-run history did at the device: the submits that the device refused, and the
