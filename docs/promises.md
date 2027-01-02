@@ -1,6 +1,6 @@
 # The promises of the object cache
 
-The object cache has to keep each promise below. The names I1 to I6 belong to these six.
+The object cache has to keep each promise below, on each device kind: `ebs`, `nvme` and `hdd`. A record elsewhere writes the word ahead of the name, as `promise I2`. The guarantees I1 to I13 of the trait `Disk` are other statements, and a record writes one of those as `guarantee I2`.
 
 - I1. A hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers.
 - I2. An acknowledged invalidation holds across restarts, ownership changes, device replacement and the return of an old device.
