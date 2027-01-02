@@ -690,7 +690,7 @@ where
                 format!("the mappings' directory: {moved}"),
             )
         }
-        // The owner lock tells where the lock itself refused, by a holder or by another acquisition under way; every other refusal of the acquisition is a step's, which no holder's release ends, one of kind `WouldBlock` from the open of the lock's file among them.
+        // The owner lock tells where the lock itself refused: the file's lock reported contention or the directory's byte read a conflict. Every other refusal of the acquisition is a step's, one of kind `WouldBlock` from the open of the lock's file among them.
         None if refused.contended => locked(MappingsKind::Lock, refused.error),
         None => locked(MappingsKind::LockStep, refused.error),
     })?;

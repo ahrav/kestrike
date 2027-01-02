@@ -390,7 +390,7 @@ pub enum MappingsKind {
     Directory,
     /// The directory's path lies at or below `/proc`, which the walk refuses by its name, or a directory of the path or the file's entry as pinned under the lock stands on a proc file system.
     Proc,
-    /// Another holder has the lock of the mappings' directory, or another acquisition of it is under way.
+    /// A try of the lock of the mappings' directory met a conflict: the file's lock reported contention, or the directory's byte read a conflict.
     Lock,
     /// A check of the file itself fails: its entry as pinned under the lock stands on a file system of a type outside the local list or on one whose type cannot be read, the entry is a symbolic link or no regular file, or the file is one that another user than root and the starting thread's user owns or that another user can write.
     File,
@@ -416,7 +416,7 @@ pub enum MappingsKind {
     Marked,
     /// The mark of the boot could not be read, listed for, removed or laid, as at the process's file size limit.
     MarkStep,
-    /// The lock of the mappings' directory could not be taken for another cause than a holder: a step of its acquisition failed, as where the lock's name links an entry that is no regular file. The sentence names the cause and the kind does not: the acquisition's own read of the kernel's overflow user ID, its second comparison of the directory with the path and an open of the lock's file that the kernel turns down where it would wait, as under another open's lease, are `LockStep` as well, and not `RuleUnread`, `Directory` or `Lock`.
+    /// The lock of the mappings' directory could not be taken, and neither try of it met a conflict: a step of its acquisition failed, as where the lock's name links an entry that is no regular file. The acquisition's own read of the kernel's overflow user ID, its second comparison of the directory with the path and an open of the lock's file that the kernel turns down where it would wait, as under another open's lease, are `LockStep` as well, and not `RuleUnread`, `Directory` or `Lock`.
     LockStep,
 }
 

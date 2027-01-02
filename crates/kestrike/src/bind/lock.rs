@@ -807,7 +807,7 @@ impl OwnerLock {
                 Self::tightened(&file, found.mode())?;
             }
             let file = regular(file)?;
-            // The try of the lock is one of the two places that know that the lock itself refused: another open file holds it.
+            // The try of the lock is one of the two places that know that the lock itself refused: the file's lock reported contention.
             if let Err(refused) = file.try_lock() {
                 let contended = matches!(refused, fs::TryLockError::WouldBlock);
                 let error = refused.into();
@@ -833,7 +833,7 @@ impl OwnerLock {
             Ok(held) => held,
             Err(error) => {
                 let _ = file.unlock();
-                // The read of the directory's byte is the other place: another open holds the byte, a holder's or an acquisition's that gave way.
+                // The read of the directory's byte is the other place: the byte read a conflict.
                 let contended = DirectoryLockRefusal::of(&error).is_some();
                 return Err(Unacquired { contended, error });
             }
@@ -1164,7 +1164,7 @@ pub(crate) struct OwnerLockShare {
     _held: Arc<DirectoryHold>,
 }
 
-/// A refused acquisition of an [`OwnerLock`]: the error as [`OwnerLock::acquire`] returns it, and whether the lock itself refused. Only the two places that try the lock tell that: the try of the lock file's lock, where another open file holds it, and the read of the directory's byte, where another open holds it, a holder's or an acquisition's that gave way. An error of kind `WouldBlock` from another step, as the open of the lock's file under another open's lease, is no contention of the lock.
+/// A refused acquisition of an [`OwnerLock`]: the error as [`OwnerLock::acquire`] returns it, and whether the lock itself refused. Only the two places that try the lock tell that: the try of the lock file's lock, where the file's lock reported contention, and the read of the directory's byte, where the byte read a conflict. An error of kind `WouldBlock` from another step, as the open of the lock's file under another open's lease, is no contention of the lock.
 #[derive(Debug)]
 pub(crate) struct Unacquired {
     pub(crate) contended: bool,
