@@ -3789,9 +3789,9 @@ impl Cell {
 
     /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
     /// page, read with no store request, carries `tenure`'s own fence, is a value the warm loader's coverage accepts
-    /// for that page (its entries decode, each names a key of the page, none on a saturated page), and either holds an
-    /// entry of the object's key or is saturated: the warm loader excludes version 0 of a key while any interval of
-    /// the key is held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
+    /// for that page (its entries decode and each names a key of the page), and either holds an entry of the
+    /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
+    /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
     /// such a version excludes leaves the retained set, and the history records its invalidation, as an acknowledged
     /// one: an unanswered one would let a later tenure serve the object. An INVALIDATE no version covers leaves its
@@ -3820,8 +3820,7 @@ impl Cell {
                     let on_page = entries.as_ref().is_some_and(|entries| {
                         (entries.iter()).all(|(of, _)| page_of(of, pages) == index)
                     });
-                    let beside = value.saturated && !value.entries.is_empty();
-                    if value.fence != fence || !on_page || beside {
+                    if value.fence != fence || !on_page {
                         continue;
                     }
                     saturated |= value.saturated;
