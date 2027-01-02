@@ -3,12 +3,14 @@
 //! Start validates `put.peer_puts <= peer_requests - peer_get_reserve` by checked subtraction, and a
 //! peer-share refusal of a GET implies at least `peer_get_reserve` live GET records for that peer.
 //!
-//! Two tests over `net::owner`, with a per-peer share of 2 records and a per-peer GET reserve of 1:
+//! Three tests over `net::owner`, with a per-peer share of 2 records and a per-peer GET reserve of 1:
 //!   - start refuses a per-peer PUT cap of 2 with `OwnerError::GetReserve` and accepts the exact fit of 1;
 //!   - on the accepted configuration, a peer's one live upload leaves the share's second record to the
 //!     peer's GET, and the GET that is refused for the peer's share is refused beside one live GET record.
 //!     The refused GET names the wire slot the upload freed: the upload ends with its writes at the device,
-//!     and its record drains inside the share.
+//!     and its record drains inside the share;
+//!   - under a session of four wire slots, the same refusal meets the share while the upload and the GET
+//!     are both live and no record drains.
 //!
 //! Each test computes what it saw into plain values while its fixtures are alive, lets the fixtures go, and
 //! asserts last.
@@ -20,9 +22,10 @@ use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, network};
 use super::owner::{OwnerConfig, OwnerError};
-use super::owner_tests::{OWNER, PRINCIPALS, payload, pool};
+use super::owner_tests::{MEASURED_OWNER, OWNER, PRINCIPALS, payload, pool};
 use super::put::PutConfig;
 use super::put_tests::{cancel, error, prepare, request, scene_with, start_owner};
+use super::requests::PeerCensus;
 use super::serve::PressureRefusals;
 
 /// A peer's share of the request table, in records.
@@ -249,5 +252,71 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
         "the upload holds one record of the share, the second BEGIN is refused, the GET takes the reserved \
          record, the cancelled upload drains, and the further GET is refused for the peer's share beside \
          {RESERVE} live GET record"
+    );
+}
+
+/// On the accepted configuration under a session of four wire slots, peer 0's live upload and its live GET
+/// hold its share of two records, both active. A further GET, on a wire slot no request binds and offered
+/// ahead of the first GET's answer, is refused `RequestPressure` for the peer's share: at its repeat, since
+/// the owner holds its first offer while the first GET reads. No record of the peer drains at the refusal,
+/// and the first GET is served once the disk runs.
+#[test]
+fn a_further_get_beside_the_peers_live_upload_and_live_get_is_refused_for_its_share() {
+    let config = OwnerConfig {
+        caps: MEASURED_OWNER.caps,
+        ..capped(SHARE - RESERVE)
+    };
+    let (upload_at, get_at, further_at) = (request(3, 1), request(1, 1), request(0, 1));
+    let mut seen = None;
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let peer = PeerId(0);
+        scene.begin(0, upload_at, 5);
+        // The polls run the owner alone, so the GET's read stays pending at the device and its record live.
+        let get = scene.get(0, get_at, 1);
+        scene.inject(0, &get);
+        scene.polls(2);
+        let held = scene.owner.peer_census(peer);
+        for _ in 0..2 {
+            let further = scene.get(0, further_at, 1);
+            scene.inject(0, &further);
+            scene.polls(2);
+        }
+        let statuses: Vec<Status> = scene
+            .sent(0)
+            .iter()
+            .filter(|header| header.kind == Kind::Error && header.request == further_at)
+            .filter_map(|header| Status::from_wire(header.status))
+            .collect();
+        let pressure = scene.owner.serve_report().refused_pressure;
+        let beside = scene.owner.peer_census(peer);
+        scene.turns(8);
+        let served = scene
+            .sent(0)
+            .iter()
+            .any(|header| header.kind == Kind::Data && header.request == get_at);
+        seen = Some((held, statuses, pressure, beside, served));
+    });
+
+    let both_active = PeerCensus {
+        active: SHARE,
+        draining: 0,
+    };
+    let peer_share = PressureRefusals {
+        busy: 0,
+        peer: 1,
+        table: 0,
+        reads: 0,
+    };
+    assert_eq!(
+        seen,
+        Some((
+            both_active,
+            vec![Status::RequestPressure],
+            peer_share,
+            both_active,
+            true
+        )),
+        "the upload and the GET hold the share, the further GET is refused once for the peer's share beside \
+         two active records and none draining, and the first GET is served"
     );
 }

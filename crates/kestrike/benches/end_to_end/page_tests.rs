@@ -3,9 +3,10 @@
 //! words, and the end of each child. A case's command is a script in its scratch directory
 //! that a child wrote, and its clock stands still until that command has run and then steps
 //! a millisecond at each reading, so no wait of a case passes ahead of its command however
-//! late the system runs a child. A case holds a child by its number and its start time,
-//! which name one process, and reads its end as no entry of that pair, a zombie's among
-//! them.
+//! late the system runs a child; a clock that finds no line of its command two minutes of real
+//! time behind its first look ends its case. A case holds a child by its number and its
+//! start time, which name one process, and reads its end as no entry of that pair, a
+//! zombie's among them.
 
 use std::cell::Cell;
 use std::fs::{self, Permissions};
@@ -14,7 +15,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::client::Bound;
 use super::page::{Children, WAIT_US, Waited, formed, waited};
@@ -187,16 +188,44 @@ pub(super) fn lines(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
 }
 
+/// The real time a [`clock`] waits for its command's line from its first reading that finds
+/// the line absent.
+const LINE_WAIT: Duration = Duration::from_secs(120);
+
 /// A clock for one ask of `command`: it reads 0 until the file of the command's runs holds
 /// the line `mark`, and from then on steps a millisecond at each reading, the pause between
 /// two looks. So the wait of an ask begins to pass only once its command has run that far,
 /// and a wait of twenty looks does not end ahead of the command on a host that runs the
 /// child late. An ask that writes no line reads no clock.
+///
+/// A command that never writes the line would hold its ask, and the case, for good. So the
+/// clock notes the real time of its first reading that finds the line absent, and a reading
+/// that still finds it absent [`LINE_WAIT`] behind that one ends the case with the line it
+/// waited for. The real time decides that end alone: every reading the ask gets is 0 or a
+/// step of this clock, and no wait of the ask ends sooner for it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the clock ends a case whose command never wrote its line by the host's time since its first reading, which a case of a measuring program on a host reads and no simulated code does"
+)]
 fn clock(command: &Path, mark: &str) -> impl Fn() -> u64 {
     let (now_us, command, mark) = (Cell::new(0), command.to_owned(), format!("{mark}\n"));
+    let first = Cell::new(None);
     move || match now_us.get() > 0 || runs(&command).contains(&mark) {
         true => now_us.replace(now_us.get() + 1_000),
-        false => 0,
+        false => {
+            let first = first.get().unwrap_or_else(|| {
+                let read = Instant::now();
+                first.set(Some(read));
+                read
+            });
+            assert!(
+                first.elapsed() < LINE_WAIT,
+                "the clock waited {}s for the line {mark:?} in the file of the command's runs: the \
+                 command of the ask did not write it",
+                LINE_WAIT.as_secs()
+            );
+            0
+        }
     }
 }
 

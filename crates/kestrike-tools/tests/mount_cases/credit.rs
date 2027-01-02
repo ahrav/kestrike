@@ -282,20 +282,24 @@ fn bound(evidence: &Path, file: &str) -> Option<String> {
 }
 
 /// `judged` is the credit of `copy` on both paths, with the digest that the receipt of the direct
-/// path binds for `file`. The direct credit saves its receipt in the evidence, the digest is read
-/// from that file ahead of every other command, and the imported path reads that very file, so
-/// no later command writes the receipt the digest is read from.
-fn judged(copy: &Copy, file: &str) -> ([(&'static str, Report); 2], Option<String>) {
+/// path binds for `file`, read twice. The direct credit saves its receipt in the evidence, the
+/// digest is read from that file ahead of every other command, and the imported path reads that
+/// very file, so no later command writes the receipt the first digest is read from. The second
+/// digest is read from the same file behind the import, so an import that wrote another digest
+/// into the receipt behind its own read shows in it.
+fn judged(copy: &Copy, file: &str) -> ([(&'static str, Report); 2], [Option<String>; 2]) {
     let direct = Bench::direct(copy);
     let saved = bound(&copy.evidence, file);
     let imported = Bench::saved(copy);
-    ([("direct", direct), ("import", imported)], saved)
+    let kept = bound(&copy.evidence, file);
+    ([("direct", direct), ("import", imported)], [saved, kept])
 }
 
 /// `assert_credited` holds both paths to a credit of `copy` with no refusal, and the receipt the
-/// direct credit saved to the digest of `held`, an evidence file's name and its bytes.
+/// direct credit saved to the digest of `held`, an evidence file's name and its bytes, ahead of
+/// the import and behind it.
 pub(super) fn assert_credited(name: &str, copy: &Copy, held: (&str, &[u8])) {
-    let (reports, saved) = judged(copy, held.0);
+    let (reports, digests) = judged(copy, held.0);
     for (path, report) in reports {
         assert_eq!(
             (report.code, report.refusals().len()),
@@ -309,19 +313,21 @@ pub(super) fn assert_credited(name: &str, copy: &Copy, held: (&str, &[u8])) {
             "{name} on the {path} path"
         );
     }
-    assert_eq!(saved, Some(hexdigest(held.1)), "{name}");
+    let digest = Some(hexdigest(held.1));
+    assert_eq!(digests[0], digest, "{name}");
+    assert_eq!(digests[1], digest, "{name} behind the import");
 }
 
 /// `assert_refused` holds both paths to one refusal of `copy`, a `missing-result` of a completed
 /// receipt whose reason `holds` takes, and the receipt the direct credit saved to the digest of
-/// `held`, an evidence file's name and its bytes.
+/// `held`, an evidence file's name and its bytes, ahead of the import and behind it.
 pub(super) fn assert_refused(
     name: &str,
     copy: &Copy,
     held: (&str, &[u8]),
     holds: &dyn Fn(&str) -> bool,
 ) {
-    let (reports, saved) = judged(copy, held.0);
+    let (reports, digests) = judged(copy, held.0);
     for (path, report) in reports {
         assert_eq!(
             (report.code, report.completion(), report.codes()),
@@ -339,7 +345,9 @@ pub(super) fn assert_refused(
             "{name} on the {path} path: {reasons:?}"
         );
     }
-    assert_eq!(saved, Some(hexdigest(held.1)), "{name}");
+    let digest = Some(hexdigest(held.1));
+    assert_eq!(digests[0], digest, "{name}");
+    assert_eq!(digests[1], digest, "{name} behind the import");
 }
 
 fn assert_refused_as(bench: &mut Bench, cases: &[String], name: &str, outcomes: &[String]) {
