@@ -9,13 +9,12 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use super::{Certificate, Config, Controller, OnHost, Refusal, Registers, Shown, Step, admitted};
 use crate::bind::SysfsKernel;
-use crate::native::pci_tests::{Dir, set_pending};
+use crate::native::pci_tests::{Dir, relist, set_pending};
 use crate::native::{Command, DeviceFile, Unopened};
 
 /// A killed owner's function: memory decoding, bus mastering and interrupt disable.
@@ -43,7 +42,7 @@ const _: () = {
     let _ = <Certificate as AmbiguousIfClone<_>>::item;
 };
 
-/// The host's own controller reads its function's `config` through [`Shown`], held at build time: the function item below exists only for a controller whose `Config` is `Shown`, and it is named for the controller of a host. A host's controller that gave a bare [`Command`] would read the shape by the rule of the network function's proof, with no bound on the capability's place, and would walk the list again for Transactions Pending; the cases here, which bind `Shown` in their own double, would pass over it.
+/// The host's own controller reads its function's `config` through [`Shown`], held at build time: the function item below exists only for a controller whose `Config` is `Shown`, and it is named for the controller of a host. A host's controller that gave a bare [`Command`] would keep no answer of step 2, and step 7 would read Transactions Pending wherever the list led by then; the cases here, which bind `Shown` in their own double, would pass over it.
 const _: () = {
     fn read_through_shown<C: Controller<Config = Shown>>() {}
     let _ = read_through_shown::<OnHost<'static, SysfsKernel>>;
@@ -152,14 +151,6 @@ fn function(scene: &Scene) -> Rc<Dir> {
         set_pending(dir.path(), true);
     }
     Rc::new(dir)
-}
-
-/// Rewrites the bytes of the `config` of the function in the directory `dir` by `relisted`, in the file's place: a descriptor that holds the file open reads the new bytes.
-fn relist(dir: &Path, relisted: fn(&mut Vec<u8>)) {
-    let config = dir.join("config");
-    let mut bytes = fs::read(&config).unwrap();
-    relisted(&mut bytes);
-    fs::write(&config, bytes).unwrap();
 }
 
 /// What the doubles saw of one proof.
@@ -886,6 +877,48 @@ fn an_entry_apart_from_the_pci_express_capability_s_registers_is_no_reason_to_re
         assert_eq!(left.refused, None, "{what}");
         assert_eq!(left.log, ORDER, "{what}");
     }
+}
+
+/// Step 2: Device Capabilities that read all ones are the value a read returns that did not reach the function, and the step takes no bit from them. The dword at `0x54` alone reads all ones here, over the fixture's list. The refusal says what the dword read: bit 28 is set in that value, so words for a function that advertises the reset would say of the function what the register did not.
+#[test]
+fn device_capabilities_that_read_all_ones_are_refused_at_the_shape_in_words_of_their_own() {
+    let ones: fn(&mut Vec<u8>) = |config| config[0x54..0x58].fill(0xff);
+    let why = "Device Capabilities of the PCI Express capability at 0x50 read all ones";
+    refuses_at_the_shape(ones, why, LEFT);
+}
+
+/// Step 2: an entry that begins ahead of the PCI Express capability and declares, in the byte behind its header, a length that runs into the capability's registers lies over them as one that begins inside them does. The entry at `0x40` holds the id of a vendor-specific capability with 32 declared bytes, which run through `0x5f`, and in a second image the id of Advanced Features with 19, which run through `0x52`, the first byte behind the capability's header; bit 28 of the dword at `0x54` reads clear in both. A reading that judged where an entry begins and nothing of how far it runs would take the bit from bytes the list gives to another entry and go on to the device file's open. The control: 18 declared bytes end at `0x51`, apart from the registers, and the proof passes.
+#[test]
+fn an_entry_whose_declared_length_runs_into_the_pci_express_capability_s_registers_is_refused_at_its_shape()
+ {
+    let vendor: fn(&mut Vec<u8>) = |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x20]);
+    let features: fn(&mut Vec<u8>) =
+        |config| config[0x40..0x43].copy_from_slice(&[0x13, 0x50, 0x13]);
+    let rows = [(vendor, 32), (features, 19)];
+    let seen = rows.map(|(relisted, _)| {
+        let scene = Scene {
+            relisted: Some(relisted),
+            ..Scene::killed()
+        };
+        let left = left_by(scene, proved);
+        (left.mark, left.refused, left.log)
+    });
+    let required = rows.map(|(_, bytes)| {
+        let why = format!(
+            "the entry at 0x40 of the capability list declares a length of {bytes} bytes, which reaches into the registers of the PCI Express capability at 0x50"
+        );
+        let log = vec!["config: open", "config: shape"];
+        (true, Some((Step::Shape, why)), log)
+    });
+    assert_eq!(seen, required);
+    let apart: fn(&mut Vec<u8>) = |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x12]);
+    let scene = Scene {
+        relisted: Some(apart),
+        ..Scene::killed()
+    };
+    let left = left_by(scene, proved);
+    assert_eq!(left.refused, None, "18 declared bytes");
+    assert_eq!(left.log, ORDER, "18 declared bytes");
 }
 
 /// Every step reads the capability where the list leads, and no place is written into one. The list leads to a PCI Express capability at `0x60` from the start, and no id of PCI Express stands at `0x50`, the place of the fixture's own. In the first image the words at the fixture's place give the opposite answers, bit 28 of the dword at `0x54` set and bit 5 of the word at `0x5a` set, over a capability that reads both clear: the proof passes. In the second the capability's own Device Status at `0x6a` reads Transactions Pending set over a word at `0x5a` that reads clear: the proof ends at the certificate. A step with the fixture's place written into it would refuse the first and lift the mark over the second.

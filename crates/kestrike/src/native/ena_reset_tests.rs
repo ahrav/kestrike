@@ -10,7 +10,7 @@ use super::{
 };
 use crate::native::ReleaseStage;
 use crate::native::pci::{Command, Function};
-use crate::native::pci_tests::Dir;
+use crate::native::pci_tests::{Dir, MALFORMED, rewritten};
 
 const VERSION: u32 = 0x0000_000a;
 const CONTROLLER: u32 = 0x0100_0001;
@@ -345,4 +345,30 @@ fn the_kernel_s_reset_is_shown_by_values_alone_and_leaves_bus_mastering_clear() 
         let refused = shown.expect_err("all ones is no answer").to_string();
         assert!(refused.contains("DEV_STS reads all ones"), "{refused}");
     }
+}
+
+/// Neither reset of a network function is shown over a function whose list the reading turns away, row by row of [`MALFORMED`]. The reset through the device's registers is made and read back, and its last read, of the function's pending request, fails in the words of what was read, over a Device Status that reads Transactions Pending clear where a walk that took the bad input would read it. The kernel's reset is refused `Unsupported` ahead of any write to `reset`: the function's open kept no reset bit, over Device Capabilities that read bit 28 set where such a walk would read them.
+///
+/// The case rejects a reset whose read-back takes "no request pending" from a word the register did not give, and a kernel's reset asked of a function that bytes of another register held capable of it.
+#[test]
+fn a_reset_over_a_function_that_the_reading_turns_away_is_not_shown() {
+    let seen = MALFORMED.map(|(what, relisted, _)| {
+        let files = rewritten(QUIET, relisted);
+        let command = Command::file_backed(files.path()).unwrap();
+        let card = Card::default();
+        let own = reset_behind(&command, &card).map_err(|e| e.to_string());
+        let kernel = Card::default();
+        kernel.resets.set(false);
+        *kernel.kernel.borrow_mut() = Some(files.path().join("reset"));
+        let function = Function::file_backed(files.path()).unwrap();
+        let asked = kernel_reset_behind(&function, &kernel).map_err(|e| e.kind());
+        (what, own, card.acts(), asked, files.reset_written())
+    });
+    let required = MALFORMED.map(|(what, _, why)| {
+        let own = Err(format!("Transactions Pending: {why}"));
+        let writes = vec![Act::Control(DEV_RESET), Act::Control(0)];
+        let unsupported = Err(io::ErrorKind::Unsupported);
+        (what, own, writes, unsupported, String::new())
+    });
+    assert_eq!(seen, required);
 }

@@ -2,11 +2,11 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use super::quiet::{Config, OnHost};
+use super::quiet::{Config, OnHost, Shown};
 use crate::bind::{InstanceMark, Kernel};
 use crate::native::{
-    At, Command, DEV_CTL, DeviceFile, DeviceRegisters, Register, Unopened, nothing_pending,
-    quiet_command, reset_awaited, reset_shown,
+    At, Command, DEV_CTL, DeviceFile, DeviceRegisters, Register, UNSHOWN, Unopened,
+    nothing_pending, quiet_command, reset_awaited, reset_bit_reads, reset_shown,
 };
 
 const EXCHANGED: &str =
@@ -101,12 +101,10 @@ pub(crate) fn admitted<P: Port>(
     match config.flr() {
         Ok(true) => {}
         Ok(false) => {
-            let why = "the function-level-reset bit reads clear";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, reset_bit_reads(false)));
         }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
-            return Err(Refusal::at(Step::Shape, why));
+            return Err(Refusal::at(Step::Shape, UNSHOWN));
         }
         Err(error) => return Err(Refusal::at(Step::Shape, error)),
     }
@@ -179,11 +177,11 @@ fn standing_ended(
 }
 
 impl<K: Kernel> Port for OnHost<'_, K> {
-    type Config = Command;
+    type Config = Shown;
     type Registers = DeviceFile;
 
-    fn config(&self) -> io::Result<Command> {
-        Command::open(self.host, self.bdf)
+    fn config(&self) -> io::Result<Shown> {
+        Command::open(self.host, self.bdf).map(Shown::over)
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {

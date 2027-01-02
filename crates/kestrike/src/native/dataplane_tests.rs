@@ -16,7 +16,9 @@ use super::ena::{Llq, PortError, PortReading, PortReport};
 use super::ena_reset::tests::Card;
 use super::env::PciAddress;
 use super::pci::Command;
-use super::pci_tests::{BDF, Dir, Scratch, command_at, function_files, set_pending};
+use super::pci_tests::{
+    BDF, Dir, MALFORMED, Scratch, command_at, function_files, rewritten, set_pending,
+};
 use crate::bind::{
     DeviceKind, Eni, EniBinding, HeldDirectory, Host, Mappings, NetState, NvmeBinding, VFIO,
     WcManifest, WcModule,
@@ -175,6 +177,30 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
         commands, [QUIET; 2],
         "the function behind one that stays pending is stopped"
     );
+}
+
+/// The stop of the allowed functions is not proven over a function whose list the reading turns away, on either arm, over a Device Status that reads Transactions Pending clear where a walk that took the bad input would read it. With no control shown the function's bus mastering reads off, nothing is written to it, and the stop names the function with the words of what was read. With control shown the clear is written and reads back, the stop fails in the same words, and the card takes no reset.
+///
+/// The case rejects a stop that counts such a function as stopped, row by row of [`MALFORMED`]: the release behind it gives back memory the device may still write.
+#[test]
+fn the_stop_of_a_function_that_the_reading_turns_away_is_not_proven() {
+    let seen = MALFORMED.map(|(what, relisted, _)| {
+        let read = rewritten(QUIET, relisted);
+        let opened = Command::file_backed(&read.0).map(|command| (command, Stop::<Card>::Read));
+        let unheld = stop_functions([(BDF, opened)]);
+        let held = rewritten(LIVE, relisted);
+        let card = std::rc::Rc::new(Card::default());
+        let stop = Stop::Reset(std::rc::Rc::clone(&card));
+        let opened = Command::file_backed(&held.0).map(|command| (command, stop));
+        let cleared = stop_functions([(BDF, opened)]);
+        let commands = [read.command(), held.command()];
+        (what, unheld, cleared, commands, card.acts())
+    });
+    let required = MALFORMED.map(|(what, _, why)| {
+        let unproven = Err(format!("the function at {BDF}: {why}"));
+        (what, unproven.clone(), unproven, [QUIET; 2], vec![])
+    });
+    assert_eq!(seen, required);
 }
 
 /// The judged open of the command register, for the rows that show its refusal of a scratch host's ordinary files. It hands that refusal on. Where the open succeeds it drops the handle and fails the case, so the stop writes through nothing the judged open gave.

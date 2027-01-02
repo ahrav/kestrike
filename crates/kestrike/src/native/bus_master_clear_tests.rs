@@ -5,10 +5,11 @@
 //! the supervisor to contain the host and keeps the device lease, so the arena stays registered and held.
 //!
 //! The tests run over a leased detached `EnaPort` whose scripted driver stop would return 0. One fault:
-//! the PCI function refuses the bus-master clear, in four ways. The command register reads all zeroes
+//! the PCI function refuses the bus-master clear, in five ways. The command register reads all zeroes
 //! before the write; the clear writes all zeroes, so
-//! its read-back proves nothing; the device sets the bit again between the write and the read-back; or
-//! the clear reads back and the function's Transactions Pending stays set through the clear's wait.
+//! its read-back proves nothing; the device sets the bit again between the write and the read-back;
+//! the clear reads back and the function's Transactions Pending stays set through the clear's wait; or
+//! the clear reads back and the function's status word reads all ones at that wait.
 //! The stop must return `Err(Unproven)` without calling the driver stop, ask for containment once, grant
 //! no proof, keep the lease and leave the registration refusing its undo. A second stop must return
 //! `Err(Unproven)` again and call neither the driver nor the supervisor. The control runs the same steps
@@ -27,7 +28,7 @@ use super::burst::{Port, Unproven};
 use super::ena::EnaPort;
 use super::env::Environment;
 use super::pci::Function;
-use super::pci_tests::{Dir, set_pending};
+use super::pci_tests::{Dir, relist, set_pending};
 use super::registration_tests::{Recorder, new_arena, ready, watchdog};
 
 /// Memory decoding, bus-master enable and interrupt disable: a live function that can reach memory.
@@ -54,6 +55,9 @@ enum Answer {
     /// The clear is written and reads back clear, and the function's Transactions Pending reads set at
     /// every read of the clear's wait.
     StaysPending,
+    /// The clear is written and reads back clear, and at the clear's wait the function's status word
+    /// reads all ones, over a capability list that leads on to a Device Status with nothing pending.
+    Unanswered,
 }
 
 /// What two stops in a row showed, as a value that outlives the fixtures.
@@ -109,7 +113,9 @@ fn stop_twice(function: Answer) -> Seen {
     let mut registration = ready(&env, &arena);
     let dir = Dir::new(
         match function {
-            Answer::Clears | Answer::SetsItAgain | Answer::StaysPending => LIVE,
+            Answer::Clears | Answer::SetsItAgain | Answer::StaysPending | Answer::Unanswered => {
+                LIVE
+            }
             Answer::ReadsZero => 0,
             Answer::ClearsToZero => BUS_MASTER,
         },
@@ -120,6 +126,9 @@ fn stop_twice(function: Answer) -> Seen {
         set_pending(&dir.0, true);
         // The wait's pauses run on this thread and take no time.
         pci.pause_with(|| {});
+    }
+    if matches!(function, Answer::Unanswered) {
+        relist(&dir.0, |config| config[0x06..0x08].fill(0xff));
     }
     let supervisor = Arc::new(Recorder::new());
     let lease = registration.device_attached();
@@ -185,6 +194,18 @@ fn a_clear_that_does_not_read_back_loses_the_port_before_the_driver_stops() {
 #[test]
 fn a_clear_that_leaves_a_request_pending_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::StaysPending);
+    assert_eq!(seen, lost());
+}
+
+/// A clear that reads back proves no stop where the function's status word reads all ones at the
+/// clear's wait, the value a read returns that did not reach the function: the port is lost ahead
+/// of the driver's stop. The list behind that word still leads to a Device Status that reads
+/// Transactions Pending clear, so a wait that judged the word by its capabilities bit, which all
+/// ones sets, reads "no request pending" there, and its stop runs the driver's stop and grants
+/// the proof.
+#[test]
+fn a_clear_behind_which_the_status_word_reads_all_ones_loses_the_port_before_the_driver_stops() {
+    let seen = stop_twice(Answer::Unanswered);
     assert_eq!(seen, lost());
 }
 
