@@ -1021,3 +1021,6 @@ fn control_a_lost_durable_block_serves_a_prefix_below_the_floor_of_a_cut_ahead_o
         told.get()
     );
 }
+
+#[path = "duties_open_pass_tests.rs"]
+mod open_pass_tests;
