@@ -2534,7 +2534,11 @@ calls, which is four passes over every page at two calls for each sixteen
 pages (`fence_calls`). That holds over a shard with a page stored in page
 format 1 as well: a pass that held no page fenced a page or was charged,
 so the shard's pages and that count bound the passes that follow one
-another with no wait. A store class with no clock has that count alone:
+another with no wait. A pass that a page neither fenced nor read in it
+kept from writing, with each of its own reads returned, held no page in
+one of those ways either: the fence waits its 1 ms behind it and begins
+the next pass whatever the time. A start has one such pass at the most,
+the narrow pass that read its first page stored in page format 1. A store class with no clock has that count alone:
 there a read that returned no value and a write refused on its version
 condition spend it, four passes for one page of a shard of up to sixteen
 pages, and a throttled write ends the fence. So a fence that the table admits a page inside

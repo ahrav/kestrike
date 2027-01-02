@@ -76,7 +76,9 @@
 //!   Under a store with a clock a held pass is charged to no store call and the start waits behind it, until
 //!   [`FENCE_SPAN_US`] has passed with no page gained, or [`FENCE_LIMIT_US`] since it began, or the store
 //!   refuses the wait: a pause that returns no instant, as a store's does where the wait would reach the deadline
-//!   of an ask it saved, ends the start at once. Under a store with no clock each held pass is charged to the
+//!   of an ask it saved, ends the start at once. A held pass whose reads all returned is followed behind its wait
+//!   whatever those two read: it held no page that the store refused, and a start has one such pass at the most,
+//!   the narrow pass that read its first page of format 1. Under a store with no clock each held pass is charged to the
 //!   start's store calls, `rounds` passes of the shard, and the start ends when they are spent. A pass that read
 //!   no page of format 1 is no held pass, also where it left a page unread: it writes at most its width of the
 //!   pages it read and is charged as any pass is. A read that returns another store error than an unavailable
@@ -2438,7 +2440,13 @@ impl Fencing {
                 0 => FENCE_PACE_US,
                 _ => FENCE_WAIT_US,
             };
+            // A pass that the hold kept from writing though each of its reads returned had no throttled write, no
+            // unread page and no failed condition, so the next pass follows its wait whatever the clock reads. It
+            // raised `whole`, under which a pass whose reads all returned is not held, and `whole` ends only once
+            // no page of format 1 stands unfenced: a start has one such pass at the most.
+            let unasked = passed.held_back && passed.unread == 0;
             let within = match (started, gained, client.pause(wait)) {
+                (Some(_), Some(_), Some(_)) if unasked => true,
                 (Some(started), Some(gained), Some(now)) => {
                     now.saturating_sub(gained) < FENCE_SPAN_US
                         && now.saturating_sub(started) < FENCE_LIMIT_US

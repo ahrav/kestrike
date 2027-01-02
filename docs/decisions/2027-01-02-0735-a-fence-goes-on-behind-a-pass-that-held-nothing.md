@@ -19,6 +19,15 @@ fence's store calls, so the shard's pages and that count bound the passes
 that follow one another with no wait, and a pass that held a page is
 followed only inside `FENCE_SPAN_US` and `FENCE_LIMIT_US`.
 
+A pass that the hold of a page of format 1 kept from writing, though each
+of its own reads returned, is a pass with no throttled write as well. The
+fence had waited behind it as behind a throttled pass and tested the span
+and the limit. It still waits its 1 ms, and then begins the next pass
+whatever the clock reads; a store that refuses the wait still ends the
+start. A start has one such pass at the most: it is the narrow pass that
+read the start's first page of format 1, and every pass behind it reads
+every unfenced page while such a page stands unfenced.
+
 **The damaged page.** A page that reads saturated and holds entries
 answers `Withdraw::Malformed` whatever page format it is stored in. The
 check of a read page asks in this order: a fence above the tenure's

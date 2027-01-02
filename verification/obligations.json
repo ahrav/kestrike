@@ -1983,6 +1983,7 @@
         "failover::fencing_tests::a_pass_that_its_width_cuts_writes_the_format_1_pages_it_read_ahead_of_the_others",
         "failover::fencing_tests::the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_none_of_format_1",
         "failover::fencing_tests::a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narrow",
+        "failover::fencing_tests::a_held_pass_whose_reads_all_returned_is_followed_whatever_the_clock_reads",
         "storage::cache::coverage::crash_tests::fence_all_holds_each_page_to_the_page_bound_as_its_read_returns",
         "storage::cache::coverage::crash_tests::fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_error",
         "storage::store_tests::read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_log_write",

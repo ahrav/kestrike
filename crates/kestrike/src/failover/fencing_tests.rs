@@ -2126,6 +2126,70 @@ fn a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narro
     assert_eq!(commits(&store, 4), [2; 4]);
 }
 
+/// A pass that the hold kept from writing though each of its reads returned is followed by the next whatever the
+/// clock reads, and a start has one such pass at the most. Four empty format-1 pages stand at a store of 14.96 s
+/// a call whose first four reads return no value. The first pass ends at 14.96 s and the fence waits 100 ms. The
+/// second carries page 0 alone and reads it, and the three pages it did not read hold its write. It had no
+/// throttled write, no unread page and no failed condition, so the fence waits its 1 ms, to 30.021 s, behind the
+/// 30 s of the span with no page gained, and begins the third pass all the same. That pass reads every unfenced
+/// page, as every pass behind it does while a format-1 page stands unfenced, so no pass behind the second is
+/// held with all its reads returned. In the first row the third pass reads all four pages and fences them, at
+/// 59.941 s. In the second row page 3 reads no value there: the pass is held with an unread page, which counts as
+/// a throttled write does, so the fence waits 100 ms and the span ends the start unresolved at 45.081 s, with no
+/// page written. A loop that tested the span behind the second pass would end both rows unresolved at 30.021 s,
+/// and one that followed every held pass whatever the clock reads would begin a fourth pass in the second row.
+#[test]
+fn a_held_pass_whose_reads_all_returned_is_followed_whatever_the_clock_reads() {
+    const CALL_US: u64 = 14_960_000;
+    let (wait, pace) = (FENCE_WAIT_US, FENCE_PACE_US);
+    let rows = [
+        ("each read returns", None, vec![4], vec![wait, pace], 4),
+        (
+            "page 3 reads no value in the third pass",
+            Some(3),
+            Vec::new(),
+            vec![wait, pace, wait],
+            3,
+        ),
+    ];
+    for (row, unread, writes, waits, calls) in rows {
+        let store = blank_in_format_1(4);
+        let rule = move |asked: Asked| {
+            let pages = asked.pages.iter();
+            pages
+                .map(|&page| match (asked.write, asked.earlier) {
+                    (false, 0) => Say::Held,
+                    (false, 2) if Some(page) == unread => Say::Held,
+                    _ => Say::Table,
+                })
+                .collect()
+        };
+        let wide = Wide {
+            call_us: CALL_US,
+            ..Wide::ruled(&store, rule)
+        };
+        let run = started_over(wide, &record_of(4), 0);
+        let held = match unread {
+            None => Ok(all_fenced(run.session, 4)),
+            Some(_) => Err(FenceRefused::Unresolved { page: 0 }),
+        };
+        assert_eq!(run.held(), held, "{row}");
+        assert_eq!(
+            (&run.reads, &run.writes),
+            (&vec![4, 1, 4], &writes),
+            "{row}"
+        );
+        let waited: Vec<usize> = waits.iter().map(|&us| us as usize).collect();
+        assert_eq!(run.waits, waited, "{row}");
+        let ended = calls * CALL_US + waits.iter().sum::<u64>();
+        assert_eq!(run.elapsed_us, ended, "{row}");
+        // The third pass began behind the span, with no page gained since the start.
+        let third = 2 * CALL_US + wait + pace;
+        assert_eq!(run.read_at[2], third, "{row}");
+        assert!(third >= FENCE_SPAN_US, "{row}");
+    }
+}
+
 #[test]
 fn a_store_class_that_states_one_request_in_flight_gets_calls_of_sixteen() {
     let record = record_of(64);
