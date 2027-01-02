@@ -4,8 +4,8 @@
 //! port's own steps ask the allocator for nothing, on each road whose failing step asks for nothing itself: a
 //! clear of bus mastering that fails and a driver's stop that fails. A refused allocation ends a Rust process,
 //! and there it would end one whose device is not shown stopped, ahead of its request to contain the device.
-//! One allocation ahead of the request is not the port's own: its environment's record of the first lost
-//! address, which stands ahead of the request so that a supervisor that never returns leaves it standing. A
+//! The environment's record of the first lost address takes over storage that the port made ahead, and
+//! stands ahead of the request, so that a supervisor that never returns leaves it standing. A
 //! port whose stop is shown asks for no containment, with every allocation refused as well.
 //!
 //! The cases that refuse every allocation of the process run in a child of the test executable.
@@ -153,7 +153,7 @@ fn asked(address: &str, unshown: Unshown, record: Record) -> Asked {
         Record::Outside => None,
         Record::First => Some(env.registrations()),
         Record::Later(other) => {
-            env.registrations().lose(other);
+            env.registrations().lose(other.into());
             Some(env.registrations())
         }
     };
@@ -197,12 +197,12 @@ fn expected(address: &str, why: &str, ahead: usize, named: Option<&'static str>)
 /// entry and the entry of `contain`. Outside an environment's record the stopping thread's count of allocation
 /// calls reads at the request what it read at the stop's entry, though the port was lent a writer and its line
 /// is on the road; the line is still written, whole. A port whose loss is its environment's first is asked
-/// behind one call, the environment's boxed copy of the address, and the environment names the address by
-/// then: a supervisor that never returns leaves the record standing. A port of an environment that already
-/// names a lost port is asked behind no call again.
+/// behind no call as well, and the environment names the address by then: a supervisor that never returns
+/// leaves the record standing. So is a port of an environment that already names a lost port.
 ///
 /// The case rejects a port that formats its reason or its line, or copies the line for the writer's queue,
-/// through the allocator ahead of the request, and a port that asks ahead of its environment's record.
+/// through the allocator ahead of the request, an environment's record that copies the address at the loss,
+/// and a port that asks ahead of its environment's record.
 #[test]
 fn a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_of_the_port_s_own() {
     const WHY: &str = "the driver's stop failed";
@@ -214,7 +214,7 @@ fn a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_of_t
     const FIRST: &str = "0000:7e:00.2";
     assert_eq!(
         asked(FIRST, Unshown::DriverStop, Record::First),
-        expected(FIRST, WHY, 1, Some(FIRST))
+        expected(FIRST, WHY, 0, Some(FIRST))
     );
     const LATER: &str = "0000:7e:00.3";
     const EARLIER: &str = "0000:7e:01.0";
@@ -291,8 +291,7 @@ fn rest(mut from: impl Read) -> String {
 /// thread from just ahead of the stop until a thread that stands in the controller's place has read the
 /// request's whole frame; that thread then lifts the refusal and acknowledges. The frame is
 /// `contain endpoint-0`, the stop returns unproven behind the acknowledgement, and the line of the unshown
-/// stop reached the writer's stream. The port stands outside an environment's record: the first record of an
-/// environment is an allocation ahead of the request, which the refusal would meet.
+/// stop reached the writer's stream. The port stands outside an environment's record.
 ///
 /// The case rejects a port that asks the allocator for anything of its own between its stop's entry and its
 /// request, on the stopping thread or, for its line, on the writer's: each such call meets the refusal, which

@@ -846,9 +846,9 @@ impl Registrations {
         *self.table().0
     }
 
-    /// The environment retains the first lost port's `bdf` for its lifetime.
-    pub(crate) fn lose(&self, bdf: &str) {
-        let _ = self.1.get_or_init(|| Box::leak(bdf.into()));
+    /// The environment retains the first lost port's `bdf` for its lifetime. It takes over the storage `bdf` stands in and asks the allocator for nothing, so a port that made that storage ahead records its loss while the process can get no memory.
+    pub(crate) fn lose(&self, bdf: Box<str>) {
+        let _ = self.1.get_or_init(|| Box::leak(bdf));
     }
 
     /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment.

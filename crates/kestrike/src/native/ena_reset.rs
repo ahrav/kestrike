@@ -7,13 +7,14 @@
 //! - Each of the two waits pauses ahead of each read of `DEV_STS` and ends behind the read at which its pauses sum to the reset timeout that the device states in `CAPS`, 3.1 s at most.
 //! - The reset requires the bus-master enable bit to read clear.
 //! - [`kernel_reset_behind`] verifies the reset by reading the device registers after the write to sysfs `reset` returns.
+//! - NO RESET ASKS THE ALLOCATOR FOR ITS REASON: a step that is not shown answers with a value of fixed size ([`Why`]), so [`own_reset_behind`] and [`kernel_reset_behind`], the two resets of a port's stop, ask the allocator for nothing of their own, shown or not, and the second is tried where the process can get no memory. [`reset_shown`], [`reset_awaited`] and [`reset_behind`] write the reason out for the callers that keep it as text.
 
 use std::io;
 use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::pci::{Command, Function, nothing_pending, quiet_command};
+use super::pci::{Command, Function, Why, nothing_pending_why, quiet_command_why};
 
 /// `DEV_CTL` corresponds to `ENA_REGS_DEV_CTL_OFF` in `ena_regs_defs.h`.
 pub(crate) const DEV_CTL: u64 = 0x54;
@@ -103,11 +104,11 @@ pub(crate) trait DeviceRegisters {
     fn control(&self, value: u32) -> io::Result<()>;
 }
 
-fn valid(registers: &(impl DeviceRegisters + ?Sized), register: Register) -> Result<u32, String> {
+fn valid(registers: &(impl DeviceRegisters + ?Sized), register: Register) -> Result<u32, Why> {
     match registers.read(register) {
-        Ok(u32::MAX) => Err(format!("{} reads all ones", register.name())),
+        Ok(u32::MAX) => Err(Why::AllOnes(register.name())),
         Ok(value) => Ok(value),
-        Err(error) => Err(format!("{}: {error}", register.name())),
+        Err(error) => Err(Why::Failed(register.name(), error)),
     }
 }
 
@@ -120,57 +121,81 @@ pub(crate) enum At {
     ReadBack,
 }
 
+/// [`reset_walked`], with the reason written out.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn reset_shown(
     command: impl Fn() -> io::Result<u16>,
     pending: impl Fn() -> io::Result<()>,
     registers: &(impl DeviceRegisters + ?Sized),
-    mut pause: impl FnMut(Duration),
+    pause: impl FnMut(Duration),
 ) -> Result<(), (At, String)> {
-    quiet_command(command()).map_err(|why| (At::Command, why))?;
+    reset_walked(command, pending, registers, pause).map_err(|(at, why)| (at, why.to_string()))
+}
+
+/// Checks the function and the device fit for a reset, writes the reset, waits for the device to show it begun and ended, and reads the result back. The step that is not shown answers with where it stood and why, as a value.
+fn reset_walked(
+    command: impl Fn() -> io::Result<u16>,
+    pending: impl Fn() -> io::Result<()>,
+    registers: &(impl DeviceRegisters + ?Sized),
+    mut pause: impl FnMut(Duration),
+) -> Result<(), (At, Why)> {
+    quiet_command_why(command()).map_err(|why| (At::Command, why))?;
     let read = |at, register| valid(registers, register).map_err(|why| (at, why));
     read(At::Registers, Register::Version)?;
     let controller = read(At::Registers, Register::ControllerVersion)?;
     if controller & CONTROLLER_NUMBERS < LEAST_CONTROLLER {
-        let why = format!("CONTROLLER_VERSION {controller:#010x} is below the driver's least");
+        let states = "is below the driver's least";
+        let why = Why::States(Register::ControllerVersion.name(), controller, states);
         return Err((At::Registers, why));
     }
     let caps = read(At::Registers, Register::Caps)?;
     let width = (caps & ADDRESS_WIDTH) >> ADDRESS_WIDTH_SHIFT;
     if !WIDTHS.contains(&width) {
-        let why = format!("CAPS {caps:#010x} states an address width of {width} bits");
-        return Err((At::Registers, why));
+        return Err((At::Registers, Why::Width(caps, width)));
     }
     let timeout = TIMEOUT_UNIT * ((caps & RESET_TIMEOUT) >> RESET_TIMEOUT_SHIFT);
     if timeout.is_zero() {
-        let why = format!("CAPS {caps:#010x} states no reset timeout");
+        let why = Why::States(Register::Caps.name(), caps, "states no reset timeout");
         return Err((At::Registers, why));
     }
     let status = read(At::Registers, Register::DevSts)?;
+    let stated = |states| Why::States(Register::DevSts.name(), status, states);
     if status & READY == 0 {
-        let why = format!("DEV_STS {status:#010x} reads ready clear");
-        return Err((At::Registers, why));
+        return Err((At::Registers, stated("reads ready clear")));
     }
     if status & RESET_IN_PROGRESS != 0 {
-        let why = format!("DEV_STS {status:#010x} reads a reset in progress ahead of the write");
+        let why = stated("reads a reset in progress ahead of the write");
         return Err((At::Standing(timeout), why));
     }
-    let mut awaited =
-        |set| reset_awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
+    let mut wait =
+        |set| awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
     (registers.control(DEV_RESET))
-        .map_err(|error| (At::Reset, format!("the reset's write: {error}")))?;
-    awaited(true)?;
+        .map_err(|error| (At::Reset, Why::Failed("the reset's write", error)))?;
+    wait(true)?;
     (registers.control(0))
-        .map_err(|error| (At::Reset, format!("the write of DEV_CTL 0: {error}")))?;
-    awaited(false)?;
+        .map_err(|error| (At::Reset, Why::Failed("the write of DEV_CTL 0", error)))?;
+    wait(false)?;
     read_back(command, pending, registers).map_err(|why| (At::ReadBack, why))
 }
 
+/// [`awaited`], with the reason written out.
+#[cfg(any(test, kestrike_lab))]
 pub(crate) fn reset_awaited(
     registers: &(impl DeviceRegisters + ?Sized),
     timeout: Duration,
     set: bool,
-    mut pause: impl FnMut(Duration),
+    pause: impl FnMut(Duration),
 ) -> Result<(), String> {
+    awaited(registers, timeout, set, pause).map_err(|why| why.to_string())
+}
+
+/// Waits until `DEV_STS` reads reset in progress as `set` says, through pauses that sum to `timeout`.
+fn awaited(
+    registers: &(impl DeviceRegisters + ?Sized),
+    timeout: Duration,
+    set: bool,
+    mut pause: impl FnMut(Duration),
+) -> Result<(), Why> {
     let (mut waited, mut next) = (Duration::ZERO, FIRST);
     while waited < timeout {
         pause(next);
@@ -182,57 +207,64 @@ pub(crate) fn reset_awaited(
         }
     }
     let stayed = if set { "clear" } else { "set" };
-    Err(format!(
-        "reset in progress stayed {stayed} in DEV_STS for {timeout:?}"
-    ))
+    Err(Why::Stayed(stayed, timeout))
 }
 
 fn read_back(
     command: impl Fn() -> io::Result<u16>,
     pending: impl Fn() -> io::Result<()>,
     registers: &(impl DeviceRegisters + ?Sized),
-) -> Result<(), String> {
+) -> Result<(), Why> {
     let status = valid(registers, Register::DevSts)?;
     if status & (READY | RESET_IN_PROGRESS) != READY {
-        let why = format!("DEV_STS {status:#010x} does not read ready with no reset in progress");
-        return Err(why);
+        let states = "does not read ready with no reset in progress";
+        return Err(Why::States(Register::DevSts.name(), status, states));
     }
     for register in QUEUE_ADDRESSES {
         let address = valid(registers, register)?;
         if address != 0 {
-            let why = format!("{} reads {address:#010x}", register.name());
-            return Err(why);
+            return Err(Why::Reads(register.name(), address));
         }
     }
-    quiet_command(command())?;
-    nothing_pending(pending())
+    quiet_command_why(command())?;
+    nothing_pending_why(pending())
 }
 
+/// [`own_reset_behind`], with the reason written out into an I/O error.
 pub(crate) fn reset_behind(
     command: &Command,
     registers: &(impl DeviceRegisters + ?Sized),
 ) -> io::Result<()> {
-    reset_shown(
+    own_reset_behind(command, registers).map_err(|why| io::Error::other(why.to_string()))
+}
+
+/// Resets the device through `registers` behind `command`, a command register that reads bus mastering off, and reads the reset back ([`reset_walked`]), with the thread's sleep for each pause. It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
+pub(crate) fn own_reset_behind(
+    command: &Command,
+    registers: &(impl DeviceRegisters + ?Sized),
+) -> Result<(), Why> {
+    reset_walked(
         || command.command(),
         || command.no_request_pending(),
         registers,
         std::thread::sleep,
     )
-    .map_err(|(_, why)| io::Error::other(why))
+    .map_err(|(_, why)| why)
 }
 
+/// Resets `function` through the kernel where a queue address of the device still stands, clears its bus mastering again and reads the reset back from `registers`, at [`KERNEL_READS`] further reads at most. It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
 pub(crate) fn kernel_reset_behind(
     function: &Function,
     registers: &(impl DeviceRegisters + ?Sized),
-) -> io::Result<()> {
+) -> Result<(), Why> {
     let command = function.register();
-    registers.control(0)?;
+    registers.control(0).map_err(Why::Io)?;
     let stands = |register| valid(registers, register).is_ok_and(|address| address != 0);
     if !QUEUE_ADDRESSES.into_iter().any(stands) {
-        return Err(io::Error::other("no queue address stands"));
+        return Err(Why::Words("no queue address stands"));
     }
-    function.reset()?;
-    function.set_bus_master(false)?;
+    function.reset().map_err(Why::Io)?;
+    function.set_bus_master(false).map_err(Why::Io)?;
     let read = || {
         read_back(
             || command.command(),
@@ -248,7 +280,7 @@ pub(crate) fn kernel_reset_behind(
         std::thread::sleep(INTERVAL);
         shown = read();
     }
-    shown.map_err(io::Error::other)
+    shown
 }
 
 #[derive(Debug, Clone, Copy)]

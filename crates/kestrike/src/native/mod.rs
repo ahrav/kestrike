@@ -127,7 +127,9 @@
 //!   - Process-level work allocates from the process heap uncharged:
 //!     environment initialization and teardown, the environment's arguments,
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
-//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
+//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address, the
+//!     copy of that address that its environment's record of a lost port
+//!     takes over, and its
 //!     reset flag, which stays allocated for the process's life, and, where
 //!     the port was lent a writer, the storage of its line of a stop that is
 //!     not shown, of that writer's longest line and a byte, each
@@ -347,9 +349,9 @@ pub(crate) use env_latch_tests::refused_pre_init;
 pub(crate) use handoff::write_signals_blocked;
 pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
-pub use last_line::last_line;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
+pub use last_line::last_line;
 pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]

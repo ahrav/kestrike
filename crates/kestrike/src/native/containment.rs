@@ -26,15 +26,15 @@
 //! reader over one, whose buffer is made with the reader.
 //!
 //! What stands ahead of that first statement is the caller's. A port whose
-//! stop is not shown asks with nothing of its own asked of the allocator
-//! since that stop began (NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE
-//! REQUEST, `ena`), and a watchdog's worker asks from under its lock and its
-//! clock. So the request is written before a refused allocation of the
-//! port's own can end the process. Ahead of the request, and outside both
-//! rules, stand the environment's boxed record of its first lost address,
-//! the reason that a function's reset makes in a `String` where that reset
-//! is not shown, and every end of the process by another cause, as a signal
-//! or another thread's refused allocation.
+//! stop is not shown asks with nothing asked of the allocator by this
+//! crate's steps on its thread since that stop began, and with nothing
+//! else of its supervisor called (NOTHING OF THE PORT'S OWN IS ALLOCATED
+//! AHEAD OF THE REQUEST, `ena`), and a watchdog's worker asks from under its
+//! lock and its clock. So the request is written before a refused
+//! allocation of this crate's steps can end the process. Ahead of the
+//! request, and outside both rules, stand the native driver's own heap and
+//! every end of the process by another cause, as a signal or another
+//! thread's refused allocation.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

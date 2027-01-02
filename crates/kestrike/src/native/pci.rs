@@ -25,6 +25,7 @@
 //! device's to show: the cases run over a file and hold the wait's
 //! decisions alone.
 
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
@@ -387,13 +388,98 @@ impl Command {
     }
 }
 
-pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+/// Why a function is not shown quiet or its reset is not shown: what a check of the command register, of Transactions Pending or of a device register found. A value of fixed size that makes no storage of its own, so a check that fails makes its reason with no call of the allocator, and the reason is written out where its reader's line is made. [`fmt::Display`] writes each I/O error as the standard library does, which makes the text of a system's code in a `String`, and [`Unallocated`] writes the reason with no call of the allocator.
+#[derive(Debug)]
+pub(crate) enum Why {
+    /// The reason's whole words.
+    Words(&'static str),
+    /// An I/O error alone.
+    Io(io::Error),
+    /// What failed and its I/O error, written `{what}: {error}`.
+    Failed(&'static str, io::Error),
+    /// A register that reads all ones, by its name.
+    AllOnes(&'static str),
+    /// A register's name, its value and what the value states, written `{name} {value:#010x} {states}`.
+    States(&'static str, u32, &'static str),
+    /// A register's name and the value it reads, written `{name} reads {value:#010x}`.
+    Reads(&'static str, u32),
+    /// `CAPS` as read, and the address width it states, in bits.
+    Width(u32, u32),
+    /// What reset in progress stayed in `DEV_STS`, `set` or `clear`, and for how long.
+    Stayed(&'static str, Duration),
+}
+
+impl Why {
+    /// Writes the reason to `f`, each I/O error of it through `error`.
+    fn written(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        error: fn(&io::Error, &mut fmt::Formatter<'_>) -> fmt::Result,
+    ) -> fmt::Result {
+        match self {
+            Self::Words(words) => f.write_str(words),
+            Self::Io(failed) => error(failed, f),
+            Self::Failed(what, failed) => {
+                write!(f, "{what}: ")?;
+                error(failed, f)
+            }
+            Self::AllOnes(name) => write!(f, "{name} reads all ones"),
+            Self::States(name, value, states) => write!(f, "{name} {value:#010x} {states}"),
+            Self::Reads(name, value) => write!(f, "{name} reads {value:#010x}"),
+            Self::Width(caps, width) => {
+                write!(
+                    f,
+                    "CAPS {caps:#010x} states an address width of {width} bits"
+                )
+            }
+            Self::Stayed(stayed, timeout) => {
+                write!(
+                    f,
+                    "reset in progress stayed {stayed} in DEV_STS for {timeout:?}"
+                )
+            }
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn library(error: &io::Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(error, f)
+        }
+        self.written(f, library)
+    }
+}
+
+/// The text of an I/O error, or of a reason that holds one ([`Why`]), written with no call of the allocator. The standard library makes the text of a system's code in a `String`, so such an error is written here by its kind's words and its code's number. Every other error is written as the library writes it, from where its text stands: a kind by its words and a custom error by its own.
+pub(crate) struct Unallocated<'a, T>(pub(crate) &'a T);
+
+impl fmt::Display for Unallocated<'_, io::Error> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.raw_os_error() {
+            Some(code) => write!(f, "{} (os error {code})", self.0.kind()),
+            None => fmt::Display::fmt(self.0, f),
+        }
+    }
+}
+
+impl fmt::Display for Unallocated<'_, Why> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn unallocated(error: &io::Error, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fmt::Display::fmt(&Unallocated(error), f)
+        }
+        self.0.written(f, unallocated)
+    }
+}
+
+/// The command register of a quiet function, memory decoding on and bus mastering off, or why `read` does not show one, as a value ([`Why`]).
+pub(crate) fn quiet_command_why(read: io::Result<u16>) -> Result<u16, Why> {
     let command = match read {
         Ok(command) => command,
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            return Err("the command register reads all zeroes".to_owned());
+            return Err(Why::Words("the command register reads all zeroes"));
         }
-        Err(error) => return Err(format!("the command register: {error}")),
+        Err(error) => return Err(Why::Failed("the command register", error)),
     };
     let why = if command == u16::MAX {
         "the command register reads all ones"
@@ -404,14 +490,27 @@ pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
     } else {
         return Ok(command);
     };
-    Err(why.to_owned())
+    Err(Why::Words(why))
 }
 
-pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+/// [`quiet_command_why`], with the reason written out.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn quiet_command(read: io::Result<u16>) -> Result<u16, String> {
+    quiet_command_why(read).map_err(|why| why.to_string())
+}
+
+/// Why `read`, a wait for Transactions Pending, does not show the function with no request pending, as a value ([`Why`]).
+pub(crate) fn nothing_pending_why(read: io::Result<()>) -> Result<(), Why> {
     read.map_err(|error| match error.kind() {
-        io::ErrorKind::TimedOut => "Transactions Pending stayed set through its wait".to_owned(),
-        _ => format!("Transactions Pending: {error}"),
+        io::ErrorKind::TimedOut => Why::Words("Transactions Pending stayed set through its wait"),
+        _ => Why::Failed("Transactions Pending", error),
     })
+}
+
+/// [`nothing_pending_why`], with the reason written out.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+pub(crate) fn nothing_pending(read: io::Result<()>) -> Result<(), String> {
+    nothing_pending_why(read).map_err(|why| why.to_string())
 }
 
 fn read_u16(config: &File, at: u64) -> io::Result<u16> {

@@ -9,7 +9,7 @@ use super::{
     reset_behind, reset_shown,
 };
 use crate::native::ReleaseStage;
-use crate::native::pci::{Command, Function};
+use crate::native::pci::{Command, Function, Why};
 use crate::native::pci_tests::Dir;
 
 const VERSION: u32 = 0x0000_000a;
@@ -320,7 +320,7 @@ fn a_port_s_stop_that_meets_a_standing_reset_is_refused_with_nothing_written() {
 }
 
 /// The kernel's own reset over a function file whose bus-master bit reads `command`, on a card that reads all ones `ones` times behind it.
-fn kernel_reset(command: u16, ones: usize) -> (io::Result<()>, bool) {
+fn kernel_reset(command: u16, ones: usize) -> (Result<(), Why>, bool) {
     let files = Dir::new(command, Some(true));
     let dir = files.path();
     let card = Card::default();

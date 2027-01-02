@@ -65,10 +65,15 @@ pub trait Supervisor: Send + Sync {
         false
     }
 
+    /// Whether the supervisor ends its process behind a containment and removes nothing more. It is one
+    /// answer for the supervisor's life: a port asks it once, where the port is made, and states the act
+    /// of a stop that is not shown by that answer.
     fn leaves(&self) -> bool {
         false
     }
 
+    /// Whether the supervisor is one owner's of several in its process, whose own line states the act. It
+    /// is one answer for the supervisor's life, asked as [`leaves`](Self::leaves) is.
     fn shares(&self) -> bool {
         false
     }
