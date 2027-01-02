@@ -21,7 +21,6 @@ pub(super) struct Relayed {
     phase: Option<Phase>,
     withdrawal: Option<Withdrawal>,
     reports_late: Option<u32>,
-    served: bool,
 }
 
 impl Relayed {
@@ -34,7 +33,6 @@ impl Relayed {
             phase: None,
             withdrawal: None,
             reports_late: None,
-            served: false,
         }
     }
 
@@ -48,7 +46,6 @@ impl Relayed {
             && withdrawal.is_some_and(|label| self.withdrawal != Some(label));
         let changed = self.phase != Some(status.phase) || relabelled;
         self.phase = Some(status.phase);
-        self.served |= status.served();
         if let Some(own) = own {
             self.reports_late = own.reports_late;
         }
@@ -153,12 +150,7 @@ impl Volumes {
         for relayed in &mut self.each {
             (relayed.phase, relayed.withdrawal) = (None, None);
             relayed.reports_late = None;
-            relayed.served = false;
         }
-    }
-
-    pub(super) fn served(&self) -> bool {
-        self.several && self.each.iter().any(|relayed| relayed.served)
     }
 
     pub(super) fn late(&self) -> Vec<(Option<Shard>, Option<u32>)> {
