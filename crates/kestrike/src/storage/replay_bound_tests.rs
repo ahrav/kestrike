@@ -2,7 +2,8 @@
 //! peak within [`Bound::bytes`](crate::storage::recovery::held::Bound::bytes) of the suffix's blocks for
 //! each densest block content, a wrapped suffix, a read that fails while others are outstanding, and the second
 //! issue of every read behind a tail and of every read of a suffix that holds a withheld entry. Each measurement
-//! ends before the first slot window lands.
+//! ends before the first slot window lands, and takes in the job behind it that copies the suffix's entries out of the
+//! replay's table into the load.
 
 use super::*;
 use crate::instrument::{live_bytes, peak_bytes};
@@ -151,6 +152,8 @@ struct Replayed {
     blocks: u64,
     /// Peak increase in live bytes over the pre-read baseline, measured through the suffix reread loop.
     peak: usize,
+    /// The bytes that stand once `peak` is read, with the most that the copy of the suffix's entries adds.
+    copied: usize,
     charge: usize,
     /// Bytes from suffix reads that completed before the replay job.
     raw: usize,
@@ -277,6 +280,7 @@ fn measured(
         assert!(reader.completed(range, image(range)).job().is_none());
     }
     let peak = most.max(peak_bytes().wrapping_sub(live));
+    let (stands, mut copied) = (live_bytes().wrapping_sub(live), 0);
     while !slots.is_empty() {
         for range in slots.drain(..) {
             if let Some(job) = reader.completed(range, image(range)).job() {
@@ -284,7 +288,14 @@ fn measured(
             }
         }
         while let Some(job) = reader.decode().work() {
-            reader.decode().landed(run(job));
+            let copies = matches!(job, Work::Route(_));
+            let before = live_bytes();
+            crate::instrument::reset_peak();
+            let done = run(job);
+            if copies {
+                copied = stands + peak_bytes().wrapping_sub(before);
+            }
+            reader.decode().landed(done);
         }
         slots.extend(std::iter::from_fn(|| reader.next_read()));
     }
@@ -296,6 +307,7 @@ fn measured(
     Replayed {
         blocks,
         peak,
+        copied,
         charge: replayed_bytes(blocks, 1, &limits),
         raw,
         reads,
@@ -308,9 +320,9 @@ fn within(read: &Replayed, per_block: usize) -> bool {
     read.peak <= read.blocks as usize * per_block
 }
 
-/// Whether `read`'s peak lies within the charge of its blocks for `kind`'s limit.
+/// Whether `read`'s peak lies within the charge of its blocks for `kind`'s limit, and the copy of its entries as well.
 fn charged(read: &Replayed) -> bool {
-    read.peak <= read.charge
+    read.peak <= read.charge && read.copied <= read.charge
 }
 
 #[test]
@@ -484,6 +496,57 @@ fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_
         );
         assert!(charged(&read), "{what}: {read:?}");
     }
+}
+
+/// Each record removes by a short name under the part header of the entry that it brings, over one slot for each record and
+/// 128 above. Nothing of the log or of the checkpoint holds a removed name, so the replay keeps each one. An entry's two
+/// units lie in two blocks of 64, so it sets the filter for three rows, and 349,584 such entries, those of the records
+/// that end ahead of the last block, take the filter past 2^25 bits, to 2^26. The dearest moment comes behind the
+/// replay's two lists: the load copies each entry while the table still holds it.
+#[test]
+fn a_log_of_short_replacements_replays_within_its_charge_also_while_the_load_copies_its_entries() {
+    use crate::storage::recovery::delta::Block;
+    use crate::storage::recovery::delta_tests::{packed_bodies, short_body};
+    const RECORDS: usize = 349_600;
+    const SPARE: usize = 128;
+    let slots = RECORDS + SPARE;
+    let mut limits = load_limits(SLOT);
+    (limits.slot_count, limits.n_max) = (slots, slots);
+    (limits.payload_end, limits.extents) = (64 * (slots as u64 + 2), 1);
+    let member = |slot: usize, count: u64| CaptureEntry {
+        allocation: (slot as u64) << 32 | count,
+        session: DENSE,
+        extents: vec![ExtentLocator::new(64 * slot as u64 + 63, 2).unwrap().bits()],
+        ..suffix_entry(slot, 0, 5, 0, &limits)
+    };
+    let record = |at: usize| {
+        let (gone, new) = (member(SPARE + at, 3), member(at, 4));
+        let body = short_body(&gone, Cause::Evict, DENSE, Some((&new, None)));
+        (at as u64, body)
+    };
+    let first = Block {
+        shard: shard(),
+        session: DENSE,
+        lsn: 0,
+    };
+    let blocks = packed_bodies(BlockWrite::Atomic, first, (0..RECORDS).map(record));
+    let brought = records_ended(&blocks[..blocks.len() - 1]);
+    let read = dense(blocks, limits, "short replacements");
+    assert_eq!(read.load, (brought, 0, true), "{read:?}");
+    assert!(charged(&read), "{read:?}");
+    assert!(
+        read.copied > read.peak,
+        "the copy of the entries is the log's dearest moment: {read:?}"
+    );
+    let no_entry = LoadLimits {
+        slot_count: 0,
+        ..limits
+    };
+    let short = replayed_bytes(read.blocks, 1, &no_entry);
+    assert!(
+        read.copied > short,
+        "{read:?} above {short}, the charge with no entry of the log"
+    );
 }
 
 #[test]
