@@ -992,6 +992,47 @@ fn a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them() {
     });
 }
 
+/// A native line behind a burst past the queue's bound, which gets no memory itself, is dropped with the
+/// burst's lines: every line offered is written or counted. The burst leaves a count standing and the
+/// queue full, with memory to be had; the next line then reaches the real hook of the installed
+/// destination while the test allocator refuses every allocation of the process.
+///
+/// The case rejects a count that is formatted through the allocator behind a full queue, and an account
+/// that loses a line between the burst and the refusal. The line would be lost here with memory to be had
+/// as well: the case of the free slot holds the loss for want of memory alone.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_behind_a_burst_past_the_queue_s_bound_that_gets_no_memory_is_counted_with_it() {
+    const ID: &str = "native::log_tests::a_line_behind_a_burst_past_the_queue_s_bound_that_gets_no_memory_is_counted_with_it";
+    crate::exact_child::run(ID, CHILD, || {
+        let (mut error, full) = held_destination();
+        let burst: String = (1..=OFFERED).map(|line| format!("line {line}\n")).collect();
+        super::env::echo(&burst);
+        let refused = format!("line {}\n", OFFERED + 1);
+        crate::instrument::refuse_every(true);
+        logged(&refused);
+        crate::instrument::refuse_every(false);
+        error.restored();
+        let mut offered = OFFERED + 2;
+        let text = loop {
+            let last = format!("line {offered}\n");
+            super::env::echo(&last);
+            offered += 1;
+            let began = Instant::now();
+            let quiet = Duration::from_millis(200);
+            let text = error.read_behind(full, |text| {
+                text.ends_with(&last) || began.elapsed() >= quiet
+            });
+            if text.ends_with(&last) {
+                break text;
+            }
+        };
+        let (at, dropped) = accounted(&text);
+        assert_eq!(at, offered, "every line offered is written or counted");
+        assert!(dropped > 0, "premise: the burst passed the queue's bound");
+    });
+}
+
 /// A count that goes alone, with no line behind it, stands while its own entry gets no memory and goes out
 /// once it gets some, with the count it had: the wait for the queue offers it at each look while the test
 /// allocator refuses every allocation of the process, and again with the refusal lifted.
