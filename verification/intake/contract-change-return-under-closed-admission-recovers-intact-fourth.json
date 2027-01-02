@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-return-under-closed-admission-recovers-intact-fourth",
-  "kind": "contract-change",
-  "changed": "The invariant of return-under-closed-admission-recovers-intact in verification/obligations.json changes in one clause, on the write that the test holds at the device, which read \"for that write the test takes the token of the last submitted write once the volume's journal cell names the block of the entry's REMOVE, and its judge checks only that this token is held and unmoved, the unit blank, the position, tail and prefix; no check reads the held command's address or bytes\" and reads \"for that write the test takes, once the volume's journal cell holds the command of the block of the entry's REMOVE outstanding, the token of the last write that the capture holds at that command's recorded start, and its judge checks only that this token is held and unmoved, the unit blank, the position, tail and prefix; no check decodes the held command's bytes, and none holds the command's recorded start to the block's address\": the helper first_write of crates/kestrike/src/storage/volume/suffix_sim_tests.rs takes the last captured write at the recorded start of the outstanding journal command of that block, so a write that the device accepted later at another place is not the one held.",
-  "property_action": {
-    "action": "none",
-    "reason": "The clause says which write the record's helper takes and what no check of its cases reads. No property, judgment, test, control or expected outcome changes."
-  }
-}
