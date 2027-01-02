@@ -94,7 +94,9 @@ the cfg. The third command, which builds `kestrike-owner`, holds no refusal
 of the cfg. A build that inherits the cfg alone ends at the lab guard,
 LAB-GUARD in `crates/kestrike/src/host/gate.rs`. The guard authenticates no
 setter: a build whose environment carries the cfg and a marker that is not
-empty compiles the lab owner, under the same name. So check the file that
+empty, with a `KESTRIKE_SOURCE_REVISION` that is absent, empty or of the
+form that `crates/kestrike/src/version.rs` states as REVISION-FORM, compiles
+the lab owner, under the same name. So check the file that
 the build wrote: run it with no argument. That file is
 `target/release/kestrike-owner` where neither the environment nor Cargo's
 configuration names a build target or another target directory, as

@@ -2046,7 +2046,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers. An `answered`
 /// whose arm takes a version option beside another word, or answers it otherwise than through that function,
-/// fails here.
+/// fails here. The case holds the definition of `REVISION` as well, once in the binary's root: the lab cfg's
+/// attribute and, directly below it, the one line that hands the `option_env!` of `KESTRIKE_SOURCE_REVISION`
+/// to the kernel crate's `version::revision` and ends the item. A definition that reads `None` always fails
+/// here, and so does one that takes the variable's text with no call of `revision`, under which a build with a
+/// value outside the revision's form compiles.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2131,6 +2135,18 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "}\n",
     );
     assert!(main.contains(first), "{main}");
+    let revision = concat!(
+        "#[cfg(kestrike_lab)]\n",
+        "const REVISION: Option<&str> = kestrike::version::revision(option_env!(\"KESTRIKE_SOURCE_REVISION\"));\n",
+    );
+    assert_eq!(
+        (
+            main.matches(revision).count(),
+            main.matches("const REVISION").count()
+        ),
+        (1, 1),
+        "{main}"
+    );
     let whole = concat!(
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",

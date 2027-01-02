@@ -11,12 +11,14 @@ recorded revision and successful output, standard output is exactly
 validates it with `revision` in a constant compiled only under the lab
 cfg. The existing revision form remains 40 or 64 lowercase hexadecimal
 digits with an optional `-dirty`; any other nonempty value fails the lab
-build. An absent or empty value gives an unrecorded revision: the answer
-attempts `kestrike-owner unrecorded` followed by a newline on standard
-output, attempts the diagnostic naming the variable on standard error,
-and exits 1. Startup failures retain their existing handling, and the
-caller returns `answer`'s status, including 1 when its signal
-preparation or output fails.
+build. An absent or empty value gives an unrecorded revision, and such a
+build's answer exits 1 behind one of three ends: where `answer` cannot
+block `SIGXFSZ`, it writes neither of its lines; where standard output
+takes `kestrike-owner unrecorded` and its newline whole, the diagnostic
+on standard error names the variable; and where that write fails, the
+diagnostic states the write's error in its place. Startup failures
+retain their existing handling, and the caller returns `answer`'s
+status, including 1 when its signal preparation or output fails.
 
 It prints no format line. Its word `format-set` prints the whole
 declared set, and the rule of 2026-12-24 on format lines is for a
@@ -47,8 +49,24 @@ What it changes in `docs/DECISIONS.md`:
   2026-12-24. For a default build it does; for a lab build this entry
   stands in its place.
 - The entry of 2026-12-24 that opens "`kestrike-owner` gives no version
-  answer" stands. Its ground is the default build, which would link the
-  native libraries to answer. A lab build links them already.
+  answer while an answer would name the `kestrike` crate" stands for the
+  default build, by its own ground: naming that crate would link the
+  native libraries into a build that its record holds to its refusal
+  alone. A lab build links them already, and its answer does name the
+  crate, so a lab build's sole `--version` or `-V` is an exception to
+  that entry's words.
+- The entry of 2026-12-17 that opens "A build of the kernel crate that
+  received the lab cfg `kestrike_lab` fails at the lab guard" says that a
+  lab build answers its words "and refuses every other invocation behind
+  the line at exit status 2". A lab build's sole `--version` or `-V` is
+  an exception to those words as well, and every other command line that
+  opens with none of the build's words keeps status 2. Where that entry
+  says that an environment that carries both the cfg and the marker
+  compiles the lab owner, this entry adds a condition: the environment's
+  `KESTRIKE_SOURCE_REVISION` is absent, empty or of the revision form
+  above.
+
+This entry edits no earlier entry.
 
 What it does not show: the revision is the builder's statement of the
 source, and no part of the build holds it against a repository. The word

@@ -18,8 +18,11 @@
 //! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. Beside them it answers `--version`
 //! and `-V`, each only as the command line's one word: behind the lab line it prints one line on standard output,
 //! `kestrike-owner` and the source revision its build command recorded in `KESTRIKE_SOURCE_REVISION`, through the
-//! kernel crate's `version::answer` with no format line, and exits with status 0; a build whose command recorded
-//! none prints `unrecorded` in the revision's place, names the variable on standard error and exits with status 1.
+//! kernel crate's `version::answer` with no format line, and exits with status 0. A build whose command recorded
+//! none exits with status 1 behind one of three ends: where the answer cannot block `SIGXFSZ`, it writes neither
+//! of its lines; where standard output takes `unrecorded` in the revision's place whole, a line on standard error
+//! names the variable; and where that write fails, the line on standard error states the write's error in its
+//! place.
 //! With a word behind it, or behind another word, the option is read as any other word at that place, so it
 //! changes the answer of no command line. For an empty argument list, an unknown
 //! first argument, a version option with a word behind it among them, or `format-set` with trailing arguments, it
