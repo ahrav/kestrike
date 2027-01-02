@@ -54,7 +54,15 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         call.cargo = Some(String::new());
         let mut env = fx.path_env(&fx.state);
         env.extend(QUOTED.map(|(name, value)| (name.into(), value.into())));
-        env.extend(NAMED.map(|name| (name.into(), "harmless-mark".into())));
+        env.extend(NAMED.map(|name| {
+            // The runtime of the address sanitizer reads its own variable, so that one holds an option it knows.
+            let value = if name == "ASAN_OPTIONS" {
+                "verbosity=0"
+            } else {
+                "harmless-mark"
+            };
+            (name.into(), value.into())
+        }));
         env.push(("RUSTFLAGS_OTHER".into(), "harmless-mark".into()));
         call.env = Some(env);
         call.input = b"the command's standard input\n".to_vec();
@@ -165,6 +173,10 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         );
         assert_eq!(json_of(at(environment, "KESTRIKE_A_TOKEN")), "null");
         assert!(read(&artifact).contains("harmless-mark"));
+        assert!(
+            *at(recorded, "KESTRIKE_A_TOKEN") == Value::String(Text::from("harmless-mark")),
+            "the runner's record does not hold KESTRIKE_A_TOKEN as the fixture sets it"
+        );
         for name in QUOTED
             .map(|(name, _)| name)
             .iter()

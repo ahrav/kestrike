@@ -9456,15 +9456,18 @@ pull request that cites a mutation report, follow
   line: a trace or a mark of progress of the base that shows that the declared
   wait made no progress once its condition was met, and not only that the case
   stood at the wait; and one pass of the same case at the head under the same
-  settings and the same `--watchdog`. Without both it is a time-out and no
+  settings and the same `--watchdog`. Drive the same history at the head and
+  show that the operation ends there. Without both it is a time-out and no
   repair.
   A unit test of a binary has no receipt, since `--target` names the library
   or an integration test alone. In its place the pull request gives two runs of
   one test body, by `reproduce-test --bin` where that serves: at the base with
-  the test laid in, and at the head. It states both commits, the package, the
-  binary's name, the exact ID and the settings, with the intended failure at the
-  base and one named pass at the head, and shows that the run at the head
-  reached the assertion that failed at the base, under the same settings.
+  the test laid in, and at the head. The base is the pull request's own, an
+  ancestor of the head, with the test laid in and nothing else. It states both
+  commits, the package, the binary's name, the exact ID and the settings, with
+  the intended failure at the base and one named pass at the head, and shows
+  that the run at the head reached the assertion that failed at the base, under
+  the same settings.
   The line of an absent test says that the base built the named target and that
   the target lists no such case. It says nothing of the bug or of the head, so
   cite it under one of these exceptions alone: show first that the head lists

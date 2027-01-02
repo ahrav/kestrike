@@ -281,8 +281,8 @@ way: through a wrapper of the checkout that `--cargo` names, or through the
 command itself, which the launcher builds from the checkout. The look comes
 behind the checks on the input, so a run that those reject says nothing of it,
 as one whose base is the head or whose carried file no commit holds. A
-failure of the look that returns stops nothing. The command bounds no wait for
-it: a Git or a pipe that does not answer holds the run, as at each other step.
+failure of the look that returns stops nothing. Like the other looks at Git,
+this one has no time limit.
 Git writes no refreshed index for the look; a filter that
 the repository configures still runs. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by
