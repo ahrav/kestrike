@@ -1,9 +1,10 @@
 //! For a path that ends in `.md`, `document` checks the text for `<!--`. It reports the 1-based
-//! line number of the first `<!--`, including one inside a fenced block. `document` normalizes
+//! line number of the first `<!--`, including one inside a fenced block, but for a figure mark
+//! in its place, which it reads and hides from each row. `document` normalizes
 //! CRLF and CR to LF in accepted Markdown and in files it reads as plain text, including
 //! suffixless files.
 
-use super::controls::{NONE, Tree, failed_on, row_on, within, without};
+use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::read::read_text;
 use super::walking::Kind;
 use super::{document, held, reading};
@@ -78,6 +79,76 @@ fn a_markdown_document_that_holds_a_comment_opener_is_refused_with_the_opener_s_
             &[&format!("key out \"{mark}\": present in the region")],
         );
     }
+}
+
+/// The guide on writing frees an input or a bound by one of five marks on a line of its own, and a
+/// page shows nothing of it. So a row finds the sentences around each mark and no word of the mark:
+/// a row whose sentence is the mark's own words fails. Every other comment refuses its document,
+/// also where it stands beside a mark, runs on over a second line or holds other words than the five,
+/// and so does a mark that the tool refuses for its place.
+/// A reader that passed the line and kept its words in the text would pass that row.
+#[test]
+fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
+    let tree = Tree::new();
+    for (at, words) in [
+        "figures: bound",
+        "figures: input",
+        "figures: tool-time",
+        "figures: fault-outcome",
+        "figures: simulated host::plan::tests::a_case",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (kind, text) in [
+            (
+                "top",
+                format!("It ran.\n\n<!-- {words} -->\nThe gate holds.\n"),
+            ),
+            (
+                "listed",
+                format!("- It ran.\n\n  <!-- {words} -->\n  The gate holds.\n"),
+            ),
+            (
+                "table",
+                format!("It ran.\n\n<!-- {words} -->\n| The gate holds. |\n| --- |\n"),
+            ),
+        ] {
+            let name = format!("{kind}-{at}.md");
+            tree.write(&name, text.as_bytes());
+            assert_eq!(tree.document(&name), Ok(text), "{name}");
+            for shown in ["It ran.", "The gate holds."] {
+                let row = row_on(&name, "[]", &within(shown));
+                assert_eq!(tree.row(&row), NONE, "{name}");
+            }
+            let hidden = tree.row(&row_on(&name, "[]", &within(words)));
+            failed_on(&name, hidden, &[&format!("key in {words:?}: {VEILED}")]);
+        }
+    }
+    for (name, line) in [
+        ("note", "<!-- a note -->"),
+        ("behind", "<!-- figures: input --> It holds."),
+        ("ahead", "It holds. <!-- figures: input -->"),
+        ("quoted", "> <!-- figures: input -->"),
+        ("more", "<!-- figures: input, it holds -->"),
+        ("sixth", "<!-- figures: reading -->"),
+        ("caseless", "<!-- figures: simulated -->"),
+        ("two", "<!-- figures: input --><!-- a note -->"),
+        ("broken", "<!-- figures: input\n-->"),
+        ("parted", "<!-- figures:\ninput -->"),
+        ("deep", "    <!-- figures: input -->"),
+        ("tabbed", "\t<!-- figures: input -->"),
+        ("first", "    <!-- figures: input -->\n\n<!-- a note -->"),
+        ("item", "<!-- figures: input -->\n- It is so."),
+    ] {
+        let name = format!("{name}.md");
+        let text = format!("It ran.\n\n{line}\nThe gate holds.\n");
+        tree.write(&name, text.as_bytes());
+        assert_eq!(tree.document(&name), Err(refusal(3)), "{line}");
+    }
+    let fenced = "```text\n<!-- figures: input -->\n```\nThe gate holds.\n";
+    tree.write("fenced.md", fenced.as_bytes());
+    assert_eq!(tree.document("fenced.md"), Err(refusal(2)));
 }
 
 /// For a path with a suffix other than `.md`, or with no suffix, `document` preserves comment

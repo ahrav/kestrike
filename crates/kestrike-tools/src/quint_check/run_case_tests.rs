@@ -197,14 +197,18 @@ fn made(name: &str) -> Made {
     environ::set(&mut environ, "TMPDIR", "/nonexistent-scratch".into());
     let jar = standins.0.join("tla2tools.jar");
     fs::write(&jar, "").unwrap();
-    environ::set(&mut environ, "TLA_TOOLS_JAR", jar.into());
+    let jar = ToolsJar {
+        path: jar,
+        digest: "the jar's digest".into(),
+    };
     if row.get("path") == Some(&Value::Bool(false)) {
         environ::remove(&mut environ, "PATH");
     }
     let interrupt = Interrupt::new();
     let mut out = Vec::new();
     let workers = Integer::from(3u64);
-    let end = Runner::new(&environ, &interrupt, &mut out).run_case(
+    let runner = Runner::new(&environ, &interrupt, &mut out);
+    let end = runner.with_jar(Some(&jar)).run_case(
         &loaded,
         &case,
         &source,
@@ -212,6 +216,12 @@ fn made(name: &str) -> Made {
         program.as_os_str(),
         &workers,
     );
+    let mut end = end;
+    if let End::Passed(Value::Object(result)) = &mut end {
+        let digest = case.fields().temporal.as_ref();
+        let digest = digest.map(|_| Value::String(jar.digest.as_str().into()));
+        assert_eq!(result.remove("tools_jar"), digest, "{name}");
+    }
     let port = match &end {
         End::Passed(Value::Object(result)) => match result.get("port") {
             Some(Value::Integer(port)) => Some(port.to_string().parse().unwrap()),
@@ -1095,7 +1105,7 @@ fn a_search_gives_its_server_a_stack_and_logs_the_server_s_answer() {
 #[test]
 fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
     let bin = Scratch::new("quint-cargo");
-    let report = "core replay: traces=40 actions=308 agreement=all\ntest result: ok. 1 passed;";
+    let report = "core replay: traces=42 actions=323 agreement=all\ntest result: ok. 1 passed;";
     script(
         &bin.0.join("cargo"),
         &format!("#!/bin/sh\necho '{report}'\n"),

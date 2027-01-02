@@ -101,6 +101,7 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, refusal};
 use crate::json::Value;
+use crate::judge_tlc;
 use crate::text::Text;
 
 #[cfg(test)]
@@ -214,14 +215,15 @@ impl Arm for Quint {
         &[QUINT]
     }
 
-    /// The one file is the lane's declaration of pins and blocked cases, by the path under
+    /// The first file is the lane's declaration of pins and blocked cases, by the path under
     /// which the lane's checker reads it: the outcome that the lane's judge holds each case
-    /// to, and the cases that `credit` withholds, stand in it.
+    /// to, and the cases that `credit` withholds, stand in it. The second declares the TLA+ tools
+    /// jar that the judge holds each temporal case to.
     fn declared(&self) -> Vec<&'static str> {
         // The table of the checkers is a constant with an item for the job this arm serves,
         // so the lookup finds that item in every build.
         let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
-        vec![checker.declaration()]
+        vec![checker.declaration(), judge_tlc::REGISTRY]
     }
 
     /// The entry is `<case>: <declared outcome>`, the outcome that the lane pins for the case:

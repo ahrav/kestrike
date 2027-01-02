@@ -961,6 +961,11 @@
      "path": "crates/kestrike/src/net/session.rs",
      "symbol": "pub struct Sessions",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub(crate) struct Envelope",
+     "sha256": null
     }
    ],
    "alarms": [],

@@ -33,6 +33,15 @@ use crate::snapshot::Snapshot;
 use crate::source::printable;
 
 /// The most samples [`History::samples`] returns and a compaction keeps.
+/// The forecast of a full disk needs one of them with free bytes that is
+/// at least an hour older than the snapshot; without one there is no
+/// forecast and no notice. The current observation normally takes one of
+/// the places. While the snapshot's clock runs with the wall clock, a watch
+/// of one poll a second records at most 3,600 samples an hour. Watches that
+/// share a history record the same stamp only once; for three that each see
+/// stamps of their own, the most is 10,800. A source whose clock runs
+/// slower fills the hour sooner. The remedy is fewer samples in each
+/// history: a history file for each watch, or fewer polls.
 pub const KEPT: usize = 10_000;
 
 /// The longest history line, newline included. Loading skips a longer line

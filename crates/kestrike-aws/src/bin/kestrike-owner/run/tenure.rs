@@ -183,8 +183,9 @@ use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
-/// process's statuses is the relay of its status pipe, which holds the cell for one copy of a status, so a
-/// second try follows a take it met. With no relay nothing takes from the cell and the first try holds.
+/// process's statuses is the relay of its status pipe, whose take holds a slot of the cell for its look, which
+/// copies one status, so a second try follows a take it met. With no relay nothing takes from the cell and the
+/// first try holds.
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 /// The drain bound of each teardown, in microseconds of the turn clock.
 const PATIENCE_US: u64 = 30_000_000;
@@ -753,9 +754,10 @@ fn connected<'l, D, T>(
         said(
             err,
             format_args!(
-                "read_part_bytes={read} write_part_bytes={write}: a large read and a large write beside another leave \
-                 in parts of about these lengths as far as the queue's free commands hold them, and one queue pair \
-                 holds {commands} commands"
+                "read_part_bytes={read} write_part_bytes={write}: a large get beside few other reads and a fill's large \
+                 write beside another write leave in parts of about these lengths as far as the queue's free commands \
+                 hold them. A command longer than one transfer leaves in parts no longer than one transfer. One \
+                 queue pair holds {commands} commands"
             ),
         );
     }

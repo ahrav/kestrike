@@ -728,6 +728,9 @@ impl<S: Store + Send> Start<'_, S> {
             cost.passes(),
             cost.processors()
         );
+        for line in several.region_lines() {
+            let _ = writeln!(self.err, "kestrike-owner: run: {line}");
+        }
         let permitted: Vec<u32> = others.cpus().map(|cpu| cpu as u32).collect();
         let seating = Seating {
             permitted: &permitted,
