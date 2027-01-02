@@ -44,26 +44,32 @@ fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
     }
 }
 
-/// Asserts that `refusal` holds `kind` beside the whole of `sentence`.
+/// Asserts that `refusal` holds `kind`, and then that it holds the whole of `sentence`: two assertions with two messages, so a failure says which of the two differs.
 #[track_caller]
 fn holds(refusal: &MappingsRefusal, kind: MappingsKind, sentence: &str, what: &str) {
-    let held = (refusal.kind(), refusal.sentence());
-    assert_eq!(held, (kind, sentence), "the kind of {what}");
+    assert_eq!(refusal.kind(), kind, "the kind of {what}");
+    assert_eq!(refusal.sentence(), sentence, "the sentence of {what}");
 }
 
-/// Asserts of each row, a state's name, the refusal a start made in it, and the kind and the sentence the case holds it to, that the refusal holds that kind beside the whole of that sentence. The rows are compared as one table, so a failure shows each row that differs.
+/// Asserts of each row, a state's name, the refusal a start made in it, and the kind and the sentence the case holds it to, that the refusal holds that kind, and then that it holds the whole of that sentence. The kinds are compared as one table and the sentences as another, so a failure says which of the two differs and shows each row that does.
 #[track_caller]
 fn hold(rows: &[(&str, MappingsRefusal, MappingsKind, String)]) {
     let held = rows.iter();
-    let held = held.map(|(what, refusal, ..)| (*what, refusal.kind(), refusal.sentence()));
+    let held = held.map(|(what, refusal, ..)| (*what, refusal.kind()));
+    let wanted = rows.iter().map(|(what, _, kind, _)| (*what, *kind));
+    let (held, wanted): (Vec<_>, Vec<_>) = (held.collect(), wanted.collect());
+    assert_eq!(held, wanted, "the kinds");
+    let held = rows.iter();
+    let held = held.map(|(what, refusal, ..)| (*what, refusal.sentence()));
     let wanted = rows.iter();
-    let wanted = wanted.map(|(what, _, kind, sentence)| (*what, *kind, sentence.as_str()));
-    assert_eq!(held.collect::<Vec<_>>(), wanted.collect::<Vec<_>>());
+    let wanted = wanted.map(|(what, .., sentence)| (*what, sentence.as_str()));
+    let (held, wanted): (Vec<_>, Vec<_>) = (held.collect(), wanted.collect());
+    assert_eq!(held, wanted, "the sentences");
 }
 
-/// A directory that holds no `mappings` file, one that holds a directory at that name, and a file whose bytes are no UTF-8 are three states of a refused path, each under a kind of its own: `Unread`, a file that cannot be read; `File`, an entry that is no regular file; and `Format`, a file that reads and is no inventory this build reads. A file of other text is `Format` as well. The directory and the bytes that are no text read by one sentence at one path, so a caller tells them apart by the kind alone.
+/// A directory that holds no `mappings` file, one that holds a directory at that name, and a file whose bytes are no UTF-8 are three states of a refused path, each under a kind of its own: `Unread`, a file that cannot be read; `File`, an entry that is no regular file; and `Format`, a file that reads and is no inventory this build reads. A file of other text is `Format` as well, and a file one byte longer than a mappings file may be is `Unread`: the read refuses it behind its open. The directory, the bytes that are no text and the file that is too long read by one sentence at one path, so a caller tells them apart by the kind alone.
 ///
-/// The case rejects a start that names one kind for two of the three states, as one that names every failed read `Unread`, and one that takes the kind from the error's number: the directory and the bytes that are no text fail with one number.
+/// The case rejects a start that names one kind for two of the three states, as one that names every failed read `Unread`, one that takes the kind from the error's number: the directory, the bytes that are no text and the file that is too long fail with one number; and one that names the read's own refusal of a file as the decode's.
 #[cfg_attr(
     miri,
     ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
@@ -103,6 +109,11 @@ fn a_missing_file_a_directory_in_its_place_and_bytes_that_are_no_text_are_refuse
     std::fs::write(&file, "no inventory\n").expect("the case's own file");
     let other_text = refused();
 
+    // A regular file that the rule of owner admits and that is one byte longer than a mappings file may be: the read itself refuses it, behind the open and ahead of the decode.
+    let over = usize::try_from(crate::bind::MAPPINGS_BYTES).expect("the bound is an address's") + 1;
+    std::fs::write(&file, vec![b'a'; over]).expect("the case's own file");
+    let too_long = refused();
+
     let no_record = format!("{file:?}: {NO_RECORD}; {BIND_WRITES}");
     let rows = [
         (
@@ -121,6 +132,12 @@ fn a_missing_file_a_directory_in_its_place_and_bytes_that_are_no_text_are_refuse
             "bytes that are no text",
             no_text,
             MappingsKind::Format,
+            no_record.clone(),
+        ),
+        (
+            "a file one byte over its bound",
+            too_long,
+            MappingsKind::Unread,
             no_record,
         ),
         (
