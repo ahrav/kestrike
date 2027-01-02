@@ -283,8 +283,10 @@
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "in": [
-    "The unit is `Type=exec`: the service manager counts a start as made once the program was executed and reads the unit `activating` until then, so a start command that exits above 0 shows a start that it did not count."
-   ]
+    "The unit is `Type=exec`: the service manager counts a start as made once the program was executed and reads the unit `activating` until then, so a start command that exits above 0 shows no run.",
+    "It says that the service manager counted no start as made, and not that a process ran: whether one ran and how it ended is read from the journal's records of that start, as"
+   ],
+   "out": ["shows a start that it did not count"]
   },
   {
    "case": "a_restart_of_the_loop_starts_each_fence_in_flight_again_and_the_runbook_holds_each_bound_to_its_constant",

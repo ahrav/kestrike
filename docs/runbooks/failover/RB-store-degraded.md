@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -300,7 +300,9 @@
     another exit status or a signal (`Restart=always`,
     `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`). The unit is `Type=exec`: the service manager counts
     a start as made once the program was executed and reads the unit `activating` until then, so a start
-    command that exits above 0 shows a start that it did not count. The unit sends both streams of a run to one journal
+    command that exits above 0 shows no run. It says that the service manager counted no start as made, and
+    not that a process ran: whether one ran and how it ended is read from the journal's records of that
+    start, as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) reads them. The unit sends both streams of a run to one journal
     stream (`StandardOutput=journal`, `StandardError=inherit`), so its lines stand there in the order the run
     wrote them. It bounds a core at 1 byte (`LimitCORE=1`): where a signal ended the run and the journal's
     `Main process exited` line reads `code=dumped`,
@@ -1094,7 +1096,9 @@ them.
   reader check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. Behind the start, take the entry's running-file record, as that entry
-  states.
+  states: it reads the run's `status_schema=` line first and takes no record without it. Under a unit file that
+  was put back with `Type=simple`, a process that has not yet executed the program reads `active`, so a digest
+  with no such line ahead of it is recorded as unread and never as the service's.
   A run that this rollback starts prints `status_schema=<n>` ahead of the status line of the first tick whose
   sealed status it published, so the journal shows at that line that the run opened the table and published a
   sealed status.
