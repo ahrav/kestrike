@@ -6113,8 +6113,8 @@ impl Warm {
         Self::within(Tree::new(case))
     }
 
-    /// The fixture whose files stand in `tree`. It panics ahead of its first use of `tree` where the
-    /// tree's metadata directory cannot stand in `SPDK_PKG_CONFIG_PATH`.
+    /// The fixture whose files stand in `tree`. It panics ahead of each read of a file below `tree`
+    /// where the tree's metadata directory cannot stand in `SPDK_PKG_CONFIG_PATH`.
     fn within(tree: Tree) -> Self {
         let root = &tree.0;
         let modules = root.join("pkgconfig");
@@ -7172,12 +7172,12 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
 /// by its name. Over a copy of the host's install whose record states one patch
 /// set and holds no row, with no measure stated: with a library of the case's own named bare, the
 /// build hands on the record's digest and the library's one link line names its copy, by the link
-/// name that ends in the SHA-256 of the archive's bytes. With the
-/// archive's path named beside the bare name, the build ends at the link plan's refusal and Cargo
-/// reports no run of the script, so no digest and no link line of the library reaches the
-/// compiler. A build script that took that plan would link the library a second time, by the
-/// library's own name and from the install. Behind that refusal, with the bare name twice and the
-/// archive's path nowhere, the build gives what it gave for the bare name alone.
+/// name that ends in the SHA-256 of the archive's bytes. With the archive's path named beside the
+/// bare name, the script runs and fails at the link plan's refusal, and Cargo gives no record of a
+/// finished run, so no digest and no link line of the library reaches the compiler. A build script
+/// that took that plan would link the library a second time, by the library's own name and from the
+/// install. Behind that refusal, with the bare name twice and the archive's path nowhere, the build
+/// gives what it gave for the bare name alone.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_library_named_by_its_archive_s_path_and_bare_is_refused_by_its_name() {

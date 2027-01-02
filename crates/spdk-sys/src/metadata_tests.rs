@@ -218,8 +218,10 @@ fn a_dpdk_library_outside_the_whole_archive_scope_is_refused() {
 /// name SPDK's system libraries hold. The final system libraries decide: an
 /// `asan` archive plans under a sanitizer, which drops `-lasan`, whether
 /// SPDK's libraries alone name it or libdpdk's do as well, as a sanitized
-/// install's do, and is refused with none. An archive of either kind that is
-/// a link to another one is refused beside the other's `-l` name.
+/// install's do, and is refused with none. The name alone decides: an archive
+/// that is a link to a file below `vendor` of the library directory plans
+/// beside the `-l` name of that file's namesake in the directory itself,
+/// which is another file.
 #[test]
 fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() {
     let dir = libdir("twice-named", &[&ARCHIVES[..], &["numa", "asan"]].concat());
@@ -247,16 +249,16 @@ fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() 
     let installed = std::format!("{DPDK} -lasan");
     let installed = planned(&sanitizer, &installed, &dir, Some("address")).unwrap();
     assert_eq!(installed, sanitized);
-    std::os::unix::fs::symlink("libisal.a", dir.join("libisal_compat.a")).unwrap();
-    let path = behind.replace("libisal.a", "libisal_compat.a");
-    let bare = SPDK.replace("/tmp/build/spdk/isa-l/.libs/libisal.a", "-lisal");
-    let whole = DPDK.replace("-l:librte_eal.a", "-l:librte_eal.a -l:libisal_compat.a");
-    for (spdk, dpdk) in [(path, DPDK), (bare, whole.as_str())] {
-        assert_eq!(
-            refusal(&spdk, dpdk, &dir),
-            "isal is the file of the link plan's archive isal_compat and a system library, which would link it a second time"
-        );
-    }
+    fs::create_dir(dir.join("vendor")).unwrap();
+    fs::write(dir.join("vendor/libisal.a"), "another").unwrap();
+    std::os::unix::fs::symlink("vendor/libisal.a", dir.join("libisal_compat.a")).unwrap();
+    let namesake = behind.replace("libisal.a", "libisal_compat.a");
+    let namesake = planned(&namesake, DPDK, &dir, None).unwrap();
+    assert_eq!(namesake.bundled, names(&["isal_compat"]));
+    assert_eq!(
+        namesake.system,
+        names(&["rt", "uuid", "m", "numa", "asan", "isal", "dl"])
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

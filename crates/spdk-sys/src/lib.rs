@@ -514,9 +514,8 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// build's record, and the constant states that build's patch set there
 /// unless a clause above withholds it, as the record's rows of the
 /// replaced archives do. The build
-/// compared the digest with nothing. Where the final link plan holds a
-/// library as an archive and as a system library, by the library's name or
-/// by the name of the file that the archive resolves to, the build ends and
+/// compared the digest with nothing. Where the final link plan holds one
+/// library name as an archive and as a system library, the build ends and
 /// hands on nothing. The clause on a library that the metadata names both by
 /// its archive's path and bare is not kept for a DPDK library of libdpdk's
 /// whole-archive scope: the plan holds that library once, as the scope's

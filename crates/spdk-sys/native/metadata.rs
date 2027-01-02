@@ -150,9 +150,7 @@ pub struct LinkPlan {
 /// in `libdir`, and a library that the final system libraries name beside an
 /// archive of the plan, whole or bundled: the archive links from the build
 /// script's checked copy, and the system library would link it again, from
-/// the install. The plan refuses a system library as well that has the name
-/// of the file to which an archive of the plan resolves through links, since
-/// it would link that library a second time.
+/// the install.
 pub fn link_plan(
     spdk: &[String],
     dpdk: &[String],
@@ -222,16 +220,6 @@ pub fn link_plan(
         return Err(std::format!(
             "{lib} is an archive of the link plan and a system library, which would link it again from the install"
         ));
-    }
-    for archive in archives.iter().chain(&bundled) {
-        let file = libdir.join(std::format!("lib{archive}.a"));
-        let file = file.canonicalize().unwrap_or_default();
-        let named = |lib: &&String| file.ends_with(std::format!("lib{lib}.a"));
-        if let Some(lib) = system.iter().find(named) {
-            return Err(std::format!(
-                "{lib} is the file of the link plan's archive {archive} and a system library, which would link it a second time"
-            ));
-        }
     }
     Ok(LinkPlan {
         archives,
