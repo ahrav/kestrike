@@ -5445,6 +5445,7 @@
             "host::plan::tests::ring::a_power_cut_at_a_drawn_block_of_a_turned_journal_restarts_on_each_acknowledged_removal",
             "host::plan::tests::ring::a_power_cut_on_each_side_of_a_turned_tenure_s_publish_keeps_the_invalidate_it_acknowledged_last",
             "host::plan::tests::ring::a_restart_over_the_volume_a_turned_tenure_of_single_reach_leaves_serves_each_key_s_last_version",
+            "host::plan::tests::journal_forms::a_second_object_under_one_count_and_session_is_lost_to_a_start_over_short_removals_and_kept_by_one_over_long_ones",
             "host::plan::tests::journal_forms::a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_again_behind_one",
             "host::plan::tests::journal_forms::one_history_leaves_the_long_removals_on_ebs_and_hdd_and_the_short_ones_on_nvme_alone",
             "host::plan::tests::ring::a_publish_the_store_leaves_unanswered_under_reuse_frees_no_unit_until_a_commit_is_acknowledged",
