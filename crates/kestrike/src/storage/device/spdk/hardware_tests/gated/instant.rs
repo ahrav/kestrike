@@ -3,11 +3,19 @@
 //!
 //! Invariants:
 //!
-//! - HELD-BEHIND-ITS-TRIP: a held start prints `HELD`, and a fill prints `INSTANT`, only behind the confirmed
-//!   trip record of its own start and of the state its words name ([`super::point::held`]): the start that
-//!   launched the unit, and the state directory's last start for a fill. A record of another run, cycle,
-//!   start or state is refused, and a record beside the mark of a pending publish is none. A fill prints its
-//!   line once, and with no such record it prints none and exits 1.
+//! - LINE-WHERE-THE-CYCLE-CAN-END: a cell acts on `HELD` and on `INSTANT`, so a held start prints the one and
+//!   a fill the other only behind the last look ([`lined_behind`]), where the cycle behind the line can
+//!   still end in a judgment. The look passes the confirmed trip record of the line's own start and of the
+//!   state its words name, the start that launched the unit and the state directory's last start for a fill,
+//!   beside the two records the cycle's next start holds a trip record to, the writes record of that tenure
+//!   and the start's tenure record ([`super::point::credited`]); for a fill, the cycle's pattern record,
+//!   which the cell's check asks of an open it accepts and which a fill at a state of the open lays itself
+//!   ([`at_open`]); the sync of the state directory behind those reads; the end of the fill's wait; and the
+//!   fill's word, which a failed act that the hold does not explain closes ([`held_fill`]). A record of
+//!   another run, cycle, start or state is refused, and a record beside the mark of a pending publish is
+//!   none. `HELD` is said of a unit that a listing names behind its trip record ([`held_submitted`]). A fill
+//!   prints its line once, through a writer whose write waits at most the exercise's limit
+//!   ([`held_printed`]), and with no such hold it prints none and exits 1.
 //! - CELL'S-STEPS: the held launch ([`held_launched`]) takes the steps of the cell's launch ahead of the
 //!   unit's submit, in their order, and submits the unit through the cell's own function. A case holds the
 //!   restated steps to the cell's text. A start is held only where the unit it launches is handed a state
@@ -132,13 +140,19 @@ finds its cycle's cell-writes reads the held unit behind the record's pieces, an
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
 write and as the write's for a landed one, and where the cycle held no unit.
 A start whose unit holds at activation-write or root-slot-write, a state of its open, is a held start: once
-the confirmed cell-trip of its own start and state stands it prints HELD with the state's name and exits 0,
-with its unit left at the hold, no device handed back and no open record. The cell's line on a unit that
-ended with no open record is of a unit that ended; a held start's unit stays until the interruption or a
-stop ends it. The fill of gated::commands reads the same two words. With a state it prints INSTANT with the
-state's name once the confirmed cell-trip of the last start and of that state stands, behind the pattern's
-acts for a state of a fill and with no act for a state of the open, and exits 1 with no line where none
-stands; with no state it is the cell's fill.";
+the confirmed cell-trip of its own start and state stands beside that tenure's cell-writes and the start's
+tenure record, and a listing names its unit, it syncs the state directory, prints HELD with the state's name
+and exits 0, with its unit left at the hold, no device handed back and no open record. The cell's line on a
+unit that ended with no open record is of a unit that ended, as one that ended behind its cell-trip; a held
+start's unit stays until the interruption or a stop ends it. A start under segment-write, segment-landed,
+header-write or header-landed exits 2 ahead of its bind where its workload gives the state no fill of more
+than one write command, a record longer than the shape's buffer: the pattern's first fill for a segment
+state, one fill of the pattern for a header state. The fill of gated::commands reads the same two words.
+With a state it prints INSTANT with the state's name once, behind the same records of the last start and of
+that state, the cycle's cell-pattern and a sync of the state directory, inside its limit: behind the
+pattern's acts for a state of a fill, where a call that ended with no reply or at its limit is the one
+failed act a hold explains, and with no act for a state of the open, where it lays cell-pattern itself. It
+exits 1 with no line where no such hold stands; with no state it is the cell's fill.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
