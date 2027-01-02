@@ -857,8 +857,7 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
 
 /// The readiness search of one case: the case's readiness file, held open with the search's
 /// place in it from the first look that opens a regular file at its path; the search's place in
-/// each of the case's streams; whether a look has found an entry at the file's path; and
-/// whether a string found in a stream waits for a look that can say whether an entry stands.
+/// each of the case's streams; and whether a look has shown an entry at the file's path.
 ///
 /// A case's streams also carry lines that the case forwards or quotes from the programs it
 /// starts, and such a line can hold the role's readiness string ahead of the case's readiness.
@@ -869,19 +868,7 @@ struct Search {
     path: PathBuf,
     file: Option<Sought>,
     made: bool,
-    pending: bool,
     streams: Vec<Sought>,
-}
-
-/// What a look at the path of a case's readiness file shows.
-enum Look {
-    /// No entry stands at the path, and no look has found one.
-    None,
-    /// An entry stands at the path, or an earlier look found one.
-    Entry,
-    /// The look failed by another error than a missing entry and no look has found an entry:
-    /// it shows neither that an entry stands nor that none does.
-    Unknown,
 }
 
 impl Search {
@@ -891,16 +878,15 @@ impl Search {
             path: start.ready.to_owned(),
             file: None,
             made: false,
-            pending: false,
             streams: paths.map(Stream::Path).map(Sought::of).collect(),
         }
     }
 
     /// Whether this turn finds the role's readiness `ready`. While the search holds no file, the
     /// turn looks first at the path of the readiness file, through [`Search::looked`]. Where the
-    /// look shows that no entry stands there, and no earlier look found one, the turn searches
-    /// the two streams, each through its [`Sought`]. A string it finds there counts only where a
-    /// second look, made behind that search, still shows no entry: a case that made its file
+    /// look shows no entry there, and no earlier look showed one, the turn searches the two
+    /// streams, each through its [`Sought`]. A string it finds there counts unless a second
+    /// look, made behind that search, shows an entry: a case that made its file
     /// behind the first look and then forwarded a line had its file ahead of the line, so the
     /// file rules, and the second look finds the file of every such case that has not removed
     /// it. From the first look that finds an entry, the streams count for nothing, also where
@@ -909,14 +895,14 @@ impl Search {
     /// looks at the path again: what stands at the path behind that look, another file or a
     /// link among them, is not read, and the file is read on where its entry is gone.
     ///
-    /// A look that shows neither, [`Look::Unknown`], latches nothing and counts nothing. Where
-    /// it is a turn's first look, the turn reads no stream, so it passes no line over, and the
-    /// next turn looks again. Where it is the second look, the string that the turn has found
-    /// is kept as pending, since the streams' places have passed it, and the first look of the
-    /// next turn decides it: no entry, and the string counts at that turn; an entry, and it is
-    /// dropped; neither, and it waits for the turn behind. So one look that fails, as under a
-    /// directory that cannot be searched for a moment, takes no readiness from a case that
-    /// makes no file, and gives none to a case whose file stands unseen.
+    /// A look shows an entry or it does not, and a look that fails, by whatever error, shows
+    /// none, as a missing entry does. So a case that makes no file is read on every turn from
+    /// the bytes that stand at that turn, and a string found there counts on that turn, ahead
+    /// of the turn's observations: also on the last reads of a case, behind its exit, in the
+    /// dump's wait and behind a stop, which no turn follows. The lane cannot tell a look that
+    /// failed over a standing file from one over no file. A string that a turn so counted
+    /// stays counted where a later look shows the file: that case is read as one whose file no
+    /// look ever saw.
     ///
     /// The turn that finds the file's line gives the held descriptor back ahead of its answer.
     /// The append of the role's event follows that answer and opens the observer's log, and
@@ -929,64 +915,51 @@ impl Search {
     /// [`Search::holds`] with `between` called in a turn that searches the streams, behind
     /// the turn's first look and ahead of that search.
     fn holds_with(&mut self, ready: &Text, between: impl FnOnce()) -> bool {
-        let mut look = self.looked();
-        if matches!(look, Look::None) && !std::mem::take(&mut self.pending) {
+        if !self.looked() {
             between();
             if !self.streams.iter_mut().any(|stream| stream.holds(ready)) {
                 return false;
             }
-            look = self.looked();
-            self.pending = matches!(look, Look::Unknown);
-        }
-        match look {
-            Look::None => true,
-            Look::Entry => {
-                self.pending = false;
-                let found = self.file.as_mut().is_some_and(|file| file.holds(ready));
-                if found {
-                    self.file = None;
-                }
-                found
+            if !self.looked() {
+                return true;
             }
-            Look::Unknown => false,
         }
+        let found = self.file.as_mut().is_some_and(|file| file.holds(ready));
+        if found {
+            self.file = None;
+        }
+        found
     }
 
-    /// One look at the path of the readiness file, where the search holds no file, and what
-    /// the looks so far show. The look asks in two steps. A status call of the entry itself,
-    /// which follows no link and takes no descriptor, says whether an entry stands, and it
-    /// alone sets the latch: an entry of any kind latches, a link, a directory and a FIFO
-    /// among them, and [`Look::Entry`] is the answer from then on. `NotFound` with no latch
-    /// is [`Look::None`]. A call that fails by another error with no latch is
-    /// [`Look::Unknown`]: a directory on the way that cannot be searched and the kernel's want
-    /// of memory say nothing of the entry, so they latch nothing. Only where the call shows a
+    /// Whether a look has shown an entry at the path of the readiness file, behind one look
+    /// more where the search holds no file. The look asks in two steps. A status call of the
+    /// entry itself, which follows no link and takes no descriptor, says whether an entry
+    /// stands, and it alone sets the latch: an entry of any kind latches, a link, a directory
+    /// and a FIFO among them. A call that fails shows no entry, whatever its error: a missing
+    /// entry, a directory on the way that cannot be searched and the kernel's want of memory
+    /// read alike, and none of them latches. Only where the call shows a
     /// regular file does the look open the entry, for reading: `O_NOFOLLOW` refuses a link put
     /// there since, `O_NONBLOCK` waits for no writer of a FIFO, and `O_NOCTTY` leaves the
     /// process's controlling terminal as it is. Where the descriptor's own status names a
     /// regular file the look holds it, so the kind is read from the file that the turns then
     /// read. An open that fails, as one does while the process has no free descriptor, holds
     /// nothing and leaves the latch as the status call set it, and the next turn looks again.
-    fn looked(&mut self) -> Look {
-        if self.file.is_none() {
-            match fs::symlink_metadata(&self.path) {
-                Ok(entry) => {
-                    self.made = true;
-                    if entry.is_file() {
-                        let opened = File::options()
-                            .read(true)
-                            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-                            .open(&self.path);
-                        let regular =
-                            |file: &File| file.metadata().is_ok_and(|entry| entry.is_file());
-                        let file = opened.ok().filter(regular);
-                        self.file = file.map(Stream::Lines).map(Sought::of);
-                    }
-                }
-                Err(error) if self.made || error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Look::Unknown,
+    fn looked(&mut self) -> bool {
+        if self.file.is_none()
+            && let Ok(entry) = fs::symlink_metadata(&self.path)
+        {
+            self.made = true;
+            if entry.is_file() {
+                let opened = File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                    .open(&self.path);
+                let regular = |file: &File| file.metadata().is_ok_and(|entry| entry.is_file());
+                let file = opened.ok().filter(regular);
+                self.file = file.map(Stream::Lines).map(Sought::of);
             }
         }
-        if self.made { Look::Entry } else { Look::None }
+        self.made
     }
 }
 

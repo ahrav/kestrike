@@ -3040,18 +3040,129 @@ fn a_full_descriptor_table_alone() {
     );
 }
 
-/// A search over the two streams of `place` and a readiness file in a directory of its own,
-/// which the function returns beside it. A case takes that directory's search bit away to make
-/// a look fail by another error than a missing entry, and gives it back for the look behind.
-/// The superuser searches a directory of any mode, so no look fails that way in a process of
-/// the superuser's: the function gives nothing there, and the case that calls it returns at
-/// once. The cases that call it reach the module's private `Search`.
-fn searched_within(place: &Place) -> Option<(PathBuf, super::Search)> {
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    if unsafe { libc::geteuid() } == 0 {
-        println!("skipped: the superuser searches a directory of any mode");
-        return None;
+/// A path for a case's readiness file at which every look fails, for every user: it lies below
+/// a name of `place` that holds a plain file, so a status call of it fails with "not a
+/// directory", which is no missing entry.
+fn unlookable(place: &Place) -> PathBuf {
+    let plain = place.scratch.0.join("plain");
+    fs::write(&plain, "").expect("the plain file is written");
+    plain.join("ready")
+}
+
+/// Starts the role of `run` as `started` does, with `ready` as the path of its readiness file.
+fn started_at<C: crate::hardware_host::Clocks>(
+    lane: &mut Lane<'_, C>,
+    (place, run): (&Place, &Run),
+    deadline: &str,
+    entry: &mut Object,
+    ready: &Path,
+) -> Reaped {
+    let start = Start {
+        ready,
+        ..run.start(place)
+    };
+    match lane.supervise(&case(deadline), entry, &start) {
+        Ok(supervised) => Reaped::new(supervised),
+        Err(error) => panic!("the case starts: {error}"),
     }
+}
+
+/// The read behind a case's exit is the last read of the case, and it reads the streams of a
+/// case that makes no file as every turn does, also where its looks at the path of the
+/// readiness file fail. The role prints `READY` and exits, the first turn runs behind the
+/// exit, and every look fails: the `ready` event is appended on that arm. A search that reads
+/// no stream behind a failed look, or keeps the string for a turn that does not come, appends
+/// none. The case reaches `Hooked`, the crate's clock of a lane's cases.
+#[test]
+fn the_read_behind_the_exit_notes_a_stream_s_line_where_its_looks_fail() {
+    let place = Place::new("run-ready-exit-look");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "ready-exit");
+    let clocks = exited_first(&place);
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let ready = unlookable(&place);
+    let mut reaped = started_at(&mut lane, (&place, &run), "60", &mut entry, &ready);
+    let exited = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(ended(&reaped, Held::Ended(0)), exited);
+    assert_eq!(
+        observer_events(&place, "ready"),
+        1,
+        "the read behind the exit notes the stream's line"
+    );
+    assert!(matches!(entry.get("ready"), Some(Value::Object(_))));
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+}
+
+/// The `ready` events of a case that a signal stops on its first turn, where the string
+/// `READY` comes to standard output behind that turn's read and ahead of the read behind the
+/// stop, and every look of that last read fails. With `found` the case's file, with no byte
+/// in it, stood at the first turn's look, and its directory is moved aside and a plain file
+/// put at the directory's name; without it a plain file holds that name from the start.
+fn stopped_with_a_failed_look(label: &str, found: bool) -> usize {
+    let place = Place::new(label);
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let within = place.scratch.0.join("within");
+    if found {
+        fs::create_dir(&within).expect("the directory is made");
+        fs::write(within.join("ready"), "").expect("the case's file is made");
+    } else {
+        fs::write(&within, "").expect("the plain file is written");
+    }
+    let mut clocks = Hooked::new();
+    clocks.on_read = Box::new(|at| {
+        if at == 1 {
+            assert!(run.armed(), "the role arms its parent-death signal");
+            if found {
+                let aside = place.scratch.0.join("aside");
+                fs::rename(&within, aside).expect("the directory moves aside");
+                fs::write(&within, "").expect("the plain file is written");
+            }
+            let out = fs::OpenOptions::new().append(true).open(place.stdout());
+            wrote(out.expect("the stream opens"), "READY\n");
+            interrupt.record(libc::SIGTERM);
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let ready = within.join("ready");
+    let mut reaped = started_at(&mut lane, (&place, &run), "30", &mut entry, &ready);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let events = observer_events(&place, "ready");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+    events
+}
+
+/// The read behind a signal's stop is the last read of the case, and it counts a stream's line
+/// of a case that makes no file where its looks fail: one `ready` event. Behind a look that
+/// found an entry the same failure gives none, since the file rules from that look on. A
+/// search that keeps the string of a failed look for a later turn appends no event for the
+/// first, and one that takes a failed look for "no entry" behind the latch appends one for the
+/// second. The case reaches `Hooked`, the crate's clock of a lane's cases.
+#[test]
+fn the_read_behind_the_final_stop_notes_a_stream_s_line_where_its_looks_fail() {
+    let counted = stopped_with_a_failed_look("run-ready-stop-look", false);
+    let latched = stopped_with_a_failed_look("run-ready-stop-latched", true);
+    assert_eq!(
+        (counted, latched),
+        (1, 0),
+        "(the ready events of a case with no file, and of one whose file a look found)"
+    );
+}
+
+/// A search over the two streams of `place` and a readiness file below `within`, a name of the
+/// place's scratch directory that holds a directory, which the function returns beside it.
+/// The cases that call it reach the module's private `Search`.
+fn searched_below(place: &Place) -> (PathBuf, super::Search) {
     let within = place.scratch.0.join("within");
     fs::create_dir(&within).expect("the directory is made");
     let environ = Environ::new();
@@ -3064,106 +3175,152 @@ fn searched_within(place: &Place) -> Option<(PathBuf, super::Search)> {
         ready: &within.join("ready"),
     };
     let search = super::Search::of(&start);
-    Some((within, search))
+    (within, search)
 }
 
-/// Sets whether `directory` can be searched by its owner.
-fn searchable(directory: &Path, open: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if open { 0o700 } else { 0o600 };
-    fs::set_permissions(directory, fs::Permissions::from_mode(mode))
-        .expect("the directory's mode is set");
+/// Makes a look at a path below `within` fail, or work again. To make it fail the directory
+/// is moved aside, with what it holds, and a plain file put at its name: a status call of a
+/// path below it then fails for every user with "not a directory", which is no missing entry.
+/// To make it work the plain file goes and the directory takes its name again.
+fn lookable(within: &Path, works: bool) {
+    let aside = within.with_extension("aside");
+    if works {
+        fs::remove_file(within).expect("the plain file goes");
+        fs::rename(&aside, within).expect("the directory takes its name again");
+    } else {
+        fs::rename(within, &aside).expect("the directory moves aside");
+        fs::write(within, "").expect("a plain file takes its name");
+    }
 }
 
-/// A first look that fails latches nothing and reads no stream. No file stands, and standard
-/// output holds the line `READY`. While the file's directory cannot be searched the turn
-/// finds nothing and leaves the stream's place where it was; once it can be searched again
-/// the next turn notes the stream's line, as a search that never looked would. A look that
-/// takes its failure for an entry leaves this case unready for good. The case reaches the
-/// module's private `Search`.
+/// A second look that fails counts the string that its turn found, on that turn. No file
+/// stands. The turn's first look shows no entry; behind it the look is made to fail, the
+/// stream's line is found, and the second look fails: the turn notes the readiness, and the
+/// next turn, which reads nothing new, notes none. A search that keeps the string for a later
+/// turn's look notes nothing on a turn that is a case's last.
 #[test]
-fn a_first_look_that_fails_reads_no_stream_and_the_next_turn_notes_the_stream_s_line() {
-    let place = Place::new("run-ready-first-look");
-    let Some((within, mut search)) = searched_within(&place) else {
-        return;
-    };
+fn a_second_look_that_fails_counts_the_stream_s_line_on_its_own_turn() {
+    let place = Place::new("run-ready-second-look-counts");
+    let (within, mut search) = searched_below(&place);
     let ready = Text::from("READY");
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
-    searchable(&within, false);
     assert!(
-        !search.holds(&ready),
-        "a turn whose look failed counts a stream's line"
+        search.holds_with(&ready, || lookable(&within, false)),
+        "a line whose second look failed waits for a turn behind it"
     );
+    assert!(!search.holds(&ready), "the line counts a second time");
+}
+
+/// A case that makes no file is read on each turn from the bytes that stand at that turn,
+/// also on a turn whose look fails. Two rows. A stream past the budget at the turn of a failed
+/// look is searched no more: cut down to the line `READY` behind that turn, with the look
+/// working again, it gives no readiness. And a stream whose one line is `READY` at the turn of
+/// a failed look gives the readiness on that turn: grown past the budget behind it, it would
+/// give none to a turn that read it late. A search that reads no stream on the turn of a
+/// failed look notes the first row's line and never the second's.
+#[test]
+fn a_turn_whose_look_fails_reads_the_streams_bytes_of_that_turn() {
+    let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
+    let ready = Text::from("READY");
+    let sized = |stream: &Path, length: u64| {
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(stream);
+        let file = file.expect("the stream opens");
+        file.set_len(length).expect("the stream takes its length");
+    };
+
+    let past = Place::new("run-ready-look-past-budget");
+    let (within, mut search) = searched_below(&past);
+    lookable(&within, false);
+    sized(past.stdout(), budget + 1);
+    let at_the_look = search.holds(&ready);
+    lookable(&within, true);
+    fs::write(past.stdout(), "READY\n").expect("the stream is cut down to the line");
+    let cut_down = (at_the_look, search.holds(&ready));
+
+    let only = Place::new("run-ready-look-only-line");
+    let (within, mut search) = searched_below(&only);
+    lookable(&within, false);
+    fs::write(only.stdout(), "READY\n").expect("the stream is written");
+    let at_the_look = search.holds(&ready);
+    lookable(&within, true);
+    sized(only.stdout(), budget + 1);
+    let grown = (at_the_look, search.holds(&ready));
+
     assert_eq!(
-        search.streams[0].offset, 0,
-        "a turn whose look failed reads a stream"
-    );
-    searchable(&within, true);
-    assert!(
-        search.holds(&ready),
-        "one failed look takes the stream's line from a case with no file"
+        (cut_down, grown),
+        ((false, false), (true, false)),
+        "(a stream past the budget at the turn of a failed look and then cut down to the line, \
+         the one line at the turn of a failed look and then a stream grown past the budget), \
+         each at the turn of the look and at the turn behind it"
     );
 }
 
-/// A second look that fails keeps the string that its turn found for the next turn's look.
-/// No file stands. The turn's first look shows no entry; behind it the directory loses its
-/// search bit, the stream's line is found, and the second look fails: the turn notes nothing.
-/// The stream is then cut, so only the kept string can count, and the directory can be
-/// searched again: the next turn's look shows no entry, and the string counts there. A search
-/// that drops the string of a turn whose second look failed never notes it, since the
-/// stream's place has passed it. The case reaches the module's private `Search`.
+/// The readiness of a turn whose look fails stands ahead of that turn's observations, as it
+/// does on every turn. The role prints one line that is both its readiness string and an
+/// observation, and every look at the path of the readiness file fails. The log holds the
+/// `ready` event first and the observation second. A search that reads no stream behind a
+/// failed look appends no `ready` event, and one that counts the string a turn late appends
+/// it behind the observation. The case reaches `Hooked`, the crate's clock of a lane's cases.
 #[test]
-fn a_second_look_that_fails_keeps_the_stream_s_line_for_the_next_turn_s_look() {
-    let place = Place::new("run-ready-second-look");
-    let Some((within, mut search)) = searched_within(&place) else {
-        return;
-    };
-    let ready = Text::from("READY");
-    fs::write(place.stdout(), "READY\n").expect("the stream is written");
-    assert!(
-        !search.holds_with(&ready, || searchable(&within, false)),
-        "a line whose second look failed counts at its own turn"
-    );
-    fs::write(place.stdout(), "").expect("the stream is cut");
-    searchable(&within, true);
-    assert!(
-        search.holds(&ready),
-        "the line of a turn whose second look failed is lost"
-    );
-    assert!(!search.holds(&ready), "the kept line counts a second time");
+fn the_readiness_of_a_turn_whose_look_fails_stands_ahead_of_the_turn_s_observation() {
+    let place = Place::new("run-ready-look-then-observe");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "observe: x y"));
+    clocks.on_sleep = Box::new(|_| interrupt.record(libc::SIGTERM));
+    let declared = role("owner", r#"{"ready": "observe: x y"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let ready = unlookable(&place);
+    let mut reaped = started_at(&mut lane, (&place, &run), "60", &mut entry, &ready);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    let log = fs::read_to_string(place.observer.join("e1.jsonl")).expect("the log reads");
+    let kinds: Vec<Value> = log
+        .lines()
+        .map(|line| match json::parse(line).expect("a line is JSON") {
+            Value::Object(event) => member(&event, "kind"),
+            other => panic!("a line is an object, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, [string("ready"), string("observed")]);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
-/// A kept string is dropped where the next look finds an entry. Behind the turn's first look
-/// the case makes its file, with no byte in it, and the directory loses its search bit; the
-/// forwarded line [`FORWARDED`] stands in standard output, and the second look fails. Once the
-/// directory can be searched again the next turn's look finds the file: the kept string is
-/// dropped, the file holds no line, and no turn notes a readiness until the file holds the
-/// line `READY`. A search that counts the kept string once a look works notes the forwarded
-/// line of a case whose file stood unseen. The case reaches the module's private `Search`.
+/// A string that a turn counted behind a failed look stays counted where a later look shows
+/// the file. Behind the turn's first look the case makes its file, with no byte in it, and
+/// the look is made to fail; the forwarded line [`FORWARDED`] stands in standard output, the
+/// second look fails, and the turn notes the readiness, as it does for a case that makes no
+/// file. Once the look works again the next turn's look shows the file, which rules from
+/// there: the turn reads the file, which holds no line, and notes nothing. The lane cannot
+/// tell this case from one that makes no file, which it reads on every turn. A search that
+/// keeps the string of a failed look for a later turn notes nothing at the first turn. The
+/// case reaches the module's private `Search`.
 #[test]
-fn a_file_found_behind_a_failed_second_look_drops_the_stream_s_line() {
-    let place = Place::new("run-ready-pending-dropped");
-    let Some((within, mut search)) = searched_within(&place) else {
-        return;
-    };
+fn a_file_that_stood_behind_a_failed_look_takes_nothing_back_from_the_stream_s_line() {
+    let place = Place::new("run-ready-unseen-file");
+    let (within, mut search) = searched_below(&place);
     let ready = Text::from("READY");
     fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
     let unseen = || {
         fs::write(within.join("ready"), "").expect("the case makes its file");
-        searchable(&within, false);
+        lookable(&within, false);
     };
     assert!(
-        !search.holds_with(&ready, unseen),
-        "a line whose second look failed counts at its own turn"
+        search.holds_with(&ready, unseen),
+        "a line whose second look failed waits for a turn behind it"
     );
-    searchable(&within, true);
+    lookable(&within, true);
     assert!(
         !search.holds(&ready),
-        "a kept line counts for a case whose file stood unseen"
+        "a file with no line is the readiness"
     );
-    assert!(!search.holds(&ready), "the next turn reads the streams");
-    fs::write(within.join("ready"), "READY\n").expect("the case writes its line");
-    assert!(search.holds(&ready), "the file's line is the readiness");
+    assert!(search.made, "the look behind the failed one shows the file");
 }
 
 /// Fills the descriptor table of this process, which the calling case has alone: it lowers the
