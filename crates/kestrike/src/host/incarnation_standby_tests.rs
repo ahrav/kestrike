@@ -1186,31 +1186,88 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
     );
 }
 
-/// WINDOW-WAIT through the product's own start, on the takeover's road. The driver brings up the tenure that the
-/// standby's takeover took through `stand_by`, whose preempt named the owner's key: the tenure states the
-/// displaced host, its attach gate records the close one wait behind the serving clock's reading behind that
-/// preempt, and behind its first serving turn the owner writes its line with that close, which lies ahead of
-/// the turn by no more than the wait. The inputs state a window of 10 s, and 10,000,000 times 1,226,000 over
-/// 774,000 is 15,839,793.28, so the wait is 15,839,794 us. The same takeover behind the harness's own run, which
-/// leaves the wait out, writes no line.
+/// WINDOW-WAIT through the product's own start, on the takeover's road, from the preempt to the end of the wait.
+/// The driver brings up the tenure that the standby's takeover took through `stand_by`, whose preempt named the
+/// owner's key: the tenure states the displaced host, its attach gate records the close one wait behind the
+/// serving clock's reading behind that preempt, and behind its first serving turn the owner writes its line with
+/// that close, which lies ahead of the turn by no more than the wait. The inputs state a window of 10 s, and
+/// 10,000,000 times 1,226,000 over 774,000 is 15,839,793.28, so the wait is 15,839,794 us. The serving clock
+/// stands at 1,000,000 from the start, so the close is its reading 16,839,794.
+///
+/// A client asks one GET from the first serving turn on, and its session's first frame goes again every 5,000 us
+/// of the turn clock, which is 50 turns. The harness calls the case's hook only in a turn in which that ask has
+/// ended. Through 60 turns at 1,000,000 and 60 more at 16,839,793 the owner reads `Recovering` and the ask has
+/// not ended. From the reading 16,839,794 on the case counts the turns: inside 100 of them the owner reads
+/// `Serving` and the GET ends complete, or the case stops the tenure and fails, as it does over an owner whose
+/// close never ends. The same takeover behind the harness's own run, which leaves the wait out, answers that GET
+/// with its clock still at 1,000,000 and writes no line.
 #[test]
 fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_line() {
+    use crate::net::owner_tests::{PRINCIPALS, entries};
     const WINDOW_US: u64 = 10_000_000;
     const WAIT_US: u64 = 15_839_794;
+    const SINCE_US: u64 = 1_000_000;
+    const CLOSE_US: u64 = 16_839_794;
+    const HELD: u32 = 60;
+    const BOUND: u32 = 100;
+    let principals = entries();
+    let keys = Keys {
+        principals: &PRINCIPALS[..1],
+        entries: &principals[..1],
+        epoch: 1,
+        put: &[],
+    };
+    let mut key = [0; KEY_LEN];
+    key.copy_from_slice(principals[0].key);
     for waits in [true, false] {
         let (world, link) = (World::fenced(), Link::default());
         let witness = witness_of(&world.store);
         let mut deliver = || {
             let _ = link.inbox.deliver(Inbound::Nominate(witness));
         };
-        let turns = Cell::new(0_u32);
-        let second = |_| {
-            turns.set(turns.get() + 1);
-            (turns.get() > 1).then_some(Exit::Stopped)
+        let clock = Set::default();
+        clock.0.set(SINCE_US);
+        // The phase of the tenure's status in the link's cell, which the duties publish on the turn that changes
+        // it, and `None` ahead of the tenure.
+        let phase = || {
+            let held = link.status.hold();
+            (held.as_ref()).and_then(|status| status.tenure.map(|_| status.phase))
+        };
+        // `below` counts the turn-clock readings, one a serving turn, that read the tenure `Recovering` below the
+        // close, and `behind` those from the close on. `served` is the serving clock's reading at the first one
+        // that read the tenure `Serving`.
+        let (below, behind, served) = (Cell::new(0_u32), Cell::new(0_u32), Cell::new(None));
+        let reading = |_: u32, _: &SimControl, stop: &AtomicBool| {
+            let (serving, phase) = (clock.0.get(), phase());
+            if phase == Some(Phase::Serving) {
+                served.set(served.get().or(Some(serving)));
+            }
+            if serving == CLOSE_US {
+                behind.set(behind.get() + 1);
+                if behind.get() > BOUND {
+                    stop.store(true, Ordering::Release);
+                }
+            } else if phase == Some(Phase::Recovering) {
+                below.set(below.get() + 1);
+                match below.get() / HELD {
+                    0 => {}
+                    1 => clock.0.set(CLOSE_US - 1),
+                    _ => clock.0.set(CLOSE_US),
+                }
+            }
+        };
+        // The serving clock's reading and the tenure's phase in the turn in which the client's ask ended.
+        let answered = Cell::new(None);
+        let ended = |_| {
+            answered.set(answered.get().or(Some((clock.0.get(), phase()))));
+            Some(Exit::Stopped)
         };
         let drive = Drive {
             window: Some(WINDOW_US),
-            hooked: Some(Box::new(second)),
+            hooked: Some(Box::new(ended)),
+            keyed: Some((keys, key)),
+            clock: Box::new(clock.clone()),
+            reading: Box::new(reading),
             ..nominated(&mut deliver)
         };
         crate::host::serve::loop_tests::WAITS.set(waits);
@@ -1222,10 +1279,20 @@ fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_l
             "the wait on: {waits}"
         );
         assert!(ran.events.contains(&"turn"), "{:?}", ran.events);
+        let complete = Some((SessionState::Active, Some(Fetched::Complete)));
         let record = String::from_utf8(ran.lines.0.clone()).expect("the record's lines");
         let line = record.lines().find(|line| line.starts_with("window-wait "));
         if !waits {
             assert_eq!(line, None, "the wait left out");
+            assert_eq!(
+                (served.get(), answered.get(), ran.client),
+                (
+                    Some(SINCE_US),
+                    Some((SINCE_US, Some(Phase::Serving))),
+                    complete
+                ),
+                "the wait left out: the owner serves and answers the GET with its clock where it stood"
+            );
             continue;
         }
         let line = line.expect("the owner's line of its wait");
@@ -1246,6 +1313,24 @@ fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_l
         assert!(
             at < until && until - at <= WAIT_US,
             "the close lies ahead of the first serving turn by no more than the wait: {line}"
+        );
+        assert_eq!(
+            SINCE_US + (until - at),
+            CLOSE_US,
+            "the close that the line names is the reading the serving clock was brought to: {line}"
+        );
+        assert_eq!(
+            (served.get(), answered.get(), ran.client),
+            (
+                Some(CLOSE_US),
+                Some((CLOSE_US, Some(Phase::Serving))),
+                complete
+            ),
+            "no turn below the close read the owner `Serving` or ended the client's ask, and inside {BOUND} \
+             turns from the close on the owner reads `Serving` and the GET ends complete: {} turns below the \
+             close, {} from it on",
+            below.get(),
+            behind.get()
         );
     }
 }
