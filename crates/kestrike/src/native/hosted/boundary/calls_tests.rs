@@ -1417,6 +1417,83 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
     });
 }
 
+const UNFED: &str = "native::hosted::boundary::calls_tests::a_start_contained_behind_its_failed_initialization_is_told_and_parks_where_the_host_gives_no_memory";
+
+/// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK, where the host gives no memory: a start through the boundary whose environment's stage failed behind its initialization's entry is told contained, and its polling thread parks, with every allocation of every thread refused from the return of its arena's release to the park. In a child process of the case's own, the start runs over the scripted stages under the boundary's own observer, with a kept native log, a native log's destination that stands, and a function that reads quiet. The scripted stages set the refusal where their arena's release returns, and the park's hook lifts it. Inside that stretch stand the list of the release's stages, the thread's one read of the function, the echo of the kept log onto the destination with its bounded wait, the containment's notice and the park's own notice, and on the calling thread the return of the contained number with its result.
+///
+/// The call returns the contained number with the arena's stage written as held and no token, and the thread parks with the notice of a function in reach. A line of the echo that the host gives no memory for is a dropped line.
+///
+/// The case rejects a release whose list of stages asks for memory at its first entry, an echo whose queue copies a line or forms a count by an allocation that cannot fail, and a return of the call that allocates: each meets the refusal, which aborts the child. What runs ahead of the arena's release, the environment's own keeping and reading of its log among it, stands outside the stretch.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_contained_behind_its_failed_initialization_is_told_and_parks_where_the_host_gives_no_memory()
+ {
+    use crate::native::bringup_tests::hosted_start_observed;
+    use crate::native::log_tests::{CHILD, Unread, refused_start};
+    // Two lines: the second is offered behind the count of the first, which the host gave no memory for, into a queue that holds free slots.
+    const KEPT: &str =
+        "the environment's own line of a failed initialization\nand the line behind it\n";
+    crate::exact_child::run(UNFED, CHILD, || {
+        // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
+        let waits = || {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+            let state = stat.rsplit_once(") ").map(|(_, state)| state);
+            state.is_some_and(|state| state.starts_with('S'))
+        };
+        assert!(
+            crate::native::hosted_tests::reaches(waits),
+            "the premise: the harness's thread waits"
+        );
+        // The destination stands over a pipe of the case's own, so the echo goes through its queue; descriptor 2 is the child's own error stream again behind its setup.
+        let error = Unread::standard_error();
+        refused_start();
+        error.restored();
+        let valid = stated(&config());
+        // Whether the polling thread reached its park, where the refusal ends, and the notice it parked with.
+        let parked = Arc::new(AtomicBool::new(false));
+        let notice = Arc::new(Mutex::new(None));
+        let (at_park, told) = (Arc::clone(&parked), Arc::clone(&notice));
+        let mut result = Untouched::<StartResult>::new();
+        let start = move |config: Config| {
+            let dataplane = config.dataplane.config();
+            let sized = (dataplane.receive, dataplane.reserve);
+            let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
+                script.fail.set(Some(bringup::Stage::Environment));
+                script.function.set(Some(0x0402));
+                script.probe.set(Some(KEPT));
+                script.sized.set(Some(sized));
+                script.unfed.set(true);
+                // The maker runs on the polling thread, where the park's hook is set. The hook ends the refusal ahead of its own first allocation.
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    crate::instrument::refuse_every(false);
+                    *told.lock().unwrap() = Some(why.to_owned());
+                    at_park.store(true, Ordering::SeqCst);
+                })));
+                Box::new(|_| {})
+            };
+            hosted_start_observed(config, process_latch(), scripted, calls::observer)
+        };
+        let code = start_over(&valid.record, result.out(), start);
+        // The calling thread allocates nothing until the park has ended the refusal.
+        while !parked.load(Ordering::SeqCst) {
+            std::hint::spin_loop();
+        }
+        let arena = Some(contained_result(&UP[..1]));
+        assert_eq!(
+            (code, result.written()),
+            (START_CONTAINED, arena),
+            "the call returns contained, with the arena's stage and no token"
+        );
+        let notice = notice.lock().unwrap().clone();
+        let in_reach = super::super::runtime::HELD_IN_REACH.to_owned();
+        assert_eq!(notice, Some(in_reach), "the polling thread parks");
+    });
+}
+
 /// The number of a client's `fetch_boxes` among the start errors, as `kestrike.h` writes it.
 const CLIENTS_FETCH_BOXES: i32 = 126;
 

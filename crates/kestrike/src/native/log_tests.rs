@@ -856,3 +856,142 @@ fn a_process_that_leaves_gives_a_draining_error_stream_its_last_native_line() {
         tail.text.trim_end_matches('f')
     );
 }
+
+/// Writes `line` to the destination's stream as a native library does, through the C library, whose write
+/// reaches the stream's hook on the calling thread. It asks the allocator for nothing itself.
+#[cfg(all(debug_assertions, not(loom)))]
+fn logged(line: &str) {
+    let stream = super::log::stream().map(|stream| stream.cast::<libc::FILE>());
+    let stream = stream.expect("premise: the destination stands");
+    // SAFETY: the destination's stream stays open for the process, and `line` is `line.len()` readable bytes.
+    let taken = unsafe { libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream) };
+    assert_eq!(taken, line.len(), "premise: the stream takes every write");
+}
+
+/// Whether the thread of this process that is named `name` stands inside a `write`: the system call that
+/// the kernel shows it in.
+#[cfg(all(debug_assertions, not(loom)))]
+fn in_a_write(name: &str) -> bool {
+    let stands = |task: std::fs::DirEntry| {
+        let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
+        let call = read("syscall");
+        let call = call
+            .split_whitespace()
+            .next()
+            .and_then(|call| call.parse().ok());
+        read("comm").trim_end() == name && call == Some(libc::SYS_write)
+    };
+    let mut tasks = std::fs::read_dir("/proc/self/task").expect("premise: the tasks are listed");
+    tasks.any(|task| task.is_ok_and(stands))
+}
+
+/// Whether every thread of the process but the calling one sleeps: its state in `/proc/self/task/<id>/stat`
+/// reads `S`. A sleeping thread is not shown ready by this: it can sleep ahead of an allocation. A child that
+/// is about to refuse every allocation holds the harness's own thread to it, which waits for the case from
+/// before the case began and which the case cannot ask; the threads a case knows say where they stand.
+#[cfg(all(debug_assertions, not(loom)))]
+pub(super) fn the_other_threads_sleep() -> bool {
+    let own = std::fs::read_link("/proc/thread-self").expect("premise: the thread's own entry");
+    let own = own.file_name().map(std::ffi::OsStr::to_owned);
+    let sleeps = |task: std::fs::DirEntry| {
+        let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
+            return true;
+        };
+        let state = stat.rsplit_once(") ").map(|(_, state)| state);
+        state.is_some_and(|state| state.starts_with('S'))
+    };
+    let mut tasks = std::fs::read_dir("/proc/self/task").expect("premise: the tasks are listed");
+    tasks.all(|task| task.is_ok_and(|task| Some(task.file_name()) == own || sleeps(task)))
+}
+
+/// Sets up the process's destination over an error stream that takes no byte and holds the destination's
+/// own thread inside the write of a first line, `line 0`: from here that thread does nothing until the
+/// stream's reader takes what the pipe holds. A case that is about to refuse every allocation of its process
+/// so knows where the thread stands; one that only sleeps, as at its first wait for a line, can still
+/// allocate. Every other thread sleeps as the call returns. Returns the stream and the count of bytes that
+/// fill it.
+#[cfg(all(debug_assertions, not(loom)))]
+pub(super) fn held_destination() -> (Unread, usize) {
+    let error = Unread::standard_error();
+    let installed = super::log::install();
+    let full = error.filled_behind(0);
+    logged("line 0\n");
+    let stands =
+        super::hosted_tests::reaches(|| in_a_write("kestrike-log") && the_other_threads_sleep());
+    if installed.is_err() || !stands {
+        error.restored();
+    }
+    assert_eq!(installed, Ok(()), "premise: the destination is set up");
+    assert!(
+        stands,
+        "premise: the destination's thread stands in a write"
+    );
+    (error, full)
+}
+
+/// A native line whose copy for the queue gets no memory is dropped, and its count stands in its place
+/// ahead of the next line. The line reaches the real hook of the installed destination, on the thread that
+/// logs it, while the test allocator refuses every allocation of the process.
+///
+/// The case rejects a hook that copies a line through a call that cannot fail: the refusal ends the child
+/// there.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_that_gets_no_memory_is_dropped_and_its_count_stands_in_its_place() {
+    const ID: &str = "native::log_tests::a_line_that_gets_no_memory_is_dropped_and_its_count_stands_in_its_place";
+    crate::exact_child::run(ID, CHILD, || {
+        let (mut error, full) = held_destination();
+        crate::instrument::refuse_every(true);
+        logged("line 1\n");
+        crate::instrument::refuse_every(false);
+        error.restored();
+        super::env::echo("line 2\n");
+        let text = error.read_behind(full, |text| text.ends_with("line 2\n"));
+        assert_eq!(
+            text,
+            "line 0\nkestrike: dropped 1 native log lines\nline 2\n"
+        );
+    });
+}
+
+/// A native line behind dropped ones, which gets no memory itself, is dropped with them: the count that
+/// stands is written into the hook's own frame and rises by one, and every line offered is written or
+/// counted. A burst past the queue's bound leaves a count standing, with memory to be had; the next line
+/// then reaches the real hook of the installed destination while the test allocator refuses every
+/// allocation of the process.
+///
+/// The case rejects a count that is formatted through the allocator, and an entry of count and line that is
+/// grown through it: the refusal ends the child there.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them() {
+    const ID: &str =
+        "native::log_tests::a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them";
+    crate::exact_child::run(ID, CHILD, || {
+        let (mut error, full) = held_destination();
+        let burst: String = (1..=OFFERED).map(|line| format!("line {line}\n")).collect();
+        super::env::echo(&burst);
+        let refused = format!("line {}\n", OFFERED + 1);
+        crate::instrument::refuse_every(true);
+        logged(&refused);
+        crate::instrument::refuse_every(false);
+        error.restored();
+        let mut offered = OFFERED + 2;
+        let text = loop {
+            let last = format!("line {offered}\n");
+            super::env::echo(&last);
+            offered += 1;
+            let began = Instant::now();
+            let quiet = Duration::from_millis(200);
+            let text = error.read_behind(full, |text| {
+                text.ends_with(&last) || began.elapsed() >= quiet
+            });
+            if text.ends_with(&last) {
+                break text;
+            }
+        };
+        let (at, dropped) = accounted(&text);
+        assert_eq!(at, offered, "every line offered is written or counted");
+        assert!(dropped > 0, "premise: the burst passed the queue's bound");
+    });
+}

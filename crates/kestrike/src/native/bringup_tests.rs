@@ -377,6 +377,8 @@ pub(super) struct Script {
     pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
+    /// Whether the host gives no memory from the return of the arena's release on, where a case sets it in a child process of its own: the scripted stages then have the test allocator refuse every allocation of every thread as their arena's release returns, with room taken for the one record the script's own log still makes, and they leave out their own later read of the register, which takes memory.
+    pub(super) unfed: Cell<bool>,
     /// Whether the scripted function's command register reads [`PROBED`] again behind the environment's finish, where a case sets it: the finished environment holds the function no longer, and another holder has it at work.
     pub(super) reprobed: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -1354,6 +1356,12 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::LatePayload) {
             self.script.down(ReleaseStage::PayloadPool);
         }
+        #[cfg(debug_assertions)]
+        if self.script.unfed.get() {
+            // The ask's record is the one entry the script's log makes behind here.
+            self.script.log.borrow_mut().reserve(4);
+            crate::instrument::refuse_every(true);
+        }
         released
     }
 
@@ -1442,7 +1450,10 @@ impl Stages<TestPlatform> for Scripted {
         let writes = u32::from(self.script.card.writes()) << 1;
         let answered = LEFT | writes | u32::from(stopped.is_ok());
         (self.script.counted.answered).store(answered, Ordering::SeqCst);
-        if let Some(command) = self.pci.command_read() {
+        // The register's own read behind the asking opens its file by a path, which takes memory: a script whose host gives none leaves it out.
+        if !self.script.unfed.get()
+            && let Some(command) = self.pci.command_read()
+        {
             let behind = LEFT | u32::from(command);
             self.script.counted.behind.store(behind, Ordering::SeqCst);
         }

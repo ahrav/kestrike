@@ -2025,7 +2025,8 @@ where
         supervisor,
         lines,
         contained: observed.contained(),
-        ran: Vec::new(),
+        // The list takes its room ahead of the stages, one place for each release stage, so the release records a stage where the host gives no memory: a list that asked for room at its first entry would end the process there.
+        ran: Vec::with_capacity(ReleaseStage::ArenaRelease as usize + 1),
         platform: PhantomData,
     };
     // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.
