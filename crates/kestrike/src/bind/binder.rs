@@ -860,6 +860,8 @@ impl Trusted {
         let unread = |error| level_refused(Untrusted::unexamined(level, PathFault::Unread, error));
         let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unmade)?;
         if let Err(error) = parent.make_directory(name, 0o700) {
+            // The walk below holds its own descriptors beside the kernel's pin.
+            drop(parent);
             let standing = followed(level, Last::Followed).ok();
             let directory = |pin: &File| pin.metadata().is_ok_and(|entry| entry.is_dir());
             let Some(pin) = standing.filter(directory) else {

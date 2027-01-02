@@ -4818,6 +4818,36 @@ fn a_standing_level_keeps_its_inspection_s_error_and_is_taken_whatever_its_creat
     );
 }
 
+/// A level that stands is taken only where the kernel resolves its spelling. The kernel is asked first, as a
+/// creation by the path asks it what stands, and where it declines, nothing is made below the level and the
+/// creation's own error returns. `kept` is a private directory, found standing behind the missing `new`, and
+/// the stand-in declines its spelling alone, as the kernel does for a directory on the way that the caller
+/// may not search. A maker that walked the standing level itself and went on would make `made` below it.
+#[test]
+fn a_standing_level_whose_spelling_the_kernel_declines_gets_nothing_made_below_it() {
+    use super::binder::DECLINED;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("declined-level");
+    let base = scratch.path().join("base");
+    let kept = base.join("kept");
+    for directory in [&base, &kept] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let level = base.join("new").join("..").join("kept");
+    let state = level.join("made");
+    DECLINED.set(vec![(level.clone(), libc::EACCES)]);
+    let refused = prepare_state_dir(&state, euid());
+    DECLINED.take();
+    assert_eq!(
+        (
+            fs::read_dir(&kept).unwrap().count(),
+            refused.map_err(|error| told(&error)),
+        ),
+        (0, Err((level, "create", Some(libc::EEXIST)))),
+        "(the entries of the standing level, the preparation)"
+    );
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
