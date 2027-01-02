@@ -6379,12 +6379,12 @@ reads at the path follow. The kept unit file, the reload, the restart and
 the running-file record of the run behind it come next. Behind a
 new run that ended ahead of its `status_schema=` line, the entry's
 put-back, or its stop over a replaced build that was ruled out, takes the
-place of that order. Each second block below is the one
+place of that order. The second block below is the one
 other order: it installs over a unit that it stopped under the same lock.
 The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that
 lacks the line, as that of a build that sets no core limit for itself,
-takes the line ahead of its `install`, here and in the second block of
+takes the line ahead of its `install`, here and in the first block of
 the way back below, since without it the run stands under the service
 manager's default limit. Behind the reload,
 `systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
@@ -6454,33 +6454,76 @@ places:
 The commands stand in two blocks. In each, a line runs only behind the
 success of the line ahead of it, so a block ends at the first command that
 fails and makes no change behind it. Here and below, each path written in
-the place of a placeholder is absolute and quoted for the shell. Each first
-block, here and on the way back below, makes `$capture`, a fresh file that
-its maker alone can read, for the standard error of its `verdict`: a line
-of an earlier build can quote a value of the configuration file. Remove
-that file once the run is recorded as [Commands](#commands) states. The
-first block makes points 1 to 3 and changes no file that a unit names. Its
-first test goes on only over a file of format 1, so that an entry behind
-the rename writes nothing over the kept copy:
+the place of a placeholder is absolute and quoted for the shell. An upgrade
+is one attempt and a way back another, each with a new directory `$a`,
+which a boot keeps, below directories that root alone can write and the
+service's user can pass. Enter these lines first in each shell of root that
+works on it:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
-[ "$(jq -r .format -- "$config")" = 1 ] &&
+build=/usr/local/bin/kestrike-reconciler
+a=<the attempt's directory>
+umask 077
+format() {
+  case "$(jq -cs 'map(.format)' "$config" 2>/dev/null)" in '[1]') f=1;; '[2]') f=2;; *) f=unknown;; esac
+  echo "format $f"; [ "$f" = "$1" ]
+}
+stage() { mkdir -m 0710 "$a" && chgrp kestrike-reconciler "$a" && install -m 0755 "$1" "$a/build" && install -m 0600 "$2" "$a/unit"; }
+begin() { install -m 0600 "$config.new" "$a/config" && { echo "$1"; (cd "$a" && sha256sum build config) && sha256sum "$build" "$config"; } > "$a/record" && sync "$a/record"; }
+line() { echo "$(date -u +%FT%TZ) $1" >> "$a/record" && sync "$a/record"; }
+act() { line "$1" && "${@:2}" && line "$1 ended"; }
+side() {
+  d=$(sha256sum < "$2"); d=${d%% *}
+  if grep -qxF "$d  $1" "$a/record"; then echo in; elif grep -qxF "$d  $2" "$a/record"; then echo out; else echo other; fi
+}
+now() {
+  u=$(systemctl show -p ActiveState -p InvocationID -p Job kestrike-reconciler | sort | xargs)
+  [[ $u =~ ^ActiveState=(inactive|failed)\ InvocationID=$(sed -n 's/^[^ ]* run //p' "$a/record" | tail -n 1)\ Job=$ ]] && u=stopped
+  s="$(format), configuration $(side config "$config"), build $(side build "$build"), unit $u"
+  tail -n 1 "$a/record"; echo "$s"; [[ $s =~ $1 ]]
+}
+```
+
+`$a` is root's, with mode 0710: the service's group passes to `$a/build`
+alone, root's with mode 0755, since the `verdict` runs from the copy that
+is installed. Every other file there has mode 0600: the two further copies,
+the record, and the capture of the `verdict`, which can quote a value of
+the configuration file. The record opens with the direction, whether the
+build that comes out was ruled out, and the SHA-256 of the two copies and
+of the two files that they replace. `act` writes a line ahead of each act,
+and the line with `ended` behind its success. A last line without `ended`
+says that the act was begun and may have been made, also where the write of
+its end failed. Ahead of the second block write `$a` into the install's
+status reader entry
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)),
+which takes the record where the attempt ends. Remove `$a/capture` once the
+run is recorded as [Commands](#commands) states.
+
+The first block makes points 1 to 3 and changes no file that a unit names.
+Its first test goes on only over a file of format 1, so that an entry
+behind the rename writes nothing over the kept copy:
+
+```sh
+format 1 &&
+  stage <the new file> <the new build's unit file> &&
   cp -p -- "$config" <the kept copy of the configuration file> &&
   cp -p -- "$config" "$config.new" &&
   jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new" &&
-  capture=$(mktemp) &&
-  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; } 2> "$capture"
+  begin 'upgrade, former build ruled out: <no, or by what>' &&
+  { sudo -u kestrike-reconciler "$a/build" verdict --config "$config.new"; echo "verdict $?"; } 2> "$a/capture"
 ```
 
-Go on only behind a line `verdict 0` or `verdict 5`. Where a loop runs,
-enter the second block only where its last document reads
-`complete.store` true, behind `verdict 0` as behind `verdict 5`:
-`verdict` opens no table, and a new run exits 1 at the table's open while
-the store does not answer, where the loop that runs goes on. Where no loop
-runs, this condition holds nothing back. A run that
-prints no `verdict` line ended at an earlier command, whose own line says
-why; the first test prints none.
+Go on only behind a line `verdict 0` or `verdict 5`, and where the record's
+line for `build` holds the digest that the install's status reader entry
+recorded. Where a loop runs, enter the second block only where its last
+document reads `complete.store` true, behind `verdict 0` as behind
+`verdict 5`: `verdict` opens no table, and a new run exits 1 at the table's
+open while the store does not answer, where the loop that runs goes on.
+Where no loop runs, this condition holds nothing back. A run that prints no
+`verdict` line ended at an earlier command or at the opening of the
+capture, whose own line says why; the first test's names the format found,
+1, 2 or `unknown`.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
@@ -6489,29 +6532,31 @@ where no hold stands by that step's rule; every other answer ends the
 block with nothing stopped:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
 hold=<the unit's hold file>
 exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
   cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
   read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the configuration file> &&
+  cmp -- "$config" <the copy of it that the first block kept> &&
+  cmp -- "$config.new" "$a/config" && now 'configuration out, build (in|out)' &&
   sync -- "$config.new" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.new" "$config" &&
-  install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler &&
+  line "run $(systemctl show -p InvocationID --value kestrike-reconciler)" &&
+  act stop systemctl stop kestrike-reconciler &&
+  act rename mv -T -- "$config.new" "$config" &&
+  act install install -m 0755 "$a/build" /usr/local/bin/kestrike-reconciler &&
   sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
+  act unit install -m 0644 "$a/unit" /etc/systemd/system/kestrike-reconciler.service &&
+  act reload systemctl daemon-reload &&
   sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
+  act start systemctl start kestrike-reconciler && echo started
 ```
 
 `cmp` ends the block, with a line that says where the two differ, where
-the file at the unit's path is no longer the
-one that the first block kept, as behind an edit of RB-census step 3
-between the two blocks: enter the first block again. The first `sync`
-writes the new file out ahead of its rename, and the second the executable
-ahead of the start. The unit file's line places the new
+the file at the unit's path or `config.json.new` is no longer the
+one that the first block left, as behind an edit of RB-census step 3
+between the two blocks: enter the first block again, with a new directory.
+`now` ends it over a third executable: escalate as behind a cut. The first
+`sync` writes the new file out ahead of its rename, and the second the
+executable ahead of the start. The unit file's line places the new
 build's unit file with the site's own settings carried over, also where it
 equals the installed one. `sleep 3` keeps the rename two whole seconds
 below the new run's start, which the comparison of
@@ -6521,62 +6566,55 @@ ends the block with the unit stopped where the clock does not read so, as
 behind a step of the wall clock: start nothing, and take the unit to the
 escalation owner of step 3 of that runbook. The block prints `started`
 behind its last line alone. A block that prints no `started` ended early,
-at a command whose own line says why or at a test, which prints none: read
-`systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place, behind a block whose last line printed nothing,
-ended at the clock's test. A block that ended at the start itself printed
-the service manager's line of a failed job, since the unit is `Type=exec`
-(the paragraph on its restarts below): start nothing further, record
-that line and escalate as the start rule of step 3 of that runbook states
-for a start command that exits above 0. Behind the start the order
+at a command whose own line says why or, behind the record's line
+`reload ended`, at the clock's test. A block that ended at the start itself
+printed the service manager's line of a failed job, since the unit is
+`Type=exec` (the paragraph on its restarts below): start nothing further,
+record that line and escalate as the start rule of step 3 of that runbook
+states for a start command that exits above 0. Behind the start the order
 above goes on, from the read of the new run. The shell holds the lock
 until `exec 8<&-` or its end, also behind a block that ended early. Behind
 the start, or behind an ended block once the unit stands as this order
 leaves it, release the lock: `exec 8<&-`.
 
 Behind a cut, a block that ended ahead of its last line or a shell that was
-lost, read where the order stands ahead of any further command: with
-`config=/etc/kestrike-reconciler/config.json` set in the shell,
-`jq .format -- "$config"` prints the format of the file at the unit's path.
-That format does not show which executable stands at
-`/usr/local/bin/kestrike-reconciler`: an install that no restart followed
-leaves a third build there, and a cut between the rename and the `install`
-leaves the build that was to be replaced. So each start behind a cut, here
-and on the way back below, stands directly behind three reads, made as
-lines of one `&&` chain in the shell that holds the unit's lock. The first
-shows that the file still has the format, 1 or 2, that the branch stands
-for:
-`f=$(jq .format -- "$config") && printf '%s\n' "$f" && [ "$f" = <the branch's format> ]`.
-The second shows a unit that is stopped, with no job waiting:
-`u=$(systemctl show -p ActiveState -p Job kestrike-reconciler) && printf '%s\n' "$u" && printf '%s\n' "$u" | grep -qxE 'ActiveState=(inactive|failed)' && printf '%s\n' "$u" | grep -qx 'Job='`.
-The third shows which executable stands at the unit's path:
-`d=$(sha256sum -- /usr/local/bin/kestrike-reconciler) && printf '%s\n' "$d" && [ "${d%% *}" = <the recorded digest> ]`.
-The recorded digest is that of the build that the branch names: the status
-reader entry of its install holds the new build's, and the running-file
-record of the kept copy the former build's
-([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
-Where a branch goes on from an `install` line, the first two reads stand
-directly ahead of that line as well, with the third read made of its
-source: a read that does not hold, or a source that is gone, installs
-nothing. Behind exit 0 of all three the chain starts that build: for a
-build that was ruled out, run the reads alone, with no install and no start
-behind them. There, on every other exit, and where `jq` prints neither 1
-nor 2, start nothing and take the unit to the escalation owner of
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-with what the reads printed.
+lost, take `$a` from the install's status reader entry. In a shell of root
+enter the attempt's lines, the second block's lines up to the answer, and
+`now`. It prints the record's last line and what stands: `in` is the
+attempt's own copy, `out` the file that it replaces, `other` neither, and
+`unit stopped` a unit with no job and no run since the record's line `run`.
+A build that is both reads `in`: the list goes on over it and starts no old
+build. One line of this list holds, in either direction:
 
-Where `jq` prints 1, nothing was renamed and the former build's file
-stands: behind the second block's lines up to the answer, and behind the
-reads for format 1 and the former build, start a unit that the block
-stopped, and take the order again from its first block. Where it prints 2,
-the rename was made: enter neither block from its top, and go on from the
-first `install` line of the second block, in the shell that holds the lock
-or, in a new shell of root, behind that block's lines up to the answer.
-Ahead of that block's last line, which makes the start, enter the reads for
-format 2 and the new build as lines of the same chain, with `&&` behind
-each. From a file of format 2 under the former executable the way back
-below leads back as well, unless the former build was ruled out.
+- No act, `run`, or `stop` with `ActiveState=active`: nothing was changed.
+  Take the order again from its first block, with a new directory.
+- `stop`, `stop ended` or `rename`, with `configuration out`: nothing was
+  renamed. Where the record's SHA-256 of the old build is the latest
+  running-file record's, enter
+  `now 'configuration out, build out, unit stopped' && act restart systemctl start kestrike-reconciler`,
+  and take the order again.
+- `rename` to `reload ended`, with `configuration in`, an end at the
+  clock's test apart: go on with
+  `now 'configuration in, build (in|out), unit stopped' &&`, the second
+  block's lines from its first `install` to the clock's test,
+  `now 'configuration in, build in, unit stopped' &&` and its last line.
+- `start ended`, or `start` with `ActiveState=active`: go on at the read of
+  the new run.
+- `restart ended`, or `restart` with `ActiveState=active`: take the order
+  again.
+- `start` or `restart` with another state: the start may have been made,
+  and its run have ended.
+
+Start nothing and install nothing further, and take the unit to the
+escalation owner of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+with the two lines of `now`, behind the list's last line and outside the
+list: behind `build other` or a `now` that ends its chain, where the list's
+second line finds an old build that is not the latest running-file
+record's, where a later entry of that step names an install at the unit's
+path, and where the list would install or start a build that was ruled out,
+by the record's head or since. From a renamed file the way back leads back
+as well, unless the former build was ruled out.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
 lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
@@ -6592,7 +6630,7 @@ and over the census every shard of the zone.
 The way back puts both files back, in two blocks of the same form. The
 first keeps the file that it replaces, the new build's, under a name of
 its own beside the kept executable, and writes the former build's file
-beside the unit's path as `config.json.kept`: the file at the unit's path
+beside the unit's path as `config.json.new`: the file at the unit's path
 with `"format": 1` and with the `replacement` of the kept copy, so that a
 change made since the upgrade, as a `population_cap` that RB-census step 3
 raised, goes back with it. It prints the names of the fields in which
@@ -6602,25 +6640,26 @@ of format 2, so that an entry behind the rename writes nothing over the
 copy it keeps:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
 kept=<the kept copy of the configuration file>
-[ "$(jq -r .format -- "$config")" = 2 ] &&
+format 2 &&
+  stage <the kept copy> <the kept unit file> &&
   cp -p -- "$config" <the kept copy of the new build's configuration file> &&
-  cp -p -- "$config" "$config.kept" &&
-  jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.kept" &&
-  jq -n -c --slurpfile a "$kept" --slurpfile b "$config.kept" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
-  capture=$(mktemp) &&
-  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; } 2> "$capture"
+  cp -p -- "$config" "$config.new" &&
+  jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.new" &&
+  jq -n -c --slurpfile a "$kept" --slurpfile b "$config.new" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
+  begin 'way back, new build ruled out: <no, or by what>' &&
+  { sudo -u kestrike-reconciler "$a/build" verdict --config "$config.new"; echo "verdict $?"; } 2> "$a/capture"
 ```
 
 Read each printed name against the record of its change. Where the former
 build is to run with another value of a field, write that value into
-`config.json.kept` and enter the block's last two lines again. Go on only
-behind `verdict 0` or `verdict 5`, under the upgrade's condition on a loop
-that runs. A new build that ends at each start or stays stopped leaves no
-loop and no document, and the way back holds without one. Three reads then
-stand in the document's place: the kept executable's `verdict` on
-`config.json.kept`, which shows that the former build loads its file; the
+`config.json.new` and enter the block's last two lines again. Go on only
+behind `verdict 0` or `verdict 5`, under the upgrade's conditions on the
+recorded digest and on a loop that runs. A new build that ends at each
+start or stays stopped leaves no loop and no document, and the way back
+holds without one. Three reads then stand in the document's place: the kept
+executable's `verdict` on `config.json.new`, which shows that the former
+build loads its file; the
 reply of the `describe-table` read of
 [step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
 which shows the table's identity (`Table.TableId`) and, from the
@@ -6631,44 +6670,15 @@ block opens with. The escalation owner of
 who rules whether the kept file goes back, approves the second block on
 those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
-again by itself every 75 s. Record in the deployment's record
-that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
-the kept files in the new ones' places, under the same lock and behind
-the same answer:
+again by itself every 75 s. The second block is the upgrade's, as it
+stands: `$a` and `config.json.new` hold the files that go back.
 
-```sh
-config=/etc/kestrike-reconciler/config.json
-hold=<the unit's hold file>
-exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
-  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
-  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the new build's configuration file> &&
-  sync -- "$config.kept" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.kept" "$config" &&
-  install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler &&
-  sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
-```
-
-A cut of the way back leads back. Where `jq -r .format -- "$config"` prints
-2, nothing was renamed and the new build's file stands. Where that build
-was ruled out, start nothing, record that, tell the escalation owner whom
-the upgrade's cut names that a boot starts the file at the unit's path, and
-repeat this way back's first block; the second waits for his approval, as
-over a new build that stays stopped, and a digest that fits is no
-permission. Otherwise, behind this block's lines up to the answer, and
-behind the reads for format 2 and the new build, start a unit that the
-block stopped, and begin this way back again. Where `jq` prints 1, go on
-from the first `install` line of this block, as stated above for the
-upgrade, with the reads for format 1 and the former build, and `&&` behind
-each, ahead of its last line. Take neither the upgrade's blocks nor a kept
-copy of the new build's file there: each puts the zone back on the build
-that is being taken back.
+A cut of the way back goes by the upgrade's list. Where nothing was renamed
+and the new build was ruled out, start nothing: tell that escalation owner
+that a boot starts the file at the unit's path, and repeat this way back's
+first block; the second waits for his approval. Take no upgrade there and
+put no kept copy of the new build's file back: each puts the zone back on
+the build that is being taken back.
 
 The directory file takes another order, since a running loop rereads it
 at each tick: the build that reads a new format of it runs on every loop
