@@ -137,9 +137,9 @@ fn a_run_that_is_not_whole_gives_no_count() {
     }
 }
 
-/// The evidence of a comparison whose `arms` ran, each under its own command and with one exit and one output.
-/// A name of `beside` that ends with `/` is a directory, and each other one is a file.
-fn compared(arms: &[&str], exit: &str, output: &str, beside: &[&str]) -> Result<Counted, Error> {
+/// The evidence of a comparison. Each of `arms` is the name of a run with its exit and its output, and ran under
+/// its own command. A name of `beside` that ends with `/` is a directory, and each other one is a file.
+fn compared(arms: &[(&str, &str, &str)], beside: &[&str]) -> Result<Counted, Error> {
     let scratch = Scratch::new("kani-counts");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
@@ -152,7 +152,7 @@ fn compared(arms: &[&str], exit: &str, output: &str, beside: &[&str]) -> Result<
         fs::create_dir_all(path.parent().expect("a directory")).expect("the directory is made");
         fs::write(path, text).expect("the declaration is written");
     }
-    for arm in arms {
+    for (arm, exit, output) in arms {
         let export = evidence.join(format!("compare-{arm}.json"));
         let arguments = if *arm == "with" {
             "--cbmc-args\n--max-field-sensitivity-array-size\n128\n"
@@ -181,16 +181,21 @@ fn compared(arms: &[&str], exit: &str, output: &str, beside: &[&str]) -> Result<
     counts(&scratch.0, &evidence)
 }
 
-/// The run under the arguments stands alone, beside the whole run without them, and beside the lane's build
-/// directory, which a comparison lays into its evidence where the two places are one.
+/// The run under the arguments stands alone, beside the whole run without them, which makes another number of
+/// checks, and beside the lane's build directory, which a comparison lays into its evidence where the two places
+/// are one. In the last row the run without the arguments failed and was cut short.
 #[test]
 fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
+    let other = COMPARED.replace("0 of 7 failed", "0 of 8 failed");
+    let (with, without) = (("with", "0\n", COMPARED), ("without", "0\n", &*other));
+    let cut = &other[..other.find("Manual").expect("the end")];
     for (arms, beside) in [
-        (&["with"][..], &[][..]),
-        (&["without", "with"], &[]),
-        (&["without", "with"], &["kani-target/", "compare.json"]),
+        (&[with][..], &[][..]),
+        (&[without, with], &[]),
+        (&[without, with], &["kani-target/", "compare.json"]),
+        (&[("without", "1\n", cut), with], &[]),
     ] {
-        let counted = compared(arms, "0\n", COMPARED, beside).expect("the comparison counts");
+        let counted = compared(arms, beside).expect("the comparison counts");
         assert_eq!(counted.member, "  \"checks\": {\n    \"m::new\": 7\n  },\n");
         assert_eq!(counted.left, (2, 3));
     }
@@ -222,7 +227,7 @@ fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
             "the evidence holds kani-99.txt of the lane kani",
         ),
     ] {
-        let words = words(compared(&["with"], exit, output, beside));
+        let words = words(compared(&[("with", exit, output)], beside));
         assert!(words.contains(reason), "{words}");
     }
     let empty = Scratch::new("kani-counts-empty");

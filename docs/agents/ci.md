@@ -2515,11 +2515,12 @@ when the step's test selection or the nightly pin changes.
   the checks that its run under the argument makes:
   `bash scripts/tool.sh judge-kani counts --evidence DIR` prints the member with the
   harnesses that one whole run measured, from the evidence directory of
-  `kani-compare` or of a run of the lane. It refuses a run that was cut short, one
-  with a failed check or cover, and a directory that holds a file which the lane writes for
-  its run, such as `kani-run.json`, beside one of a comparison, such as `compare-with.txt`.
-  Use a different, initially empty `EVIDENCE` directory for the comparison and for the
-  profile. Pass the directory of the run being measured to `counts`. On
+  `kani-compare` or of a run of the lane. It refuses a run that was cut short and one
+  with a failed check or cover. `counts` refuses recognized profile records, such as
+  `kani-run.json`, beside recognized comparison records, such as `compare-with.txt`. Setup
+  files alone do not establish the kind or the freshness of a run. Use a separate,
+  initially empty directory for each invocation. `EVIDENCE` names it. Pass the directory
+  of the run being measured to `counts`. On
   standard error it says how many declared harnesses the run left out, if any. Take each
   printed line into `checks`. A new harness of `argument_only` has no comparison that
   ends: state a count of 1 for it and run its profile, and the refusal and `counts`

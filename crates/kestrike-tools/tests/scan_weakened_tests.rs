@@ -1333,7 +1333,7 @@ fn a_head_s_model_that_the_reader_refuses_passes_where_its_base_states_nothing()
 }
 
 /// The lane's judge ends a line at a lone carriage return, so the comment of the base ends there, and the
-/// conjunct behind it is checked. The head's lines end with that character alone.
+/// conjunct behind it is visible to the definitions reader. The head's lines end with that character alone.
 #[test]
 fn a_conjunct_behind_a_lone_carriage_return_is_read_as_the_lane_reads_it() {
     let repo = Repo::new("statements-returns");
