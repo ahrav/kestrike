@@ -1103,6 +1103,13 @@ fn help_and_a_usage_fault_end_the_sweep_ahead_of_its_checks() {
         ))
     );
     assert_eq!(call(&["extra"]), refused("unrecognized arguments: extra"));
+    assert_eq!(
+        call(&["--run", "a name"]),
+        refused(
+            "argument --run: 'a name' is no name of a run of letters, digits, '.', '_' and '-' \
+             starting with a letter or digit"
+        )
+    );
 }
 
 /// `in_child` lays `row` in a new place and runs the case `name` again in a test process of its

@@ -1754,3 +1754,34 @@ fn each_event_and_transcript_of_a_role_holds_the_name_its_starter_gave() {
         "each run of the role draws its own name"
     );
 }
+
+/// A role that finds a value of another form than a run's name as `KESTRIKE_HARDWARE_RUN`, here
+/// two words, refuses it ahead of its first case: the role ends with the status 2 and a first
+/// failure that names the value, no case starts, and its `end` event holds no name. A role that
+/// takes any value writes a first line into each transcript that the name does not end, and a
+/// judge then reads another name there than the events hold.
+#[test]
+fn a_role_that_is_handed_a_name_of_another_form_refuses_it_by_that_name() {
+    let (mut state, profile) = runnable();
+    let named = ("KESTRIKE_HARDWARE_RUN".to_owned(), "a name".to_owned());
+    state.environment.push(named);
+    let observer = state.observer();
+    let ran = state.lane(profile, &["--observer", &observer]);
+    let refusal = "KESTRIKE_HARDWARE_RUN holds 'a name', which is no name of a run";
+    let line = format!("{profile}/owner: not credited: {refusal}\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (2, line.as_str()),
+        "{}",
+        ran.err
+    );
+    let log = PathBuf::from(&observer).join("e7.jsonl");
+    let log = fs::read_to_string(log).expect("the observer's log reads");
+    let [end] = log.lines().collect::<Vec<_>>()[..] else {
+        panic!("one event, not {log}")
+    };
+    let end = parsed(end);
+    assert_eq!(member(&end, "kind"), text("end"));
+    assert_eq!(member(&end, "status"), Value::Integer(2_u64.into()));
+    assert_eq!(end.get("run"), None);
+}
