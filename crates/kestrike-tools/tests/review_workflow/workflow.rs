@@ -14,11 +14,11 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use kestrike_tools::chaos_judges::core::{ReadError, read_regular};
 use kestrike_tools::classes::{SPACE, compiled};
 use kestrike_tools::text::{Text, is_space, newlines, strip_str, words};
 use regex::Regex;
@@ -149,25 +149,22 @@ pub fn root() -> PathBuf {
     kestrike_tools::paths::resolve(&top).expect("the repository's top directory resolves")
 }
 
-/// `regular` returns the bytes of the regular file at `path`. It follows no link at that path, so a
-/// file that a run or a checkout put elsewhere behind a link is no file here.
+/// The most bytes that [`regular`] reads of one file, which leaves room over the largest that the cases
+/// read through it, a record of 280 KB that the `git` stand-in writes.
+const BOUND: u64 = 512 * 1024;
+
+/// `regular` returns the bytes of the regular file at `path`, which holds at most [`BOUND`]. It follows no
+/// link at that path, so a file that a run or a checkout put elsewhere behind a link is no file here.
 ///
 /// # Errors
 ///
 /// No entry stands at `path`, a link does, with a target or without, or another entry that is no
-/// regular file, or a read fails.
+/// regular file, the file holds more bytes than [`BOUND`], which the error names, or a read fails.
 pub fn regular(path: &Path) -> io::Result<Vec<u8>> {
-    let mut open = fs::OpenOptions::new();
-    // A FIFO at the path would hold an open that waits for its writer.
-    open.read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    let mut file = open.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("the entry is no regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    read_regular(None, path, BOUND).map_err(|error| match error {
+        ReadError::System(error) | ReadError::Opened(error) => error,
+        refused => io::Error::other(refused),
+    })
 }
 
 /// `regular_below` returns the bytes of the file at `path` as [`regular`] does, once no component of

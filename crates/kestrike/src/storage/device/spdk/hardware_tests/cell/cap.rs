@@ -17,7 +17,17 @@ pub(crate) struct Capped<D> {
     out: Out,
     #[cfg(test)]
     pub(crate) unlisted: bool,
+    /// The reservation limits that a case's rig has this driver state in the place of its inner driver's, for the
+    /// account that a command table keeps under limits: its depth, the reservation pool's buffers and the Report's
+    /// length. No reservation command reaches a driver behind them, so no case may take this driver for a
+    /// registration: each reservation call on it panics with [`STATED`].
+    #[cfg(test)]
+    pub(crate) stated: Option<ReservationLimits>,
 }
+
+/// What a reservation call on a driver with [`Capped::stated`] limits panics with.
+#[cfg(test)]
+pub(crate) const STATED: &str = "a capped driver with stated limits takes no reservation call";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapRefusal {
@@ -41,6 +51,8 @@ impl<D: Disk> Capped<D> {
             out: Out::default(),
             #[cfg(test)]
             unlisted: false,
+            #[cfg(test)]
+            stated: None,
         })
     }
 
@@ -117,6 +129,12 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        #[cfg(test)]
+        {
+            if self.stated.is_some() {
+                return self.stated;
+            }
+        }
         self.disk.reservation_limits()
     }
 
@@ -125,6 +143,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     super::binding::forward_write_list!();
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        #[cfg(test)]
+        assert!(self.stated.is_none(), "{STATED}");
         self.disk.check_reservation_report(bytes)
     }
 
@@ -134,6 +154,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        #[cfg(test)]
+        assert!(self.stated.is_none(), "{STATED}");
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
         unsafe { self.disk.submit_reservation(token, command, memory) }
     }

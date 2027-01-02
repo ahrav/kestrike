@@ -1018,3 +1018,10 @@ The edits. `chaos/loop/driver-tools.txt` came with the import of the repository,
 What the last edit rests on. `chaos/survey.md`, under "Tools", names the script of the marketplace's checkout as the one that wrote the fence receipts.
 
 What the digests say. The file hashes to neither SHA-256 that `chaos/loop/final-report.md` and `chaos/loop/first-pass-final-report.md` record for the tool text their renders read, from the import on and behind each of these edits. The two recorded digests stay as the reports give them.
+
+## 2027-01-02T02:02:31Z the stop on who decides and the hook's paths is closed, and no run was made under it
+Stop: `chaos/loop/stops/who-decides-and-hook-paths.md`. This entry is no iteration of a loop and records no run.
+
+From 2027-01-01T22:05:37Z, when `4eb62e68ecd2` came to `main`, until `3ee4e2d80440` came to it, the 34 receipts of the fifteen `-1230` runs read `stale-receipt` there. Two of the commits in that landing had changed three files of the pre-push hook that the build digests of the judges and the harness cover, ahead of the note that "When the receipts of record are made again" of `docs/agents/chaos.md` asks for. With `3ee4e2d80440` the three files have their former bytes again, and the contract check with `--check-claim` exits 0 with no line.
+
+In that time no run, probe or sweep of this contract was made, no pair left the tree, and no status of the ledger moved. The runs of record stay those that the entry of 2026-12-30T00:55Z lists.

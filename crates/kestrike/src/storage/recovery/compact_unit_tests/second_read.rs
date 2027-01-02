@@ -341,10 +341,10 @@ fn a_misread_of_a_unit_of_the_other_encoding_leaves_the_slot_s_cause_to_the_unit
         let read = |first: &Unit, second: &Unit| {
             let named = slot.units.len();
             let mut decode = decode_in(write.other(), named, named as u32);
-            for at in 0..named {
+            for (at, unit) in slot.units.iter().enumerate() {
                 let (first, second) = match at {
                     2 => (first, second),
-                    _ => (&slot.units[at], &slot.units[at]),
+                    _ => (unit, unit),
                 };
                 land_twice(
                     &mut decode,

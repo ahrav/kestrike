@@ -856,6 +856,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                     suffix.certified
                 );
                 let own = pass.publish.filter(|_| first_named(&left) == 1);
+                let replied = own.map(|own| (own.took, own.answer));
                 let names = |named: Option<NamedCheckpoint>| {
                     let earlier = left
                         .within
@@ -890,10 +891,21 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                     }
                     Instant::AheadOfPublish => {
                         names(left.within.named);
+                        assert_eq!(
+                            replied,
+                            Some((false, None)),
+                            "{name}: no reply stands ahead of the write"
+                        );
                         true
                     }
                     Instant::BehindPublish => {
                         names(own.map(|own| own.to));
+                        let stands = Outcome::Committed(stored_version(&left.store));
+                        assert_eq!(
+                            replied,
+                            Some((true, Some(stands))),
+                            "{name}: the store's reply behind the write names the version that stands"
+                        );
                         true
                     }
                 };

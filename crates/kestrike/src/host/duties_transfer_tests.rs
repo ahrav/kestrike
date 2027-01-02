@@ -33,7 +33,7 @@ mod handoff_replay_tests;
 
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Plant {
+pub(crate) enum Plant {
     /// The transfer is submitted with the authority still serving and the owner open.
     EmitAfterTransfer,
     /// The withdrawal reopens admission and the transfer follows 40 turns later over the certified read, so FILLs and
@@ -210,7 +210,21 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
-fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
+/// Whether a transfer control of the serving duties is set on the calling thread: the plant, the held transfer,
+/// the withdrawal ahead of the planned one, the refused submit, the unread enrollment, a hook of the withdrawal's
+/// boundary, or a plant of the roll driver.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+        || HOLD_TRANSFER.with(Cell::get) > 0
+        || WITHDRAWN_FIRST.with(Cell::get).is_some()
+        || REFUSE_TRANSFER.with(Cell::get)
+        || ENROLLMENT_UNREAD.with(Cell::get)
+        || BOUNDARY.with(|hook| hook.borrow().is_some())
+        || AT_BOUNDARY.with(|hook| hook.borrow().is_some())
+        || super::roll_tests::armed()
+}
+
+pub(crate) fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = body();
     PLANTED.with(|cell| cell.set(None));

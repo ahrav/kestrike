@@ -108,7 +108,7 @@ fn crossed(change: Change, side: Side) -> Crossed {
         stage.serve_until(
             |rounds, turn, stop| {
                 if due.get() && kept.borrow().is_none() {
-                    let cut = cut_power((&store, &media), &rounds.control, PLAIN, (turn, 0));
+                    let cut = cut_power((&store, &media), &RefCell::default(), &rounds.control, PLAIN, (turn, 0));
                     kept.replace(Some(cut.expect("the capture holds each waiting write")));
                     stop.store(true, Ordering::Release);
                 }

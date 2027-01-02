@@ -7,14 +7,18 @@
 
 use super::degraded::{FAULT_ROUNDS, GET_ROUNDS, LATENCY_ROUNDS, Mark, SETTLE_ROUNDS};
 use super::degraded_tests::{failed_at, judged, unrun};
-use super::faults::{Action, Close, OWNER_RECOVERY_ROUNDS, Window};
+use super::faults::{Action, Close, Faults, OWNER_RECOVERY_ROUNDS, Window};
+use super::host_tests::hosted_unstarted;
 use super::hosts;
 use super::oracles;
 use super::repair_tests::planted;
 use super::volume_tests::passing;
 use super::*;
+use crate::net::takeover_history_tests::readmitted;
+use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Sent;
+use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// Each serving scenario scripts one store window, over the serving duties of every cell.
 fn window(report: &Report) -> &Window {
@@ -186,6 +190,86 @@ pub(super) fn serving_outage_on(root: u64) {
             "{sent:?}"
         );
     }
+}
+
+/// The cell of `small` whose owner is lost inside the outage: s5, the one shard that H4 holds.
+const LOST: usize = 5;
+
+/// The serving phase's holds take no object out of the retained set, also where their page is committed. In the outage
+/// of [`serving_outage_on`] on root 1 the lost tenure fills its first held object again at version 1, which the page's
+/// cover does not reach. The page then commits with both held keys and no reply, and the host is lost with the later
+/// INSERT durable and no checkpoint behind it. The successor's replay applies no INSERT, so it drops that later entry.
+/// The sweep still asks for the object, and the retained set is short.
+///
+/// The set asks for both held objects, so it is short for a successor that serves the later entry as well, by the
+/// second one alone. The outage lasts twice its rounds, past the takeover's sweep.
+#[test]
+fn control_a_successor_that_drops_what_filled_a_serving_hold_again_behind_its_committed_page_fails()
+{
+    use crate::failover::records::CoveragePage;
+    let config = Config::serving_outage(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let mut script = config.scenario.episodes(false);
+    script[0].heal = Some(2 * FAULT_ROUNDS);
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        let mut held = Vec::new();
+        for refilled in [false, true] {
+            let pending = |live: &Live<'_>| {
+                let serving = live[LOST].as_ref().expect("the lost shard's tenure");
+                serving.storage.with_suffix(|log| log.pending_records())
+            };
+            while fleet.degraded.serving.holds.is_empty() || pending(live) != Ok(0) {
+                let since = fleet.round - fleet.host_start;
+                assert!(since < FAULT_ROUNDS, "premise: the records are durable");
+                fleet.episodes(live, slots)?;
+                let now_ns = fleet.round * ROUND_US * 1_000;
+                for serving in live.iter().flatten() {
+                    set_clock(serving.storage, &[Some(now_ns)]);
+                }
+                fleet.turn(live);
+            }
+            if refilled {
+                break;
+            }
+            let shard = fleet.cells[LOST].placement.shard.get();
+            let holds = fleet.degraded.serving.holds.iter();
+            held.extend(holds.filter(|hold| hold.shard == shard).map(|hold| hold.n));
+            let serving = live[LOST].as_mut().expect("the lost shard's tenure");
+            let (world, n) = (&mut fleet.cells[LOST].world, held[0]);
+            let later = readmitted::relabelled(n, 1);
+            let filled = readmitted::fill_as(world, serving, n, 1, later);
+            assert!(filled, "premise: the refill published");
+        }
+        let world = &fleet.cells[LOST].world;
+        let page = world.page_key(held[0]);
+        assert_eq!(page, world.page_key(held[1]), "premise: one page");
+        let mut client = crate::storage::store_tests::client(&world.records);
+        let stored = client.read::<CoveragePage>(page).expect("a stored page");
+        let tenure = live[LOST].as_ref().expect("the lost shard's tenure").tenure;
+        let fence = super::degraded::fence_of(tenure);
+        assert_eq!(stored.value().fence, fence, "premise: the tenure's page");
+        let covered = [held[0], held[1]].map(|n| (object_key(n), super::super::interval()));
+        let mut entries = stored.value().entries.clone();
+        entries.extend(crate::storage::page_coverage::encode_entries(&covered));
+        let value = CoveragePage {
+            entries,
+            ..stored.value().clone()
+        };
+        client.replace(&stored, value).expect("the page commits");
+        let lost = fleet.lose_host(live, fleet.cells[LOST].holder, hosts::Up::Down)?;
+        assert_eq!(lost, [LOST], "premise: the host held one shard");
+        fleet.open_loss(live, lost, hosts::Ends::Hosts)?;
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(DeltaReplayPlant::DropInserts)));
+        let ran = fleet.run_hosts(live, slots);
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        ran
+    });
+    let report = played.expect("a run inside the limits");
+    let short = Verdict::Fail(oracles::UNSERVED, "shard 6 served 5 of 7".into());
+    assert_eq!(report.verdicts.retained, short);
 }
 
 /// Root 1 of [`serving_latency_on`].
