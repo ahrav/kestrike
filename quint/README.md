@@ -4666,7 +4666,7 @@ excludes the entry in the model's load and in the code's (`excludedAt` reads
 | `Preserved` | The conjunction of the seven above: the state invariant TLC checks in every reachable state at the bound. |
 | `Retained` | Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss). |
 | `LossIsFaultLocal` | Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged. |
-| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. The code does not keep the last clause where the later fill follows an eviction and neither record reached the device: the earlier entry is loaded again, by `refillNeitherLanded` ([the restarts of a chain](#replay-through-the-restarts-of-a-chain)). The change that holds a fill back while the removal record of its key's former entry is not durable carries it. |
+| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. The code does not keep the last clause where the later fill follows an eviction and neither record reached the device: the earlier entry is loaded again, by `refillNeitherLanded` ([the restarts of a chain](#replay-through-the-restarts-of-a-chain)). That trace gives the schedule, and its replay shows what the load does with it; that the code admits the fill is read in the source, where `install` of `crates/kestrike/src/storage/publication.rs` looks for no pending removal of the key. The change that holds a fill back while the removal record of its key's former entry is not durable carries it. |
 | `RecoveredInstalled` | Recovery installs exactly the entries it reports recovered. |
 | `RefusalChangesNothing` | A refused fill, replacement, capture or tombstone leaves the state unchanged. |
 | `TenureUnique` | No tenure is issued twice, across store rollback and reopen included. |
@@ -5194,7 +5194,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
-| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal (not kept, by `refillNeitherLanded`; the change that gives the code that refusal carries it). `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
+| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal (not kept, on the schedule of `refillNeitherLanded`: that the code admits the fill is read in the source, where `install` of `crates/kestrike/src/storage/publication.rs` looks for no pending removal of the key, and the replay shows what the load does with it; the change that gives the code that refusal carries it). `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
 | `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights that waits on a record may return once the durable prefix and the store-acknowledged end pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The code returns the slot earlier in one case: where the record that the store acknowledged names a cut past that block, the cut ends the wait in the place of the store-acknowledged end; the checkpoint that the record names leaves the removed entry out, and a load replays no block below the cut. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -5854,8 +5854,9 @@ certified end of the tenure's own first suffix in that record does not pass the
 block or the record names no such suffix (`certain_end` of
 `crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
 of the cache: the checkpoint that the record names leaves the removed entry out,
-and a load replays no block below the cut, so the removed key misses and a later
-entry on the place is read as itself. Of a shared tail page, returning the slot
+and a load replays no block below the cut, so neither brings that entry back.
+Where no later entry of the key survives, the key misses; a later entry, of the
+key or on the place, is read as itself. Of a shared tail page, returning the slot
 releases its hold alone. The page unit is not reusable until its writer and all member holds
 have gone; a warm-load omission mark waits for acknowledgment of the replacement
 Publish or a Confirm that proves it committed. A page write ending in
@@ -6749,9 +6750,14 @@ stored end is the one from the load.
 
 Two of the traces fill a key whose former entry's removal record is not yet
 durable. The code admits that fill, which the rule of the preservation model
-forbids (not kept, by the second trace below; the change that holds such a fill
-back carries it): where both changes append a record,
-the refill's follows the removal's in the one journal. In `refillTombLanded` the
+forbids (not kept, on the schedule of the second trace below; the change that
+holds such a fill back carries it): where both changes append a record,
+the refill's follows the removal's in the one journal. That the code admits it is
+read in the source, where `install` of
+`crates/kestrike/src/storage/publication.rs` looks for no pending removal of the
+key. The traces give the schedule, and the replay shows what the load does with
+it: the driver makes no call for the fill, so the replay would stay green with a
+code that refused it. In `refillTombLanded` the
 removal's block landed alone: the load installs nothing and the key misses. In
 `refillNeitherLanded` neither block landed: the load installs the first entry
 again on its unit, and the second entry is not there. The replay compares the

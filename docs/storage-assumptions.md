@@ -488,8 +488,9 @@ acknowledged; one that waits on no record needs neither end. The code returns th
 the record that the store acknowledged names a cut past that block, the cut ends the wait, also where the certified
 end of the tenure's own first suffix in that record does not pass the block or the record names no such suffix
 (`certain_end` of `crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader of the cache: the
-checkpoint that the record names leaves the removed entry out, and a load replays no block below the cut, so the
-removed key misses and a later entry on the place is read as itself. Where the premise COMPLETED-LANDS-NO-LATER
+checkpoint that the record names leaves the removed entry out, and a load replays no block below the cut, so
+neither brings that entry back. Where no later entry of the key survives, the key misses; a later entry, of the
+key or on the place, is read as itself. Where the premise COMPLETED-LANDS-NO-LATER
 fails, a late landing can cost the later entry its hit, and that is not the whole loss: the consequences of
 [the decision on a payload unit's second use](decisions/2027-01-02-0030-payload-unit-used-again-with-no-barrier.md)
 name the rest. The record `stale-attempt-on-a-reused-extent-serves-no-byte` bounds the fault at the

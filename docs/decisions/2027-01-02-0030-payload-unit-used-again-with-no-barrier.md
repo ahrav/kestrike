@@ -20,8 +20,9 @@ certified end of the tenure's own first suffix in that record does not pass the
 block or the record names no such suffix (`certain_end` of
 `crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
 of the cache: the checkpoint that the record names leaves the removed entry
-out, and a load replays no block below the cut, so the removed key misses and
-a later entry on the place is read as itself. That is what the code does, and
+out, and a load replays no block below the cut, so neither brings that entry
+back. Where no later entry of the key survives, the key misses; a later entry,
+of the key or on the place, is read as itself. That is what the code does, and
 this file makes no rule of it.
 
 Of a shared tail page, returning the slot releases its hold alone. The
@@ -69,8 +70,10 @@ those cases.
 In both of those cases an old header lands, and they are not the whole loss. A
 late landing can leave the later entry's header and turn payload bytes alone:
 
-- A chunk whose checksum differs from the one that the header holds for it ends
-  the read behind the part that was verified, and that part is served.
+- Unless the read asks again, as it does for a last chunk checked with a copy
+  kept in memory, a chunk whose checksum differs from the one that the header
+  holds for it ends the read behind the part that was verified, and that part is
+  served.
 - Bytes that differ and have the same checksum as the header expects would be
   served: the read compares checksums and not bytes.
 - A second read of the same damage can lead maintenance to take the entry out.
