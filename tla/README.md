@@ -418,8 +418,10 @@ session's keys can send and no production code sends, and `Done`, the step
 taken in the named terminal stutters `Finished` and `Held`. Each row's note
 explains the pairing and records the differences between the model and the
 cited code that its reviewer found, which need not be all of them. A passing check shows that each cited item still equals the code
-its recorded digest covers. A digest can be pasted without reading the
-item, and no check enforces the reading; whether each pairing is right and
+its recorded digest covers, and that each action's definition, with each one
+that it reaches in its module, still equals the text its recorded digest covers.
+A digest can be pasted without reading the item or the definition, and
+no check enforces the reading; whether each pairing is right and
 whether the model matches the code stay outside the check.
 
 | Invariant | Guarantee |
