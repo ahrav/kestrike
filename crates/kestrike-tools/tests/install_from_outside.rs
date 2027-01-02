@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use crate::paths::tests::Scratch;
 use crate::restart::{bounded, shell_word};
+use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree as Held};
 use crate::rust_lane::{LIMIT, led_by};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable;
@@ -102,6 +103,27 @@ fn write(path: &Path, bytes: impl AsRef<[u8]>) {
 /// What a program wrote on standard error, for a failure's message. The bytes need not be UTF-8.
 fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The bytes of `file` under `directory`, a file that a script wrote or may have written: read by
+/// the tests' bounded reader, which takes a regular file of [`EVIDENCE_LIMIT`] bytes at the most
+/// and passes through no link on its way to it.
+#[track_caller]
+fn written(directory: &Path, file: &str) -> Vec<u8> {
+    Held::hold(directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .bytes(Path::new(file), EVIDENCE_LIMIT)
+}
+
+/// Holds the bytes `found` to `asked`, and shows both as text where they differ.
+#[track_caller]
+fn same(found: &[u8], asked: &[u8], what: &str) {
+    assert!(
+        found == asked,
+        "{what}\n found: {:?}\n asked: {:?}",
+        String::from_utf8_lossy(found),
+        String::from_utf8_lossy(asked)
+    );
 }
 
 /// A start of the program `name` for a case. Its `TMPDIR` is a directory of the case's scratch, so
@@ -596,6 +618,15 @@ impl<'a> Tree<'a> {
         ))
     }
 
+    /// The bytes of the install record as a call of `record` left it.
+    #[track_caller]
+    fn record(&self) -> Vec<u8> {
+        written(
+            &self.spdk_sys.join("src/generated/installs"),
+            &format!("{}-unknown-linux-gnu-native", self.machine),
+        )
+    }
+
     /// Writes the record as the generator writes one of an install whose include root is `root` and
     /// whose headers digest as `digest`, with no lineage, and returns its text.
     fn write_record(&self, root: &Path, digest: &str) -> String {
@@ -616,7 +647,8 @@ impl<'a> Tree<'a> {
     #[track_caller]
     fn record_takes(&self, prefix: &Path, stood: &str) {
         let held = build_record(prefix);
-        let expected = format!("{stood}{}", lineage(&held));
+        let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
+        let expected = format!("{stood}{}", lineage(lines));
         let ran = self.install_sh(&["record", shown(prefix)]);
         assert!(
             ran.status.success(),
@@ -624,18 +656,22 @@ impl<'a> Tree<'a> {
             prefix.display(),
             said(&ran)
         );
-        assert_eq!(
-            fs::read_to_string(self.record_file()).expect("the record reads"),
-            expected,
-            "record leaves the record's three lines and the lineage that the install at {} held \
-             ahead of the call",
-            prefix.display()
+        same(
+            &self.record(),
+            expected.as_bytes(),
+            &format!(
+                "record leaves the record's three lines and the lineage that the install at {} held \
+                 ahead of the call",
+                prefix.display()
+            ),
         );
-        assert_eq!(
-            build_record(prefix),
-            held,
-            "record leaves the build record of the install at {} as it stood",
-            prefix.display()
+        same(
+            &build_record(prefix),
+            &held,
+            &format!(
+                "record leaves the build record of the install at {} as it stood",
+                prefix.display()
+            ),
         );
     }
 
@@ -673,24 +709,26 @@ impl<'a> Tree<'a> {
             refusal.contains(install),
             "record does not name the install's digest {install}: {refusal}"
         );
-        assert_eq!(
-            fs::read_to_string(self.record_file()).expect("the record reads"),
-            stood,
-            "a refused install leaves the record as it was"
+        same(
+            &self.record(),
+            stood.as_bytes(),
+            "a refused install leaves the record as it was",
         );
-        assert_eq!(
-            build_record(prefix),
-            held,
-            "a refused install keeps its build record as it stood, at {}",
-            prefix.display()
+        same(
+            &build_record(prefix),
+            &held,
+            &format!(
+                "a refused install keeps its build record as it stood, at {}",
+                prefix.display()
+            ),
         );
     }
 }
 
-/// The text of the build record of the install at `prefix`.
-fn build_record(prefix: &Path) -> String {
-    fs::read_to_string(prefix.join("share/spdk-sys/build.txt"))
-        .expect("the install's build record reads")
+/// The bytes of the build record of the install at `prefix`.
+#[track_caller]
+fn build_record(prefix: &Path) -> Vec<u8> {
+    written(prefix, "share/spdk-sys/build.txt")
 }
 
 /// The lineage that a build record of the text `build` gives, which is two lines: its `Source` line
