@@ -190,9 +190,15 @@ impl Memory {
         self.refused
             .retain(|host, _| zone.binary_search(host).is_ok());
     }
+
+    /// Keeps the standing unserved alarms of the shards in `listed` only, so an outage behind a shard's return to the
+    /// directory begins an alarm of its own.
+    pub(crate) fn retain_unserved(&mut self, listed: &BTreeSet<Shard>) {
+        self.standing[at(ALARMS, Alarmed::Unserved)].retain(|shard, _| listed.contains(shard));
+    }
 }
 
-/// An alarm begins again only after 30 consecutive ticks without it.
+/// An alarm begins again only after 30 consecutive ticks without it, or behind `Memory::retain_unserved`.
 pub const CLEAR_TICKS: u64 = 30;
 /// A standing alarm qualifies for another counted beginning one hour after its last counted beginning.
 pub const STANDING_US: u64 = 3_600_000_000;

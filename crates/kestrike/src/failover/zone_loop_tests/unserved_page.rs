@@ -932,6 +932,73 @@ fn a_shard_that_leaves_the_directory_and_returns_counts_from_zero() {
     assert_eq!(counted, [0]);
 }
 
+/// The tick and the report period are 80 s. A report is silent past 6 * 80 = 480 s, and the bound is
+/// 63 + 900 + 2 * 480 = 1923 s, so 24 ticks count 1920 s inside it and 25 ticks count 2000 s past it. The owner's host
+/// has ended, and the loop refuses its report from tick 0 on. The last report that the loop accepted is 480 s old at
+/// tick 5 and 560 s old at tick 6, where the clock starts, so the page fires at tick 31. Each row gives tick 32 another
+/// directory. From tick 33 on the directory lists the shard, whose record names its standby as the owner, and that
+/// owner serves at tick 33 and on no later tick.
+///
+/// A directory that leaves the shard out ends its clock and its alarm: the second outage counts from tick 34, and its
+/// own alarm begins at tick 59, 28 ticks behind the first page. Behind a directory that does not read, and behind one
+/// that lists the shard, the count is past the bound at tick 34 already, and the first alarm stands.
+#[test]
+fn an_outage_behind_a_directory_that_leaves_the_shard_out_begins_an_alarm_of_its_own() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Next {
+        LeavesOut,
+        Unread,
+        Lists,
+    }
+    const PAGED: usize = 6 + 25;
+    const BACK: usize = PAGED + 2;
+    const AGAIN: usize = BACK + 1 + 25;
+    const READ: [usize; 6] = [PAGED - 1, PAGED, BACK, BACK + 1, AGAIN - 1, AGAIN];
+    // The alarms and the beginnings at each tick of `READ`, then the pages.
+    #[rustfmt::skip]
+    let rows = [
+        (Next::LeavesOut, [[0, 0], [1, 1], [1, 1], [1, 1], [1, 1], [2, 2]], 2),
+        (Next::Unread, [[0, 0], [1, 1], [1, 1], [2, 1], [26, 1], [27, 1]], 1),
+        (Next::Lists, [[0, 0], [1, 1], [2, 1], [3, 1], [27, 1], [28, 1]], 1),
+    ];
+    for (next, expected, pages) in rows {
+        let mut config = super::config::config_of(8);
+        (config.tick_us, config.report_period_us) = (80 * S, 80 * S);
+        let mut cell = served(Cell::with(6, 1, true, config.validate().unwrap()));
+        let owner = cell.shard(1).owner;
+        cell.lose(owner.get());
+        let mut parts = Vec::new();
+        for at in 0..=AGAIN {
+            // `acted` advances `now_us` by 10 s, and this zone's tick is 80 s.
+            cell.now_us += 70 * S;
+            cell.fixture.world.reports.get_mut(&owner).unwrap()[5] += 1;
+            if at == PAGED + 1 || at == BACK {
+                let listing = cell.fixture.listing.as_mut().unwrap();
+                let out = at != BACK && next == Next::LeavesOut;
+                let shards = (!out).then(|| super::directory::shard_entry(1));
+                listing.version += 1;
+                listing.shards = shards.into_iter().collect();
+            }
+            if at == BACK {
+                plant_shard(&cell, 1, |record| {
+                    record.owner = record.standby.take().unwrap();
+                    record.attempts += 1;
+                });
+            }
+            let stopped: &[u32] = if at > BACK { &[1] } else { &[] };
+            let tick = match next == Next::Unread && at == PAGED + 1 {
+                true => Unread::Directory.ticked(&mut cell),
+                false => ticked(&mut cell, stopped),
+            };
+            parts.push(tick.part);
+        }
+        let counts = READ.map(|at| events(&parts[at], Alarmed::Unserved));
+        assert_eq!(counts, expected, "{next:?}, ticks {READ:?}");
+        fires_first_at(UNSERVED, &parts, PAGED);
+        assert_eq!(fired_on_parts(UNSERVED, &parts), pages, "{next:?}");
+    }
+}
+
 #[test]
 fn a_shard_whose_owner_the_directory_leaves_out_pages_at_the_bound() {
     let mut cell = served_cell(1);
@@ -1031,8 +1098,9 @@ fn a_shard_whose_volume_record_does_not_read_pages_at_the_bound_once_its_owner_s
     fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
 }
 
-/// The loop refuses the owner's last report for its schema, on every tick from the one ahead of the loss. Beside the
-/// running host the refused report stops the clock.
+/// The loop refuses each report of the owner for its schema. Beside the running host a refused report stops the clock.
+/// The host ends behind 218 refused ticks of 10 s, and its last accepted report is then older than the silent window of
+/// 60 s, so the host is gone at tick 218 already. The bound of 1083 s passes 109 ticks behind it, at tick 327.
 #[test]
 fn a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host_is_gone() {
     let mut cell = served_cell(1);
@@ -1057,8 +1125,8 @@ fn a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host
         parts.push(tick.part);
     }
     assert_eq!(cell.shard(1).owner, owner);
-    let first = first.expect("the owner's host reads lost and down");
-    fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+    assert_eq!(first, Some(218), "the owner's host reads lost and down");
+    fires_first_at(UNSERVED, &parts, 327);
 }
 
 /// The loop refuses each report of the owner, whose instance runs with its status checks impaired. Each row gives the

@@ -21,27 +21,30 @@ answered, and at any other it counts nothing. A refused report is no answer.
 An answer that no report stands is an answer: the clock then counts for an
 owner of whom no report was ever seen. A survey can tell where
 `Observation::answered` is set on it, that is where it reads the census and
-the store answers each of its reads for a listed shard and for the volumes
-of the listed shards, and where, of the listed shards whose records it read
-whole, a live attach entry of an active volume's record binds an instance.
-The reads of its count of unnamed volumes, of its pass over the directory's
-disks and of its restart read stand outside that value. Where such an entry
-binds one, the table is this zone's where the directory lists one of those
-instances in the zone, and another fleet's where it lists none. On every
-other survey the last such reading stands, and a run starts with none. That
-is a survey none of whose active volumes' records decodes, one whose shards
-have no record, one whose live attach entries bind no instance, and one with
-such a read unanswered. Two limits follow. On the zone's own table too, at a
-loop time at which no read of the owner's report was answered, the clock of
-a gone host's shard stands still until one survey of the run has read the
-table as this zone's. And where the table is another fleet's and the last
-such reading ahead of a shard's listing was as this zone's, that shard
-counts and can page as this zone's would, where every survey from the
-listing on keeps it listed, reads the census and the shard's own record,
-finds the host listed under its owner's number gone and gets no answer for
-its active volume. A failed read of the census names no owner at all, and a
-failed read of a shard's own record names none for that shard, so no clock
-of the kind runs on it.
+the store answers each of its reads for a listed shard, for the volumes of
+the listed shards and for its judgment of their volumes, the lookup of a
+receipt whose shard has left the directory and of a volume that no listed
+shard names among them, and where, of the listed shards whose records it
+read whole, a live attach entry of an active volume's record binds an
+instance. The reads of its separate count of unnamed volumes, of its pass
+over the directory's disks and of its restart read stand outside that value.
+Where such an entry binds one, the table is this zone's where the directory
+lists one of those instances in the zone, and another fleet's where it lists
+none. On every other survey the last such reading stands, and a run starts
+with none. That is a survey none of whose active volumes' records decodes,
+one whose shards have no record, one whose live attach entries bind no
+instance, and one with a read that `Observation::answered` holds left
+unanswered. Two limits follow. On the zone's own table too, at a loop time
+at which no read of the owner's report was answered, the clock of a gone
+host's shard stands still until one survey of the run has read the table as
+this zone's. And where the table is another fleet's and the last such
+reading ahead of a shard's listing was as this zone's, that shard counts and
+can page as this zone's would, where every survey from the listing on keeps
+it listed, reads the census and the shard's own record, finds the host
+listed under its owner's number gone and gets no answer for its active
+volume. A failed read of the census names no owner at all, and a failed read
+of a shard's own record names none for that shard, so no clock of the kind
+runs on it.
 
 Before this, a last report that the loop refused stopped the clock for as
 long as nobody replaced it. A host whose instance has ended writes no later

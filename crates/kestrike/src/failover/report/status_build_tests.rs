@@ -3257,6 +3257,25 @@ fn an_alarm_that_flaps_each_tick_begins_once_and_one_behind_thirty_clear_ticks_b
     assert_eq!(pages(&|_| false), 0);
 }
 
+/// Shards 1 and 2 raise each reason on tick 1 and again on tick 3, and the directory between the two lists shard 2
+/// alone. Each reason begins once a shard on tick 1, and only the unserved alarm of shard 1 begins again on tick 3.
+#[test]
+fn a_directory_that_leaves_a_shard_out_ends_its_unserved_alarm_and_no_other_standing_alarm() {
+    let mut memory = Memory::default();
+    let begun = |memory: &mut Memory, tick: u64| {
+        for number in [1, 2] {
+            for &reason in crate::failover::report::status::ALARMS {
+                memory.alarmed((reason, shard(number)), (tick, tick * 10_000_000), true);
+            }
+        }
+        memory.events.begun
+    };
+    let reasons = "foreign, fence and unserved";
+    assert_eq!(begun(&mut memory, 1), [2, 2, 2], "{reasons}");
+    memory.retain_unserved(&BTreeSet::from([shard(2)]));
+    assert_eq!(begun(&mut memory, 3), [2, 2, 3], "{reasons}");
+}
+
 fn unfenced_part(
     hosts: &[HostView],
     shards: &[(ShardStatus, Option<ShardRecords>)],

@@ -391,21 +391,24 @@ shard, and hears nothing of it while its clock stands still.
   ([refused reports](../../agents/reconciler.md#refused-reports)):
   `part.events.refused` rises once for a run of equal refused reports, names no host and counts no `Duplicate`. No
   printed field shows a failed read of the owner's report: `complete.reports` false says that the read of some host's
-  report failed, and names none. A document with none of these signs and `complete.reports` true read the shard, and
-  the count stands still because it read the shard served. Read on until it reads null, and pass no row on a number that
-  stands. In a service with no source of host reports, as the reconciler service of this tree, no survey reads a shard
-  served. Behind a takeover by another host `unserved_us` and `unserved_past` keep their last readings there, as long as
-  the same run and directory keep the shard and its new owner is not gone, so no null can come. Read on there as well
-  until this step's Timeout ends, and use that time: take a row that reads `OwnerUnknown` on either document through
-  step 2, and for each other row read the shard record and take [the serving check](README.md#the-serving-check) of the
-  owner that it names, by reports read apart from this service and whatever the row's class. Its outcome is evidence
-  beside the two documents and passes no row: also where the check passes, this step does not. The shard stays with the
-  runbook of step 2 where that runbook holds it, and takes the Deviation in every other case. Its row stays open until a
-  document of another run or `directory_version` stands and the Deviation passes it. Pass no row whose `state` reads
-  `OwnerUnknown` on either document: the loop reads that owner's host other than live, also on the surveys that still
-  hold its last report fresh, so take the row through step 2 by the table's line of that state. A served shard can read
-  another class than `Served`: an impaired or lost volume, a replacement and a retirement request each fix the class of
-  the row. This step then passes, and the runbook of step 2 still holds the volume.
+  report failed, and names none. Where the owner's host is not gone, a document with none of these signs and
+  `complete.reports` true read the shard, and the count stands still because it read the shard served. Where that host
+  is gone, a survey that judges the shard raises the count, so a count that stands still says that none judged it and
+  nothing of its service; no field shows that either, and while no survey of the run has read the store table as this
+  zone's it goes on so. Read on until it reads null, and pass no row on a number that stands. In a service with no
+  source of host reports, as the reconciler service of this tree, no survey reads a shard served. Behind a takeover by
+  another host `unserved_us` and `unserved_past` keep their last readings there, as long as the same run and directory
+  keep the shard and its new owner is not gone, so no null can come. Read on there as well until this step's Timeout
+  ends, and use that time: take a row that reads `OwnerUnknown` on either document through step 2, and for each other
+  row read the shard record and take [the serving check](README.md#the-serving-check) of the owner that it names, by
+  reports read apart from this service and whatever the row's class. Its outcome is evidence beside the two documents
+  and passes no row: also where the check passes, this step does not. The shard stays with the runbook of step 2 where
+  that runbook holds it, and takes the Deviation in every other case. Its row stays open until a document of another run
+  or `directory_version` stands and the Deviation passes it. Pass no row whose `state` reads `OwnerUnknown` on either
+  document: the loop reads that owner's host other than live, also on the surveys that still hold its last report fresh,
+  so take the row through step 2 by the table's line of that state. A served shard can read another class than `Served`:
+  an impaired or lost volume, a replacement and a retirement request each fix the class of the row. This step then
+  passes, and the runbook of step 2 still holds the volume.
 - **Timeout:** 32 periods from the first document that reads the shard served, a period being the longer of `tick_us`
   and `report_period_us`: 320 s at the defaults. In a service with no source of host reports no document reads the shard
   served, so there the time counts from the first of this step's two documents. At its end a row that has not read null

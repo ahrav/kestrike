@@ -68,8 +68,8 @@ impl Clocks {
 
     /// `warming` leaves every clock as it stands. `foreign` says that the last conclusive reading of the store table, a
     /// `Some` of [`Observation::records_foreign`], was as another fleet's, or that the run has none yet: the host that
-    /// the directory lists under an owner's number can then be another host than the owner, so a survey whose read of
-    /// the owner's report failed or was refused counts nothing for it.
+    /// the directory lists under an owner's number can then be another host than the owner, so a survey counts nothing
+    /// for it unless the loop holds a report-read stamp for that owner equal to the survey's loop time.
     pub(super) fn survey(
         &mut self,
         observation: &Observation,

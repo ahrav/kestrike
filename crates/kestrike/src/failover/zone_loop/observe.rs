@@ -890,6 +890,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // A shard the directory omits keeps no fence and no first clean listing of reclaim's: each pair of
         // listings that ends a fence or releases an ended entry starts behind the shard's return.
         self.unnamed(&named);
+        self.telemetry.retain_unserved(&named);
         let zone = directory.zone();
         self.reports.track(&directory, now_us);
         self.reports.ran_over(over_us);
