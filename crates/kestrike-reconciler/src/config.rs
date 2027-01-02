@@ -3,7 +3,8 @@
 //! `zone_loop::config::ZoneConfig`. Each `ZoneConfig` timer and limit is optional: an absent one takes its owner
 //! default, a present one must hold a value of its type (`null` is refused), and the census cap defaults to the
 //! directory's shard count at load. An absent `debt_max_us` is `debt_max_default` of the `detach_settle_us` in
-//! force. [`load`] rejects unknown fields, reads the
+//! force. An optional `bound` states the store table and the directory version the file is for, each part in
+//! its form ([`crate::bound`]). [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
 //! and value passed. The service reads this file and the status key file once, at its start. The words that make
@@ -37,6 +38,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
+use crate::bound::{Bound, BoundFile};
 use crate::change::Keyed;
 use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
@@ -433,6 +435,8 @@ macro_rules! config_file {
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
             host_hold: Option<Object<FractionFile>>,
+            #[serde(default, deserialize_with = "present")]
+            bound: Option<Object<BoundFile>>,
         }
 
         impl ConfigFile {
@@ -490,6 +494,18 @@ config_file! {
     calls_per_tick: u32,
 }
 
+impl ConfigFile {
+    /// The `bound` member with each part in its form, `None` for a file that states none.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Value`] with the name of the first part outside its form, as `bound.table_id`.
+    fn bound(&self) -> Result<Option<Bound>, ConfigError> {
+        let stated = |Object(bound): &Object<BoundFile>| bound.stated();
+        (self.bound.as_ref().map(stated).transpose()).map_err(ConfigError::Value)
+    }
+}
+
 /// A DynamoDB table name: 3 to 255 bytes of ASCII letters, digits, `_`, `-` and `.`.
 fn table_name(name: &str) -> bool {
     (3..=255).contains(&name.len())
@@ -543,6 +559,7 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let parsed = parse(&bytes)?;
     printable("state", &parsed.state)?;
     printable("directory", &parsed.directory)?;
+    parsed.bound()?;
     Ok(Target {
         zone: Zone(parsed.zone),
         directory: parsed.directory,
@@ -588,7 +605,8 @@ pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, Con
 ///
 /// The first failed check, in order: the file read ([`ConfigError::File`]), the `format` field, read alone
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
-/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the directory
+/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values and each part of `bound`
+/// ([`ConfigError::Value`]), the directory
 /// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
 /// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
@@ -631,6 +649,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
     printable("directory", &parsed.directory)?;
     printable("status_key", &parsed.status_key)?;
+    parsed.bound()?;
     let directory_file: fn(&Path, FileError) -> ConfigError =
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)

@@ -1052,3 +1052,110 @@ fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
     );
     assert_eq!(loaded(1_000), Ok(1_000));
 }
+
+/// A `bound` of made-up values that fits no read of the fixture's directory file but its version, 1: the cases
+/// below state one part otherwise, or leave one out.
+fn bound() -> serde_json::Value {
+    json!({
+        "table_id": "0a1b2c3d-1111-4222-8333-0123456789ab",
+        "table_account": "123456789012",
+        "table_region": "zz-fixture-1",
+        "directory_version": 1,
+        "directory_sha256": "5d41402abc4b2a76b9719d911017c5925d41402abc4b2a76b9719d911017c592",
+    })
+}
+
+const PARTS: [&str; 5] = [
+    "table_id",
+    "table_account",
+    "table_region",
+    "directory_version",
+    "directory_sha256",
+];
+
+/// Every part of `bound` has to be there: a member that lacks one is refused with `missing field` and that
+/// part's name, by the loader of `run` and by the loader of `check`, and a member that holds a further part is
+/// refused by that part's name. A parser that gave an absent part a default would load each of the five files.
+#[test]
+fn a_bound_that_lacks_a_part_or_holds_a_further_one_is_refused_by_the_part_s_name() {
+    let scratch = Scratch::new("bound-half");
+    for part in PARTS {
+        let path = scratch.config(|config| {
+            config["bound"] = bound();
+            config["bound"].as_object_mut().unwrap().remove(part);
+        });
+        for error in refusals(&path) {
+            let text = error.to_string();
+            let named = format!("configuration file: missing field `{part}` at line 1 column ");
+            assert!(
+                matches!(error, ConfigError::Syntax(_)) && text.starts_with(&named),
+                "{part}: {text}"
+            );
+        }
+    }
+    let path = scratch.config(|config| {
+        config["bound"] = bound();
+        config["bound"]["zone"] = json!(1);
+    });
+    for error in refusals(&path) {
+        let text = error.to_string();
+        assert!(text.contains("unknown field `zone`"), "{text}");
+    }
+}
+
+/// Each part of `bound` has one form, and a value outside it is refused by the part's name, whatever its JSON
+/// type, by both loaders: a `TableId` in the form a run prints, an account of twelve decimal digits, a region
+/// in the form of `region`, a version that is an unsigned integer, and a digest of 64 lowercase hexadecimal
+/// digits. The last file states every part in its form and loads.
+#[test]
+fn a_bound_part_of_another_form_is_refused_by_the_part_s_name() {
+    let scratch = Scratch::new("bound-forms");
+    for (part, value) in [
+        ("table_id", json!(7)),
+        ("table_id", json!(null)),
+        ("table_id", json!("")),
+        ("table_id", json!("0A1B2C3D-1111-4222-8333-0123456789AB")),
+        ("table_id", json!("0a1b2c3d11114222833301234567 89ab")),
+        ("table_id", json!("0a1b2c3d-1111-4222-8333-0123456789abc")),
+        ("table_id", json!("0a1b2c3d-1111-4222-83330-123456789ab")),
+        ("table_id", json!("0a1b2c3g-1111-4222-8333-0123456789ab")),
+        ("table_account", json!(123_456_789_012_u64)),
+        ("table_account", json!("12345678901")),
+        ("table_account", json!("1234567890123")),
+        ("table_account", json!("12345678901a")),
+        ("table_account", json!("１２３４５６７８９０１２")),
+        ("table_region", json!("ZZ-FIXTURE-1")),
+        ("table_region", json!("")),
+        ("table_region", json!(["zz-fixture-1"])),
+        ("directory_version", json!("1")),
+        ("directory_version", json!(-1)),
+        ("directory_version", json!(1.5)),
+        ("directory_version", json!(null)),
+        (
+            "directory_sha256",
+            json!("5D41402ABC4B2A76B9719D911017C5925D41402ABC4B2A76B9719D911017C592"),
+        ),
+        (
+            "directory_sha256",
+            json!("5d41402abc4b2a76b9719d911017c592"),
+        ),
+        ("directory_sha256", json!(5)),
+    ] {
+        let path = scratch.config(|config| {
+            config["bound"] = bound();
+            config["bound"][part] = value.clone();
+        });
+        let named = format!("configuration field \"bound.{part}\": invalid value");
+        for error in refusals(&path) {
+            assert!(
+                matches!(error, ConfigError::Value(_)) && error.to_string() == named,
+                "{part} {value}: {error}"
+            );
+        }
+    }
+    let path = scratch.config(|config| {
+        config["bound"] = bound();
+        config["bound"]["directory_version"] = json!(0);
+    });
+    assert!(load(&path).is_ok() && target(&path).is_ok());
+}

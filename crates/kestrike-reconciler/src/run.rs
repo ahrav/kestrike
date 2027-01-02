@@ -43,7 +43,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::HeldDirectory;
 use kestrike::failover::reconcile::Reconciler;
-use kestrike::failover::records::{CodecError, Namespace};
+use kestrike::failover::records::CodecError;
 use kestrike::failover::report::status::{StatusWriter, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::ZoneLoop;
@@ -56,6 +56,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
 use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
+use crate::bound::table_id;
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
@@ -236,18 +237,6 @@ const READ_US: u64 = {
 /// Clock readings count as tick progress when their interval is at most two read deadlines and one tick period.
 fn late_us(tick_us: u64) -> u64 {
     READ_US.saturating_mul(2).saturating_add(tick_us)
-}
-
-fn table_id(instance: Namespace) -> String {
-    let id = u128::from_be_bytes(instance.bytes());
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        id >> 96,
-        (id >> 80) & 0xffff,
-        (id >> 64) & 0xffff,
-        (id >> 48) & 0xffff,
-        id & 0xffff_ffff_ffff
-    )
 }
 
 /// Microseconds on `clock` since `origin`.
