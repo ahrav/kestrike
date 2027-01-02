@@ -681,13 +681,44 @@ fn status_lines(scratch: &Scratch) -> Vec<String> {
 
 /// Waits up to 60 s for a status line after the first `after` lines that `holds` accepts, and returns its index.
 fn await_line(scratch: &Scratch, after: usize, holds: impl Fn(&str) -> bool) -> usize {
+    await_line_of(scratch, None, after, holds)
+}
+
+/// [`await_line`] for a run whose `child` the caller names. With a child the poll also ends, with no such line,
+/// once the child has ended, and its words name what it saw and no cause: the count of the status lines, the
+/// child's exit where it has ended, and the end of the file `stderr` of the scratch directory, which is the
+/// child's error stream where the child was started with that file.
+fn await_line_of(
+    scratch: &Scratch,
+    mut child: Option<&mut ServiceChild>,
+    after: usize,
+    holds: impl Fn(&str) -> bool,
+) -> usize {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
+        let ended = child.as_mut().and_then(|child| child.0.try_wait().unwrap());
         let lines = status_lines(scratch);
         if let Some(at) = (after..lines.len()).find(|&at| holds(&lines[at])) {
             return at;
         }
-        assert!(Instant::now() < until, "no such status line in {lines:?}");
+        let seen = || {
+            if child.is_none() {
+                return String::new();
+            }
+            let exit = ended.map_or("has not ended".to_owned(), |exit| format!("ended, {exit}"));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap_or_default();
+            let log: Vec<&str> = log.lines().collect();
+            let tail = log[log.len().saturating_sub(8)..].join("\n");
+            let (count, path) = (lines.len(), scratch.path().display());
+            format!(
+                ": {count} status lines; the child of {path} {exit}; its error stream ends:\n{tail}"
+            )
+        };
+        assert!(
+            ended.is_none() && Instant::now() < until,
+            "no such status line in {lines:?}{}",
+            seen()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
