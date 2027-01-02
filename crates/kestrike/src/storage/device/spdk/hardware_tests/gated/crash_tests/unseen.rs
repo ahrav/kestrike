@@ -8,7 +8,7 @@ use super::super::commands::ended_clean;
 use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::owner_tests::shard_read;
 use super::super::pass::Removal;
-use super::super::unseen::{PageWrite, Side, replied};
+use super::super::unseen::{Adopted, PageWrite, Side, replied};
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::failover::retire::Target;
@@ -531,4 +531,81 @@ fn an_acknowledgment_ahead_of_the_relay_closes_the_fill_s_word_and_each_other_re
             "{act:?} {said:?}"
         );
     }
+}
+
+/// Start 1 holds at `side` under a `fill` and is killed there, and `judge` runs beside start 2, which opens warm, with
+/// the entry that its owner wrote.
+fn judged<T: Send>(
+    cycle: &Cycle,
+    side: Side,
+    judge: impl FnOnce(&Record, &Adopted) -> T + Send,
+) -> T {
+    let (given, exercise, dir) = (given(side), &cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let of = (&mut rig, &mut doubled);
+    let (_, ((exit, out), live), _) =
+        tenure_as(cycle, of, (1, &given), untouched(), &THREADED, |kill| {
+            driven(exercise, &given, kill)
+        });
+    assert_eq!(
+        (exit, live),
+        (0, true),
+        "the hold stood as the fill waited: {out}"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        KEYS,
+        "no row of the invalidation"
+    );
+    let record = cycle.record(1).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (base, plain) = (cycle.base(), Given::default());
+    let (second, judged, _) = tenure(cycle, (&mut rig, &mut doubled), (2, &plain), |_| {
+        let entry = recorded(dir, Adopted::KIND, 2, base).unwrap();
+        judge(
+            &record,
+            &entry.expect("the entry stands ahead of the socket"),
+        )
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    judged
+}
+
+/// The session that the open record of start `ordinal` names.
+fn stated_session(dir: &Path, ordinal: u64) -> u64 {
+    let text = state::read(dir, &record_name("open", ordinal))
+        .unwrap()
+        .unwrap();
+    let open: Value = serde_json::from_str(text.trim_end()).unwrap();
+    open["session"].as_u64().unwrap()
+}
+
+/// What the page of the store holds for the key behind the second start, by the page's codec alone, is what that
+/// start's recovery adopted: nothing where the write was never made, and the version where it committed.
+#[test]
+fn the_next_owner_records_what_its_recovery_adopted_behind_a_kill_at_each_side() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::the_next_owner_records_what_its_recovery_adopted_behind_a_kill_at_each_side";
+    crate::exact_child::run(id, CHILD, || {
+        for side in SIDES {
+            let cycle = Cycle::new();
+            let dir = cycle.dir();
+            let (removal, entry, session) = judged(&cycle, side, |record, entry| {
+                let removal = record.page_write.unwrap().removal;
+                (removal, entry.clone(), stated_session(dir, 2))
+            });
+            let named = (entry.session, entry.earlier, entry.key, entry.version);
+            assert_eq!(named, (session, 1, removal.key, removal.version));
+            assert_eq!(entry.intervals, entries(&page(&cycle), removal.key));
+            let holds = |[low, high]: &[u64; 2]| (*low..=*high).contains(&removal.version);
+            let held = entry.intervals.iter().any(holds);
+            assert_eq!(
+                (held, entry.excludes),
+                (side == Side::Behind, held),
+                "{entry:?}"
+            );
+        }
+    });
 }

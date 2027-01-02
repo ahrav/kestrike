@@ -58,7 +58,7 @@ use super::super::cell::state;
 use super::instant::Instant as State;
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
-use super::pass::{Order, Pass, Passing, Stage};
+use super::pass::{Order, Pass, Passing, Removal, Stage};
 use super::takeover::{Form, TAKEOVER};
 use super::unseen::{PageWrite, Side, Unseen};
 use crate::storage::checkpoint::LostTries;
@@ -1400,6 +1400,15 @@ pub(super) fn lane_ends() {
     });
 }
 
+/// The start that the thread's tenure stands behind and the invalidation that its owner's record shows held at a page
+/// write, where it shows one.
+pub(super) fn behind_unseen() -> Option<(u64, Removal)> {
+    WATCH.with_borrow(|watch| {
+        let earlier = watch.as_ref()?.earlier.as_ref()?;
+        Some((earlier.ordinal, earlier.removal?))
+    })
+}
+
 #[cfg(test)]
 pub(super) fn watched() -> Option<u64> {
     WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.ordinal))
@@ -1431,10 +1440,12 @@ pub(crate) fn parked() -> Box<dyn FnMut()> {
     })
 }
 
-/// The earlier start a tenure stands behind, with the device byte ranges that start's record names.
+/// The earlier start a tenure stands behind, with the device byte ranges that start's record names and the
+/// invalidation that it shows held at a page write.
 struct Earlier {
     ordinal: u64,
     ranges: Vec<Range<u64>>,
+    removal: Option<Removal>,
 }
 
 /// The watch of one gated tenure. It counts the acts the wire took and the owner acknowledged, answers a
@@ -1508,10 +1519,14 @@ impl Watch {
                     return Err(format!("{name} names a range that is empty or reversed"));
                 }
                 let held = record.filter(|record| record.ask.is_none());
+                let removal = (held.as_ref())
+                    .and_then(|record| record.page_write)
+                    .map(|write| write.removal);
                 let ranges = held.map(|record| record.ranges).unwrap_or_default();
                 Some(Earlier {
                     ordinal: before,
                     ranges: ranges.iter().map(|[start, end]| *start..*end).collect(),
+                    removal,
                 })
             }
         };

@@ -2500,6 +2500,13 @@ where
                             }
                         };
                         let _ = scope.recovered.set(recovery);
+                        let of = (scope.run.as_str(), scope.cycle, scope.ordinal);
+                        let coverage = owner.coverage_mut().and_then(|fencing| fencing.coverage());
+                        let first =
+                            |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::First);
+                        if let Err(why) = super::unseen::adopted(of, session.1, coverage, first) {
+                            return Some(Exit::Fault(why));
+                        }
                     }
                     let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {

@@ -1,5 +1,5 @@
-//! The hold of the store lane at the page write of an invalidation whose reply the owner has not seen, and what a
-//! fill behind such a
+//! The hold of the store lane at the page write of an invalidation whose reply the owner has not seen, the record
+//! of the coverage that the next start adopted, and what a fill behind such a
 //! hold takes its reply for.
 //!
 //! Invariants:
@@ -13,6 +13,8 @@
 //! - OWNER-SERVES: a hold stops the store lane's thread alone. Nothing releases it but the tenure's end, ahead of
 //!   the lane's join, which unwinds the held job: a write that was held ahead of its request is never made, and one
 //!   held behind it gives the owner no completion.
+//! - ADOPTED-AHEAD-OF-SERVICE: the owner of a start behind such a hold records what its recovery adopted for the
+//!   key on its first serving turn, ahead of the socket's bind, and no later reading of the store takes its place.
 
 use std::num::NonZeroU16;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -21,10 +23,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::super::cell::channel::{Call, Replied, Reply};
+use super::super::cell::exercise::record_name;
 use super::super::cell::measure::inside;
 use super::super::cell::ops::{Op, Request, key_bytes};
+use super::super::cell::owner::FORM;
 use super::crash::{Shared, Word, window};
-use super::instants::{Flight, Turn};
+use super::instants::{self, Flight, Turn, line};
 use super::pass::{Removal, Removals};
 use crate::failover::records::CoveragePage;
 use crate::host::lane::{LANE_HOOK, PAGE_ASK, Point};
@@ -267,6 +271,70 @@ impl Unseen {
             removal: self.removals.stated(persisted)?,
         })
     }
+}
+
+/// The record `cell-adopted.<ordinal>` of a start behind an interrupted one whose record shows a hold at a page write:
+/// the invalidation that record names, and what the coverage that this start's recovery adopted holds of it. The
+/// owner reads it on its first serving turn. `intervals` holds the key's intervals, each from its lowest version to
+/// its highest, and none where the coverage holds none. `excludes` is whether the coverage excludes the version,
+/// which a saturated page does with no interval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Adopted {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    pub(crate) session: u64,
+    pub(crate) earlier: u64,
+    pub(crate) key: u64,
+    pub(crate) version: u64,
+    pub(crate) intervals: Vec<[u64; 2]>,
+    pub(crate) excludes: bool,
+}
+
+impl Adopted {
+    pub(super) const KIND: &'static str = "adopted";
+}
+
+/// `adopted` publishes the record of what `coverage` holds of the invalidation that the earlier start of the calling
+/// thread's tenure held at a page write, and nothing for a tenure behind no such hold. `coverage` is the one that the
+/// recovery of start `ordinal` adopted, `None` where the owner holds none.
+///
+/// # Errors
+///
+/// A text for an owner with no coverage and for a record that `publish` refused.
+pub(super) fn adopted(
+    (run, cycle, ordinal): (&str, u64, u64),
+    session: u64,
+    coverage: Option<&Coverage>,
+    publish: impl FnOnce(&str, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let Some((earlier, removal)) = instants::behind_unseen() else {
+        return Ok(());
+    };
+    let coverage = coverage.ok_or("adopted record: the owner holds no coverage")?;
+    let (key, version) = (key_bytes(removal.key), CacheVersion(removal.version));
+    let intervals = coverage.intervals_of(&key).into_iter();
+    let record = Adopted {
+        form: FORM,
+        run: run.to_owned(),
+        cycle,
+        ordinal,
+        session,
+        earlier,
+        key: removal.key,
+        version: removal.version,
+        intervals: intervals
+            .map(|interval| [interval.low().0, interval.high().0])
+            .collect(),
+        excludes: coverage.excludes(&key, version),
+    };
+    publish(
+        &record_name(Adopted::KIND, ordinal),
+        line(&record).as_bytes(),
+    )
+    .map_err(|error| format!("adopted record {:?}", error.kind()))
 }
 
 /// How often a fill behind a relayed hold asks whether its owner still answers.

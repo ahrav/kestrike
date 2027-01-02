@@ -942,7 +942,9 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// record, at the first fill or invalidation it ends; the pending, fence, overwrite and readback records, which a
 /// gated owner's recording disk writes when a command asks, behind an accepted open, and the late record, which that
 /// disk writes with no ask of its own as the tenure hands its driver back ([`DISK`]); the
-/// instant record, which a serving gated owner writes at its hold or at a command's ask; the loaded record, which
+/// instant record, which a serving gated owner writes at its hold or at a command's ask; the adopted record, which a
+/// gated owner behind a start that held at a page write writes on its first serving turn, ahead of its loaded and open
+/// records, with what the coverage that its recovery adopted holds of that page's invalidation; the loaded record, which
 /// each gated owner writes ahead of its accepted open, with the checkpoint that its warm load was given; the successor
 /// record, which an owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the
 /// returned record of an owner whose volume another host took over, behind its tenure's return; the gated record,
@@ -952,8 +954,8 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
 /// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
 /// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
-/// same seventeen beside the tenure record.
-pub(crate) const OWNED: [&str; 17] = [
+/// same eighteen beside the tenure record.
+pub(crate) const OWNED: [&str; 18] = [
     "open",
     "ready",
     "took",
@@ -965,6 +967,7 @@ pub(crate) const OWNED: [&str; 17] = [
     "readback",
     "late",
     "instant",
+    "adopted",
     "loaded",
     "successor",
     "returned",
