@@ -5962,17 +5962,21 @@ fn a_line_to_a_terminal_that_stops_background_writers_goes_out_and_stops_no_writ
     });
 }
 
-/// Whether `reached` became true inside [`DEADLINE`], asked once a
-/// millisecond.
-pub(crate) fn reaches(mut reached: impl FnMut() -> bool) -> bool {
+/// Whether `reached` became true inside `bound`, asked once a millisecond.
+pub(crate) fn reaches_within(bound: Duration, mut reached: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
     while !reached() {
-        if began.elapsed() >= DEADLINE {
+        if began.elapsed() >= bound {
             return false;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     true
+}
+
+/// [`reaches_within`] at [`DEADLINE`].
+pub(crate) fn reaches(reached: impl FnMut() -> bool) -> bool {
+    reaches_within(DEADLINE, reached)
 }
 
 /// The signals a write can be answered with, which a lines' helper and a
@@ -6160,13 +6164,45 @@ impl Drop for Handed {
     }
 }
 
-/// The state of this process's thread `thread` as `/proc` shows it: the
-/// letter behind the thread's name in its `stat`, and `None` for a thread
-/// that has exited.
-fn thread_state(thread: i32) -> Option<char> {
-    let stat = std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok()?;
-    let state = stat.rsplit_once(") ")?.1.chars().next()?;
-    (!matches!(state, 'Z' | 'X')).then_some(state)
+/// The state of this process's thread `thread` as `/proc` shows it
+/// ([`state_at`] of the thread's `stat`).
+fn thread_state(thread: i32) -> std::io::Result<Option<char>> {
+    state_at(Path::new(&format!("/proc/self/task/{thread}/stat")))
+}
+
+/// The state of the thread whose `stat` stands at `stat`, a file of a
+/// thread's directory under a process's `task`: the letter behind the
+/// thread's name, and `None` for a thread that has exited. A thread has
+/// exited where its state reads `Z` or `X`, and where its directory is
+/// gone while `task` stands: the open then answers `ENOENT`, and the read
+/// of a file opened ahead of the exit `ESRCH`.
+///
+/// # Errors
+///
+/// The error of every other read that failed, and `InvalidData` for a
+/// text that holds no state behind a name. Neither shows a thread that
+/// has exited: what was not read is not known.
+fn state_at(stat: &Path) -> std::io::Result<Option<char>> {
+    let text = match std::fs::read_to_string(stat) {
+        Ok(text) => text,
+        Err(error) => {
+            let absent = error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH);
+            let tasks = stat.parent().and_then(Path::parent);
+            return match absent && tasks.is_some_and(Path::is_dir) {
+                true => Ok(None),
+                false => Err(error),
+            };
+        }
+    };
+    let state = text
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next());
+    let state = state.ok_or_else(|| {
+        let stateless = format!("no state stands behind a name in {text:?}");
+        std::io::Error::new(std::io::ErrorKind::InvalidData, stateless)
+    })?;
+    Ok((!matches!(state, 'Z' | 'X')).then_some(state))
 }
 
 /// The starter's step of a handoff's case: it says that its wait has
@@ -6174,15 +6210,25 @@ fn thread_state(thread: i32) -> Option<char> {
 /// drops the starter's end of the channel, only once that send has come:
 /// the helper's thread sleeps inside a send that waits for its taker, or
 /// has exited behind a send that returned. A helper that came to its
-/// send past the bound sends nothing and exits as well.
-fn waited(order: &Arc<Order>) -> Box<dyn FnOnce()> {
+/// send past the bound sends nothing and exits as well. `state` reads
+/// the helper's state, [`thread_state`] in the handoff's case. A state
+/// that was not read is neither a sleep nor an exit: the step panics
+/// with the read's error, and the case fails.
+fn waited(
+    order: &Arc<Order>,
+    state: fn(i32) -> std::io::Result<Option<char>>,
+) -> Box<dyn FnOnce()> {
     let order = Arc::clone(order);
     Box::new(move || {
         order.waited.store(true, Ordering::SeqCst);
         let sent = reaches(|| {
             let helper = order.helper.load(Ordering::SeqCst);
             let sending = order.sending.load(Ordering::SeqCst);
-            helper != 0 && thread_state(helper).is_none_or(|state| sending && state == 'S')
+            helper != 0
+                && match state(helper) {
+                    Ok(state) => state.is_none_or(|state| sending && state == 'S'),
+                    Err(unread) => panic!("the helper's state is unread: {unread}"),
+                }
         });
         assert!(sent, "the helper neither stands in its send nor has exited");
     })
@@ -6215,7 +6261,7 @@ fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper(
             dropped,
         };
         let mut slot: Option<Stream> = Some(Box::new(handed));
-        HANDOFF.set(Some(waited(&order)));
+        HANDOFF.set(Some(waited(&order, thread_state)));
         let untaken = printed(&mut slot, "READY\n".to_owned(), bound).map_err(|error| error.kind());
         assert_eq!(untaken, Err(std::io::ErrorKind::TimedOut));
         assert!(slot.is_none(), "the stream does not come back");
@@ -6228,6 +6274,32 @@ fn a_stream_whose_result_is_sent_behind_the_wait_s_end_is_dropped_by_its_helper(
     };
     assert_ne!(dropper, starter, "the starter dropped the stream");
     assert_eq!(Some(dropper), writer, "the helper that wrote it drops it");
+}
+
+/// The control of the starter's step: a state that cannot be read is no
+/// exit. The step reads the helper's directory in the place of its
+/// `stat`, a read the kernel refuses, and panics with that read's error.
+/// The unwind drops the starter's end of the channel, and the helper,
+/// which the step let go on first, ends behind a send with no taker.
+///
+/// The case rejects a step that takes a failed read for a thread that
+/// has exited: that step returns at once, with the helper still ahead of
+/// its send, so a channel with a buffered place, whose send then finds
+/// the starter's end dropped and gives the stream back to the helper,
+/// passes the handoff's case.
+#[test]
+#[should_panic(expected = "the helper's state is unread")]
+fn a_helper_whose_state_cannot_be_read_fails_the_starter_s_step() {
+    let order = Arc::new(Order::default());
+    let (dropped, _drops) = mpsc::channel();
+    let handed = Handed {
+        order: Some(Arc::clone(&order)),
+        dropped,
+    };
+    let mut slot: Option<Stream> = Some(Box::new(handed));
+    let unread = |thread: i32| state_at(Path::new(&format!("/proc/self/task/{thread}")));
+    HANDOFF.set(Some(waited(&order, unread)));
+    let _ = printed(&mut slot, "READY\n".to_owned(), Duration::from_millis(50));
 }
 
 /// The control of the handoff: a stream whose write and flush returned

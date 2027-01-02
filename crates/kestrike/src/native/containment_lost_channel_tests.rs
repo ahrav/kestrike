@@ -28,6 +28,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::containment::ControllerSupervisor;
+use super::hosted_tests::reaches_within;
 use super::watchdog::{Supervisor, Watchdog};
 
 const ENDPOINT: &str = "endpoint-0";
@@ -138,18 +139,6 @@ fn caller(
     })
 }
 
-/// Whether `reached` became true within [`PATIENCE`].
-fn reaches(mut reached: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while !reached() {
-        if start.elapsed() >= PATIENCE {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
-    true
-}
-
 /// What [`OBSERVED`] of unparks showed.
 #[derive(Debug, PartialEq, Eq)]
 struct Watched {
@@ -212,7 +201,7 @@ fn both_callers_stay_parked_over_a_channel_lost_by(loss: Loss) {
 
     let first = caller(&supervisor, &returned, "the first caller");
     // The first caller is inside its exchange once the request is flushed, or once its write failed.
-    let sent = reaches(|| supervisor.requested() || wire.refused());
+    let sent = reaches_within(PATIENCE, || supervisor.requested() || wire.refused());
     let second = caller(&supervisor, &returned, "the second caller");
 
     match loss {
@@ -236,7 +225,7 @@ fn both_callers_stay_parked_over_a_channel_lost_by(loss: Loss) {
     }
     drop(feed);
     // A call counts itself under the channel lock, which the first caller holds through its exchange, so two counted calls mean the exchange ended and both callers are at, or about to reach, their park.
-    let entered = reaches(|| supervisor.calls() == 2);
+    let entered = reaches_within(PATIENCE, || supervisor.calls() == 2);
 
     let watched = watch(&supervisor, [&first, &second], &returns);
     let finished = (first.is_finished(), second.is_finished());
@@ -326,7 +315,7 @@ fn each_caller_returns_once_the_controller_acknowledges_and_not_before() {
     let (returned, returns) = mpsc::channel();
 
     let first = caller(&supervisor, &returned, "the first caller");
-    let sent = reaches(|| supervisor.requested());
+    let sent = reaches_within(PATIENCE, || supervisor.requested());
     let second = caller(&supervisor, &returned, "the second caller");
 
     let before = watch(&supervisor, [&first, &second], &returns);
