@@ -1549,7 +1549,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 (false, _) => config.upload.retry_us,
             };
             *refused_retry_us = Some(now_us.saturating_add(retry_us));
-            // The frames the transport refused stay due for the next sending poll.
+            // The frames from `done` on stay due for the next sending poll: those that a call which took nothing with no error left, and those that no call carried behind a call refused as recovery due. A frame of a call so refused counts in `done` and is not among them.
             for frame in &asked[done.min(fetched)..] {
                 fetch.unsend(requests, *frame);
             }
@@ -2177,8 +2177,9 @@ fn seal_tagged<'b>(
     sealed
 }
 
-/// Sends `frames` through `transport`, at most [`SEND_CHUNK`] datagrams per call, until every frame went out or a call
-/// returns `Ok(0)`. A call that takes a prefix of its datagrams is followed by a call that starts at the first
+/// Sends `frames` through `transport`, at most [`SEND_CHUNK`] datagrams per call, until every frame went out, a call
+/// returns `Ok(0)`, or the transport refuses a call as recovery due ([`DatagramError::RecoveryDue`]). A call that takes
+/// a prefix of its datagrams is followed by a call that starts at the first
 /// datagram it left. The GET frames at `block` leave in datagrams of up to [`MAX_PACKED_GETS`] frames cut from the
 /// block's start; every other frame leaves in a datagram of its own with its payload. `taken` receives the frame range
 /// of each datagram of the block that a call reports taken.
@@ -2187,7 +2188,11 @@ fn seal_tagged<'b>(
 ///
 /// Returns `(done, reached)` in frames, each at a datagram's end: `done` counts the frames the transport took or lost,
 /// and `reached` the frames that some call carried. A failed call loses its leading datagram whole: its frames count
-/// in `done` and add nothing to [`PollReport::sent`], and the next call starts at the datagram after it. The
+/// in `done` and add nothing to [`PollReport::sent`], and the next call starts at the datagram after it. A call that
+/// the transport refuses as recovery due is a failed call as well, recorded with the input-output error number. It
+/// loses every datagram it carried and is the last call: the transport takes nothing until its recovery ran, which
+/// no call here runs, so a call for the datagrams behind the leading one would offer them a second time, and the
+/// client offers a frame so refused no second time. The
 /// transport reported none of the frames from `done` on taken, and the caller keeps them due.
 ///
 /// A call fills an array of [`SEND_CHUNK`] datagrams, except a call whose first datagram carries every frame that
@@ -2264,6 +2269,12 @@ fn send_staged<'a, D: Datagrams<'a>>(
                     }
                     done = end;
                 }
+            }
+            // The transport took none of this call's datagrams and takes nothing until its recovery ran. The call counts as a failed one that lost each datagram it carried, and no call follows it: the next would offer the datagrams behind the leading one a second time.
+            Err(error @ DatagramError::RecoveryDue) => {
+                Sent::Failed(code_of(error)).record(report);
+                done = reached;
+                break;
             }
             Err(error) => {
                 Sent::Failed(code_of(error)).record(report);

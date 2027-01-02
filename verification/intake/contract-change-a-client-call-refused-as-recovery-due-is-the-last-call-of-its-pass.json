@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-client-call-refused-as-recovery-due-is-the-last-call-of-its-pass",
+  "kind": "contract-change",
+  "changed": "One item that the row CSend of tla/Lifecycle.tla in verification/models/links.json cites changed, send_staged of crates/kestrike/src/net/client.rs. send_staged ends its calls at a call that the transport answers DatagramError::RecoveryDue: the call is recorded as a failed one with the input-output error number, as before, every datagram that it carried counts as sent and lost, and no call follows it. Before, the function counted the call's leading datagram alone as lost and called again for the datagrams behind it, so that a refused call of several datagrams was followed by calls that offered its other datagrams a second time, each refused in its turn. The row keeps its pairing; its note states the refused call beside the failed one, and the item's digest is recorded again. net::client_tests::packed::a_call_refused_as_recovery_due_is_the_last_of_its_poll_and_its_frames_are_offered_no_second_time holds the change.",
+  "property_action": {
+    "action": "none",
+    "reason": "The action CSend hands a held fragment to the NIC and sends its DATA. A call that the transport refuses as recovery due hands the NIC nothing, before the change and behind it, so it takes no step of this action. Before the change the PUT DATA datagrams of such a call were counted as sent and lost one call after another, each call refused; behind it they are counted so at the one refused call, and the client's state behind the pass is the same for each frame that a call carried. A frame that the pass staged and that no call carried stays due, as behind a call that returns Ok(0), which takes no step of the action either. The model sends a fragment only while the NIC holds none of it, where the code may send again a fragment that the NIC still reads; the change leaves that difference as the row's note states it."
+  }
+}
