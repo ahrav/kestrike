@@ -2781,6 +2781,42 @@ fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
     );
 }
 
+/// A case is named the path that the lane reads, whatever its caller's environment holds under
+/// the variable's name. The environment handed to the start names another path of the place
+/// under [`READY_FILE`]; the role of `made-line` makes its file where its variable says and
+/// appends `READY` to it, and the first turn runs once that line stands in either file. The
+/// lane reads the path of its `Start`, finds the line there, and counts the kill from it. A
+/// start that leaves the caller's value in place names the role the other path: the lane then
+/// reads a path at which nothing stands, and the case runs to its deadline with no event.
+#[test]
+fn a_case_is_named_the_path_the_lane_reads_over_a_value_of_its_caller_s_environment() {
+    let place = Place::new("run-ready-named");
+    let interrupt = Interrupt::new();
+    let mut run = Run::new(&place, "made-line");
+    let other = place.scratch.0.join("other");
+    run.environ
+        .push((READY_FILE.into(), other.clone().into_os_string()));
+    let (named, left) = (
+        printed(place.ready(), "READY\n"),
+        printed(&other, "READY\n"),
+    );
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, move || named() || left());
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "0.5", &mut entry);
+    assert_eq!(
+        (
+            observer_events(&place, "ready"),
+            ended(&reaped, Held::Running)
+        ),
+        (1, Ended::Kill),
+        "(the ready events, the case's end)"
+    );
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
 /// An entry at the path of the readiness file that is no regular file gives nothing, and the
 /// streams give nothing either, since an entry stands there. The role puts a link at the path, to
 /// a file that holds the line `READY`, and then prints `READY`. A search that reads the file
