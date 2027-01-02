@@ -514,7 +514,10 @@
 //! supervisor's record, and reads the mark of the running boot once, behind the `end` line of the first
 //! child behind the killed one and never ahead of it, since a proof that passes removes the mark ahead
 //! of its own end. A child serves only while its last status reads `Serving`, the record holds no
-//! `end` line and no custody line of it, and its process runs. One that reached `Serving`, reads another phase and has no
+//! `end` line and no custody line of it, and its process runs. A child that serves is the successor
+//! only as the record's last child and as a child of the killed one's volume, since an incarnation
+//! counts inside one volume: one with a start behind it, and one of another volume, end the cycle
+//! as not met. One that reached `Serving`, reads another phase and has no
 //! end has left its service, and the cycle is not met. The case waits 480 s at the most for a child
 //! that serves or an end: behind them the cycle is not met as well.
 //!
@@ -738,10 +741,18 @@
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
 //!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. Around
 //!   its stop it reads the supervisor's record twice: ahead of it the record's newest child is the
-//!   one of the report line and serves now, and behind the stop at status 0 that child is the newest
+//!   one of the report line, its volume with its incarnation, and serves now, and behind the stop at
+//!   status 0 that child is the newest
 //!   still and ended at status 0. A child ahead of it is ordinary, as a waiting child leaves it that
-//!   ended behind the takeover's write. Where a look reads otherwise the case prints
-//!   `release skipped:` with what the record held, releases nothing and fails. What
+//!   ended behind the takeover's write. The report line is read by its words, and it names the
+//!   volume of the line of the child that waits, whose volume the release names. Where a look reads
+//!   otherwise the case prints
+//!   `release skipped:` with what the record held, or with the two lines, releases nothing and fails.
+//!   The case counts a takeover only behind a report line that says `fence=written`, by which
+//!   `nominate` says that this call wrote the fence's mark, and that names a witness other than
+//!   `none`. Behind every other report, one with no such field among them, the standby serves all
+//!   the same: the case makes its looks, its stop and its release as for a counted cycle, and then
+//!   fails with one line, `takeover not counted:`, that holds what the report said. What
 //!   `nominate` writes to standard error, its premise line, its limit line and its line on what starts
 //!   the takeover among it, goes to the
 //!   case's own.
@@ -4455,7 +4466,10 @@ fn left_service(run: &crate::bind::supervise::Run) -> Option<crate::failover::re
 /// or the mark is no mark of the running boot, and `None` outside while it is not made. `iommu` is the
 /// host's read of its IOMMU class, as the look ahead of the signal read it, and `running` whether a
 /// child's process runs. A child serves only while it serves now ([`serves_now`]): the record holds
-/// no `end` line of it, its last status reads `Serving`, and its process runs. A child that reached
+/// no `end` line of it, its last status reads `Serving`, and its process runs. A successor that
+/// serves is taken only as the record's last child and as a child of the killed one's volume: an
+/// incarnation counts inside one volume, and a child that serves with a start behind it is one that
+/// the record shows with no end where its supervisor started the next. A child that reached
 /// `Serving`, reads another phase and has no `end` line left its service: the cycle is not met, at
 /// the second child and at the third.
 ///
@@ -4471,7 +4485,8 @@ fn left_service(run: &crate::bind::supervise::Run) -> Option<crate::failover::re
 /// A start that stands behind a start that was turned down, which is a child behind the second or the
 /// third of those and a fourth child behind the first one's proof, is named in the line: the
 /// supervisor's backoff let it begin ahead of the case's stop. A record that holds no child of the
-/// readiness line, and a child behind one that has no `end` line, are no cycle either.
+/// readiness line, a child behind one that has no `end` line, and a child of another volume behind
+/// the killed one are no cycle either.
 fn followed(
     runs: &[crate::bind::supervise::Run],
     serving: &str,
@@ -4509,8 +4524,21 @@ fn followed(
         left_service(run)
             .map(|phase| format!("left its service with no end: its phase reads {phase:?}"))
     };
+    // An incarnation counts inside one volume: a child behind the killed one is its successor only
+    // on the victim's volume.
+    let strange = |run: &Run| {
+        let volume = run.start.volume.as_str();
+        (named("volume=") != Some(volume)).then(|| {
+            format!("is a child of another volume than the readiness line's, volume={volume}")
+        })
+    };
     let second_line = format!("the start behind the kill, incarnation={number}");
-    if serves(second) {
+    if let Some(strange) = strange(second) {
+        return unmet(format!("{second_line}, {strange}"), rest);
+    }
+    // A successor that serves is the record's last child: one with a start behind it has no end
+    // line, and the look below names it so.
+    if serves(second) && rest.is_empty() {
         let line = format!("observe: restart: {second_line}, serves");
         return Followed::Serves(line, number);
     }
@@ -4564,7 +4592,10 @@ fn followed(
     };
     let number = third.start.incarnation.get();
     let third_line = format!("the start behind it, incarnation={number}");
-    if serves(third) {
+    if let Some(strange) = strange(third) {
+        return unmet(format!("{proved}; {third_line}, {strange}"), more);
+    }
+    if serves(third) && more.is_empty() {
         let line = format!("observe: restart: {proved}; {third_line}, serves");
         return Followed::Serves(line, number);
     }
@@ -4807,20 +4838,20 @@ fn release_behind(
 }
 
 /// The look of a kill form behind its own stop at status 0 and ahead of its release: `runs`, the
-/// supervisor's record read whole once more, holds the child of the incarnation `served` as its
-/// newest, the successor that the look ahead of the stop judged ([`still_served`]), and that child
-/// ended at status 0, as a child that the stop ended does. Between that look and the stop the
+/// supervisor's record read whole once more, holds the child `served`, a volume with an incarnation,
+/// as its newest, the successor that the look ahead of the stop judged ([`still_served`]), and that
+/// child ended at status 0, as a child that the stop ended does. Between that look and the stop the
 /// successor can end and the supervisor can start a further child, which the stop then ends: the
 /// unit's stop ends at status 0 all the same.
 ///
 /// # Errors
 ///
 /// What the record holds in that child's place, for the end of a cycle that is stopped and not met:
-/// no reading, no child, a newer child, and that child with no end or with another end than the
-/// exit at status 0.
+/// no reading, no child, a newer child or one of another volume, and that child with no end or with
+/// another end than the exit at status 0.
 fn served_to_stop(
     runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
-    served: u64,
+    served: (&str, u64),
 ) -> Result<(), String> {
     use crate::bind::supervise::Waited;
     let runs = runs.map_err(|unread| {
@@ -4829,35 +4860,75 @@ fn served_to_stop(
     let newest = runs
         .last()
         .ok_or("the supervisor's record holds no child behind the case's stop")?;
-    let number = newest.start.incarnation.get();
-    let child = format!("the child that served behind the kill, incarnation={served}");
-    match (number == served, newest.end.as_ref().map(|end| end.waited)) {
+    let held = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    let child = format!(
+        "the child that served behind the kill, volume={} incarnation={}",
+        served.0, served.1
+    );
+    match (held == served, newest.end.as_ref().map(|end| end.waited)) {
         (true, Some(Waited::Exit(0))) => Ok(()),
         (true, Some(other)) => Err(format!(
             "{child}, ended at {other} behind the case's stop, and not at status 0"
         )),
         (true, None) => Err(format!("{child}, has no end behind the case's stop")),
         (false, _) => Err(format!(
-            "the newest child of the supervisor's record behind the case's stop, \
-             incarnation={number}, is not the one that served behind the kill, \
-             incarnation={served}"
+            "the newest child of the supervisor's record behind the case's stop, volume={} \
+             incarnation={}, is not the one that served behind the kill, volume={} incarnation={}",
+            held.0, held.1, served.0, served.1
         )),
     }
 }
 
-/// The look of the standby's case of a takeover around its stop: `runs`, the supervisor's record
-/// read whole, holds the child of `nominated`, the report line of `nominate`, as its newest. Ahead
-/// of the stop, with `stopped` unset, that child serves now ([`still_served`]); behind the stop at
-/// status 0, with it set, it is the newest still and ended at status 0. A child ahead of the named
-/// one is ordinary, as a waiting child leaves it that ended behind the takeover's write; a child
-/// behind it, or another end of it, is a run whose named child did not serve to the case's stop.
+/// Whether `nominated`, the report line of `nominate`, says a takeover that counts: its word
+/// `fence=written`, by which the call says that it wrote the fence's mark, and a word `witness=`
+/// with another value than `none`. The call ends at 0 behind a mark that it found standing
+/// (`fence=standing`), which follows a nomination that stopped, and behind a shard record that named
+/// its host owner (`fence=none`) as well, and a call that wrote no witness says `witness=none`: the
+/// standby then serves, and its run is no takeover that this cycle's nomination made. The line is
+/// read by its words, each whole, wherever they stand in it.
 ///
 /// # Errors
 ///
-/// The line `release skipped: ...` with what the record held.
+/// The one line of a takeover that does not count, with what the report said of the fence and of the
+/// witness, a line that holds no such field among them, and the report whole.
+fn takeover_counted(nominated: &str) -> Result<(), String> {
+    let named = |key: &str| (nominated.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    let (fence, witness) = (named("fence="), named("witness="));
+    let witnessed = witness.is_some_and(|witness| !witness.is_empty() && witness != "none");
+    if fence == Some("written") && witnessed {
+        return Ok(());
+    }
+    let said = |key: &str, value: Option<&str>| match value {
+        Some(value) => format!("{key}{value}"),
+        None => format!("no field {key}"),
+    };
+    Err(format!(
+        "takeover not counted: the report of nominate says {} and {}, and a takeover counts only \
+         behind fence=written and a witness other than none: {nominated}",
+        said("fence=", fence),
+        said("witness=", witness)
+    ))
+}
+
+/// The look of the standby's case of a takeover around its stop: `runs`, the supervisor's record
+/// read whole, holds the child of `nominated`, the report line of `nominate`, its volume with its
+/// incarnation, as its newest. That line is read by its words, `volume=V` and `incarnation=N`
+/// wherever they stand in it, so a field at its end changes nothing of the look. `waits` is the line
+/// of the child that waited, as `start` printed it: the two lines name one volume, since the case's
+/// release names the volume of the line that waits. Ahead
+/// of the stop, with `stopped` unset, that child serves now ([`still_served`]); behind the stop at
+/// status 0, with it set, it is the newest still and ended at status 0. A child ahead of the named
+/// one is ordinary, as a waiting child leaves it that ended behind the takeover's write; a child
+/// behind it, a child of that incarnation on another volume, or another end of it, is a run whose
+/// named child did not serve to the case's stop.
+///
+/// # Errors
+///
+/// The line `release skipped: ...` with what the record held, or with the two lines where they name
+/// two volumes.
 fn served_through(
     runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
-    nominated: &str,
+    (waits, nominated): (&str, &str),
     stopped: bool,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> Result<(), String> {
@@ -4866,13 +4937,20 @@ fn served_through(
     let runs =
         runs.map_err(|unread| skipped(format!("the supervisor's record does not read: {unread}")))?;
     let named = line_child(nominated);
-    let (_, served) = named.ok_or_else(|| skipped(format!("no child is named: {nominated}")))?;
+    let served = named.ok_or_else(|| skipped(format!("no child is named: {nominated}")))?;
+    if line_child(waits).map(|(volume, _)| volume) != Some(served.0) {
+        return Err(skipped(format!(
+            "nominate's line names another volume than the line of the child that waits, \
+             {waits}: {nominated}"
+        )));
+    }
     if !stopped {
         return still_served(Some(&runs), served, running).map_err(skipped);
     }
-    let newest = runs
-        .last()
-        .filter(|run| run.start.incarnation.get() == served);
+    let held = |run: &&crate::bind::supervise::Run| {
+        (run.start.volume.as_str(), run.start.incarnation.get()) == served
+    };
+    let newest = runs.last().filter(held);
     let what = match newest.map(|run| run.end.as_ref().map(|end| end.waited)) {
         Some(Some(Waited::Exit(0))) => return Ok(()),
         Some(Some(other)) => format!("ended at {other}, and not at status 0"),
@@ -4885,26 +4963,32 @@ fn served_through(
 }
 
 /// Holds the supervisor's record, as it reads ahead of a case's own stop, to the child that the
-/// follower named: the record's newest child is the child of the incarnation `served` and serves now
-/// ([`serves_now`]), `running` being the read of whether a child's process runs. A child that passes
-/// is one that the record and that read showed serving at this look, and no more.
+/// follower named: the record's newest child is the child `served`, a volume with an incarnation,
+/// and serves now ([`serves_now`]), `running` being the read of whether a child's process runs. An
+/// incarnation counts inside one volume, so a child of that number on another volume is another
+/// child. A child that passes is one that the record and that read showed serving at this look, and
+/// no more.
 ///
 /// # Errors
 ///
-/// What the record holds in that child's place: no reading, no child, a newer child, that child's
-/// end, a custody line, a phase behind its service, or a process that is not shown to run.
+/// What the record holds in that child's place: no reading, no child, a newer child or one of
+/// another volume, that child's end, a custody line, a phase behind its service, or a process that
+/// is not shown to run.
 fn still_served(
     runs: Option<&[crate::bind::supervise::Run]>,
-    served: u64,
+    served: (&str, u64),
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> Result<(), String> {
     let runs = runs.ok_or("the supervisor's record does not read ahead of the case's stop")?;
     let newest = runs
         .last()
         .ok_or("the supervisor's record holds no child")?;
-    let number = newest.start.incarnation.get();
-    let child = format!("the child that served behind the kill, incarnation={served}");
-    match (number == served, newest.end.as_ref()) {
+    let held = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    let child = format!(
+        "the child that served behind the kill, volume={} incarnation={}",
+        served.0, served.1
+    );
+    match (held == served, newest.end.as_ref()) {
         (true, None) if serves_now(newest, running) => Ok(()),
         (true, None) if newest.custody => Err(format!(
             "{child}, keeps its custody and serves nothing ahead of the case's stop"
@@ -4922,8 +5006,9 @@ fn still_served(
             end.waited
         )),
         (false, _) => Err(format!(
-            "the newest child of the supervisor's record, incarnation={number}, is not the one \
-             that served behind the kill, incarnation={served}"
+            "the newest child of the supervisor's record, volume={} incarnation={}, is not the \
+             one that served behind the kill, volume={} incarnation={}",
+            held.0, held.1, served.0, served.1
         )),
     }
 }
@@ -5776,6 +5861,10 @@ fn supervised(beside: Beside) {
         // Ahead of its own stop: the child that served behind the kill is still the record's newest
         // and serves now.
         let runs = recorded_whole(directory).ok();
+        // The successor is a child of the killed one's volume, by the follower's own reading.
+        let Some(served) = line_child(serving).map(|(volume, _)| (volume, served)) else {
+            unmet("the readiness line names no child");
+        };
         let still = still_served(runs.as_deref(), served, &crate::bind::supervise::running);
         if let Err(what) = still {
             unmet(&what);
@@ -8146,8 +8235,9 @@ fn succeeded(side: Side) {
         "observe: {}",
         bound(&out).expect("start printed the bind's status 0")
     );
-    // The line of the role's own child, whose volume the release names.
-    let child = match side {
+    // The line of the role's own child, whose volume the release names, and for the standby the line of
+    // a takeover that does not count, where the report of `nominate` says one.
+    let (child, uncounted) = match side {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
             // The manifest gives this role another line as its readiness, the one behind the kill:
@@ -8294,7 +8384,7 @@ fn succeeded(side: Side) {
                 starts_printed(&state);
                 return;
             }
-            serving
+            (serving, None)
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
@@ -8305,6 +8395,10 @@ fn succeeded(side: Side) {
             let nominated = out.lines().find(|line| witnessed(NOMINATED, line));
             let nominated = nominated.expect("nominate printed the child that serves");
             eprintln!("observe: {nominated}");
+            // A takeover counts only behind a report that says this call wrote the fence and names
+            // a witness. Behind every other report the case stops and releases as for a counted
+            // cycle, and then fails with what the report said.
+            let uncounted = takeover_counted(nominated).err();
             std::thread::sleep(serve);
             // The release follows only a record whose newest child is the one of nominate's line,
             // serving ahead of the stop and ended at status 0 behind it.
@@ -8312,7 +8406,7 @@ fn succeeded(side: Side) {
             let look = |stopped: bool| {
                 let runs = recorded_whole(directory);
                 let running = &crate::bind::supervise::running;
-                if let Err(line) = served_through(runs, nominated, stopped, running) {
+                if let Err(line) = served_through(runs, (waits, nominated), stopped, running) {
                     eprintln!("{line}");
                     panic!("{line}");
                 }
@@ -8321,7 +8415,7 @@ fn succeeded(side: Side) {
             let (status, out) = ran(&binary, &["stop", "--config", &config]);
             assert_eq!(status, Some(0), "stop: {out}");
             look(true);
-            waits
+            (waits, uncounted)
         }
     };
     // The release names the volume of the role's start line, so the bind tool holds its record to it.
@@ -8345,6 +8439,10 @@ fn succeeded(side: Side) {
         // stays to the host's boot behind a release that gave the devices back as well.
         exclusive_kept(&config, "owner-standby-takeover");
         starts_printed(&state);
+    }
+    if let Some(line) = uncounted {
+        eprintln!("{line}");
+        panic!("{line}");
     }
 }
 
@@ -8778,26 +8876,39 @@ fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_ch
 }
 
 /// The standby's case of a takeover releases only behind a record whose newest child is the one of
-/// `nominate`'s line, serving ahead of the case's stop and ended at status 0 behind it
-/// ([`served_through`]). A waiting child ahead of the named one is ordinary. A later child behind
-/// it, the named child ended ahead of the stop, and behind the stop the named child with no end or
-/// ended by a signal each turn the release down, as does a record that did not read. A look that
-/// took the newest child whichever it is releases behind a successor of the named child.
+/// `nominate`'s line, its volume with its incarnation, serving ahead of the case's stop and ended at
+/// status 0 behind it ([`served_through`]). A waiting child ahead of the named one is ordinary. A
+/// later child behind it, the named child ended ahead of the stop, and behind the stop the named
+/// child with no end or ended by a signal each turn the release down, as does a record that did not
+/// read. A look that took the newest child whichever it is releases behind a successor of the named
+/// child. A child of the line's incarnation on another volume is another child, at each look, and
+/// the line of the child that waits names the volume of `nominate`'s line: a look that read the
+/// incarnation alone passes a line for one volume over the child of another that serves and is then
+/// stopped. The report is read by its words, so the field that the word adds at the line's end
+/// changes no look.
+///
+/// A takeover counts only behind a report that says `fence=written` and names a witness
+/// ([`takeover_counted`]). A report of a mark that stood, of a host that the shard's record named
+/// owner, of no witness, and one with no such field each give the line of a takeover that does not
+/// count. A case that took the first report line for a takeover counts each of them.
 #[test]
 fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the_stop() {
+    let waits = "start volume=vol-0a incarnation=1 standby_us=1100";
     let nominated = "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=3.11.5";
-    let child = |n: u64, phase: &str| {
+    let child_of = |volume: &str, n: u64, phase: &str| {
         format!(
-            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n\
-             status volume=vol-0a incarnation={n} at_us=110 phase={phase}\n"
+            "start volume={volume} incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n\
+             status volume={volume} incarnation={n} at_us=110 phase={phase}\n"
         )
     };
-    let end = |n: u64, waited: &str| {
-        format!("end volume=vol-0a incarnation={n} at_us=120 {waited} label=none\n")
+    let child = |n: u64, phase: &str| child_of("vol-0a", n, phase);
+    let end_of = |volume: &str, n: u64, waited: &str| {
+        format!("end volume={volume} incarnation={n} at_us=120 {waited} label=none\n")
     };
+    let end = |n: u64, waited: &str| end_of("vol-0a", n, waited);
     let look = |record: &str, stopped: bool| {
         let runs = crate::bind::supervise::runs(record.as_bytes());
-        served_through(Ok(runs), nominated, stopped, &|_| true)
+        served_through(Ok(runs), (waits, nominated), stopped, &|_| true)
     };
     let skipped = |why: &str| Err(format!("release skipped: {why}"));
     let behind = |what: &str| {
@@ -8810,26 +8921,74 @@ fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the
     assert_eq!(look(&serves, false), Ok(()));
     let stopped = format!("{serves}{}", end(2, "exit=0"));
     assert_eq!(look(&stopped, true), Ok(()));
+    // The report with the field that the word adds at its end reads as the report without it.
+    for fence in ["written", "standing", "none"] {
+        let fenced = format!("{nominated} fence={fence}");
+        let runs = |record: &str| Ok(crate::bind::supervise::runs(record.as_bytes()));
+        let ahead = served_through(runs(&serves), (waits, &fenced), false, &|_| true);
+        let stopped = served_through(runs(&stopped), (waits, &fenced), true, &|_| true);
+        assert_eq!((ahead, stopped), (Ok(()), Ok(())), "{fenced}");
+    }
     let later = format!("{serves}{}{}", end(2, "exit=3"), child(3, "Serving"));
-    let other = "the newest child of the supervisor's record, incarnation=3, is not the one that \
-                 served behind the kill, incarnation=2";
+    let other = "the newest child of the supervisor's record, volume=vol-0a incarnation=3, is not \
+                 the one that served behind the kill, volume=vol-0a incarnation=2";
     assert_eq!(look(&later, false), skipped(other));
     let later = format!("{later}{}", end(3, "exit=0"));
     assert_eq!(look(&later, true), behind("is not the record's newest"));
-    let ended = "the child that served behind the kill, incarnation=2, ended at exit=3 ahead of the \
-                 case's stop";
+    let ended = "the child that served behind the kill, volume=vol-0a incarnation=2, ended at \
+                 exit=3 ahead of the case's stop";
     let early = format!("{serves}{}", end(2, "exit=3"));
     assert_eq!(look(&early, false), skipped(ended));
     assert_eq!(look(&serves, true), behind("has no end"));
     let killed = format!("{serves}{}", end(2, "signal=9"));
     let signalled = behind("ended at signal=9, and not at status 0");
     assert_eq!(look(&killed, true), signalled);
+    // The line's incarnation on another volume is another child, ahead of the stop and behind it.
+    let elsewhere = format!("{waited}{}", child_of("vol-0b", 2, "Serving"));
+    let strange = "the newest child of the supervisor's record, volume=vol-0b incarnation=2, is \
+                   not the one that served behind the kill, volume=vol-0a incarnation=2";
+    assert_eq!(look(&elsewhere, false), skipped(strange));
+    let elsewhere = format!("{elsewhere}{}", end_of("vol-0b", 2, "exit=0"));
+    assert_eq!(look(&elsewhere, true), behind("is not the record's newest"));
+    // The line that waits and nominate's line name one volume.
+    let apart = "start volume=vol-0b incarnation=1 standby_us=1100";
+    let two = format!(
+        "nominate's line names another volume than the line of the child that waits, {apart}: \
+         {nominated}"
+    );
+    for (record, stopped) in [(&serves, false), (&stopped, true)] {
+        let runs = crate::bind::supervise::runs(record.as_bytes());
+        let looked = served_through(Ok(runs), (apart, nominated), stopped, &|_| true);
+        assert_eq!(looked, skipped(&two));
+    }
     let unread = || Err(std::io::Error::other("longer than the reader's bound"));
     let dark = "the supervisor's record does not read: longer than the reader's bound";
     for stopped in [false, true] {
-        let looked = served_through(unread(), nominated, stopped, &|_| true);
+        let looked = served_through(unread(), (waits, nominated), stopped, &|_| true);
         assert_eq!(looked, skipped(dark));
     }
+
+    // A takeover counts only behind a report of a mark that this call wrote and of a witness.
+    assert_eq!(
+        takeover_counted(&format!("{nominated} fence=written")),
+        Ok(())
+    );
+    let uncounted = |report: &str, fence: &str, witness: &str| {
+        let line = format!(
+            "takeover not counted: the report of nominate says {fence} and {witness}, and a \
+             takeover counts only behind fence=written and a witness other than none: {report}"
+        );
+        assert_eq!(takeover_counted(report), Err(line));
+    };
+    let witness = "witness=3.11.5";
+    for fence in ["fence=standing", "fence=none", "fence=written2"] {
+        uncounted(&format!("{nominated} {fence}"), fence, witness);
+    }
+    uncounted(nominated, "no field fence=", witness);
+    let bare = "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=none fence=written";
+    uncounted(bare, "fence=written", "witness=none");
+    let short = "nominate volume=vol-0a incarnation=2 serving_us=1150 fence=written";
+    uncounted(short, "fence=written", "no field witness=");
 }
 
 /// The owner's case of a takeover prints its readiness line only where the supervisor's record holds the
@@ -10563,12 +10722,20 @@ fn logged_behind(records: &[crate::failover::records::ShardRecord], bumped: bool
 /// line reads a mark that a passing proof has yet to lift; and one that asked the stop at each look
 /// asks it twice.
 ///
+/// A successor that serves is taken only as the record's last child and as a child of the killed one's
+/// volume. A child that serves with a start behind it, at the second child and at the third, and a
+/// child of another volume under the next number each end the cycle as not met. A follower that took
+/// the first child that serves, ahead of a look for a start behind it and of whatever volume, goes on
+/// over each.
+///
 /// Around the case's own stop the record is read twice: ahead of it the newest child is the one that
-/// the follower named and serves now ([`still_served`]), and behind the stop at status 0 that child is
+/// the follower named, its volume with its incarnation, and serves now ([`still_served`]), and behind
+/// the stop at status 0 that child is
 /// the newest still and ended at status 0 ([`served_to_stop`]). A successor that ended between the two
 /// looks and was followed by a further child, which the stop then ended, a successor that ended
 /// otherwise than at status 0 and one with no end each give their words. A case that made no look
-/// behind its stop releases behind that further child.
+/// behind its stop releases behind that further child. The successor's number on another volume is
+/// another child at both looks: a look that compared the number alone passes it.
 #[test]
 fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle_is_not_met() {
     use std::cell::Cell;
@@ -10881,20 +11048,62 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         (Err(unmet(&what)), 1, 1)
     );
 
-    // Ahead of the case's own stop the record's newest child is the one that the follower named
-    // and serves now: the record's bytes held, the probe's answer decides.
-    let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
-    assert_eq!(still_served(Some(&children(&good)), 4, &|_| true), Ok(()));
-    let child = "the child that served behind the kill, incarnation=4";
+    // A successor that serves is taken only as the record's last child and as a child of the
+    // killed one's volume. A follower that took the first child that serves goes on over a record
+    // whose supervisor started a further child behind it, at the second child and at the third, and
+    // over a child of another volume under the next number.
+    let followed_on = format!("{second}{}{}", serves(3), start(4));
+    let what = format!("{third}, has no end line and a start stands behind it");
     assert_eq!(
-        still_served(Some(&children(&good)), 4, &|_| false),
+        run(&[&followed_on], Some(false), Some(0)),
+        (Err(unmet(&what)), 0, 1)
+    );
+    let followed_on = format!("{fourth}{}{}", serves(4), start(5));
+    let what = format!(
+        "{passed}; the start behind it, incarnation=4, has no end line and a start stands behind it"
+    );
+    assert_eq!(
+        run(&[&followed_on], Some(false), Some(0)),
+        (Err(unmet(&what)), 1, 1)
+    );
+    let on = |volume: &str, n: u64| {
+        format!(
+            "start volume={volume} incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n\
+             status volume={volume} incarnation={n} at_us=110 phase=Serving\n"
+        )
+    };
+    let strange = "is a child of another volume than the readiness line's, volume=vol-0b";
+    let elsewhere = format!("{killed}{}", on("vol-0b", 3));
+    assert_eq!(
+        run(&[&elsewhere], Some(false), Some(0)),
+        (Err(unmet(&format!("{third}, {strange}"))), 0, 1)
+    );
+    let elsewhere = format!("{proved}{}", on("vol-0b", 4));
+    let what = format!("{passed}; the start behind it, incarnation=4, {strange}");
+    assert_eq!(
+        run(&[&elsewhere], Some(false), Some(0)),
+        (Err(unmet(&what)), 1, 1)
+    );
+
+    // Ahead of the case's own stop the record's newest child is the one that the follower named,
+    // its volume with its incarnation, and serves now: the record's bytes held, the probe's answer
+    // decides.
+    let children = |record: &str| crate::bind::supervise::runs(record.as_bytes());
+    let fourth_child = ("vol-0a", 4);
+    assert_eq!(
+        still_served(Some(&children(&good)), fourth_child, &|_| true),
+        Ok(())
+    );
+    let child = "the child that served behind the kill, volume=vol-0a incarnation=4";
+    assert_eq!(
+        still_served(Some(&children(&good)), fourth_child, &|_| false),
         Err(format!(
             "{child}, is not shown to run ahead of the case's stop"
         ))
     );
     let parked = format!("{good}status volume=vol-0a incarnation=4 at_us=130 phase=Parked\n");
     assert_eq!(
-        still_served(Some(&children(&parked)), 4, &|_| true),
+        still_served(Some(&children(&parked)), fourth_child, &|_| true),
         Err(format!(
             "{child}, left its service with no end ahead of the case's stop: its phase reads Parked"
         ))
@@ -10905,7 +11114,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         serves(4)
     );
     assert_eq!(
-        still_served(Some(&children(&kept)), 4, &|_| true),
+        still_served(Some(&children(&kept)), fourth_child, &|_| true),
         Err(format!(
             "{child}, keeps its custody and serves nothing ahead of the case's stop"
         ))
@@ -10914,13 +11123,13 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     let refused = [
         (
             Some(children(&ended)),
-            "the child that served behind the kill, incarnation=4, ended at exit=1 ahead of the \
-             case's stop",
+            "the child that served behind the kill, volume=vol-0a incarnation=4, ended at exit=1 \
+             ahead of the case's stop",
         ),
         (
             Some(children(&later)),
-            "the newest child of the supervisor's record, incarnation=5, is not the one that \
-             served behind the kill, incarnation=4",
+            "the newest child of the supervisor's record, volume=vol-0a incarnation=5, is not the \
+             one that served behind the kill, volume=vol-0a incarnation=4",
         ),
         (Some(Vec::new()), "the supervisor's record holds no child"),
         (
@@ -10929,23 +11138,43 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         ),
     ];
     for (runs, what) in refused {
-        let served = still_served(runs.as_deref(), 4, &|_| true);
+        let served = still_served(runs.as_deref(), fourth_child, &|_| true);
         assert_eq!(served, Err(what.to_owned()));
     }
+    // An incarnation counts inside one volume: the successor's number on another volume is another
+    // child, at the look ahead of the stop and at the one behind it. A look that compared the number
+    // alone passes both.
+    let apart = ("vol-0b", 4);
+    assert_eq!(
+        still_served(Some(&children(&good)), apart, &|_| true),
+        Err(
+            "the newest child of the supervisor's record, volume=vol-0a incarnation=4, is not the \
+             one that served behind the kill, volume=vol-0b incarnation=4"
+                .to_owned()
+        )
+    );
 
     // Behind the case's own stop at status 0 the record is read once more ([`served_to_stop`]): the
     // child that the look above judged is the record's newest still and ended at status 0. Between
     // the two looks that child can end and the supervisor can start a further one, which the stop
     // then ends: a case that made no look behind its stop releases behind that further start.
-    let behind = |record: &str| served_to_stop(Ok(children(record)), 4);
+    let behind = |record: &str| served_to_stop(Ok(children(record)), fourth_child);
     let stopped = format!("{good}{}", end(4, "exit=0"));
     assert_eq!(behind(&stopped), Ok(()));
+    assert_eq!(
+        served_to_stop(Ok(children(&stopped)), apart),
+        Err(
+            "the newest child of the supervisor's record behind the case's stop, volume=vol-0a \
+             incarnation=4, is not the one that served behind the kill, volume=vol-0b incarnation=4"
+                .to_owned()
+        )
+    );
     let further = format!("{ended}{}{}{}", start(5), serves(5), end(5, "exit=0"));
     let refused = [
         (
             further,
-            "the newest child of the supervisor's record behind the case's stop, incarnation=5, \
-             is not the one that served behind the kill, incarnation=4"
+            "the newest child of the supervisor's record behind the case's stop, volume=vol-0a \
+             incarnation=5, is not the one that served behind the kill, volume=vol-0a incarnation=4"
                 .to_owned(),
         ),
         (
@@ -10967,7 +11196,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     }
     let unread = std::io::Error::other("longer than the reader's bound");
     assert_eq!(
-        served_to_stop(Err(unread), 4),
+        served_to_stop(Err(unread), fourth_child),
         Err(
             "the supervisor's record does not read behind the case's stop: longer than the \
              reader's bound"
