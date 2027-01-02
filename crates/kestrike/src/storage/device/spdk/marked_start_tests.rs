@@ -1,5 +1,6 @@
 //! - LIFTED-BY-THE-PROOF: a start under a mark of the running boot completes the proof, removes the mark at the proof's last step and ends with the lift's line before any native call. A second `DeviceLock::acquire` of the controller's address returns `WouldBlock` before `admitted` and again before `lift(proof)`. The next start passes its admission and attaches in the same boot.
 //! - MARK-KEPT: a refusal before the first controller call or at an intermediate proof step preserves the mark's inode and bytes. Admission then refuses the start.
+//! - LISTED-RECORD: a record that the driver's identity table refuses ends the start under the bound claim, ahead of each network function's claim and of every proof, with the mark kept. A record of each row of the table, as a bind publishes it, passes.
 //! - STANDING-READS: the admission judges a mark of another boot, a malformed mark and a missing mark, and the controller's log stays empty.
 //! - REMOVES-ITS-FILE: a proven lift removes the file the start read. A replacing file and changed bytes stay.
 
@@ -22,8 +23,8 @@ use super::{
     Ahead, Bound, Proven, Quieted, marked_ahead, port_certificates, quiet_boot, under_mark,
 };
 use crate::bind::{
-    Custody, DEVICE_LOCKS, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark, Mappings,
-    OwnerLock, guarded,
+    Custody, DEVICE_LOCKS, DeviceKind, DeviceLock, EniBinding, HeldRanges, Host, InstanceMark,
+    Mappings, NvmeBinding, OwnerLock, guarded,
 };
 use crate::native::{Unopened, registration_tests};
 
@@ -454,6 +455,152 @@ fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lift
     assert_eq!(bound.standing(), None);
 }
 
+/// Writes `change` into the volume's entry of `place`'s record and shows the entry's PCI pair for the function at its address, so the bound claim of the changed entry passes.
+fn recorded_as(place: &Place, change: impl FnOnce(&mut NvmeBinding)) {
+    let path = place.rig.setup.state.join("mappings");
+    let mut record = Mappings::read(&path).unwrap();
+    let entry = record.nvme.as_mut().unwrap();
+    change(entry);
+    stamp_pci(place.rig.setup.host(), &entry.bdf, entry.pci);
+    record.write(&path).unwrap();
+}
+
+/// What a start under a killed owner's mark left of a place: its line, the count of the controller's calls, the controller's writes, the count of a network function's calls, the count of native calls, and whether the mark's file stands as it was planted.
+type Ended = (Option<String>, usize, Vec<u32>, usize, usize, bool);
+
+/// A start over `place`, whose record states the bound mark for each function it names, with a controller and a network function that a killed owner left.
+fn ended(place: &Place) -> Ended {
+    stated(place, Place::bound());
+    let planted = place.standing();
+    let double = Double::over(Scene::killed());
+    let device = port::Double::over(port::Scene::killed());
+    let (wired, clear) = (Wired::over(&device), Ahead::Read(Ok(false)));
+    let left = read_wired(place, &double, Some(&wired), place.shown(), &clear);
+    let kept = planted.is_some() && place.standing() == planted;
+    let calls = (double.log().len(), device.log().len(), calls().len());
+    (
+        left.marked,
+        calls.0,
+        double.writes(),
+        calls.1,
+        calls.2,
+        kept,
+    )
+}
+
+/// The end of a start that `why` refused ahead of every call: the start's line around `why`, no call of the controller or of a network function, nothing written, no native call, and the mark's file as it stood.
+fn unproved(why: &str) -> Ended {
+    (Some(line(why)), 0, vec![], 0, 0, true)
+}
+
+/// The refusal of a record whose kind and PCI pair the driver's identity table does not list: the pair stands in the table in a row of kind `nvme` alone.
+const NO_ROW: &str = "the mapped device entry: the driver's identity table holds no row for its kind and its PCI pair 1d0f:cd01";
+
+/// LISTED-RECORD, for a record of kind `ebs` whose PCI pair has no row of that kind, over a function that shows that pair and the recorded instance, so the bound claim passes. The start ends by the line that names the pair, with no call of the controller or of a network function, nothing written, no native call and the mark's file as it stood. The refusal stands ahead of each claim of a network function: beside a recorded network function whose lock another holds, and beside two owners below the root that record a function whose lock another holds, the line is the record's.
+#[test]
+fn a_record_with_no_row_of_the_identity_table_ends_the_owner_s_start_ahead_of_each_port_s_claim_and_each_proof()
+ {
+    let unlisted = |entry: &mut NvmeBinding| entry.pci = (0x1d0f, 0xcd01);
+    let alone = Place::new("0000:cb:10.0");
+    alone.killed();
+    recorded_as(&alone, unlisted);
+    let alone = ended(&alone);
+
+    let carded = Place::new("0000:cb:12.0");
+    carded.killed();
+    wired(&carded);
+    recorded_as(&carded, unlisted);
+    let locks = carded.rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let port = DeviceLock::acquire(&locks, ENI).unwrap();
+    let carded = ended(&carded);
+    drop(port);
+
+    let several = Place::new("0000:cb:13.0");
+    several.killed();
+    for owner in 0..2 {
+        several.card(owner);
+    }
+    recorded_as(&several, unlisted);
+    let locks = several.rig.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let card = DeviceLock::acquire(&locks, ENI).unwrap();
+    let several = ended(&several);
+    drop(card);
+
+    assert_eq!(
+        [alone, carded, several],
+        [unproved(NO_ROW), unproved(NO_ROW), unproved(NO_ROW)],
+        "the record alone, beside a recorded network function, and beside two owners below the root"
+    );
+}
+
+/// LISTED-RECORD, for the row's serial rule: an EBS record whose serial is the id of another volume than its own, over a function that shows the recorded pair and instance, ends the start by the rule's line, with no call of the controller or of a network function, nothing written, no native call and the mark's file as it stood.
+#[test]
+fn an_ebs_record_whose_serial_is_another_volume_s_ends_the_owner_s_start_with_no_call_and_the_mark_kept()
+ {
+    let place = Place::new("0000:cb:11.0");
+    place.killed();
+    recorded_as(&place, |entry| {
+        entry.serial = "vol0fedcba9876543210".to_owned();
+    });
+    let rule = "the mapped device entry: its serial breaks the rule of its row of the driver's identity table";
+    assert_eq!(ended(&place), unproved(rule));
+}
+
+/// LISTED-RECORD, its admitting side: a record of each row of the driver's identity table, as a bind of the row's kind publishes it, passes the check, and the proof runs its whole order over the recorded function and lifts the mark. The four records are written out here, a volume-ID row's serial as the `vol` form of the record's volume and a stated row's as an operator states one, and their kinds and pairs are held to the table's rows, so a row that the table gains fails the case until its record stands here.
+#[test]
+fn a_record_that_a_bind_publishes_passes_the_identity_table_s_check_for_each_row_of_the_table() {
+    let published = [
+        (
+            "0000:cb:14.0",
+            DeviceKind::Ebs,
+            0x8061,
+            "vol0123456789abcdef0",
+        ),
+        (
+            "0000:cb:15.0",
+            DeviceKind::Nvme,
+            0xcd01,
+            "AWS1F2E3D4C5B6A79801",
+        ),
+        (
+            "0000:cb:16.0",
+            DeviceKind::Hdd,
+            0x8061,
+            "vol0123456789abcdef0",
+        ),
+        (
+            "0000:cb:17.0",
+            DeviceKind::Hdd,
+            0xcd02,
+            "AWS1F2E3D4C5B6A79802",
+        ),
+    ];
+    let mut rows: Vec<_> = crate::bind::identities()
+        .map(|(kind, _, pci)| (kind.name(), pci))
+        .collect();
+    let mut held: Vec<_> = published
+        .iter()
+        .map(|(_, kind, device, _)| (kind.name(), (0x1d0f, *device)))
+        .collect();
+    rows.sort_unstable();
+    held.sort_unstable();
+    assert_eq!(held, rows, "one record for each row of the identity table");
+    for (bdf, kind, device, serial) in published {
+        let place = Place::new(bdf);
+        place.killed();
+        recorded_as(&place, |entry| {
+            (entry.kind, entry.pci) = (kind, (0x1d0f, device));
+            entry.serial = serial.to_owned();
+        });
+        let double = Double::over(Scene::killed());
+        let lifted = read(&place, &double, place.shown(), Place::bound());
+        let row = format!("{} 1d0f:{device:04x}", kind.name());
+        assert_eq!(lifted.marked, Some(lifted_bare(LIFTED, &place)), "{row}");
+        assert_eq!(double.log(), ORDER[..CALLS], "{row}: the proof's calls");
+        assert_eq!(place.standing(), None, "{row}: the mark is lifted");
+    }
+}
+
 #[test]
 fn a_proof_that_ends_at_a_middle_step_keeps_the_mark() {
     let busy = Place::new("0000:c9:07.0");
@@ -571,11 +718,7 @@ fn certificate(place: &Place, mark: u64) -> Quieted {
     let (double, host) = (Double::over(Scene::killed()), place.rig.setup.host());
     let entry = place.rig.setup.lock.mappings().unwrap().nvme.unwrap();
     stamp_mark(host, &entry.bdf, mark);
-    let bound = Bound {
-        host,
-        bdf: &entry.bdf,
-        mark: InstanceMark::of(mark),
-    };
+    let bound = Bound::to(host, &entry.bdf, InstanceMark::of(mark));
     let function = bound.on(|_| Exchanging {
         function: &double,
         exchange: None,

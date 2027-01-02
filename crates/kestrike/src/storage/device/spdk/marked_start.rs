@@ -4,6 +4,7 @@
 //!
 //! - PROOF-ALONE: `OwnerLock::lift_proven_boot_mark` alone removes a mark of the running boot that an earlier process left, and it consumes the certificate from `quiet::admitted`.
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
+//! - LISTED-RECORD: under the bound claim, ahead of each network function's claim and of every proof, [`under_mark`] holds the recorded entry to the driver's identity table by `listed`, as the measuring cell's start does. A record whose kind and PCI pair have no row, or whose serial breaks its row's rule, ends the start there with the mark kept.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
 //! - ENDS-BEHIND-THE-LIFT: after the proof removes the mark, [`under_mark`] returns `Err` with the lift's line. The caller ends the start with that line, and the next start finds no mark.
 //! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. If a release and a bind map another volume during the same boot, that volume's proof can clear the mark.
@@ -19,7 +20,7 @@ use std::time::Duration;
 use super::disk::{BoundClaim, PortClaim};
 use super::quiet::{self, Certificate, Controller, OnHost, Refusal};
 use super::quiet_port;
-use super::unexchanged::{Bound, Unexchanged};
+use super::unexchanged::{Bound, Unexchanged, listed};
 use crate::bind::{
     BOOT_MARK_NAME, EniBinding, Host, InstanceMark, Mappings, MappingsError, OwnerLock,
     SysfsKernel, recorded_owners,
@@ -190,7 +191,7 @@ impl<F: Controller> Unexchanged<'_, F> {
         pause: impl FnMut(Duration),
         lift: impl FnOnce(Quieted) -> io::Result<()>,
     ) -> Result<(), Refusal> {
-        let Bound { bdf, mark, .. } = self.bound;
+        let (bdf, mark) = self.bound();
         let address = bdf.to_owned();
         quiet::admitted(self, pause, |proof| {
             lift(Quieted {
@@ -324,6 +325,7 @@ pub(crate) fn under_mark(
     };
     let _claim = BoundClaim::acquire(host, entry, Some(recorded))
         .map_err(|error| refused(&format_args!("the bound claim: {error:?}")))?;
+    listed(entry).map_err(|why| refused(&why))?;
     let _port_claims = (mappings.eni.iter())
         .map(|function| PortClaim::acquire(host, function, mappings.marks.eni))
         .collect::<Result<Vec<_>, _>>()
@@ -334,12 +336,7 @@ pub(crate) fn under_mark(
         })?;
     let cards =
         cards(host, lock, pool, &mappings, (instance, boot)).map_err(|why| refused(&why))?;
-    let bdf = entry.bdf.as_str();
-    let bound = Bound {
-        host,
-        bdf,
-        mark: recorded,
-    };
+    let bound = Bound::to(host, entry.bdf.as_str(), recorded);
     let proof = handed(|lift| controller(bound, lift))
         .map_err(|refusal| refused(&refusal))?
         .ok_or_else(|| refused(&format_args!("the controller's proof {UNHANDED}")))?;

@@ -1,24 +1,27 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold ten obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold eleven obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
 //! - INSTANCE: On both boot-mark paths, start rejects an instance-mark mismatch before any controller call or environment startup. For a record without an instance mark, start preserves a current-boot mark and rejects the record on the marked path. On the unmarked path, start accepts that record if the PCI pair matches.
-//! - SAME-INSTANCE: under a mark of this boot a function that takes the recorded address between the claim and the open of its device file is refused behind that open, ahead of the first read of a register, with nothing written, the mark kept and no environment.
+//! - SAME-INSTANCE: under a mark of this boot the registers that the device file opens are read only behind a look that shows the bound instance. A function that takes the recorded address between the claim and the open of its device file, and a mark that cannot be read behind that open, are refused at step 3 with nothing written, the mark kept and no environment. A function that takes the address at the open of its config ends the proof at the first step that fails: at its shape, at the open of its device file, and at the look only where both passed.
 //! - RECORDED-PAIR: under a mark of this boot a record whose kind and PCI pair have no row of the driver's identity table, or whose serial breaks its row's rule, is refused under the lock of the controller's address, behind the claim's own refusals and ahead of the hugepage counts and of any call of the controller, with the mark kept and no environment.
+//! - REMOVAL-CUT: a start that ends between the removal's rename of the mark aside and its unlink leaves the mark's bytes at the aside name and nothing at the mark's name, and the next start reads no mark.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
 //! - NAMED-CAUSE: a start whose environment's initialization fails is refused under `environment`, and the refusal's reason and the start's one line on the error stream hold the words by which the initialization's error names its cause.
 
 use std::cell::Cell;
 use std::fs;
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::super::super::super::marked_start::tests::Exchanging;
+use super::super::super::super::quiet::Controller;
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::device::{initialized, pooled, unmarked};
 use super::super::measure::{UNSTOPPED, Untenured, marked};
@@ -26,8 +29,9 @@ use super::super::measure_steps_tests::{freed, made_host};
 use super::super::owner::{Refused, cpus_of};
 use super::super::owner_tests::Scratch;
 use super::super::said::{Deferred, waiting};
+use super::super::state;
 use super::proof::proved;
-use super::{Check, Host, OwnerLock, Record, Recorded, quiet, spawn_quiet};
+use super::{Check, Host, OwnerLock, Record, Recorded, held_state, quiet, spawn_quiet};
 use crate::bind;
 use crate::native::{EnvConfig, EnvError, PinError, PinStep, Unopened};
 use crate::storage::CpuSet;
@@ -237,6 +241,77 @@ fn exchanged(
     proved(host, &function, at, pause, state, boot)
 }
 
+/// A controller whose host shows `shows` as the instance mark at the recorded address from one of the proof's two opens on: from the open of the config where `early` is set, ahead of the shape's read, and from the open of the device file where it is clear.
+struct Reshown<'a> {
+    function: &'a Double,
+    entry: PathBuf,
+    shows: &'static str,
+    early: bool,
+}
+
+impl Reshown<'_> {
+    fn at(&self, early: bool) {
+        if self.early == early {
+            fs::write(&self.entry, self.shows).unwrap();
+        }
+    }
+}
+
+impl Controller for Reshown<'_> {
+    type Config = <Double as Controller>::Config;
+    type Registers = <Double as Controller>::Registers;
+
+    fn config(&self) -> io::Result<Self::Config> {
+        self.at(true);
+        self.function.config()
+    }
+
+    fn registers(&self) -> Result<Self::Registers, Unopened> {
+        self.at(false);
+        self.function.registers()
+    }
+}
+
+/// The start's read over `double` behind a [`Reshown`] of the host's entry for the instance mark at the recorded address.
+fn reshown(
+    (shows, early): (&'static str, bool),
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    (state, boot): (&Path, &str),
+) -> Result<(), String> {
+    let function = Reshown {
+        function: double,
+        entry: host.0.pci(&at.0.bdf).join(bind::INSTANCE_MARK),
+        shows,
+        early,
+    };
+    let pause = |interval| double.paused(interval);
+    proved(host, &function, at, pause, state, boot)
+}
+
+/// The start's read over a function that another takes the place of at the open of its config: from that open on the host shows another instance mark at the recorded address.
+fn exchanged_early(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    reshown(("4712\n", true), host, double, at, (state, boot))
+}
+
+/// The start's read over a function whose instance mark cannot be read behind the open of its device file: from that open on the host's entry for the mark holds no number.
+fn unread(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    reshown(("no mark\n", false), host, double, at, (state, boot))
+}
+
 /// What a case changes of a killed owner's scene.
 type Plant = fn(&mut Scene);
 
@@ -261,7 +336,7 @@ fn kept((began, starts, marked): (Result<(), Untenured>, u32, bool), why: &str) 
 /// The refusal at the command register: the device file's open left bus mastering set.
 const MASTERING: &str = "step 4 (the command register): bus mastering reads set";
 
-/// ADMITTED-BEHIND-THE-PROOF: under a killed owner's mark the start walks the proof's whole order, the proof's last step removes the mark, and only then the environment starts, once. A try of the lock of the controller's address at each of the proof's three pauses, between the disable's write and the certificate, is refused, and the lock is free again for the driver's attach behind the start.
+/// ADMITTED-BEHIND-THE-PROOF: under a killed owner's mark the start walks the proof's whole order, the proof's last step removes the mark, and only then the environment starts, once. A try of the lock of the controller's address at each of the proof's three pauses, between the disable's write and the certificate, is refused, and the lock is free again for the driver's attach behind the start: one try takes it, under the case's hold of the spawn guard.
 #[test]
 fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_that_lifts_the_mark() {
     let _quiet = spawn_quiet();
@@ -270,7 +345,7 @@ fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_tha
     let double = Double::over(Scene::killed());
     let (began, starts, ahead) = place.begin_by(&double, true, locked);
     let (log, writes) = (double.log(), double.writes());
-    let address = freed(|| place.address()).map(drop);
+    let address = place.address().map(drop);
     let marker = place.marker().exists();
     drop((double, place));
     assert_eq!(began, Ok(()));
@@ -502,6 +577,116 @@ fn a_function_exchanged_between_the_claim_and_the_open_is_refused_behind_the_ope
     );
 }
 
+/// SAME-INSTANCE, for a function that takes the address at the open of its config, ahead of the shape's read: the look stands behind the open of the device file alone, so the proof ends at the first step that fails. Over a function that advertises function-level reset that step is its shape, step 2. Over one whose shape passes and whose group has another holder it is the open of the device file, by the open's own line. Over one whose shape passes and whose device file opens it is the look, by the line of an exchanged function. The calls end with that step, nothing is written, the mark stands with its bytes and no environment starts.
+#[test]
+fn a_function_exchanged_at_the_open_of_its_config_ends_the_proof_at_the_first_step_that_fails_with_the_mark_kept()
+ {
+    let _quiet = spawn_quiet();
+    let legs: [(Plant, &str, usize); 3] = [
+        (
+            |scene| scene.flr = true,
+            "step 2 (the function's shape): the function-level-reset bit reads set",
+            2,
+        ),
+        (
+            |scene| scene.unopened = Some(|| Unopened::Busy),
+            "step 3 (the function's device file): the group has another holder",
+            3,
+        ),
+        (|_| (), EXCHANGED, 3),
+    ];
+    let mut seen = Vec::new();
+    for (plant, _, _) in legs {
+        let place = Place::new();
+        place.killed();
+        let mut scene = Scene::killed();
+        plant(&mut scene);
+        let double = Double::over(scene);
+        let began = place.begin_by(&double, true, exchanged_early);
+        seen.push((began, double.log(), double.writes(), place.marked()));
+    }
+    let held = legs.map(|(_, why, calls)| {
+        let kept = Err(Untenured::marked(line(why)));
+        let (calls, writes) = (ORDER[..calls].to_vec(), Vec::<u32>::new());
+        ((kept, 0u32, None::<usize>), calls, writes, true)
+    });
+    assert_eq!(
+        seen, held,
+        "the start's end, the calls, the writes and the mark, at the shape, at the open and at the look"
+    );
+}
+
+/// SAME-INSTANCE, for a mark that cannot be read: behind the open of the device file the host's entry for the instance mark holds no number, so the look reads no mark. The proof ends at step 3 by the line of an exchanged function, which stands for a mark that could not be read as well: its calls end with the open, nothing is written, the mark stands with its bytes and no environment starts.
+#[test]
+fn a_mark_that_cannot_be_read_behind_the_open_of_the_device_file_is_refused_there_with_the_mark_kept()
+ {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let began = place.begin_by(&double, true, unread);
+    let left = (double.log(), double.writes(), place.marked());
+    drop((double, place));
+    assert_eq!(
+        left,
+        (ORDER[..3].to_vec(), vec![], true),
+        "the calls end with the open, nothing is written and the mark stands"
+    );
+    let kept = Err(Untenured::marked(line(EXCHANGED)));
+    assert_eq!(began, (kept, 0, None), "a mark that reads as no number");
+}
+
+/// The words of the unwind that ends a start at the removal's seam.
+const ENDED: &str = "the start ended between the removal's rename and its unlink";
+
+/// REMOVAL-CUT: the removal renames the mark aside ahead of its unlink. A start that ends between the two, by an unwind at the removal's seam ahead of the discard, has made the proof's every call and its one write and started no environment, and it leaves the mark's bytes at its process's aside name and nothing at the mark's name. The next start reads no mark there: it calls no controller and starts its environment, and the entry at the aside name stands with its bytes.
+#[test]
+fn a_start_that_ends_between_the_removal_s_rename_and_its_unlink_leaves_the_bytes_aside_and_the_next_start_reads_no_mark()
+ {
+    let _quiet = spawn_quiet();
+    let place = Place::new();
+    place.killed();
+    let double = Double::over(Scene::killed());
+    let starts = Cell::new(0u32);
+    let start = |nvme: &Recorded| {
+        starts.set(starts.get() + 1);
+        Ok(nvme.clone())
+    };
+    let read = |held: &Path, boot: &str| proof(&place.host, &double, place.at(), held, boot);
+    state::DISCARDING.set(Some(Box::new(|| panic!("{ENDED}"))));
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let at = (place.state.as_path(), place.boot.as_str());
+        let start = pooled(&place.host, true, start);
+        unmarked(&place.host, at, &place.held, read, start).map(drop)
+    }));
+    let reached = state::DISCARDING.take().is_none();
+    let ended = cut.err().map(|payload| payload.downcast::<String>().ok());
+    let aside = format!("{UNSTOPPED}.{}.aside", std::process::id());
+    let aside = place.state.join(aside);
+    let left = (double.log(), double.writes(), starts.get());
+    let named = (place.marker().exists(), fs::read(&aside).ok());
+    let next = Double::over(Scene::killed());
+    let began = place.begin(&next, true);
+    let behind = (place.marker().exists(), fs::read(&aside).ok());
+    let boot = Some(place.boot.clone().into_bytes());
+    drop((double, next, place));
+    assert!(reached, "the removal reached its seam ahead of the discard");
+    let unwound = Some(Some(Box::new(ENDED.to_owned())));
+    assert_eq!(ended, unwound, "the start ended by the seam's unwind");
+    assert_eq!(
+        left,
+        (ORDER[..CALLS].to_vec(), vec![DISABLED], 0),
+        "the proof's every call, its one write and no environment"
+    );
+    assert_eq!(named, (false, boot.clone()), "the bytes stand aside");
+    assert_eq!(
+        began,
+        (Ok(()), 1, Some(0)),
+        "the next start reads no mark and calls no controller"
+    );
+    assert_eq!(behind, (false, boot), "the entry aside stands");
+}
+
 /// The refusal of a record whose kind and PCI pair the driver's identity table does not list: the pair stands in the table in a row of kind `nvme` alone.
 const NO_ROW: &str = "the mapped device entry: the driver's identity table holds no row for its kind and its PCI pair 1d0f:cd01";
 
@@ -512,17 +697,19 @@ fn unlisted() -> Record {
     Record(mappings)
 }
 
-/// RECORDED-PAIR: under a mark of this boot the record is held to the driver's identity table under the lock of the controller's address, behind the claim and ahead of the hugepage counts and of any call of the controller. A record whose kind and PCI pair have no row is refused by a line that names the pair where the function at the address shows that pair and the recorded instance, which the claim passes on, and the refusal gives the lock back. Under a bind's lock of the address the start ends by the lock's line, and by the record's line again behind it. The controller is not called and nothing is written, the mark stands with its bytes, and no environment starts.
+/// RECORDED-PAIR: under a mark of this boot the record is held to the driver's identity table under the lock of the controller's address, behind the claim and ahead of the hugepage counts and of any call of the controller. A record whose kind and PCI pair have no row is refused by a line that names the pair where the function at the address shows that pair and the recorded instance, which the claim passes on, and the refusal gives the lock back: one try takes it, under the case's hold of the spawn guard. One surplus count of the host reads above 0 throughout, and no leg ends by the count's line. Under a bind's lock of the address the start ends by the lock's line, and by the record's line again behind it. The controller is not called and nothing is written, the mark stands with its bytes, and no environment starts.
 #[test]
 fn a_record_whose_pair_has_no_row_of_the_driver_s_table_is_refused_under_the_address_lock_with_the_mark_kept()
  {
     let _quiet = spawn_quiet();
     let place = Place::of(unlisted());
     fs::write(place.pair("device"), "0xcd01\n").unwrap();
+    let surplus = "kernel/mm/hugepages/hugepages-2048kB/surplus_hugepages";
+    fs::write(place.host.sys().join(surplus), "1\n").unwrap();
     place.killed();
     let double = Double::over(Scene::killed());
     let unlisted = place.begin(&double, true);
-    let bind = freed(|| place.address());
+    let bind = place.address();
     let under_a_bind = place.begin(&double, true);
     let bind = bind.map(drop);
     let behind = place.begin(&double, true);
@@ -561,7 +748,7 @@ fn a_record_with_no_row_over_a_function_of_another_pair_is_refused_by_the_line_t
     assert_eq!(left, (0, 0, true), "the calls, the writes and the mark");
 }
 
-/// RECORDED-PAIR, for the row's serial rule: the start's read of the mark, over a record of the recorded pair and instance whose serial is another volume's, is refused by that rule with no call of the controller and nothing written, and the mark stands with its bytes.
+/// RECORDED-PAIR, for the row's serial rule, at the read of the mark alone: the start's own path turns a serial of another volume away at its admission, ahead of this read, so the case makes the read itself, under the owner's lock of the state directory and over the directory that lock holds, as the start does. Over a record of the recorded pair and instance whose serial is another volume's, the read is refused by that rule with no call of the controller and nothing written, and the mark stands with its bytes.
 #[test]
 fn a_record_whose_serial_breaks_its_row_s_rule_is_refused_by_the_read_of_the_mark_with_the_mark_kept()
  {
@@ -573,7 +760,11 @@ fn a_record_whose_serial_breaks_its_row_s_rule_is_refused_by_the_read_of_the_mar
     entry.serial = "vol0123456789abcdef9".to_owned();
     let pause = |interval| double.paused(interval);
     let at = (&entry, place.held.1.marks.nvme);
-    let misnamed = proved(&place.host, &double, at, pause, &place.state, &place.boot);
+    let lock = freed(|| OwnerLock::acquire(&place.state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    let held = held_state(&lock);
+    let misnamed = proved(&place.host, &double, at, pause, &held, &place.boot);
+    drop(lock);
     let left = (double.log().len(), double.writes().len(), place.marked());
     drop((double, place));
     let rule = "the mapped device entry: its serial breaks the rule of its row of the driver's identity table";

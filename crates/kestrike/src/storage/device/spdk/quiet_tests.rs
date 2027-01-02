@@ -75,7 +75,7 @@ fn failed() -> io::Error {
 pub(crate) struct Scene {
     /// The command register ahead of the proof, and whether the function advertises function-level reset.
     command: u16,
-    flr: bool,
+    pub(crate) flr: bool,
     /// Whether the function's `config` is gone ahead of the proof.
     unconfigured: bool,
     /// Rewrites the bytes of the function's `config` ahead of the proof, for a capability list the fixture does not write.
