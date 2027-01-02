@@ -470,8 +470,9 @@ from a run refused ahead of its run line,
 or from a first write that failed. A last line whose write outlasts its bound can
 still land whole, so a receipt can end `passed` beside status 1 with
 `Receipt`: that is no pass. A receipt that ends `passed` ran for at least the
-seconds that its run line sets. Those seconds run from ahead of the volume's
-bring-up, so its gate and its format or load are part of them. No line of
+seconds that its run line sets. Those seconds start behind the write of the run
+line. The volume's bring-up goes on while the run waits for that write, and
+what of its gate and its format or load is still pending then counts in them. No line of
 the receipt holds the exit status
 or what the run wrote to standard error: a receipt that is passed on needs
 both beside it, so record them with the receipt.
