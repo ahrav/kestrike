@@ -4961,13 +4961,12 @@ fn the_wait_s_own_check_behind_a_nomination_that_passes_clears_the_count_of_refu
 #[test]
 fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_build_writes() {
     use crate::failover::report::RecordedRole::{Standby as Listed, Unrecorded};
-    use crate::storage::store_tests::{accounted, ending_at, narrow_writer};
+    use crate::storage::store_tests::{ending_at, narrow_writer};
     let rows = [
         (false, 5, true),
         (true, 6, true),
         (false, 5, false),
         (true, 6, false),
-        (false, 8, false),
     ];
     for (named, version, planted) in rows {
         let _narrow = planted.then(narrow_writer);
@@ -4976,16 +4975,7 @@ fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_
         record_d(&store);
         designate(&store, named.then(d_host));
         let narrow = ending_at(shard_now(&store), 0xFFFF_FFFF);
-        let unnamed = ShardRecord {
-            checkpoint: None,
-            cut: 0,
-            ancestry: Default::default(),
-            ..narrow
-        };
-        let (narrow, wide) = match version {
-            8 => (unnamed, accounted(unnamed)),
-            _ => (narrow, ending_at(narrow, (1 << 32) + 5)),
-        };
+        let wide = ending_at(narrow, (1 << 32) + 5);
         rewrite(&store, |_| wide);
         let bytes = store.0.borrow().current(&Key::Shard(shard())).cloned();
         assert_eq!(bytes.unwrap().value[4..6], [0, version], "premise");
@@ -5016,7 +5006,7 @@ fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_
         let roles: Vec<_> = (published.iter())
             .map(|status| status.entry.and_then(|entry| entry.role).unwrap())
             .collect();
-        if !planted && version < 8 {
+        if !planted {
             assert_eq!(
                 roles,
                 [Unrecorded, Listed, Listed, Listed, Listed, Listed],
@@ -5052,7 +5042,8 @@ fn a_waiting_host_enrolls_and_publishes_standby_only_under_a_record_version_its_
         );
         assert!(
             stood.period(3).contains(&(true, Key::Volume(volume_id()))),
-            "format {version}: the enrollment follows the first role read of the narrow record"
+            "format {version}: the enrollment follows the first role read of a format-{} record",
+            version - 3
         );
         assert!(commands(&registry).is_empty(), "format {version}");
     }

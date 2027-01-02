@@ -135,40 +135,6 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
 }
 
 #[test]
-fn a_restart_over_a_stored_format_8_record_is_refused_toward_this_build_and_beside_a_standby_on_it()
-{
-    let (this, writer) = (FormatSet::current(), with_shard((2, 8), (2, 8)));
-    for (row, target, beside, admits) in [
-        ("this build is the target", this, writer, false),
-        ("the standby waits on this build", writer, this, false),
-        ("both write format 8", writer, writer, true),
-    ] {
-        for at in [1, 5] {
-            let mut world = solo();
-            let record = world.records.get_mut(&shard(at)).unwrap();
-            *record = crate::storage::store_tests::accounted(*record);
-            assert_eq!(record.version(), 8, "premise");
-            let standby = record.standby.expect("premise: a named standby");
-            world.hosts.get_mut(&standby).unwrap().digest = Some(THIRD);
-            let forward = Release {
-                formats: vec![(OLD, writer), (NEW, target), (THIRD, beside)],
-                ..release(1, NEW)
-            };
-            let first = tick(&mut gate(), &mut world, vec![start(A, forward)]);
-            assert_eq!(first.decisions, [Decision::Accepted], "{row}, shard {at}");
-            match admits {
-                true => assert_eq!(admitted_pairs(&first), [(1, 1)], "{row}, shard {at}"),
-                false => assert_eq!(
-                    held(&first),
-                    (State::Held, Some(Reason::Incompatible), 0),
-                    "{row}, shard {at}"
-                ),
-            }
-        }
-    }
-}
-
-#[test]
 fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_format_6_shard() {
     let mut world = solo();
     let mut idle = gate();

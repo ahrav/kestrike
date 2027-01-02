@@ -204,7 +204,7 @@ use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::READ_LEN;
 use crate::storage::page_coverage::{FENCE_PACE_US, FENCE_WAIT_US, FenceRefused, Fencing};
-use crate::storage::store::{Client, Key, Read, Store, StoreError, Tracked, WatermarkLog};
+use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{AboveBound, parse_above_bound};
 use crate::storage::{
     DeviceStatus, Fenced, LineagePreempt, ReservationLimits, SelfPreempt, Session, SessionRefusal,
@@ -353,7 +353,7 @@ pub enum Local {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     /// A volume or shard read in `records`, or the volume reread in `admit` outside the lineage arm's Report #2,
-    /// failed, or the shard record read stands in a format this build writes nothing over ([`Tracked::rewritable`]).
+    /// failed.
     Records(StoreError),
     /// The step-1 shard record names another owner or another active volume, or in `admit` a `ForeignHolder`
     /// refusal's `superseded`, checked against the reread volume record before the reread's step-1 and enrollment
@@ -1219,9 +1219,7 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
     layout.check_floor().is_ok() && end.is_some_and(fits) && fits(layout.units)
 }
 
-/// The writer's LSN bound, then [`Tracked::rewritable`], whose refusal is [`Check::Records`], as for a record the
-/// decoder refuses: the bump, which stands behind the first device commands, could not write over it. Then
-/// step 2's last two checks, of a record the restart could not complete on: `layout` must hold the checkpoint
+/// Step 2's last two checks, of a record the restart could not complete on: `layout` must hold the checkpoint
 /// `shard` names ([`layout_holds`]), which the warm load would otherwise refuse behind the bump and the fence, and
 /// the record's page cap must hold an empty coverage page (`Fencing::page_bytes`), which step 9's fencing would
 /// otherwise refuse behind the bump and every device step. Both stand behind the read of the host-local record, so
@@ -1234,7 +1232,6 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// of its reads of the restart role by this function, and ends once one passes it (`host::incarnation`'s ONE-EXIT).
 pub(crate) fn completable(shard: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     shard.within_limit().map_err(Check::PastLimit)?;
-    (shard.rewritable()).map_err(|codec| Check::Records(StoreError::Codec(codec)))?;
     #[cfg(test)]
     if tests::planted(tests::Plant::NoPreflight) {
         return Ok(());

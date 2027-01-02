@@ -4595,31 +4595,6 @@ fn a_takeover_over_a_chain_past_the_last_lsn_refuses_before_its_compare_and_swap
 }
 
 #[test]
-fn a_takeover_over_a_stored_account_refuses_at_step_one_before_its_compare_and_swap() {
-    use crate::failover::records::CodecError;
-    let store = restart_tests::store(shard_record(), with_c());
-    fence_owner(&store);
-    let held = crate::storage::store_tests::accounted(shard_record());
-    crate::storage::store_tests::plant_chain(&store, &held);
-    let unwritten = restart_tests::writes(&store);
-    let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    let (local, reads) = counting(stored_c());
-    let path = takeover_of(&store, c_host());
-    let refused = path
-        .run(&mut client(&store), &local, &mut card)
-        .unwrap_err();
-    let unstored = Check::Records(StoreError::Codec(CodecError::Field));
-    assert_eq!((refused.check.clone(), refused.recovery), (unstored, None));
-    assert!(matches!(path.next(&refused), Next::Stop));
-    assert_eq!(reads.get(), 0, "step 1 refuses ahead of step 2's read");
-    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
-    assert_eq!(
-        (restart_tests::writes(&store), shard_now(&store)),
-        (unwritten, held)
-    );
-}
-
-#[test]
 fn a_wide_record_flips_to_a_narrow_cold_record_under_a_narrow_writer() {
     use crate::failover::records::{Ancestry, SHARD_VERSION};
     use crate::storage::store_tests::{NARROW_LIMIT, ending_at, narrow_writer, plant_chain};

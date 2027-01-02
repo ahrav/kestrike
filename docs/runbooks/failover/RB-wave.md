@@ -371,12 +371,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   target and a reported build that stand on the two sides of a step of the mappings format are such a pair,
   in both orders: the family stays in the gate's comparison, no wave crosses the step, and step 9 carries a
   host across with its owner stopped.
-- A build of this revision declares reads of shard formats 2 to 8 and writes of 2 to 7. Formats 5,
+- A build of this revision declares reads and writes of shard formats 2 to 7. Formats 5,
   6 and 7 are the layouts of formats 2, 3 and 4 in that order for a record whose cut or a suffix end lies past
-  `2^32 - 1`, and the build stores one exactly for such a record. Format 8 is the layout of format 4 with the
-  refusal and the cause of a dropped load behind it, and the build writes over no stored record of it
-  (`storage::store::client::successor_control_tests::every_writer_over_a_stored_format_8_record_is_refused_before_any_request`).
-  The gate admits this build, by its shard
+  `2^32 - 1`, and the build stores one exactly for such a record. The gate admits this build, by its shard
   rows, beside a build
   that reads shard formats 2 to 7 and writes 2 to 4, and refuses it beside a build whose declared shard
   record read range ends at 4, at 5 or at 6, each in both directions
@@ -405,7 +402,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   owner that is not serving (`owner-not-serving`), and for an owner parked over a record of format 5, 6 or 7 that refusal does not clear by itself ([RB-rollback](RB-rollback.md) states both ends).
 - Three checks of this revision keep a build away from a shard whose stored record it cannot rewrite, a record
   in a format outside the shard record write range the build declares. A build of this revision writes each
-  shard format it reads but format 8, so no record of another format that it decodes meets the reconciler's check or the waiting host's. The gate's
+  shard format it reads, so no record that it decodes meets the reconciler's check or the waiting host's. The gate's
   check still meets one: it counts a digest with no listed set for formats 2 to 4, whatever that build writes,
   except for a standby on the build that the fresh report of its record's owner names
   ([RB-handoff](RB-handoff.md) step 2). The rest of this item states the checks for a build that writes shard formats 2 to 4 beside a record of format 5, 6 or 7. The reconciler plans no step for such a

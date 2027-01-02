@@ -154,21 +154,6 @@ pub(crate) fn ending_at(record: ShardRecord, end: u64) -> ShardRecord {
     }
 }
 
-/// `record` with the account of a dropped load in the place of its checkpoint, cut and chain: a record of format 8,
-/// which this build reads and writes nothing over.
-pub(crate) fn accounted(record: ShardRecord) -> ShardRecord {
-    let account = crate::failover::report::FellBack {
-        refusal: crate::storage::LoadRefusal::StaleWrite,
-        cause: crate::storage::LoadCause::Saved,
-    };
-    ShardRecord {
-        checkpoint: None,
-        cut: 0,
-        ancestry: Ancestry::accounting(account).unwrap(),
-        ..record
-    }
-}
-
 pub(crate) fn plant_chain(store: &Shared, record: &ShardRecord) {
     let bytes = record.encode();
     assert_eq!(
@@ -4949,9 +4934,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
     assert_eq!(store.0.borrow().commit_count(&key), commits);
 }
 
-pub(crate) fn bumped_witness(
-    store: &Shared,
-) -> (Client<Shared, MemLog>, Enrolled, crate::storage::Session) {
+fn bumped_witness(store: &Shared) -> (Client<Shared, MemLog>, Enrolled, crate::storage::Session) {
     let mut writer = client(store);
     let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let bumped = writer.bump(&read).unwrap();

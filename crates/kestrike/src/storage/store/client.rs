@@ -71,8 +71,8 @@ use crate::failover::flip::{
 use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record,
-    SHARD_SUCCESSOR_MAX, ShardRecord, SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record, ShardRecord,
+    SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -684,12 +684,6 @@ pub trait Tracked: Record + sealed::Sealed {
         Ok(())
     }
 
-    /// Record kinds can return `Err` to refuse every write over a read of `self`, whatever the next value is. Every
-    /// exact-version write of the client asks it before its request.
-    fn rewritable(&self) -> Result<(), CodecError> {
-        Ok(())
-    }
-
     /// LENT-ENCODING: the bytes [`Tracked::encoded`] returns, for one store write. A record kind that holds its
     /// encoding lends those bytes for one store write; [`Tracked::restore`] returns them to the record.
     fn lend(&mut self, key: &Key, _loan: sealed::Loan) -> Result<Vec<u8>, CodecError> {
@@ -765,16 +759,6 @@ impl Tracked for ShardRecord {
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
-        }
-    }
-
-    /// READ-FORMAT-WRITTEN: `Field` for a record read in a format past [`SHARD_SUCCESSOR_MAX`].
-    /// [`ShardRecord::storable`] judges the record a write would store, and a flip, a supersession or a first
-    /// checkpoint over such a record builds one of an earlier format.
-    fn rewritable(&self) -> Result<(), CodecError> {
-        match self.version() <= SHARD_SUCCESSOR_MAX {
-            true => Ok(()),
-            false => Err(CodecError::Field),
         }
     }
 
@@ -1737,7 +1721,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         {
             let lent = self
                 .permits(read, &next, rule)
-                .and_then(|()| self.may_replace(read, &next))
+                .and_then(|()| self.same_store(read, &next))
                 .and_then(|()| {
                     next.lend(&read.key, sealed::Loan(()))
                         .map_err(StoreError::Codec)
@@ -1812,8 +1796,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
-    /// `next`'s namespace and of `read`'s store instance (NAMESPACE), [`Tracked::rewritable`] on `read`'s value and
-    /// [`Tracked::lend`], and leaves raised marks
+    /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
     /// in memory for the settle step to persist. Every exact-version write goes through it or through
     /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
@@ -1824,7 +1807,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
-        self.may_replace(read, &next)?;
+        self.same_store(read, &next)?;
         let value = next
             .lend(&read.key, sealed::Loan(()))
             .map_err(StoreError::Codec)?;
@@ -2170,15 +2153,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         Ok(())
     }
 
-    /// The checks of every exact-version write that read `read`: NAMESPACE, which withdraws the client, and then
-    /// [`Tracked::rewritable`].
-    fn may_replace<R: Tracked>(&mut self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
+    fn same_store<R: Tracked>(&mut self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
         self.namespaced(next)?;
         if read.instance != self.store.instance() {
             self.withdraw(Alarm::Namespace);
             return Err(StoreError::Namespace);
         }
-        read.value.rewritable().map_err(StoreError::Codec)
+        Ok(())
     }
 
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's

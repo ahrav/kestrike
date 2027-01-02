@@ -1561,8 +1561,8 @@ impl BuildIdentity {
 
 /// The exhaustive match guarantees that `$table` includes every variant of `$name`.
 macro_rules! listed {
-    ($vis:vis $table:ident, $name:ident, [$($variant:ident),+ $(,)?]) => {
-        $vis const $table: &[$name] = &[$($name::$variant),+];
+    ($table:ident, $name:ident, [$($variant:ident),+ $(,)?]) => {
+        const $table: &[$name] = &[$($name::$variant),+];
         const _: fn($name) = |value| match value {
             $($name::$variant)|+ => {}
         };
@@ -1632,15 +1632,14 @@ const _: () = {
 const READINESS: &[Readiness] = &Readiness::ALL_STATES;
 
 listed! {
-    pub(super) LOAD_REFUSALS, LoadRefusal, [
+    LOAD_REFUSALS, LoadRefusal, [
         Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable,
         OtherEncoding,
     ]
 }
 
 /// An entry uses codes 1 through 3 for `Saved`, `Limit` and `Clock`, in that order.
-pub(super) const LOAD_CAUSES: &[LoadCause] =
-    &[LoadCause::Saved, LoadCause::Limit, LoadCause::Clock];
+const LOAD_CAUSES: &[LoadCause] = &[LoadCause::Saved, LoadCause::Limit, LoadCause::Clock];
 const _: fn(LoadCause) = |cause| match cause {
     LoadCause::Saved | LoadCause::Limit | LoadCause::Clock | LoadCause::Later => {}
 };

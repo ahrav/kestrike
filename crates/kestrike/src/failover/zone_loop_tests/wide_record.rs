@@ -14,7 +14,6 @@ use crate::host::duties::tests::rewrite;
 use crate::net::ownership::session_of;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
-use crate::storage::store_tests::accounted;
 
 use super::actuate::{Cell, census_of};
 use super::config::config_of;
@@ -115,20 +114,10 @@ fn cell_of(owed: Owed, end: u64) -> (Cell, u16) {
     (cell, version)
 }
 
-type Shape = fn(ShardRecord) -> ShardRecord;
-
 #[test]
 fn the_survey_reads_a_stored_record_of_each_format_from_5_to_7_and_its_row_takes_no_step() {
     let _narrow = crate::storage::store_tests::narrow_writer();
-    each_row_takes_no_step([5, 6, 7]);
-}
-
-#[test]
-fn the_survey_reads_a_stored_record_of_format_8_and_its_row_takes_no_step() {
-    each_row_takes_no_step([8; 3]);
-}
-
-fn each_row_takes_no_step([unnamed_format, named_format, single_format]: [u16; 3]) {
+    type Shape = fn(ShardRecord) -> ShardRecord;
     let unnamed: Shape = |record| ShardRecord {
         standby: None,
         ..record
@@ -139,18 +128,15 @@ fn each_row_takes_no_step([unnamed_format, named_format, single_format]: [u16; 3
         ..record
     };
     let shapes: [(u16, Shape, ShardState); 3] = [
-        (unnamed_format, unnamed, ShardState::NoCandidate),
-        (named_format, |record| record, ShardState::NoCandidate),
-        (single_format, single, ShardState::Protected),
+        (5, unnamed, ShardState::NoCandidate),
+        (6, |record| record, ShardState::NoCandidate),
+        (7, single, ShardState::Protected),
     ];
     for (format, shape, state) in shapes {
         let mut cell = Cell::new(HOSTS, 1);
         cell.run_until(240, Cell::designated);
         rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), shape);
-        match format {
-            8 => rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), accounted),
-            _ => chain_ending_at(&cell, NARROW_END + 1),
-        }
+        chain_ending_at(&cell, NARROW_END + 1);
         assert_eq!(stored_version(&cell), format);
         let before = commits(&cell);
         let (survey, outcomes) = cell.tick();
