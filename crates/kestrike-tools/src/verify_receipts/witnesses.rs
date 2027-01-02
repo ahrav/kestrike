@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
-use super::rooting::{Kind, Rooting, names_library, rooting};
+use super::rooting::{Kind, Owner, Rooting, rooted};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::control_text::{Root, lexed, placed_root, root_in_checkout, source_root, spliced};
@@ -163,17 +163,20 @@ impl LibtestRoot {
     }
 }
 
-/// Every target is rooted by [`rooting`], the classifier the admission uses. The library target,
+/// Every target is rooted by [`rooted`], the classifier the admission uses. The library target,
 /// the crate's name with `_` for each `-`, reads `lib.rs`, or for a [`Rooting::Binary`] answer
 /// `main.rs`; a manifest that names or roots the library otherwise is refused with
 /// [`super::rooting::Rooting::refusal`]'s message before any source is read. A target whose
 /// table names `src/lib.rs` reads that file, a target at `src/main.rs` that root alone, and a
 /// target at another file directly in `src` its own file: the listing's bytes, its source and
 /// its header come from the one root the manifest declares, so two targets that share a
-/// module tree through an include are each listed from their own root. Each is read
+/// module tree through an include are each listed from their own root. The header is
+/// Cargo's for the kind of target that roots it ([`Owner`]): `unittests <path>` for the
+/// library and for a binary, a `[[bin]]` table's or an inferred one's, and the path alone
+/// for an integration test, a `[[test]]` table at a file of `src` among them. Each is read
 /// with its sibling `include!` spliced, the ones of its own scope in its text and the ones of an inline module where a walk selects that module, and resolves its modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
-/// where the crate's manifest builds the target at that file by [`rooting`]: a file of the
+/// where the crate's manifest builds the target at that file by [`rooted`]: a file of the
 /// target's name that the manifest does not build, or builds from another path, is no root.
 /// Each root is read as Rust source: one that holds a carriage return with no line feed behind
 /// it is refused, since Rust reads on through it inside a line comment. That refusal is a
@@ -204,8 +207,13 @@ impl LibtestRoot {
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
-    let library = names_library(krate, target);
-    let rooted = rooting(top, krate, target, Kind::Every)?;
+    let (rooted, _, owner) = rooted(top, krate, target, Kind::Every)?;
+    // Cargo heads the unit tests of a library and of a binary with `unittests` ahead of
+    // the root's path, and an integration test with its path alone.
+    let headed = |path: &str| match owner {
+        Some(Owner::Library | Owner::Binary) => format!("unittests {path}"),
+        Some(Owner::Test) | None => path.to_owned(),
+    };
     if !matches!(rooted, Rooting::Unbuilt)
         && let Some(words) = rooted.refusal(krate, target, "a target's listing")
     {
@@ -218,7 +226,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             let read = source_root(&package, file)?
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
-            (read, directory.clone(), directory.join(file), path.clone())
+            (read, directory.clone(), directory.join(file), headed(path))
         }
         Rooting::First | Rooting::Binary => {
             let binary = matches!(rooted, Rooting::Binary);
@@ -226,9 +234,8 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
             let listed = match &rooted {
-                Rooting::Binary => "src/main.rs".to_owned(),
-                _ if library => "unittests src/lib.rs".to_owned(),
-                _ => "src/lib.rs".to_owned(),
+                Rooting::Binary => headed("src/main.rs"),
+                _ => headed("src/lib.rs"),
             };
             (read, directory.clone(), directory.join(name), listed)
         }

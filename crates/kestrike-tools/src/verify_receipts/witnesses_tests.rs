@@ -95,7 +95,7 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
     for (target, text, directory, listed) in [
         ("demo_crate", "mod a;\n", "src", "unittests src/lib.rs"),
         ("unit", "mod b;\n", "src", "src/unit.rs"),
-        ("tool", "mod c;\n", "src", "src/tool.rs"),
+        ("tool", "mod c;\n", "src", "unittests src/tool.rs"),
         (
             "service",
             "mod helper;\n#[test]\nfn runs() {}\n",
@@ -184,7 +184,7 @@ fn a_package_with_main_rs_alone_lists_its_library_s_name_under_that_binary_root(
     assert_eq!(root.text(), "mod a;\nfn main() {}\n");
     assert_eq!(root.directory(), top.join("crates/solo-kit/src"));
     let (all, _) = root.listings(&[], &[]);
-    let header = "     Running src/main.rs (target/debug/deps/solo_kit-0123abcd)\n";
+    let header = "     Running unittests src/main.rs (target/debug/deps/solo_kit-0123abcd)\n";
     assert!(all.starts_with(header), "{all}");
     let root = libtest_root(top, "duo", "duo").unwrap();
     assert_eq!(root.text(), "mod b;\n");
@@ -302,7 +302,7 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     let unit = "#[test]\nfn unit() {}\n";
     let held = "#[test]\nfn held() {}\n";
     for (target, text, listed) in [
-        ("tool", binary, "src/main.rs"),
+        ("tool", binary, "unittests src/main.rs"),
         ("unit", unit, "src/unit.rs"),
         ("other", held, "src/held.rs"),
         ("whole", library, "src/lib.rs"),
@@ -661,5 +661,47 @@ fn the_measure_feature_reads_off_in_the_package_that_declares_it_and_is_unweighe
         let named = "cfg(feature = \"measure\") names feature, which the workspace lane's \
                      build declares no value for";
         assert!(reason.ends_with(named), "{reason}");
+    }
+}
+
+/// Cargo 1.99.0 heads the unit tests of a library and of each binary with `unittests`
+/// ahead of the root's path, and an integration test with its path alone: a plain
+/// package's `src/main.rs` and a `[[bin]]` table's file are headed as the library is,
+/// and a `[[test]]` table at `src/main.rs`, at another file of `src` and the flat file
+/// of `tests` keep their paths.
+#[test]
+fn a_binary_s_listing_is_headed_as_unit_tests_and_an_integration_test_s_by_its_path() {
+    let scratch = Scratch::new("witness-headers");
+    let top = &scratch.0;
+    let kit = b"[package]\nname = \"kit\"\nedition = \"2024\"\nautobins = false\n\n\
+                [[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\n\n\
+                [[test]]\nname = \"at_main\"\npath = \"src/main.rs\"\n\n\
+                [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n";
+    written(
+        top,
+        &[
+            ("crates/solo/Cargo.toml", b"[package]\nname = \"solo\"\n"),
+            ("crates/solo/src/main.rs", b"fn main() {}\n"),
+            ("crates/kit/Cargo.toml", kit),
+            ("crates/kit/src/lib.rs", b""),
+            ("crates/kit/src/tool.rs", b"fn main() {}\n"),
+            ("crates/kit/src/main.rs", b"fn main() {}\n"),
+            ("crates/kit/src/unit.rs", b""),
+            ("crates/kit/tests/flat.rs", b""),
+        ],
+    );
+    let rows = [
+        ("solo", "solo", "unittests src/main.rs"),
+        ("kit", "tool", "unittests src/tool.rs"),
+        ("kit", "kit", "unittests src/lib.rs"),
+        ("kit", "at_main", "src/main.rs"),
+        ("kit", "unit", "src/unit.rs"),
+        ("kit", "flat", "tests/flat.rs"),
+    ];
+    for (krate, target, listed) in rows {
+        let root = libtest_root(top, krate, target).unwrap();
+        let (all, _) = root.listings(&[], &[]);
+        let header = format!("     Running {listed} (target/debug/deps/{target}-0123abcd)\n");
+        assert!(all.starts_with(&header), "{krate} {target}: {all}");
     }
 }

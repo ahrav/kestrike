@@ -853,6 +853,28 @@ struct Candidate {
     custom: bool,
 }
 
+/// The kind of target that roots a target: the crate's library, an integration test, a
+/// `[[test]]` table or a test file that Cargo infers, or a binary, a `[[bin]]` table or a
+/// binary that Cargo infers. A root's file says nothing of it: a `[[test]]` table and a
+/// `[[bin]]` table can name one file of `src`, and Cargo heads the listing of each by its
+/// kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Owner {
+    Library,
+    Test,
+    Binary,
+}
+
+impl Candidate {
+    fn owner(&self) -> Owner {
+        match self.selected {
+            Some(Kind::Library) => Owner::Library,
+            Some(Kind::Test) => Owner::Test,
+            Some(Kind::Every) | None => Owner::Binary,
+        }
+    }
+}
+
 /// When the crate directory has a different name, `renamed` supplies the reason for
 /// [`Rooting::Unread`] if the library's key matches `target`. Cargo builds the library's test
 /// executable under that key, so the library counts toward `target`. A `[lib]` table or a
@@ -1195,6 +1217,10 @@ fn candidates(
 /// tables' reader, where the `harness` of a `[[test]]` table is no boolean; and a
 /// `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
+///
+/// The readers ask [`rooting_and_harness`] and [`rooted`], which give this answer beside
+/// the rooting table's own facts; the cases ask it alone.
+#[cfg(test)]
 pub(super) fn rooting(top: &Path, krate: &str, target: &str, kind: Kind) -> Result<Rooting, Fault> {
     rooting_and_harness(top, krate, target, kind).map(|(rooting, _)| rooting)
 }
@@ -1215,6 +1241,22 @@ pub(super) fn rooting_and_harness(
     target: &str,
     kind: Kind,
 ) -> Result<(Rooting, bool), Fault> {
+    rooted(top, krate, target, kind).map(|(rooting, custom, _)| (rooting, custom))
+}
+
+/// `rooted` returns the answers of [`rooting_and_harness`] for `target` and the kind of
+/// the one candidate that roots it, or `None` where none or more than one does and where
+/// the declaration is refused ahead of the count.
+///
+/// # Errors
+///
+/// The faults of [`rooting`].
+pub(super) fn rooted(
+    top: &Path,
+    krate: &str,
+    target: &str,
+    kind: Kind,
+) -> Result<(Rooting, bool, Option<Owner>), Fault> {
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
@@ -1237,21 +1279,25 @@ pub(super) fn rooting_and_harness(
         let clause = format!(
             "names its package {named}, which a command on the package {krate} does not build"
         );
-        return Ok((Rooting::Unread(clause), false));
+        return Ok((Rooting::Unread(clause), false, None));
     }
     if let Some(clause) = &declared.gated {
-        return Ok((Rooting::Unread(clause.clone()), false));
+        return Ok((Rooting::Unread(clause.clone()), false, None));
     }
     let mut unobserved = |_: &Path| {};
     let mut listed = Listed::new(&package, target, &mut unobserved);
     let found = match candidates(&declared, &mut listed, (krate, target), kind) {
         Ok(found) => found,
-        Err(Stop::Unread(clause)) => return Ok((Rooting::Unread(clause), false)),
+        Err(Stop::Unread(clause)) => return Ok((Rooting::Unread(clause), false, None)),
         Err(Stop::Failed(error)) => return Err(error.into()),
     };
     let built = |one: &&Candidate| kind == Kind::Every || one.selected == Some(kind);
     let found: Vec<&Candidate> = found.iter().filter(built).collect();
     let custom = matches!(found.as_slice(), [one] if one.custom);
+    let owner = match found.as_slice() {
+        [one] => Some(one.owner()),
+        _ => None,
+    };
     let rooting = match found.as_slice() {
         [] if kind == Kind::Library => Rooting::Unread("roots no library at src/lib.rs".to_owned()),
         [] => Rooting::Unbuilt,
@@ -1270,9 +1316,9 @@ pub(super) fn rooting_and_harness(
         Rooting::First | Rooting::Binary | Rooting::Source(_) | Rooting::Tests
     );
     if read && let Some(clause) = unfound(&declared.sought, &package)? {
-        return Ok((Rooting::Unread(clause), false));
+        return Ok((Rooting::Unread(clause), false, None));
     }
-    Ok((rooting, custom))
+    Ok((rooting, custom, owner))
 }
 
 #[cfg(test)]
