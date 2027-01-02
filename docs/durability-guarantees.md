@@ -1441,7 +1441,7 @@ that the tenure has not written, and every point of this section speaks of a ten
 ended. The places of the second use are `PossiblyNamed::reuses` of
 `crates/kestrike/src/storage/checkpoint.rs`, the set that `Duties::begin` of
 `crates/kestrike/src/host/duties.rs` builds for a tenure of every reach, and the call of
-`PossiblyNamed::stray` in `Duties::turn`, which this record names and does not quote. Refusing a
+`PossiblyNamed::stray` in `Duties::turn_reading`, which this record names and does not quote. Refusing a
 capture at the limit changes no member and is no loss: the section on losses holds no row for it, and no
 object's absence is accounted to it.
 
