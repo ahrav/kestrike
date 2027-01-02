@@ -65,14 +65,12 @@ impl Fixture {
         let state = crate::file::scratch(name);
         let record = "the record of the build to retire";
         let build = crate::file::sha256(record.as_bytes());
-        let started = state.join("started");
         // The `history` file lets tests vary the `findings` response
-        // independently of the `dispose` response.
+        // independently of the `dispose` response. The script takes the
+        // state directory from its own path, so its text quotes none.
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = findings ] && [ -f '{1}' ]; then cat \
-             '{1}'; exit 0; fi\n{body}\n",
-            started.display(),
-            state.join("history").display()
+            "#!/bin/sh\nstate=${{0%/builds/*}}\necho \"$@\" >> \"$state/started\"\nif [ \"$1\" = \
+             findings ] && [ -f \"$state/history\" ]; then cat \"$state/history\"; exit 0; fi\n{body}\n"
         );
         let program = build::campaign(&state, &build);
         crate::file::private_dir(&build::archive(&state, &build)).expect("the build's directory");
@@ -1041,13 +1039,13 @@ fn listing_of(program: &Path, state: &Path) -> [String; 4] {
 }
 
 /// The command that a row past the total advises gives a shell the program and the state directory as
-/// one word each. The state directory here holds spaces and a word that a shell expands. Three paths are
-/// held beside it: one that needs no quotes and comes back as it stands, one with a quote and a line end
-/// of its own, and a relative program path that opens like an assignment, which a shell has to run and
-/// not assign.
+/// one word each. The state directory here holds spaces, a quote and a word that a shell expands. Three
+/// paths are held beside it: one that needs no quotes and comes back as it stands, one with a quote and a
+/// line end of its own, and a relative program path that opens like an assignment, which a shell has to
+/// run and not assign. That shell finds no other program.
 #[test]
 fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
-    let fixture = Fixture::new("retire $HOME files", NO_FINDINGS);
+    let fixture = Fixture::new("retire $HOME it's files", NO_FINDINGS);
     let roots = ['1', '2'].map(|digit| root(digit, INSTANCE, &fixture.build));
     fixture.record(Some(&fixture.copy), None, &roots);
     let states = ['1', '2'].map(|digit| fixture.confirm_state(&key(digit, INSTANCE)));
@@ -1064,14 +1062,22 @@ fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
     let quoted = "/data/it's here/*\nand there";
     assert_eq!(shell_words(&word(Path::new(quoted))), [quoted]);
     std::fs::create_dir(fixture.state.join("data=one")).expect("a directory");
-    std::os::unix::fs::symlink("/bin/echo", fixture.state.join("data=one/tool"))
-        .expect("a program");
+    let mark = format!("the tool of {}", fixture.build);
+    crate::file::script(
+        &fixture.state.join("data=one/tool"),
+        &format!("#!/bin/sh\necho \"{mark}: $1\"\n"),
+    );
     let ran = std::process::Command::new("/bin/sh")
         .args(["-c", &format!("{} ran", word(Path::new("data=one/tool")))])
+        .env("PATH", "")
         .current_dir(&fixture.state)
         .output()
         .expect("a shell");
-    assert_eq!(String::from_utf8_lossy(&ran.stdout), "ran\n", "{ran:?}");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        format!("{mark}: ran\n")
+    );
     fixture.remove();
 }
 

@@ -4443,6 +4443,7 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     failed_fetch(
         "publish-fetch",
         "remote",
+        128,
         "error: the helper ended; fatal: unable to access 'https://mirror.example/... 403",
     );
 }
@@ -4451,7 +4452,8 @@ fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
     failed_fetch(
         "publish-lock",
         "lock",
-        "cannot lock ref 'refs/remotes/origin/verified'",
+        1,
+        "error: cannot lock ref 'refs/remotes/origin/verified'; error: task 'gc' failed",
     );
 }
 
@@ -4485,7 +4487,10 @@ fn a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record() {
     );
 }
 
-fn failed_fetch(name: &str, failure: &str, reason: &str) {
+fn failed_fetch(name: &str, failure: &str, code: u32, cause: &str) {
+    let reason = format!(
+        "git fetch --no-tags origin refs/heads/verified:refs/remotes/origin/verified exited {code}: {cause}"
+    );
     let case = Case::new(name);
     let (stale, remote) = ("8".repeat(40), "9".repeat(40));
     // The stale head has no stored build. Resolving it would start Cargo.
@@ -4522,20 +4527,19 @@ fn failed_fetch(name: &str, failure: &str, reason: &str) {
         (&json!("failed"), &Value::Null),
         "{failed:#}"
     );
-    assert!(
-        failed["reason"]
-            .as_str()
-            .is_some_and(|text| text.contains(reason)),
-        "{failed:#}"
-    );
+    assert_eq!(failed["reason"], json!(reason), "{failed:#}");
     fs::remove_file(case.dir.join("git.fetch.fail")).expect("a working fetch");
     case.wait_for("the remote head", |case| published(case, &remote));
     let output = stop(publisher);
     assert!(case.object(&format!("commits/{stale}.json")).is_none());
     assert_eq!(calls(&case, "cargo").len(), 1);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(reason), "{stderr}");
+    let line = format!("sim-host publish: {reason}\n");
+    assert!(stderr.contains(&line), "{stderr}");
     assert!(!stderr.contains("harmless-mark"), "{stderr}");
+    for (_, record) in publisher_records(&case) {
+        assert!(!record.to_string().contains("harmless-mark"), "{record:#}");
+    }
 }
 
 /// The publisher removes the built binary's path as one file before it
