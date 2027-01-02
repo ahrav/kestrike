@@ -66,32 +66,56 @@ fn drain_with_pool<'a>(end: &mut super::link::LinkEnd<'a>, pool: &PacketPool<'a>
     }
 }
 
-/// What each place of a batch's record holds ahead of a receive: a peer that no link of these cases names, and a
-/// cut. A receive writes both fields of each place it fills and leaves every other place as it was, so a filled
-/// place that kept a field shows it, and so does an unfilled one that lost it.
-const UNWRITTEN: Received = Received {
+/// What the first record of a batch holds ahead of a receive in the sequences that fill it: a peer that no link
+/// of these cases names, and a cut. A receive writes both fields of each place it fills, so a filled place that
+/// kept a field shows it.
+const FILLED: Received = Received {
     peer: Some(PeerId(u16::MAX)),
     truncated: true,
 };
 
-/// Receives once at `end` into a batch of `places` places and returns the one lease the call fills. The call
-/// answers one datagram: `bytes` in the first place, from peer 0 and with no cut, and each other place stays
-/// empty with its record as it stood ahead of the call, [`UNWRITTEN`]. A receiver that answered with the size of
-/// its batch would answer `places`, and one that turned down a batch of one place would answer none for it. The
-/// delivery is the one call the helper makes at `end`, so its caller reads the queue, the captures and the
-/// counts right behind it.
+/// What the second record of a batch of two places holds ahead of a receive: another peer that no link names,
+/// and a cut. It differs from each first record and from the record a delivery writes, so the second place has a
+/// value of its own: a receive of one datagram leaves that place as it was, and one that laid another record
+/// over it, the first place's among them, shows it.
+const SECOND: Received = Received {
+    peer: Some(PeerId(u16::MAX - 1)),
+    truncated: true,
+};
+
+/// The four batches that each delivery of these cases goes into, each over a link of its own: one place and
+/// two, and for each a first record that is the default one and one that is filled, as [`records_ahead`] lays
+/// them.
+const BATCHES: [(usize, bool); 4] = [(1, false), (1, true), (2, false), (2, true)];
+
+/// The records of a batch of one place or of two as they stand ahead of its receive. The first is [`FILLED`]
+/// where `filled` is set, and otherwise the default record, which holds no peer and no cut: a receiver that
+/// wrote a peer only over an existing one would leave the default record without a peer, and one that wrote no
+/// cut would leave the filled one cut. The second is [`SECOND`].
+fn records_ahead(places: usize, filled: bool) -> Vec<Received> {
+    let first = if filled { FILLED } else { Received::default() };
+    [first, SECOND][..places].to_vec()
+}
+
+/// Receives once at `end` into a batch of as many places as `meta` holds records and returns the one lease the
+/// call fills. The call answers one datagram: `bytes` in the first place, from peer 0 and with no cut, and each
+/// other place stays empty with its record as it stood ahead of the call. A receiver that answered with the
+/// size of its batch would answer that number, and one that turned down a batch of one place would answer none
+/// for it. The delivery is the one call the helper makes at `end`, so its caller reads the queue, the captures
+/// and the counts right behind it, and the records stay the caller's, as the delivery wrote them.
 #[track_caller]
 fn delivered_alone<'p, 'a>(
     end: &mut super::link::LinkEnd<'a>,
     pool: &'p PacketPool<'a>,
-    places: usize,
+    meta: &mut [Received],
     bytes: &[u8],
     case: &str,
 ) -> PacketLease<'p> {
-    let mut meta = vec![UNWRITTEN; places];
+    let places = meta.len();
+    let mut records = meta.to_vec();
     let mut leases: Vec<Option<PacketLease<'_>>> = (0..places).map(|_| None).collect();
     assert_eq!(
-        end.receive(pool, &mut leases, &mut meta),
+        end.receive(pool, &mut leases, meta),
         Ok(1),
         "{case}: the datagrams a receive into {places} places answers"
     );
@@ -102,7 +126,6 @@ fn delivered_alone<'p, 'a>(
         leases.all(|lease| lease.is_none()),
         "{case}: each place behind the first stays empty"
     );
-    let mut records = vec![UNWRITTEN; places];
     records[0] = Received {
         peer: Some(PeerId(0)),
         truncated: false,
@@ -115,10 +138,10 @@ fn delivered_alone<'p, 'a>(
 }
 
 /// Receives once at `end` into a fresh batch of two places, which answers no datagram: both places stay empty
-/// and both records stay as they stood, [`UNWRITTEN`].
+/// and both records stay as they stood, [`FILLED`] and [`SECOND`].
 #[track_caller]
 fn polled_empty<'a>(end: &mut super::link::LinkEnd<'a>, pool: &PacketPool<'a>, case: &str) {
-    let mut meta = [UNWRITTEN; 2];
+    let mut meta = [FILLED, SECOND];
     let mut fresh: [Option<PacketLease<'_>>; 2] = [None, None];
     assert_eq!(
         end.receive(pool, &mut fresh, &mut meta),
@@ -130,7 +153,8 @@ fn polled_empty<'a>(end: &mut super::link::LinkEnd<'a>, pool: &PacketPool<'a>, c
         "{case}: the fresh batch's places stay empty"
     );
     assert_eq!(
-        meta, [UNWRITTEN; 2],
+        meta,
+        [FILLED, SECOND],
         "{case}: the fresh batch's records are as they stood"
     );
 }
@@ -1491,20 +1515,20 @@ fn absorbing_after_every_action_outlives_the_device_log() {
 /// delivery repeats the bytes the device read, not the bytes at send, and
 /// audits no further alteration.
 ///
-/// The sequence runs twice, each time over a link of its own. The first
-/// delivers into a batch of one place and goes on to the replay at once.
-/// The second delivers into a batch of two places and then polls a fresh
-/// batch of two, which answers none. Right behind each delivering call no
-/// datagram waits, the link holds no reference and the arena counts no
-/// device reference on the source's buffer.
+/// The sequence runs over each of the four [`BATCHES`], each time over a
+/// link of its own. Into a batch of one place it delivers and goes on to
+/// the replay at once. Into a batch of two places it delivers and then
+/// polls a fresh batch of two, which answers none. Right behind each
+/// delivering call no datagram waits, the link holds no reference and the
+/// arena counts no device reference on the source's buffer.
 #[test]
 fn a_premature_return_alteration_is_a_containment_control() {
-    for places in [1, 2] {
-        a_premature_return_alteration_delivered_into(places);
+    for (places, filled) in BATCHES {
+        a_premature_return_alteration_delivered_into(places, filled);
     }
 }
 
-fn a_premature_return_alteration_delivered_into(places: usize) {
+fn a_premature_return_alteration_delivered_into(places: usize, filled: bool) {
     let arena = test_arena(4, 16384);
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
@@ -1524,10 +1548,11 @@ fn a_premature_return_alteration_delivered_into(places: usize) {
     }
     buffer.bytes_mut()[0] = b'z';
     let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let mut meta = records_ahead(places, filled);
     let _delivered = delivered_alone(
         &mut far,
         &pool,
-        places,
+        &mut meta,
         b"hzbcd",
         "the device reads the source at delivery",
     );
@@ -1581,15 +1606,15 @@ fn a_premature_return_alteration_delivered_into(places: usize) {
 
 /// Every read of a queued entry reads a returned source in place, each time anew. Two copies of one datagram are queued under the premature return and the schedule is set back. The source is then changed ahead of each read, a different byte each time: `peek` returns the bytes of the first change, the predicate of `retain` sees those of the second for both copies, a receive delivers one copy with those of the third, and a receive under a ring of one buffer, which finds that buffer still leased, misses the other copy and logs the digest of those of the fourth.
 ///
-/// The sequence runs twice, each time over a link of its own. In the first the ring of one buffer stands ahead of the delivery, which goes into a batch of one place, and the miss follows the delivery at once. In the second the delivery goes into a batch of two places under no ring: it delivers one copy and leaves the other queued, since the pool's one buffer is leased; a receive into a fresh batch of two then finds no free buffer and reads no entry, and the ring of one buffer is set ahead of the miss. Right behind each delivering call the other copy waits, the link holds no reference and the arena counts no device reference on the source's buffer.
+/// The sequence runs over each of the four [`BATCHES`], each time over a link of its own. Into a batch of one place the ring of one buffer stands ahead of the delivery, and the miss follows the delivery at once and takes the record the delivery wrote. Into a batch of two places the delivery goes under no ring: it delivers one copy and leaves the other queued, since the pool's one buffer is leased; a receive into a fresh batch of two then finds no free buffer and reads no entry, the ring of one buffer is set ahead of the miss, and the miss takes a default record of its own. Right behind each delivering call the other copy waits, the link holds no reference and the arena counts no device reference on the source's buffer. Behind the miss its place is empty, its record is as it stood, and the missed copy is gone from the queue.
 #[test]
 fn every_read_of_a_queued_entry_reads_a_returned_source_in_place() {
-    for places in [1, 2] {
-        every_read_of_a_queued_entry_delivered_into(places);
+    for (places, filled) in BATCHES {
+        every_read_of_a_queued_entry_delivered_into(places, filled);
     }
 }
 
-fn every_read_of_a_queued_entry_delivered_into(places: usize) {
+fn every_read_of_a_queued_entry_delivered_into(places: usize, filled: bool) {
     use sha2::{Digest, Sha256};
     let arena = test_arena(1, 16384);
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
@@ -1633,10 +1658,11 @@ fn every_read_of_a_queued_entry_delivered_into(places: usize) {
     }
     let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 0).unwrap();
     buffer.bytes_mut()[2] = b'x';
+    let mut meta = records_ahead(places, filled);
     let _delivered = delivered_alone(
         &mut far,
         &pool,
-        places,
+        &mut meta,
         b"hzyxd",
         "the delivery reads the source as it stands",
     );
@@ -1659,12 +1685,26 @@ fn every_read_of_a_queued_entry_delivered_into(places: usize) {
         far.set_ring(1);
     }
     buffer.bytes_mut()[3] = b'w';
-    let mut meta = [Received::default(); 1];
+    // The miss behind the ring of one buffer takes the record the delivery wrote, which names the link's peer; the miss of the two-place sequence takes a default record of its own.
+    let mut fresh = [Received::default(); 1];
+    let meta = if places == 1 {
+        &mut meta[..]
+    } else {
+        &mut fresh[..]
+    };
+    let stood = meta.to_vec();
     let mut missed: [Option<PacketLease<'_>>; 1] = [None];
     assert_eq!(
-        far.receive(&pool, &mut missed, &mut meta),
+        far.receive(&pool, &mut missed, meta),
         Ok(0),
         "the ring's one buffer is leased, so the second copy is missed"
+    );
+    assert!(missed[0].is_none(), "the miss fills no place");
+    assert_eq!(meta, stood, "the miss leaves its record as it stood");
+    assert_eq!(
+        net.borrow().pending(1),
+        0,
+        "the missed copy is gone from the queue"
     );
     let net = net.borrow();
     let (log, overflow) = net.deliveries();
@@ -1860,12 +1900,15 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
         ),
     ];
     let releases = [(false, "held to delivery"), (true, "returned at send")];
-    for (((cut, payload), (premature, release)), places) in cuts
+    for (((cut, payload), (premature, release)), (places, filled)) in cuts
         .iter()
         .flat_map(|cut| releases.iter().map(move |release| (*cut, *release)))
-        .flat_map(|row| [1, 2].map(|places| (row, places)))
+        .flat_map(|row| BATCHES.map(|batch| (row, batch)))
     {
-        let cut = format!("{cut}, a retained piece {release}, delivered into {places} places");
+        let first = if filled { "filled" } else { "default" };
+        let cut = format!(
+            "{cut}, a retained piece {release}, delivered into {places} places behind a {first} first record"
+        );
         let sources = payload
             .iter()
             .filter(|piece| matches!(piece, Payload::Retained(_)))
@@ -1909,7 +1952,8 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
             [Some(Kind::Get)],
             "{cut}: the rules decode every piece in order at the send, ahead of the receive"
         );
-        let delivered = delivered_alone(&mut far, &pool, places, &frame, &cut);
+        let mut meta = records_ahead(places, filled);
+        let delivered = delivered_alone(&mut far, &pool, &mut meta, &frame, &cut);
         assert_eq!(
             net.borrow().pending(1),
             0,
@@ -1956,10 +2000,17 @@ fn a_frame_cut_into_a_header_and_two_payload_pieces_is_decoded_kept_and_read_who
 /// alteration as a containment control, and the verdict passes. A link that read a returned piece in place only
 /// where it is the first, and kept a copy of a second one, would deliver the bytes as sent and audit nothing.
 ///
-/// The delivery goes into a batch of two places. Right behind it no datagram waits, and a receive into a fresh
-/// batch of two then answers none.
+/// The sequence runs over each of the four [`BATCHES`], each time over a link of its own. Right behind each
+/// delivery no datagram waits, and behind a delivery into two places a receive into a fresh batch of two
+/// answers none.
 #[test]
 fn a_returned_second_piece_changed_behind_its_send_is_read_as_changed_and_audited_once() {
+    for (places, filled) in BATCHES {
+        a_returned_second_piece_delivered_into(places, filled);
+    }
+}
+
+fn a_returned_second_piece_delivered_into(places: usize, filled: bool) {
     let arena = test_arena(4, 16384);
     let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
     buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
@@ -1979,15 +2030,18 @@ fn a_returned_second_piece_changed_behind_its_send_is_read_as_changed_and_audite
     }
     buffer.bytes_mut()[3] = b'z';
     let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 1).unwrap();
+    let mut meta = records_ahead(places, filled);
     let _delivered = delivered_alone(
         &mut far,
         &pool,
-        2,
+        &mut meta,
         b"hiabcz",
         "the device reads the returned second piece at delivery",
     );
     assert_eq!(net.borrow().pending(1), 0, "no second datagram waits");
-    polled_empty(&mut far, &pool, "behind the delivery");
+    if places == 2 {
+        polled_empty(&mut far, &pool, "behind the delivery");
+    }
     let net = net.borrow();
     let altered: Vec<_> = net
         .audit()

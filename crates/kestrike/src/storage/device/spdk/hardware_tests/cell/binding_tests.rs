@@ -9335,33 +9335,182 @@ impl Doers {
 
     /// Drains the queue and returns two sets of the bits `FAN_OPEN` and `FAN_CLOSE_WRITE`: those of the
     /// events that name this process, and those of the events that name another process or none.
-    fn taken(&mut self) -> [u64; 2] {
+    ///
+    /// # Errors
+    ///
+    /// As [`drained`] over the reads of the group's descriptor: a look that lost an event, that cannot tell
+    /// where an event ends or that a read failed in is a failed look and no set.
+    fn taken(&mut self) -> Result<[u64; 2], String> {
         use std::io::Read;
-        // An event begins with its length in bytes, holds its mask at byte 8 and its process at byte 20, and
-        // its fixed part ends at byte 24.
-        const FIXED: usize = 24;
-        let own = std::process::id().cast_signed();
-        let (mut sets, mut buffer) = ([0; 2], [0_u8; 4096]);
-        loop {
-            let read = match self.0.read(&mut buffer) {
-                Ok(0) => return sets,
-                Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return sets,
-                Err(error) => panic!("{error}"),
-            };
-            let mut at = 0;
-            while at < read {
-                let event = &buffer[at..at + FIXED];
-                let length = u32::from_ne_bytes(event[..4].try_into().unwrap()) as usize;
-                let mask = u64::from_ne_bytes(event[8..16].try_into().unwrap());
-                let process = i32::from_ne_bytes(event[20..].try_into().unwrap());
-                assert!(length >= FIXED, "an event of {length} bytes");
-                sets[usize::from(process != own)] |=
-                    mask & (libc::FAN_OPEN | libc::FAN_CLOSE_WRITE);
-                at += length;
-            }
-        }
+        drained(
+            |buffer| self.0.read(buffer),
+            std::process::id().cast_signed(),
+        )
     }
+}
+
+/// The two sets of [`doers_of`] over every read that `read` gives, until a read would block or gives no byte:
+/// the sets of the reads, joined.
+///
+/// # Errors
+///
+/// The line of [`doers_of`] for the bytes of a read, and a line of its own for a read that fails otherwise than
+/// by the answer that it would block. Either ends the look as failed, whatever the reads ahead of it gave: a
+/// queue that overflowed, or that was not read to its end, holds no whole scan.
+fn drained(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    own: i32,
+) -> Result<[u64; 2], String> {
+    let (mut sets, mut buffer) = ([0; 2], [0_u8; 4096]);
+    loop {
+        let read = match read(&mut buffer) {
+            Ok(0) => return Ok(sets),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(sets),
+            Err(error) => return Err(format!("a read of the group's queue failed: {error}")),
+        };
+        let [this, others] = doers_of(&buffer[..read], own)?;
+        sets = [sets[0] | this, sets[1] | others];
+    }
+}
+
+/// The two sets of the bits `FAN_OPEN` and `FAN_CLOSE_WRITE` in `events`, the bytes that one read of a fanotify
+/// group gave: those of the events that name the process `own`, and those of the events that name another
+/// process or none. An event begins with its length in bytes, holds the version of its head at byte 4, that
+/// head's length at byte 6, its mask at byte 8 and its process at byte 20, and its head ends at byte 24.
+///
+/// # Errors
+///
+/// A line that says why the bytes are no whole scan: the record of an overflowed queue, behind which the group
+/// dropped events; a head of another version than this reader knows, or whose stated length is another than
+/// the head's 24 bytes, less or more; a head that the end of the bytes cuts short; or an event whose length is
+/// less than its head's or reaches beyond the bytes.
+fn doers_of(events: &[u8], own: i32) -> Result<[u64; 2], String> {
+    const HEAD: usize = 24;
+    let (mut sets, mut at) = ([0; 2], 0);
+    while at < events.len() {
+        let rest = &events[at..];
+        let Some(head) = rest.first_chunk::<HEAD>() else {
+            return Err(format!("an event's head of {} bytes", rest.len()));
+        };
+        let length = u32::from_ne_bytes(*head[..4].first_chunk().unwrap()) as usize;
+        let (version, stated) = (head[4], u16::from_ne_bytes([head[6], head[7]]));
+        let mask = u64::from_ne_bytes(*head[8..16].first_chunk().unwrap());
+        let process = i32::from_ne_bytes(*head[20..].first_chunk().unwrap());
+        if version != libc::FANOTIFY_METADATA_VERSION || usize::from(stated) != HEAD {
+            return Err(format!(
+                "an event's head of version {version} and {stated} bytes"
+            ));
+        }
+        if length < HEAD || length > rest.len() {
+            return Err(format!(
+                "an event of {length} bytes where {} were read",
+                rest.len()
+            ));
+        }
+        if mask & libc::FAN_Q_OVERFLOW != 0 {
+            return Err("the group's queue overflowed and dropped events".to_owned());
+        }
+        sets[usize::from(process != own)] |= mask & (libc::FAN_OPEN | libc::FAN_CLOSE_WRITE);
+        at += length;
+    }
+    Ok(sets)
+}
+
+/// The readers of a group's events give no set for a scan that is not whole. The control is one good event of
+/// 40 bytes, which gives its bit for the process it names, and two good events, which give both bits. The same
+/// two events ahead of the record of an overflowed queue give an error, and so do an event whose head states
+/// another version, one whose head states a length under the head's, one whose head states a length over the
+/// event's, one that ends beyond the bytes read, one shorter than its head, and a head cut short. Over reads,
+/// a good read ahead of a read that would block, or of one that gives no byte, gives its set; a good read
+/// ahead of a read that holds an overflow, or of a read that fails, gives an error. A reader that took each
+/// record's two bits and stepped by its length would give the whole set for the overflow, the versions, the
+/// stated lengths and the event that ends beyond the bytes, and one that took the reads up to a failed one
+/// for the scan would give the first read's set.
+#[test]
+fn the_readers_of_a_group_s_events_give_no_set_where_an_event_is_lost_or_not_read_whole() {
+    const WRITTEN: u64 = libc::FAN_OPEN | libc::FAN_CLOSE_WRITE;
+    const VERSION: u8 = libc::FANOTIFY_METADATA_VERSION;
+    let event = |length: u32, (version, head): (u8, u16), mask: u64, process: i32| {
+        let mut bytes = length.to_ne_bytes().to_vec();
+        bytes.extend([version, 0]);
+        bytes.extend(head.to_ne_bytes());
+        bytes.extend(mask.to_ne_bytes());
+        bytes.extend(libc::FAN_NOFD.to_ne_bytes());
+        bytes.extend(process.to_ne_bytes());
+        bytes.resize(bytes.len().max(length as usize), 0);
+        bytes
+    };
+    let known = (VERSION, 24);
+    let one = event(40, known, libc::FAN_OPEN, 0);
+    let whole = [one.clone(), event(40, known, libc::FAN_CLOSE_WRITE, 7)].concat();
+    let overflow = event(24, known, libc::FAN_Q_OVERFLOW, 0);
+    let failed = [
+        [whole.clone(), overflow.clone()].concat(),
+        event(40, (VERSION + 1, 24), WRITTEN, 0),
+        event(40, (VERSION, 16), WRITTEN, 0),
+        event(40, (VERSION, 48), WRITTEN, 0),
+        event(48, known, WRITTEN, 0)[..40].to_vec(),
+        event(16, known, WRITTEN, 0),
+        whole[..50].to_vec(),
+    ];
+    assert_eq!(
+        [
+            doers_of(&one, 7),
+            doers_of(&whole, 7),
+            doers_of(&whole, 0),
+            doers_of(&[], 7)
+        ],
+        [
+            Ok([0, libc::FAN_OPEN]),
+            Ok([libc::FAN_CLOSE_WRITE, libc::FAN_OPEN]),
+            Ok([libc::FAN_OPEN, libc::FAN_CLOSE_WRITE]),
+            Ok([0, 0])
+        ],
+        "the sets of one good event and of two for the process 7, of the two for the process 0, and of no \
+         bytes"
+    );
+    assert_eq!(
+        failed.map(|bytes| doers_of(&bytes, 7).is_err()),
+        [true; 7],
+        "the look fails at: an overflow behind the whole events, another version, a stated length under the \
+         head's, a stated length over the event's, an event that ends beyond the bytes, an event shorter \
+         than its head, a head cut short"
+    );
+    let over = |reads: Vec<io::Result<Vec<u8>>>| {
+        let mut reads = reads.into_iter();
+        drained(
+            |buffer| {
+                let bytes = reads.next().unwrap_or(Ok(Vec::new()))?;
+                buffer[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            },
+            7,
+        )
+    };
+    let blocks = || Err(io::ErrorKind::WouldBlock.into());
+    let fails = || Err(io::Error::from_raw_os_error(libc::EIO));
+    let both: Result<[u64; 2], String> = Ok([libc::FAN_CLOSE_WRITE, libc::FAN_OPEN]);
+    assert_eq!(
+        [
+            over(vec![Ok(whole.clone()), blocks()]),
+            over(vec![Ok(whole.clone())]),
+            over(vec![Ok(one.clone()), Ok(whole.clone()), blocks()]),
+        ],
+        [both.clone(), both.clone(), both],
+        "the sets of a good read ahead of a read that would block, ahead of a read of no byte, and of two \
+         good reads"
+    );
+    assert_eq!(
+        [
+            over(vec![Ok(whole.clone()), Ok(overflow), blocks()]),
+            over(vec![Ok(whole), fails()]),
+        ]
+        .map(|look| look.is_err()),
+        [true; 2],
+        "the look fails at: a good read ahead of a read that holds an overflow, a good read ahead of a read \
+         that fails"
+    );
 }
 
 /// This process opens no file of a stand-in's directory across a call of [`executable`], by two watches of the
@@ -9379,9 +9528,14 @@ impl Doers {
 /// open for writing names this process, and an open and such a close name another process or none, the
 /// child's. A helper that opened the new file itself and handed the descriptor to its child would leave the
 /// count at one open and one close, and its open would name this process. The control is the same write by
-/// this process, whose open and close name this process and no other. Where the kernel gives this process no
-/// such group, the case has judged the count alone: it ends through [`not_run`] with the kernel's error, and
-/// fails where the run asks for the case's body.
+/// this process, whose open and close name this process and no other. The case holds the spawn guard across
+/// that write, so no other case of this process forks a copy that keeps the premise's file open. The second
+/// watch looks across a second
+/// call as well, which replaces the stand-in that the first call left: there too no event names this process,
+/// where a helper that opened the file it replaces would be named by that open. A look that lost an event or
+/// did not read one whole is a failed look ([`drained`]) and fails the case. Where the kernel gives this
+/// process no such group, the case has judged the count alone: it ends through [`not_run`] with the kernel's
+/// error, and fails where the run asks for the case's body.
 #[test]
 fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
     const TEXT: &str = "#!/bin/sh\nexit 7\n";
@@ -9392,11 +9546,17 @@ fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
     let mut watch = Opens::with(&[&dir], libc::IN_OPEN | libc::IN_CLOSE);
     let mut doers = Doers::over(&dir);
     let mut named = || doers.as_mut().ok().map(Doers::taken);
+    // While this process has the premise's file open, no case of it starts a child: a copy forked there would
+    // keep the descriptor past this process's close, and the close would come late and name another process.
+    let quiet = spawn_quiet();
     std::fs::write(dir.join("other"), TEXT).unwrap();
     let (here, named_here) = (watch.taken(), named());
+    drop(quiet);
     let path = dir.join("stand-in");
     executable(&path, TEXT);
     let (by_the_helper, named_across) = (watch.taken(), named());
+    executable(&path, TEXT);
+    let named_replacing = named();
     let stands = std::fs::read_to_string(&path).is_ok_and(|stands| stands == TEXT);
     assert_eq!(
         here, 2,
@@ -9417,15 +9577,15 @@ fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
     }
     assert_eq!(
         named_here,
-        Some([WRITTEN, 0]),
+        Some(Ok([WRITTEN, 0])),
         "premise: [the opens and closes for writing that name this process, those that name another or \
          none] across this process's write of a file of the directory"
     );
     assert_eq!(
-        named_across,
-        Some([0, WRITTEN]),
+        [named_across, named_replacing],
+        [Some(Ok([0, WRITTEN])), Some(Ok([0, WRITTEN]))],
         "[the opens and closes for writing that name this process, those that name another or none] across \
-         the helper's call"
+         the helper's call that makes the stand-in, and across its call that replaces it"
     );
 }
 

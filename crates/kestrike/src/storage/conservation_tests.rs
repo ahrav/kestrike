@@ -551,10 +551,12 @@ fn each_bit_past_the_last_slot_fails_at_the_bit(
 /// still holds all 192 flags, set below 129 and not at the slot: the judge
 /// reads an absent flag of a free slot as a clear one, so a copy that
 /// ended at the first clear flag of a slot would fail the rule at the same
-/// slot. Ahead of that copy the case turns over every flag the buffer
-/// holds from the first copy, the last slot's flag 128 among them, so each
-/// flag the second copy holds is one it wrote: a copy that left the last
-/// slot's flag as it found it would hold that flag clear.
+/// slot. Ahead of that copy the case seeds each flag of the buffer with the
+/// complement of the value the copy has to write, set at 70 and clear at
+/// the last slot's flag 128 among them, so each flag the second copy holds
+/// is one it wrote: a copy that never cleared an old flag of the middle
+/// word would hold flag 70 set, and one that left the last slot's flag as
+/// it found it would hold that flag clear.
 #[test]
 fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
     let wide = sized(129);
@@ -564,15 +566,13 @@ fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
     assert_eq!(holdings.free_slots.len(), 192, "three level-0 words");
     assert!(holdings.free_slots[128], "the last slot is free");
     edit_tables(&wide, |tables| tables.free_slots().take(70));
-    for flag in &mut holdings.free_slots {
-        *flag = !*flag;
-    }
+    let expected: Vec<bool> = (0..192).map(|flag| flag < 129 && flag != 70).collect();
+    holdings.free_slots = expected.iter().map(|flag| !flag).collect();
     assert!(
-        !holdings.free_slots[128],
-        "flag 128 is clear ahead of the copy"
+        holdings.free_slots[70] && !holdings.free_slots[128],
+        "flag 70 is set and flag 128 clear ahead of the copy"
     );
     wide.holdings_into(&mut holdings);
-    let expected: Vec<bool> = (0..192).map(|flag| flag < 129 && flag != 70).collect();
     assert_eq!(
         holdings.free_slots, expected,
         "the copy with slot 70 taken out: 192 flags, set below 129 and not at 70"
