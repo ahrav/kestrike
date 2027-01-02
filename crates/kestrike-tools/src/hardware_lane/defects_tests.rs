@@ -10,11 +10,12 @@
 //! The recording's script read no `mappings_after`, and its bases hold none. The replay gives each
 //! recorded case of a base that holds `mappings` that member, equal to the case's `mappings.sha256`,
 //! ahead of a row's edits, so the library's result is compared with a row's recorded outcome on the
-//! row's recorded inputs and that member more, and on the name of its case in each recorded
-//! kill, which the replay gives it as well. The recorded rows therefore decide neither the
-//! rule on a case's end digest nor the rule on the case a kill names: on the bases as recorded,
-//! a row whose case comes to one of the two would hold its defect. The cases of this file that
-//! edit `mappings_after` and a kill's `case` decide them.
+//! row's recorded inputs and that one member more. The recorded rows therefore do not decide the
+//! rule on a case's end digest: on the bases as recorded, a row whose case comes to that rule would
+//! hold its defect. The cases of this file that edit `mappings_after` decide it.
+//! Thirty-two rows of the base `killed` read one reason more than they record, that the case was
+//! not killed at its declared point, since their kill holds no name of its case and the pass asks
+//! one of a kill; `UNNAMED` lists them.
 //!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
@@ -106,24 +107,29 @@ fn edited(base: &str, edits: &[Value]) -> Value {
     arguments
 }
 
+/// The base `base` as [`edited`] gives it with no edit, each recorded kill named by [`named`], and
+/// then the edits `edits`: the arguments of a receipt whose kills name their cases as the lane
+/// writes them.
+fn given(base: &str, edits: &[Value]) -> Value {
+    let mut arguments = edited(base, &[]);
+    named(&mut arguments);
+    for edit in edits {
+        let Value::Array(edit) = edit else {
+            panic!("an edit is an array, not {edit:?}");
+        };
+        apply(&mut arguments, edit);
+    }
+    arguments
+}
+
 /// The lane records behind each case the digest its mappings file then has, as `mappings_after`.
 /// The recording's script read no such member, so its bases hold none: `ended` gives each recorded
-/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits. The
-/// lane's kill names the case it killed, and the recording's script read no such name either:
-/// `ended` gives each recorded case's object `killed` the case's `id` as its `case`.
+/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits.
 fn ended(arguments: &mut Value) {
     let section = object(object(arguments).get("section").expect("a base's section"));
     let Some(Value::Array(cases)) = section.get("cases") else {
         panic!("a base's section holds its cases");
     };
-    let kills: Vec<(usize, Value)> = cases
-        .iter()
-        .enumerate()
-        .filter_map(|(at, case)| match object(case).get("killed") {
-            Some(Value::Object(_)) => Some((at, object(case).get("id")?.clone())),
-            _ => None,
-        })
-        .collect();
     let digests: Vec<(usize, Value)> = cases
         .iter()
         .enumerate()
@@ -136,6 +142,24 @@ fn ended(arguments: &mut Value) {
         let path = value(&format!(r#"["section", "cases", {at}, "mappings_after"]"#));
         apply(arguments, &[path, digest]);
     }
+}
+
+/// The lane's kill names the case it killed, and the recording's script read no such name, so a
+/// base's kills hold none: `named` gives each recorded case's object `killed` the case's `id` as
+/// its `case`.
+fn named(arguments: &mut Value) {
+    let section = object(object(arguments).get("section").expect("a base's section"));
+    let Some(Value::Array(cases)) = section.get("cases") else {
+        panic!("a base's section holds its cases");
+    };
+    let kills: Vec<(usize, Value)> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(at, case)| match object(case).get("killed") {
+            Some(Value::Object(_)) => Some((at, object(case).get("id")?.clone())),
+            _ => None,
+        })
+        .collect();
     for (at, id) in kills {
         let path = value(&format!(r#"["section", "cases", {at}, "killed", "case"]"#));
         apply(arguments, &[path, id]);
@@ -153,11 +177,13 @@ fn judged(arguments: &Value) -> Result<Vec<Text>, Text> {
     )
 }
 
+/// The defects of the base `base` under the edits `edits`, judged as [`given`] lays it: each
+/// recorded kill names its case, so an unedited base yields no defect and an edit leaves its own.
 fn outcome(base: &str, edits: &str) -> Result<Vec<String>, String> {
     let Value::Array(edits) = value(edits) else {
         panic!("the edits are an array");
     };
-    judged(&edited(base, &edits))
+    judged(&given(base, &edits))
         .map(|defects| defects.iter().map(Text::to_string).collect())
         .map_err(|fault| fault.to_string())
 }
@@ -187,13 +213,72 @@ fn texts(items: &[Text]) -> Value {
 /// The test compares `json::text` output, so list order and defect wording must match the recording. A
 /// raised row's fault ends with the words [`fault_words`] gives for the recorded class and message. The
 /// count of each function's returned and raised rows is pinned, so a removed row fails the test.
+///
+/// The rows run on the recording's input as [`edited`] lays it. A row of [`UNNAMED`] returns the
+/// table's one reason at the table's place, and without that reason its recorded defects in their
+/// order; every other row returns what it records.
 #[test]
 fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
+    replayed(edited, &UNNAMED);
+}
+
+/// The rows of the recording whose kill holds no name of its case and meets the pass's other
+/// conditions of a kill: the row's place among the recording's rows, the place of the reason
+/// "was not killed at its declared point" among the defects the pass returns for it, and the exit
+/// that reason names. Each is a row of the base `killed`.
+const UNNAMED: [(usize, usize, &str); 32] = [
+    (2, 0, "-9"),
+    (20, 1, "-9"),
+    (22, 1, "-9"),
+    (26, 1, "-9"),
+    (39, 0, "-9"),
+    (40, 1, "-9"),
+    (44, 0, "-9.0"),
+    (125, 0, "-9"),
+    (126, 0, "-9"),
+    (140, 1, "-9"),
+    (169, 1, "-9"),
+    (191, 0, "-9"),
+    (192, 1, "-9"),
+    (193, 0, "-9"),
+    (194, 1, "-9"),
+    (196, 0, "-9"),
+    (197, 1, "-9"),
+    (198, 0, "-9"),
+    (199, 1, "-9"),
+    (239, 0, "-9"),
+    (240, 1, "-9"),
+    (241, 1, "-9"),
+    (263, 1, "-9"),
+    (264, 2, "-9"),
+    (271, 1, "-9"),
+    (275, 0, "-9"),
+    (288, 1, "-9"),
+    (295, 5, "-9"),
+    (299, 1, "-9"),
+    (300, 1, "-9"),
+    (301, 0, "-9"),
+    (302, 3, "-9"),
+];
+
+/// The same rows, each judged with the name of its case in each recorded kill of its base, as
+/// [`given`] lays it. The lane writes that name and the recording's script read none, so this is
+/// a run of this file's own and no replay of the recording's input. With the name given every row
+/// returns what it records: [`UNNAMED`] holds all that the rule on the case a kill names adds.
+#[test]
+fn every_row_returns_its_row_s_defects_where_each_recorded_kill_names_its_case() {
+    replayed(given, &[]);
+}
+
+/// Judges every row of the recording over the arguments `arguments` lays for its base and its
+/// edits. A row that `more` names by its place must return the reason of [`K`]'s kill with the
+/// named exit at the named place, and is compared with its recording without that reason.
+fn replayed(arguments: fn(&str, &[Value]) -> Value, more: &[(usize, usize, &str)]) {
     let Some(Value::Array(rows)) = RECORDED.get("rows") else {
         panic!("the recorded file holds its rows");
     };
     let mut counts = [[0_usize; 2]; 2];
-    for row in rows {
+    for (at, row) in rows.iter().enumerate() {
         let row = object(row);
         let passing = matches!(row.get("function"), Some(Value::String(function)) if *function == "passing_summary");
         let result = match row.get("function") {
@@ -204,7 +289,21 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
                 let Some(Value::Array(edits)) = row.get("edits") else {
                     panic!("a row holds its edits");
                 };
-                judged(&edited(&base.to_string(), edits)).map(|defects| texts(&defects))
+                let found = judged(&arguments(&base.to_string(), edits));
+                let added = more.iter().find(|(row, _, _)| *row == at);
+                found.map(|mut defects| {
+                    if let Some(&(_, place, exit)) = added {
+                        let reason =
+                            format!("{K} was not killed at its declared point; exit {exit}");
+                        assert_eq!(
+                            defects.get(place).map(Text::to_string),
+                            Some(reason),
+                            "row {at}: {defects:?}"
+                        );
+                        defects.remove(place);
+                    }
+                    texts(&defects)
+                })
             }
             Some(Value::String(function)) if *function == "passing_summary" => {
                 let Some(Value::Array(arguments)) = row.get("arguments") else {
