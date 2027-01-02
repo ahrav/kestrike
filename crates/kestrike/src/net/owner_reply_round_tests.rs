@@ -1515,7 +1515,7 @@ fn an_invalidated_that_stands_aside_for_a_ready_get_leaves_on_the_token_behind_i
     });
 }
 
-/// The reply rounds of the next poll begin at the peer of the reply that led a batch of which the send took nothing. Two peers at reply rings of one each hold one INVALIDATED in the ring and one with the owner, so each has a reply queued at every poll, under the fixture's pacer of 64 tokens. The transport takes one datagram of the first poll, none of the second and one of the third, for a cause that names no peer. The first poll sends peer 0's first INVALIDATED; the second stages peer 1's first and then peer 0's second and sends nothing; the third sends peer 1's first, which led both batches. It rejects an owner whose reply cursor leaves a reply that led a batch of which the send took nothing: its third poll sends peer 0's second INVALIDATED, so peer 1's first does not leave in the third poll. It never leaves only where peer 0's ring is filled again ahead of each poll and the takes go on so.
+/// Two peers at reply rings of one each hold one INVALIDATED in the ring and one with the owner, and the transport takes one datagram of the first poll, none of the second and one of the third, for a cause that names no peer. The case asserts that the first poll sends peer 0's first INVALIDATED, that the second poll's one offer holds an INVALIDATED of peer 1 at its head and the transport takes none of it, and that the third poll sends peer 1's first INVALIDATED. It turns down an owner whose reply cursor yields behind the send that took nothing, whose third poll sends peer 0's second INVALIDATED, and, by the premise on the second poll's offer, an owner that offers nothing in that poll.
 #[test]
 fn a_reply_that_led_a_send_that_took_nothing_keeps_the_first_place() {
     use crate::net::owner_drain_tests::wire_invalidate_over;
@@ -1539,11 +1539,19 @@ fn a_reply_that_led_a_send_that_took_nothing_keeps_the_first_place() {
         (scene.owner)
             .cover_pending(&mut client, &mut acknowledged, 0)
             .unwrap();
+        let mut offers = Vec::new();
         let polls = [1, 0, 1].map(|room| {
             scene.owner.transport.room = Some(room);
+            scene.owner.transport.calls = Some(Vec::new());
             scene.turns(1);
+            offers.push(scene.owner.transport.calls.take().unwrap_or_default());
             [0, 1].map(|peer| invalidated(&left_toward(&mut scene, peer)))
         });
+        assert_eq!(
+            offers[1],
+            [(1, Some(Kind::Invalidated), 2, Answered::Took(0))],
+            "premise: the second poll's one offer holds peer 1's INVALIDATED at its head, and the transport takes none of it"
+        );
         assert_eq!(
             polls,
             [
