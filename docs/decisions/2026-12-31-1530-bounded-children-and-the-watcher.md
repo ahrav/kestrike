@@ -70,6 +70,23 @@ reader. The answer is no signal: the child of such a record may run its
 program, and the test process has many threads. The handoff that a forked
 child makes for itself keeps its record and its signal.
 
+The watcher's start opens its process descriptors itself (`pidfd` of
+`watched.rs`): the executable `tools` takes that file into a crate of its
+own and cannot name the library's `pidfd`. It owns a descriptor 0 that
+`pidfd_open` returns under the one rule of the library's check of such a
+0, `zero_names` of `crates/kestrike-tools/src/process.rs`, which the entry
+of 2026-12-27 in [Decisions](../DECISIONS.md) that opens "`pidfd` of
+`crates/kestrike-tools/src/process.rs` owns a returned descriptor 0"
+states with its limits. `named_by` of `watched.rs` holds that rule's four
+bounds: it opens the record of descriptor 0 without blocking, takes a
+regular file alone, reads less than `RECORD_BYTES`, and wants exactly one
+line that opens `Pid:` and a tab and holds the process's id in decimal.
+It is a copy of the rule and no second rule: the library's function is
+private, and its file is a frozen path of the chaos contract. The tools
+guide names the two files under "Rules held twice", and the case
+`a_record_names_a_process_inside_the_four_bounds_of_the_library_s_check_alone`
+holds the copy to each bound.
+
 Each process of `tools` now has a watcher, a test executable that a case
 starts again included. A watcher ends behind its test process, and the
 kernel hands an orphan to the nearest subreaper among its ancestors. The

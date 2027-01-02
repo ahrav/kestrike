@@ -35,8 +35,11 @@
 //! the watchers it adopted, by that name, at one handoff in [`passed`]'s every 64 ([`swept`]).
 
 use std::ffi::CStr;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -177,15 +180,49 @@ fn pidfd(id: libc::pid_t) -> io::Result<OwnedFd> {
     Err(io::ErrorKind::InvalidData.into())
 }
 
-/// `zero_names` returns whether the kernel's record of descriptor 0, `/proc/self/fdinfo/0`,
-/// holds exactly one line that starts with `Pid:` and that line gives `id`: descriptor 0 is then
-/// a process descriptor of the process `id`. A record that cannot be read names no process.
+/// [`named_by`] takes a record shorter than this many bytes: `RECORD_BYTES` of
+/// `crates/kestrike-tools/src/process.rs`.
+const RECORD_BYTES: u64 = 4096;
+
+/// `zero_names` returns whether the kernel's record of descriptor 0, `/proc/self/fdinfo/0`, is
+/// that of a process descriptor of the process `id`, as [`named_by`] reads it.
 fn zero_names(id: libc::pid_t) -> bool {
-    let Ok(record) = std::fs::read_to_string("/proc/self/fdinfo/0") else {
-        return false;
+    named_by(Path::new("/proc/self/fdinfo/0"), id)
+}
+
+/// `named_by` returns whether `record`, the kernel's record of a descriptor, is that of a process
+/// descriptor of the process `id`. The rule is `zero_names` of
+/// `crates/kestrike-tools/src/process.rs`, the library's check of a descriptor 0 that
+/// `pidfd_open` returned, and `named_by` holds that function's four bounds: it opens the record
+/// without blocking, takes a regular file alone, reads less than [`RECORD_BYTES`], and wants
+/// exactly one line that opens `Pid:` and a tab and whose value is `id` in decimal. A record
+/// outside a bound names no process, and neither does one that cannot be read.
+///
+/// A copy of the rule stands here because no executable that includes this file can call it:
+/// the rule is a private function, the executable `tools` takes this file into a crate of its
+/// own, and the rule's file is a frozen path of the chaos contract (`frozen_paths` of
+/// `chaos/project.yaml`), which changes by that contract's route alone. A change of a bound
+/// there is made here as well. The record's path is an operand so that a case holds each bound
+/// on a file of its own.
+pub(super) fn named_by(record: &Path, id: libc::pid_t) -> bool {
+    let read = || -> io::Result<Vec<u8>> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(record)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut bytes = Vec::new();
+        file.take(RECORD_BYTES).read_to_end(&mut bytes)?;
+        Ok(bytes)
     };
-    let mut named = record.lines().filter_map(|line| line.strip_prefix("Pid:"));
-    named.next().map(str::trim) == Some(id.to_string().as_str()) && named.next().is_none()
+    let Ok(bytes) = read() else { return false };
+    let whole = u64::try_from(bytes.len()).is_ok_and(|length| length < RECORD_BYTES);
+    let mut ids = bytes
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Pid:\t"));
+    whole && ids.next() == Some(id.to_string().as_bytes()) && ids.next().is_none()
 }
 
 /// `own_child` opens a process descriptor on `id` and returns it when `waitid` on the descriptor

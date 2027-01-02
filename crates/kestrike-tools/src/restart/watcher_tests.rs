@@ -21,8 +21,9 @@ use rustix::process::{
 use super::{
     ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, PASSED, Queued,
     REPORT, Record, SPARE, Sender, TAKEN, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO,
-    acknowledge, answer, answered, arranged, exempt, followed, handed, hung_up, look, own_child,
-    pair, polled, queued, received, record, said, sent, signalled, stands, told, turned, unwaited,
+    acknowledge, answer, answered, arranged, exempt, followed, handed, hung_up, look, named_by,
+    own_child, pair, polled, queued, received, record, said, sent, signalled, stands, told, turned,
+    unwaited,
 };
 use crate::chaos_harness::Stopper;
 use crate::chaos_harness::tests::{STARTED, UNHANDLED, UNWATCHED, alone};
@@ -685,6 +686,108 @@ fn a_returned_descriptor_0_is_owned_only_where_it_names_the_asked_child() {
         let owned = own_child(child).map(|pin| pin.into_raw_fd());
         assert_eq!((owned, zero().ok()), (None, Some(before)), "{row}");
     }
+}
+
+/// `named_by` holds the four bounds of the library's check of a returned descriptor 0,
+/// `zero_names` of `crates/kestrike-tools/src/process.rs`: an open that does not block, a
+/// regular file alone, a record shorter than 4,096 bytes, and exactly one line that opens
+/// `Pid:` and a tab and whose value is the asked id in decimal. Each of the first rows is a
+/// regular file of the case, and the first holds a record in the form that the kernel writes
+/// for a process descriptor. The last two rows are FIFOs that hold that record, each asked on
+/// a thread of its own. The first FIFO has no writer: an open that waits for one gives no
+/// answer inside [`BOUND`], and the case then opens a writer, which ends that wait. The second
+/// has a writer, which the case closes once the FIFO's bytes are read, so a check that reads a
+/// file of any kind reads the record to its end and takes it. The case rejects a check that
+/// trims what follows `Pid:`, one that reads a record of any length, one that takes the bytes
+/// of a file that is no regular file, and one whose open waits.
+#[test]
+fn a_record_names_a_process_inside_the_four_bounds_of_the_library_s_check_alone() {
+    use std::io::Write as _;
+
+    const ID: libc::pid_t = 4242;
+    let scratch = Scratch::new("watcher-record");
+    let record = |line: &str| {
+        format!("pos:\t0\nflags:\t02000002\nmnt_id:\t16\nino:\t77\n{line}NSpid:\t4242\n")
+    };
+    let of_length = |length: usize| {
+        let text = record("Pid:\t4242\n");
+        let text = format!("{text}{}\n", "x".repeat(length - text.len() - 1));
+        assert_eq!(text.len(), length, "premise: the record's length");
+        text
+    };
+    let rows = [
+        (
+            "a process descriptor's record",
+            record("Pid:\t4242\n"),
+            true,
+        ),
+        ("a space in the tab's place", record("Pid: 4242\n"), false),
+        ("a space behind the id", record("Pid:\t4242 \n"), false),
+        ("a zero ahead of the id", record("Pid:\t04242\n"), false),
+        ("another id", record("Pid:\t4243\n"), false),
+        ("no line of a process", record(""), false),
+        (
+            "two lines of the process",
+            record("Pid:\t4242\nPid:\t4242\n"),
+            false,
+        ),
+        ("one byte below the bound's length", of_length(4095), true),
+        ("the bound's length", of_length(4096), false),
+    ];
+    let file = scratch.0.join("record");
+    let mut found = Vec::new();
+    for (row, text, _) in &rows {
+        fs::write(&file, text).expect("premise: the record is written");
+        found.push((*row, Some(named_by(&file, ID))));
+    }
+    let fifos = [
+        ("a FIFO that holds the record and has no writer", false),
+        (
+            "a FIFO that holds the record and whose writer closes behind a read of it",
+            true,
+        ),
+    ];
+    for (row, written) in fifos {
+        let fifo = scratch
+            .0
+            .join(if written { "written" } else { "unwritten" });
+        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes());
+        let name = name.expect("a path holds no NUL");
+        // SAFETY: `name` is a NUL-terminated path that outlives the call.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "premise: {row}: the FIFO is made");
+        let unwaited = |write: bool| {
+            let mut end = File::options();
+            end.read(!write).write(write).custom_flags(libc::O_NONBLOCK);
+            end.open(&fifo)
+        };
+        let kept = unwaited(false).expect("premise: the FIFO opens for a read");
+        let mut writer = unwaited(true).expect("premise: the FIFO opens for a write");
+        let filled = writer.write_all(record("Pid:\t4242\n").as_bytes());
+        filled.expect("premise: the FIFO takes the record");
+        let mut writer = written.then_some(writer);
+        let (told, answer) = mpsc::channel();
+        let asked = fifo.clone();
+        std::thread::spawn(move || told.send(named_by(&asked, ID)));
+        let begun = Instant::now();
+        let answered = loop {
+            match answer.recv_timeout(Duration::from_millis(5)) {
+                Ok(names) => break Some(names),
+                Err(_) if begun.elapsed() > BOUND => break None,
+                Err(_) if rustix::io::ioctl_fionread(&kept) == Ok(0) => drop(writer.take()),
+                Err(_) => {}
+            }
+        };
+        // The open of a writer ends the wait of an open that waited for one.
+        drop(unwaited(true));
+        found.push((row, answered));
+    }
+    let mut expected: Vec<_> = rows
+        .iter()
+        .map(|(row, _, names)| (*row, Some(*names)))
+        .collect();
+    expected.extend(fifos.map(|(row, _)| (row, Some(false))));
+    assert_eq!(found, expected);
 }
 
 fn readable_within(socket: &OwnedFd, wait: libc::c_int) -> bool {

@@ -55,8 +55,8 @@ use rustix::process::{Signal, parent_process_death_signal, set_parent_process_de
 use super::watched::{
     ACK, ANSWER_MS, FLOOR, GO, GROUPED, HANDED, Held, Info, PASSED, Queued, REPORT, Record,
     SLICE_MS, Sender, TAKEN, WATCHED, Word, ZERO, acknowledge, again, answer, answered,
-    close_range, followed, hung_up, look, own_child, pair, polled, queued, received, record, said,
-    sent, signalled, stands, turned, watched,
+    close_range, followed, hung_up, look, named_by, own_child, pair, polled, queued, received,
+    record, said, sent, signalled, stands, turned, watched,
 };
 
 /// The id of the process `arrange` ran in.
