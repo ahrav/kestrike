@@ -34,16 +34,17 @@
 //!
 //! The cases pass only where the tools, the adapter's directory, the workload list and the manifest below
 //! one top agree. They take each by its name below that top, [`top`], which the system resolves from the
-//! tools crate's path and `../..`. Where a name of that path is a link into another checkout, every case
-//! reads that checkout whole, its list, its manifest and its sources together, and judges it; no case
-//! refuses the link by its name. Three things are assumed and not looked at. The workload file and the
+//! tools crate's path and `../..`. Each case that reads the checkout takes the inputs that it uses below
+//! that one top, and no case refuses a name of that path that is a link. Three things are assumed and not
+//! looked at. The workload file and the
 //! manifest are regular files of that tree. The directories that hold the workload file are that tree's
 //! own. The tree stands still while a case runs. Where the name of one of the two files, or of a directory
 //! above the workload file, is a link, or an entry is replaced under a case, the cases read through it
 //! with nothing to tell of it. An entry of the adapter's directory has a name in UTF-8, and another name
 //! ends the case in a panic. The cases read no record of a build and hold no row's digest against its
 //! file. No case counts the walks of [`adapter_refusals`]: the case whose reader moves a directory aside
-//! shows that the function answers with the directory gone. The case on a place that cannot be looked at
+//! holds the floor to the entries of the walk that was made ahead of the move. The case on a place that
+//! cannot be looked at
 //! holds one error of the system, that of a path that does not stand, in the English words of the C
 //! library.
 //!
@@ -1259,16 +1260,28 @@ fn adapter_present(
 /// in the other order fails that case. Two planted trees more are held through it: an empty directory under
 /// a list of one row outside it to the floor's two lines, so a function that returns once the comparison
 /// passes under a list that is not empty fails; and a root with its row beside a file with no row to the
-/// comparison's one line, so a function that asks the floor under another list than its own fails. A root
+/// comparison's one line, so a function that asks the floor under an empty list in the place of its own
+/// fails. A root
 /// that stands under a test file's name with no row is held through it to the floor's one line on the row,
 /// so a function that hands the floor the standing files in the place of the list fails. A tree whose place
 /// on the way down is moved aside by the case's reader is held through it to the floor's two lines, so a
-/// function whose floor walks again, and takes a look that fails for a floor that passed, fails. A tree
+/// function whose floor walks again, and takes a look that fails for a floor that passed, fails. A second
+/// such tree, whose root stands under a test file's name with no row, is held through it to the floor's
+/// one line on the row, so a function whose floor walks again, and takes a look that fails for an empty
+/// directory, fails. A tree
 /// that is refused on the way down is asked twice. Its manifest parses at the first call, so a function
 /// whose walk follows a link there gives no line and fails. Its manifest does not parse at the second, so a
 /// function that reads and parses the manifest ahead of the walk's answer ends that case in the parser's
 /// panic. A root that the manifest names outside the directory, with a row, is held through it to the
 /// floor's one line on the file, so a function that skips the floor where the root has a row fails.
+///
+/// Five trees of the comparison's own cases are asked through it as well: a file with no row at two depths,
+/// a row whose file is gone, a row of a test file, and a listed file with each of the third rule's two
+/// texts. Each stands beside a manifest that names the tree's listed `mod.rs` as the root: the floor gives
+/// such a tree no line, and the function's answer is the comparison's lines, whole. So a function that
+/// hands the comparison only the rows that stand, or the entries of the directory's own depth alone, or
+/// the list without the rows of test files, or an empty text in the place of the one that its reader
+/// gave, fails.
 fn adapter_refusals(
     top: &Path,
     listed: &BTreeSet<String>,
@@ -1343,6 +1356,15 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
     rows.collect()
 }
 
+/// Writes the manifest of `tree` so that it names `mod.rs` of the adapter's directory as the root of the
+/// end-to-end program. Where that file stands with a row, the floor gives the tree no line, and the
+/// joined function's answer is the comparison's.
+fn rooted_at_mod_rs(tree: &Scratch) {
+    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
+                    path = \"benches/end_to_end/mod.rs\"\n";
+    written(tree, "crates/kestrike/Cargo.toml", manifest);
+}
+
 /// Each regular file that stands under the adapter's directory of the checkout, at any depth, and is no
 /// test file has a row in the list of the checkout's workload file; each row below the directory names a
 /// regular file that stands there and is no test file; and no line of a file with such a row holds the text
@@ -1370,7 +1392,9 @@ fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
 /// the directory's own entries alone passes the second. The test files beside them, by their names at both
 /// depths and under `fixture/`, need no row of [`adapter_held`]. `deeper/fixture/plan`, `fixtures.rs`
 /// and `deeper_tests/page.rs` are no test files, where a rule that looks for either text anywhere in the
-/// path passes them.
+/// path passes them. The joined function gives the tree the same five lines beside a manifest that names
+/// the listed `mod.rs` as the root, where a join that hands the comparison the entries of the directory's
+/// own depth alone loses the three lines on a file below.
 #[test]
 fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_and_below_it() {
     let files = [
@@ -1385,6 +1409,7 @@ fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_an
         "deeper_tests/page.rs",
     ];
     let tree = planted(&files.map(|file| (file, "")));
+    rooted_at_mod_rs(&tree);
     let lacked = [
         "deeper/fixture/plan",
         "deeper/page.rs",
@@ -1396,13 +1421,21 @@ fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_an
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["mod.rs"]), plain),
         lacked.map(|file| format!("{ADAPTER}/{file}: the list lacks the file"))
     );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["mod.rs"]), plain),
+        lacked.map(|file| format!("{ADAPTER}/{file}: the list lacks the file"))
+    );
 }
 
 /// A row whose file is gone is refused, beside the file that the list lacks: the directory holds as many
-/// measuring files as the list has rows below it, so a comparison of the two counts passes the pair.
+/// measuring files as the list has rows below it, so a comparison of the two counts passes the pair. The
+/// joined function gives the tree the same two lines beside a manifest that names the listed `mod.rs` as
+/// the root, where a join that hands the comparison only the rows that stand, and the floor the list
+/// whole, loses the line on the row.
 #[test]
 fn a_row_whose_file_is_gone_is_refused_where_the_two_counts_agree() {
     let tree = planted(&[("mod.rs", ""), ("page.rs", "")]);
+    rooted_at_mod_rs(&tree);
     assert_eq!(
         adapter_held(
             &tree.0,
@@ -1415,16 +1448,33 @@ fn a_row_whose_file_is_gone_is_refused_where_the_two_counts_agree() {
             format!("{ADAPTER}/page.rs: the list lacks the file"),
         ]
     );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["mod.rs", "gone.rs"]), plain),
+        [
+            format!("{ADAPTER}/gone.rs: the list names the file, which does not stand"),
+            format!("{ADAPTER}/page.rs: the list lacks the file"),
+        ]
+    );
 }
 
 /// A row of a test file is refused, by the file's name and under `fixture/`, where a comparison that takes
-/// the test files out of the directory and out of the list alike passes both rows.
+/// the test files out of the directory and out of the list alike passes both rows. The joined function
+/// gives the tree the same two lines beside a manifest that names the listed `mod.rs` as the root, where
+/// a join that takes the rows of test files out of the list that it hands the comparison gives none.
 #[test]
 fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
     let files = ["mod.rs", "mod_tests.rs", "fixture/plan"];
     let tree = planted(&files.map(|file| (file, "")));
+    rooted_at_mod_rs(&tree);
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&files), plain),
+        [
+            format!("{ADAPTER}/fixture/plan: the list names a test file"),
+            format!("{ADAPTER}/mod_tests.rs: the list names a test file"),
+        ]
+    );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&files), plain),
         [
             format!("{ADAPTER}/fixture/plan: the list names a test file"),
             format!("{ADAPTER}/mod_tests.rs: the list names a test file"),
@@ -1434,14 +1484,21 @@ fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
 
 /// The listed `mod.rs` is refused at each line that holds the text `fixture`, in a literal at line 1, in a
 /// comment at line 3 and in the declaration of a module at line 4, where a comparison of the paths alone
-/// passes the file and the fixture it reads passes as a test file.
+/// passes the file and the fixture it reads passes as a test file. The joined function gives the tree the
+/// same three lines beside a manifest that names the listed `mod.rs` as the root, where a join that asks
+/// its reader for the file and hands the comparison an empty text gives none.
 #[test]
 fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
     let text = "const PLAN: &str = include_str!(\"fixture/plan\");\nmod page;\n\
                 // The tape of the cases is fixture/tape.\nmod fixture;\n";
     let tree = planted(&[("mod.rs", text), ("fixture/plan", "")]);
+    rooted_at_mod_rs(&tree);
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["mod.rs"]), plain),
+        [1, 3, 4].map(|line| format!("{ADAPTER}/mod.rs: line {line} holds the text fixture"))
+    );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["mod.rs"]), plain),
         [1, 3, 4].map(|line| format!("{ADAPTER}/mod.rs: line {line} holds the text fixture"))
     );
 }
@@ -1449,7 +1506,9 @@ fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
 /// The listed `mod.rs` is refused at each line that holds the text `_tests` and stands directly behind no
 /// gate line: line 3, behind line 2, and line 5, behind line 4, `#[cfg(any(test, unix))]`. Line 2, directly
 /// behind the gate line at line 1, passes. A look at the names of the files alone passes all three, and
-/// each test file passes with no row.
+/// each test file passes with no row. The joined function gives the tree the same two lines beside a
+/// manifest that names the listed `mod.rs` as the root, where a join that asks its reader for the file and
+/// hands the comparison an empty text gives none.
 #[test]
 fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
     let text = "#[cfg(test)]\nmod page_tests;\nmod double_tests;\n\
@@ -1461,8 +1520,17 @@ fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
         ("hosted_tests.rs", ""),
     ];
     let tree = planted(&files);
+    rooted_at_mod_rs(&tree);
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["mod.rs"]), plain),
+        [3, 5].map(|line| {
+            format!(
+                "{ADAPTER}/mod.rs: line {line} holds the text _tests behind no line #[cfg(test)]"
+            )
+        })
+    );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["mod.rs"]), plain),
         [3, 5].map(|line| {
             format!(
                 "{ADAPTER}/mod.rs: line {line} holds the text _tests behind no line #[cfg(test)]"
@@ -1622,7 +1690,7 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader
 }
 
 /// The variable that names, to the child that the FIFO's case starts, the top of the tree that the case
-/// planted.
+/// planted, where the token of that start stands.
 const FIFO_TREE: &str = "KESTRIKE_LISTED_INPUTS_FIFO_TREE";
 
 /// The line that the started child prints behind its assertion.
@@ -1633,39 +1701,36 @@ const FIFO_REFUSED: &str = "the comparison refused the FIFO by its own name";
 /// which has no end.
 const CHILD: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The child that the case below starts holds the tree that [`FIFO_TREE`] names to the FIFO's one line and
-/// prints [`FIFO_REFUSED`] behind that assertion. In a run that sets no such variable the case returns at
-/// once: it asserts nothing there and shows nothing.
-#[test]
-fn a_started_child_holds_the_tree_its_variable_names_to_the_fifo_s_line() {
-    let Some(top) = std::env::var_os(FIFO_TREE) else {
-        return;
-    };
-    let top = Path::new(&top);
-    assert_eq!(
-        adapter_held(top, &walked(top), &rows(&["mod.rs"]), plain),
-        [
-            "crates/kestrike/benches/end_to_end/bound_tests.rs: neither a regular file nor a directory"
-        ]
-    );
-    println!("{FIFO_REFUSED}");
-}
-
 /// A FIFO with no writer under a test file's name, `bound_tests.rs`, with no row, is refused by its own
 /// name beside a regular file with a row, where a walk that knows a link and a socket and no other entry
 /// that is neither a file nor a directory takes it for a test file and passes it. An open of such a FIFO
 /// for reading has no end, so the comparison is asked in a child: the case starts the test executable once
-/// more for the one case above, under the bound [`CHILD`], and a helper whose read of the entry blocks
-/// ends the case in the panic of that bound. The pass is the child's own assertion: the child exits with
-/// success and prints [`FIFO_REFUSED`] behind it. A child that ends quietly, one that runs no case among
-/// them, prints no such line.
+/// more for this one case, under the bound [`CHILD`], and a helper whose read of the entry blocks
+/// ends the case in the panic of that bound. Ahead of the start the case puts a token of [`crate::restart`]
+/// at the top of its tree, which is no entry of the adapter's directory. The started process that takes
+/// the token is the child: it holds the tree that [`FIFO_TREE`] names to the FIFO's one line and prints
+/// [`FIFO_REFUSED`] behind that assertion. A process that takes no token, whatever its variable names,
+/// plants a tree of its own and runs the whole case. The pass is the child's own assertion: the child
+/// exits with success and prints [`FIFO_REFUSED`] behind it. A child that ends quietly, one that runs no
+/// case among them, prints no such line.
 #[test]
 fn a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_a_bounded_child() {
+    if let Some(top) = crate::restart::started_again(FIFO_TREE) {
+        assert_eq!(
+            adapter_held(&top, &walked(&top), &rows(&["mod.rs"]), plain),
+            [
+                "crates/kestrike/benches/end_to_end/bound_tests.rs: neither a regular file nor a directory"
+            ]
+        );
+        println!("{FIFO_REFUSED}");
+        return;
+    }
     let tree = planted(&[("mod.rs", "")]);
     fifoed(&tree, "bound_tests.rs");
+    crate::restart::expect_child(&tree.0);
     let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-    let child = "a_started_child_holds_the_tree_its_variable_names_to_the_fifo_s_line";
-    let case = crate::case_id(module_path!(), child);
+    let own = "a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_a_bounded_child";
+    let case = crate::case_id(module_path!(), own);
     command
         .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
         .env(FIFO_TREE, &tree.0);
@@ -1687,8 +1752,8 @@ fn a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_
 /// the directory stood. The tree is refused by the place's own name, in one line and with no panic, and
 /// the reader is asked for nothing. The joined function is asked twice. At the first call the manifest
 /// still parses: a walk that opens the directory by its name follows the link, passes the tree and fails
-/// there by its own answer, and so does a helper that gives the place's line and goes on, which reads the
-/// root through the link. Ahead of the second call the manifest is written anew, by its name, as a text
+/// there by its own answer, and so does a helper that gives the place's line and then asks its reader for
+/// the root. Ahead of the second call the manifest is written anew, by its name, as a text
 /// that does not parse: a function that reads and parses the manifest ahead of the walk's answer ends the
 /// case there in the panic of the parser. A walk that turns links alone away goes on to list a directory
 /// below the plain file and ends the case at the first call.
@@ -1740,10 +1805,10 @@ fn a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_
 /// The joined function hands the floor the entries that the comparison had. The tree holds one measuring
 /// file with its row, and the manifest names a root that neither stands nor has a row. The case's reader,
 /// which the comparison asks for the listed file behind the walk, moves `crates/kestrike/benches` aside.
-/// The floor's two lines come from the entries of the one walk, where a floor that walks again finds the
-/// place gone, takes the look that fails for a floor that passed and gives no line. The case shows that
-/// the joined function answers with the directory gone. It counts no walks: a function that walks twice
-/// ahead of its first request to the reader passes it.
+/// The floor's two lines come from the entries of the walk that was made ahead of the move, where a floor
+/// that walks again finds the place gone, takes the look that fails for a floor that passed and gives no
+/// line. The case holds the entries of that walk and counts no walks: a function that walks twice ahead of
+/// its first request to the reader passes it.
 ///
 /// The place then does not stand, and the manifest is written anew as a text that does not parse. The
 /// joined function gives the place's one line, with the system's error behind the place's name and in
@@ -1751,6 +1816,12 @@ fn a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_
 /// the manifest ahead of the walk's answer ends the case in the panic of the parser. The case holds one
 /// error of the system, that of a path that does not stand, in the English words that the C library gives
 /// it.
+///
+/// In a second tree the manifest names a root that stands under a test file's name, `root_tests.rs`, with
+/// no row, beside the listed file, and the reader moves the same place aside. The entries of the walk that
+/// was made ahead of the move hold the root, so the floor gives its one line on the row, where a floor
+/// that walks again and takes the look that fails for an empty directory gives its line on the file as
+/// well.
 #[test]
 fn the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error() {
     let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
@@ -1788,6 +1859,26 @@ fn the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the
         ]
     );
     assert_eq!(asked, [""; 0].map(PathBuf::from));
+
+    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
+                    path = \"benches/end_to_end/root_tests.rs\"\n";
+    let tree = planted(&[("mod.rs", ""), ("root_tests.rs", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", manifest);
+    let benches = tree.0.join("crates/kestrike/benches");
+    let mut asked = Vec::new();
+    let moving = |path: &Path| {
+        asked.push(path.to_owned());
+        let aside = benches.with_file_name("benches.aside");
+        fs::rename(&benches, aside).expect("the directory moves aside");
+        Vec::new()
+    };
+    assert_eq!(
+        adapter_refusals(&tree.0, &listed, moving),
+        [
+            "crates/kestrike/benches/end_to_end/root_tests.rs: the list lacks the root of kestrike-end-to-end"
+        ]
+    );
+    assert_eq!(asked, [tree.0.join(ADAPTER).join("mod.rs")]);
 }
 
 /// A tree in which no measuring file stands under the adapter's directory and no row names one is refused,
@@ -1964,7 +2055,8 @@ fn the_floor_asks_for_the_named_root_where_another_bin_table_s_file_stands_with_
 /// `path`, as written, to the cache crate's directory and looks that text up among the standing paths and
 /// the rows. A `path` that opens with `./` names no standing path, and no row in the plain spelling: it is
 /// refused as a root that neither stands nor has a row where the file stands with a row under its plain
-/// path, and a floor that normalizes one side of the comparison alone gives one of the two lines. A row in
+/// path, and a floor that takes the dots out of the root for one of its two looks alone gives one of the
+/// two lines. A row in
 /// the same dotted spelling would be found, and no case plants one. The root as a link, with a row, is no
 /// root either, where a floor that asks for any entry at the root's path passes the link.
 #[test]
