@@ -1307,3 +1307,40 @@ fn a_failed_request_of_the_interface_s_second_check_has_a_name_of_its_own() {
         );
     }
 }
+
+#[test]
+fn one_silent_next_hop_leaves_the_earlier_record_and_the_command_then_binds() {
+    let gateway = Ipv4Addr::new(10, 0, 1, 1);
+    for volume in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let stale = rebooted(&fixture, &binder, (volume, true));
+        stale_gateway(&fixture);
+        let writes = binder.kernel.writes.borrow().len();
+        let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+        let request = toward(volume, &PEERS, &metadata, &manifest);
+        let refused = earlier(&binder, &request);
+        assert!(
+            matches!(refused, Err(BindError::Eni(EniError::NextHop(hop))) if hop == gateway),
+            "volume: {volume}: {refused:?}"
+        );
+        assert_eq!(
+            (
+                record(&binder),
+                binder.kernel.writes.borrow().len(),
+                drivers(&fixture)
+            ),
+            (Some(stale), writes, kernel_drivers()),
+            "volume: {volume}: the record byte for byte, and no driver write"
+        );
+        let mut answers = binder.kernel.answers.borrow_mut();
+        answers.insert(gateway, "0a:00:00:00:01:01");
+        drop(answers);
+        let (cleared, _) = earlier(&binder, &request).expect("the hop answers");
+        assert_eq!(
+            (cleared.as_str(), drivers(&fixture)),
+            (BOOT, bound_drivers(volume)),
+            "volume: {volume}"
+        );
+    }
+}

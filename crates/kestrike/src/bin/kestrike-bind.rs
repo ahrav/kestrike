@@ -3022,6 +3022,7 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
             | IdentityError::Namespaces(0)
             | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
         )) if arguments.earlier_boot => AGAIN,
+        Err(BindError::Eni(EniError::NextHop(_))) if arguments.earlier_boot => AGAIN,
         Err(BindError::Eni(EniError::Metadata(_, fault)))
             if arguments.earlier_boot && fault.may_pass() =>
         {
@@ -9980,6 +9981,9 @@ mod tests {
             identity(IdentityError::Namespaces(0)),
             identity(IdentityError::Unverifiable("rings-listing")),
             identity(IdentityError::Unverifiable("processes-listing")),
+            Err(BindError::Eni(EniError::NextHop(Ipv4Addr::new(
+                10, 0, 1, 9,
+            )))),
         ];
         let stopped = [
             identity(IdentityError::Duplicate),
