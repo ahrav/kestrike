@@ -2116,8 +2116,8 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     later than the reader's monotonic sample (`Malformed`), a monotonic sample past `void_after` (`Stale`),
     disruption support off (`DisruptionSupportOff`), a marker device that gives no marker
     (`MarkerUnavailable`) or another marker than the snapshot's (`MarkerMismatch`), an `as_of` earlier than
-    the reader's floor, or the generation and body whose judgment set that floor, or the generation and body the reader last found ahead of the clock, with an `as_of` later than a monotonic sample taken behind their read, each for as long as the reader keeps that pair (`Suspended` where a bracket has shown a suspend, a cause that says the snapshot's freshness is not shown and dates no write; `NoWriterUpdate` otherwise), then the
-    writer's order of stores (`UnorderedWriter`), and last a bound that passes its range once grown (`Malformed`). Each earlier cause comes first for a remembered pair as for every snapshot: one whose status is synchronized or free-running reads `Stale` once the monotonic sample has passed its `void_after`. The snapshot's `as_of` and `void_after` are instants of
+    the reader's floor, or the generation and body whose judgment set that floor, or the generation and body the reader last found ahead of the clock, with an `as_of` later than a monotonic sample taken behind their read (`Suspended` where a bracket has shown a suspend, a cause that says the snapshot's freshness is not shown and dates no write; `NoWriterUpdate` otherwise), then the
+    writer's order of stores (`UnorderedWriter`), and last a bound that passes its range once grown (`Malformed`). The snapshot's `as_of` and `void_after` are instants of
     `CLOCK_MONOTONIC_COARSE` that the daemon writes, and the reader holds them to its own `CLOCK_MONOTONIC`
     sample: it trusts a snapshot up to its `void_after` and reads `Stale` past it. Each 2.x release of the daemon
     sets `void_after` 1,000 s behind the whole second of `as_of` (`write_clock_error_bound` in the daemon's
