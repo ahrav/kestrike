@@ -38,6 +38,21 @@
       "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
       "hypotheses": [],
       "rationale": "The suffix model writes a fill's bytes and publishes its entry in one step. The module attempt stands on that model and adds the commands of a fill, their landings and terminals, the write right, the return of a unit and the read of an entry."
+    },
+    {
+      "id": "e-binder-restore-model",
+      "title": "The release and the rollback restore of two binders, one step an action",
+      "paths": [
+        "quint/binder.qnt",
+        "crates/kestrike-tools/src/quint_check/binder.rs"
+      ],
+      "backend": "quint",
+      "kind": "model",
+      "artifact": "quint",
+      "selector": {},
+      "bounds": "two binders and two addresses, a controller's and an ENI's, at each of which one of two devices stands; each restore's four network commands in order; a kill of either binder between any two steps, a reboot of the host and a function that leaves its address inside a boot; the whole instance under the free scheduler, exhaustive at 2,292,013 distinct states and depth 61",
+      "hypotheses": [],
+      "rationale": "The rule is about steps of two binders with kills between them, an interleaving, so a model backend. The repository holds the model, its instance and its cases, its own lane judges them, and no second model of the binder is written."
     }
   ],
   "hypotheses": [],
@@ -68,6 +83,23 @@
       "status": "held-bounded",
       "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
       "check": "r20270101T014244Z/search-d-stale-payload-attempt-model",
+      "statement": null
+    },
+    {
+      "id": "e-unlink-only-after-restores",
+      "target": "e-binder-restore-model",
+      "name": "UnlinkOnlyAfterRestores",
+      "text": "A release of a record of this boot is at its record's removal only with the device that stands at each address its record names on its kernel driver with the override as found and, where the record names the ENI's address, the four network values restored.",
+      "intent": {
+        "kind": "doc",
+        "path": "crates/kestrike/src/bind/binder.rs",
+        "line": 3106,
+        "quote": "unlink runs only after the restore or the clear returns `Ok`",
+        "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"
+      },
+      "status": "unchecked",
+      "bounds": null,
+      "check": null,
       "statement": null
     }
   ],
@@ -143,6 +175,38 @@
     {
       "item": "d-standing-suffix-stale-attempt-reused-unit-model",
       "why": "Held by the repository's quint lane, class bounded check, the module attempt of quint/attempt.qnt over the suffix model at UNCERTIFIED = 4: two keys, two payload units, one filling tenure and one recovery, 18 steps from the initial state, and 14 steps behind a root of 11 that frees the unit of an entry removed by a durable REMOVE (the model returns that unit once the REMOVE block is durable; with admission open the code asks for the certified end of the store as well, so the root is no history of that return in the code). Three properties answer the question. ReturnMeetsNoRight: slot service passes no unit to the return while the allocation that held it counts a write right. FreeHoldsNoCommand: no unit is free while a command on it is outstanding, the unit of a fill that ended without an entry included. StaleAttemptServesNoHit: a read hands off the bytes that the entry's own fill wrote or nothing, in the filling tenure and in the one that recovered the entry; a recovery installs an entry from its record and reads no payload, so it can install one whose unit holds an earlier attempt's bytes, and the read refuses it. Each control but one leaves one rule out: a visit of slot service that asks for no write right stops at the return's own check and breaks the first property, a right that ends at the first of two terminals passes both checks and breaks the second, and a read with no checksum question, a read whose identity question asks the key alone and a hand-off that reads the unit again break the third. The control with two rules left out, the visit's check and the return's, breaks the second; the check holds for the model alone: the model is written by hand, and no trace links it to the code; that a write whose success the device posted never lands again is the premise COMPLETED-LANDS-NO-LATER of docs/storage-assumptions.md, and not d-premise-end, and the third property holds in the runs that break it; that two fills' bytes have two checksums is a premise of the model, whose read asks whether the header names its entry and refuses by the model's own checksum of a whole fill, `100 + bytes`, and not by a crc32c; in the code a read refuses a header that fails its check and a chunk whose crc32c differs from the value that the accepted header holds for it, so bytes of an earlier attempt are served only where they have that crc32c; in the code alone, since a run of the model ends with its first read, a later maintenance call can evict the entry behind a second read that gave the crc32c that the first gave; under the module's `step` one fill is open at a time, each fill write is submitted alone, and the one terminal that `step` gives it is a success. The read is one full buffer with a well-formed header and one chunk, and refused submissions, leases, replacements, split records, capture passes, certification and block damage are absent. A joined write has searches of its own over `joinedStep`, with two open fills and short and bad terminals, and with no return of a unit, no removal and no loss of the host. The formal binary judges one of the three properties, StaleAttemptServesNoHit, by TLC over the text that Quint makes of the module, within the steps that `bounds` of the target d-stale-payload-attempt-model names; ReturnMeetsNoRight and FreeHoldsNoCommand stay with the quint lane alone. Record suffix-stale-attempt-reused-unit-model of verification/obligations.json."
+    },
+    {
+      "item": "e-closing-bound-of-the-bind-tool-s-process-readings",
+      "why": "CLOSINGS in crates/kestrike/src/bind/walk.rs is the count of windows that a closing reading of the bind tool's in-use check spends before it fails as moving, a window being one closing pass, the wait of ENTRY behind it and the count of entered tasks behind that. Its value is a working value that the entry of 2026-12-17 under Device identity and attach in docs/DECISIONS.md rules, with no measurement of a host's rate of task starts behind it. The reading answers only behind a window whose two counts are equal, whatever the bound; the bound decides when a reading gives up, and whether that many windows are enough on a healthy host is a fact about the host's rate of task starts, which no backend states. Decided by the workspace lane: the record a-closing-reading-answers-behind-a-quiet-window-within-its-budget, whose control pins the reading's failure as moving at that bound."
+    },
+    {
+      "item": "e-header-digest-of-the-spdk-bindings",
+      "why": "The header digest that the build script of spdk-sys and the record command of crates/spdk-sys/native/install.sh compare with an install's record is taken by a shell script, crates/spdk-sys/native/header-digest.sh, whose pipe ends in sha256sum: a shell pipeline, which no backend takes. The prefix rule that chooses between the digest of the raw bytes and the one taken with the install's prefix replaced is Rust code held twice, prefixes in crates/spdk-sys/native/select.rs and the word digest-prefixes of the tool native-install, which no target of this ledger states. Decided by the workspace lane: the record installs-that-differ-in-their-prefix-alone-have-one-header-digest, over stand-in installs under two prefixes; no case that the record names runs the build script's own comparison of the two digests."
+    },
+    {
+      "item": "e-host-requirement-statement",
+      "why": "That an owner's volume of kind ebs is a Multi-Attach io2 volume is a written requirement, in the crate documentation of kestrike and in the sections The entry conditions and What the entry conditions rest on of docs/runbooks/failover/RB-bind-volume.md. The bind does not judge the volume type, and the owner's attach reads bit 0 of CTRATT and no volume type, so the requirement is a sentence of documentation, no model and no code, and no backend states it. Decided by a word check of the workspace lane: the record the-ebs-volume-host-requirement-stands-where-a-host-reads-it, whose case holds those texts to the marks of crates/kestrike-tools/tests/readiness_words/tables/volume-requirement.json and runs on no volume."
+    },
+    {
+      "item": "e-premise-entry",
+      "why": "ENTRY is a premise about the host's kernel: each closing pass of the bind tool's in-use check, of a descriptor walk and of a ring pass, relies on the host entering a task in its process table and among its process's threads, and counting it, within the wait of ENTRY in crates/kestrike/src/bind/walk.rs of copying a descriptor table for it. No backend can establish a property of a host's kernel, and no record of verification/obligations.json names the premise. It stands as an external assumption, stated at the constant and in the module documentation of that file, which also says what stands outside it: a task that stands between the copy of its table and its entry for longer than that wait is read by no pass while it stands so, and the walk answers without a descriptor held only in its copy."
+    },
+    {
+      "item": "e-release-never-converges-beside-another-device-s-route",
+      "why": "About the replay of a recorded ENI's routes by restore_net_at in crates/kestrike/src/bind/binder.rs: the kernel refuses a route replace whose exact match stands behind another route of its destination, type of service and metric. The replay reads the host's routes ahead of its route commands, and a recorded route whose key a route that is not the ENI's holds gets no command where the ENI's own listing holds it in its recorded words, and a route append where it does not. The binder model holds one bit for the ENI's route, which the fourth network command restores, and no route of another device, so no property of e-binder-restore-model states the case. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, over the fake kernel's command log. A failed replay is no failed release: the restore runs the replay again where the ENI's name changed meanwhile, and under an unchanged name the release fails at its network step with its record kept. The documentation of restore_net in that file names the states in which a rerun does not converge: an appended route that the listing prints in other words than the record's is appended again, and one that stands behind another route of the ENI with no other device's route left under its key is replaced, and the kernel refuses both."
+    },
+    {
+      "item": "e-release-removes-its-record-with-a-recorded-route-unrestored",
+      "why": "About the route read that restore_net_at in crates/kestrike/src/bind/binder.rs makes between the replay of the recorded addresses and of the recorded routes: beside a route that is not the ENI's under a recorded route's key, a release runs no command for that route where its read shows it standing on the ENI in its recorded words, so a read that took another route for the recorded one lets the release reach its record's removal with that route unrestored. UnlinkOnlyAfterRestores reads the ENI's route as one bit that the fourth network command restores; the read and its judgment of each listed line stand below the model's step. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, by which a recorded route stands on the ENI only in its recorded words and a failed read keeps the record with no route command. What the documentation of HostRoutes in crates/kestrike/src/bind/eni.rs leaves to the deployment stands outside those cases, and no record names one premise of it: that a recorded name of a protocol, a scope, a realm or a type of service stands for one value from the bind through the release's last replay. A bind and a release refuse names files in which one name stands for two values, ahead of their first ip process, by the record eni-names-files-outside-the-closed-form-refuse; each ip reads the files again by itself, and nothing holds a name's value from the bind to the release. Where the premise does not hold, two values share one printed spelling at the release's read: beside another device's route under a recorded key, with a route on the ENI in the recorded words under another value, the recorded route gets no command, and the release ends Ok with that route missing and removes its record."
+    },
+    {
+      "item": "e-replay-command-list-departs-from-the-binder-model",
+      "why": "Whether the network commands of a restore are the four network commands of quint/binder.qnt in order is a question of the model's correspondence with the code, which a check of the model alone does not answer and no target of this ledger states. Decided on the model's two committed traces, and on no other schedule, by the trace replay of the workspace lane: the record binder-trace-correspondence, whose case replays them against two binder processes over one fixture tree, each network command the next of the restore's four; the record's reference says that the replay is no refinement proof."
+    },
+    {
+      "item": "e-route-replace-writes-over-another-device-s-route",
+      "why": "About the route commands of a release and of a failed bind's rollback, which both restore through restore_net_at in crates/kestrike/src/bind/binder.rs: the kernel writes a route replace with no exact match over the first route of its destination, type of service and metric, which can be another device's. The binder model holds no route of another device and no second ENI. Decided by the workspace lane: the cases of bind::release_same_key_tests in the record eni-supported-network-round-trip, by which a recorded route that the ENI's own listing lacks, beside another device's route under its key, is appended and never replaced, and the record two-owners-releases-at-once-write-over-no-route-of-one-another, by which a release and a failed bind's rollback each hold the host's one route-step lock from the first listing of the route read to the last route command, so that of two owners' releases at once neither writes over a route that the other wrote; a route written over between two releases stands in that record's control alone, whose releases share no route-step lock. The states that the route read does not see, which the documentation of HostRoutes in crates/kestrike/src/bind/eni.rs lists, stand outside both records: among them a route that another device gains between the read and a route's command, as a prefix route that the kernel derives from an address of another owner's replay can be, since a replay's address batch runs ahead of the lock, and a route that stood through the whole read and that every run of it left out."
     }
   ]
 }
