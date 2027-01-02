@@ -1,7 +1,8 @@
 //! The lab build's words `init`, `reset` and `format-set`, which the lab cfg alone compiles. Each is a thin
 //! caller: the file and store work of `init` and `reset` is the lab door's (`kestrike::host::lab`), the set of
 //! `format-set` is the kernel crate's (`kestrike::failover::rollout::print::word`), and none constructs a gate
-//! or opens a device or port.
+//! or opens a device or port. The module `word` beside them holds the word `zone-word`, by which a lab host
+//! states its zone to the zone's service.
 //!
 //! - `init --config FILE`, once a host: it loads the configuration, admits the places of the configuration
 //!   and of its key file, reads the host's instance and boot and then its zone from its metadata, takes the
@@ -66,6 +67,7 @@ use kestrike::host::lab::lab_provision;
 use kestrike::host::{BuiltElsewhere, BuiltHere};
 
 pub(crate) mod acts;
+mod word;
 
 /// The command ran to its end.
 pub(crate) const DONE: u8 = 0;
@@ -163,7 +165,9 @@ impl Lab<'_> {
         let run: fn(&mut Self, &Path) -> u8 = match command {
             "init" => Self::init,
             "reset" => Self::reset,
-            _ => return self.act(command, rest),
+            _ => {
+                return self.act(command, rest).or_else(|| self.word(command, rest));
+            }
         };
         let status = match rest {
             [flag, file] if flag == "--config" => run(self, Path::new(file)),

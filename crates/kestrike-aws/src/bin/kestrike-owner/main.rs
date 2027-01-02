@@ -14,8 +14,9 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. For an empty argument list, an unknown
+//! The lab build recognizes fifteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `page` and `zone-word`. For an empty argument
+//! list, an unknown
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -40,6 +41,10 @@
 //! started, the program's executable where the program is started by that executable's path, on standard
 //! output and reads nothing else.
 //! `retire` and `abandon` use `kestrike::failover::acts` to operate on the state directory's store.
+//! The fifteenth word, `zone-word`, is the module `lab::word`: it writes, as one new file, the word by which this
+//! host states its zone to the zone's service. The kernel crate makes the word from the state directory's verified
+//! assignment behind the host's answer that it built this binary, and the command constructs no gate, opens no
+//! device and no store, and starts nothing.
 //! `run` executes one owner incarnation. It first validates its command line, the named configuration, its key file
 //! and the startup planning inputs. It then
 //! reads the mark of the boot under the state directory's owner lock, constructs both gates from the

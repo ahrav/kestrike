@@ -38,7 +38,7 @@ struct Words<'a> {
     asked: Asked,
 }
 
-fn number<N: std::str::FromStr + ToString>(word: &OsString) -> Option<N> {
+pub(super) fn number<N: std::str::FromStr + ToString>(word: &OsString) -> Option<N> {
     let text = word.to_str()?;
     let number: N = text.parse().ok()?;
     (number.to_string() == text).then_some(number)

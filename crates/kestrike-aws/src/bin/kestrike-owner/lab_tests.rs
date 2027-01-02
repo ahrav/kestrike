@@ -40,6 +40,8 @@ use kestrike::failover::records::{
     Ancestry, CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
 };
+use kestrike::failover::report::ReportKey;
+use kestrike::failover::report::zone_word::{Listed, Unheld, WORD_LEN, judge};
 use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
@@ -1411,7 +1413,7 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
-/// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
+/// word is none of the lab module's five, `init`, `reset`, `retire`, `abandon` and `zone-word`, `run` among them,
 /// prints nothing here and is left to the binary's entry, which
 /// answers `run`, `supervise`, `status`, `launch` and `page` through their own modules, `format-set` through the lab
 /// module's `format_set` and the exercise's four words through the module `exercise`, and refuses every other.
@@ -2098,6 +2100,199 @@ fn the_act_words_run_over_the_state_directory_s_store_and_report_its_versions() 
         abandon(MADE, "0"),
         failed(&format!("abandon: refused Held: {held}"))
     );
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The word `zone-word` takes its one command line and writes no word where its evidence fails: for an
+/// assignment that does not verify under the host key beside it, an absent one and one whose key file holds
+/// another key; for a binary that the host's own answer says another host built; and at a path where an entry
+/// stands, a file, which keeps its bytes, or a link that names nothing, which is followed to no new file. A
+/// command that skips the host's answer, takes an unverified assignment or opens its file over one that
+/// stands writes a word in one of these rows.
+#[test]
+fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_that_stands() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("zone-word-refused", None);
+    let config = config.to_str().expect("a path of text");
+    let out = files.join("word");
+    let path = out.to_str().expect("a path of text");
+    let line = [
+        "zone-word",
+        "--config",
+        config,
+        "--host",
+        "12",
+        "--out",
+        path,
+    ];
+    let usage = "kestrike-owner: usage: kestrike-owner zone-word --config FILE --host N --out PATH\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file\n";
+    let others: [&[&str]; 7] = [
+        &["zone-word"],
+        &["zone-word", "--config", config, "--host", "12"],
+        &[
+            "zone-word",
+            "--config",
+            config,
+            "--host",
+            "0",
+            "--out",
+            path,
+        ],
+        &[
+            "zone-word",
+            "--config",
+            config,
+            "--host",
+            "012",
+            "--out",
+            path,
+        ],
+        &[
+            "zone-word",
+            "--config",
+            config,
+            "--host",
+            "twelve",
+            "--out",
+            path,
+        ],
+        &[
+            "zone-word",
+            "--host",
+            "12",
+            "--config",
+            config,
+            "--out",
+            path,
+        ],
+        &[
+            "zone-word",
+            "--config",
+            config,
+            "--host",
+            "12",
+            "--out",
+            path,
+            "again",
+        ],
+    ];
+    for other in others {
+        let refused = (Some(REFUSED), String::new(), usage.to_owned());
+        assert_eq!(invoked(other, Some(INSTANCE)), refused, "{other:?}");
+    }
+    let unverified = |cause: &str| {
+        let (status, written, err) = invoked(&line, Some(INSTANCE));
+        assert_eq!((status, written.as_str()), (Some(FAILED), ""), "{err}");
+        let short = format!("kestrike-owner: zone-word: the assignment: {cause}\n");
+        assert_eq!(err, short);
+        assert!(!out.exists(), "an unverified assignment gives no word");
+    };
+    unverified("HostKey");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let key_file = state.join("host.key");
+    let key = std::fs::read(&key_file).expect("the host key");
+    std::fs::write(&key_file, [0x43; 32]).expect("another key in the host key's file");
+    unverified("Assignment(Tag)");
+    std::fs::write(&key_file, &key).expect("the host key again");
+
+    // This test build names no instance that this host shows, so the host's own answer refuses it.
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
+    let (mut written, mut err) = (Vec::new(), Vec::new());
+    let mut lab = Lab {
+        host: &host,
+        built: &BuiltHere::ask,
+        identity: &|| None,
+        metadata: &Reader(Some(ZONE)),
+        out: &mut written,
+        err: &mut err,
+    };
+    let words: Vec<OsString> = line.iter().map(OsString::from).collect();
+    let status = lab.invoked(&words);
+    std::fs::remove_dir_all(trees).expect("the trees' removal");
+    let err = String::from_utf8(err).expect("text");
+    assert_eq!((status, written.len()), (Some(FAILED), 0), "{err}");
+    assert!(
+        err.starts_with("kestrike-owner: zone-word: this lab build names ")
+            && err.ends_with(": build it on the host that runs it\n"),
+        "{err}"
+    );
+    assert!(!out.exists(), "another host's binary gives no word");
+
+    std::fs::write(&out, b"kept").expect("a file at the word's path");
+    let stands = format!(
+        "kestrike-owner: zone-word: refused: {path} stands, and a word goes to a new file alone\n"
+    );
+    let refused = (Some(FAILED), String::new(), stands);
+    assert_eq!(invoked(&line, Some(INSTANCE)), refused);
+    assert_eq!(std::fs::read(&out).expect("the file"), b"kept");
+    std::fs::remove_file(&out).expect("the file's removal");
+    let nowhere = files.join("nowhere");
+    std::os::unix::fs::symlink(&nowhere, &out).expect("a link that names nothing");
+    assert_eq!(invoked(&line, Some(INSTANCE)), refused);
+    assert!(!nowhere.exists(), "the link is followed to no new file");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// Behind `init` the word `zone-word` writes one new file and changes nothing in the state directory, and the
+/// file holds a word that the zone's judgment takes under the report key of this host's key, which is the key
+/// a directory holds for the host: for the host's number, its instance and its zone, it names the volume of
+/// the host's mappings. Under another key, under another number and in another zone the same bytes hold for
+/// nobody, so a command that sealed under another key than the report key of its host key, or wrote another
+/// number or zone than its evidence gives, fails here.
+#[test]
+fn the_word_zone_word_writes_one_new_file_whose_word_holds_under_the_report_key_of_its_host_key() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("zone-word", None);
+    let config = config.to_str().expect("a path of text");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let out = files.join("word");
+    let path = out.to_str().expect("a path of text");
+    let before = snapshot([&state, &state]);
+    let line = [
+        "zone-word",
+        "--config",
+        config,
+        "--host",
+        "12",
+        "--out",
+        path,
+    ];
+    let done = format!("zone-word: the word of host 12 is written to {path}\n");
+    assert_eq!(
+        invoked(&line, Some(INSTANCE)),
+        (Some(DONE), done, String::new())
+    );
+    assert_eq!(snapshot([&state, &state]), before);
+    let word = std::fs::read(&out).expect("the word's file");
+    assert_eq!(word.len(), WORD_LEN);
+
+    let key = std::fs::read(state.join("host.key")).expect("the host key");
+    let key: [u8; 32] = key.try_into().expect("a key of 32 bytes");
+    let host = |number| OwnerHost::new(number).expect("a host's number");
+    let listed = |number, key: &[u8; 32]| Listed {
+        host: host(number),
+        instance: InstanceId::new(INSTANCE).expect("an instance's name"),
+        key: ReportKey::derive(key),
+    };
+    let zone = judge(&[&word], &[listed(12, &key)], ZONE);
+    assert_eq!(zone.hosts(), [(host(12), Ok(()))]);
+    assert!(zone.names(&volume(SERVED)));
+    let rows = [
+        (listed(12, &KEY), ZONE, Unheld::Seal),
+        (listed(13, &key), ZONE, Unheld::None),
+        (listed(12, &key), "lab-1b", Unheld::Zone),
+    ];
+    for (listed, named, unheld) in rows {
+        let zone = judge(&[&word], &[listed], named);
+        assert_eq!(zone.hosts(), [(listed.host, Err(unheld))]);
+        assert!(!zone.names(&volume(SERVED)));
+    }
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
