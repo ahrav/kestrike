@@ -323,7 +323,7 @@ impl SoakFailure {
 }
 
 fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
-    use crate::storage::GateRefusal;
+    use crate::storage::{GateRefusal, GateStep};
     match outcome {
         MetadataOutcome::Bootstrapping => {
             "the bootstrap had not ended, waiting for serving authority, probing the root slots, writing its first roots or loading, or a stop or the volume's loss ended it with no evidence of whether a root write landed"
@@ -351,6 +351,14 @@ fn metadata_cause(outcome: &MetadataOutcome) -> &'static str {
         }
         MetadataOutcome::Unfenced(GateRefusal::ForeignHolder) => {
             "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation"
+        }
+        MetadataOutcome::Unfenced(GateRefusal::CommandFailed(
+            GateStep::Register | GateStep::Acquire,
+        )) => {
+            "the attach was refused at its gate, ahead of any command to the medium: that command was refused, failed or had no answer within KESTRIKE_T_PA, a count of microseconds"
+        }
+        MetadataOutcome::Unfenced(GateRefusal::AuthorityLost) => {
+            "the attach was refused at its gate, ahead of any command to the medium: the serving authority was lost while the gate ran, as where its Report had no answer within KESTRIKE_T_REPORT, a count of microseconds"
         }
         MetadataOutcome::Unfenced(_) => {
             "the attach was refused at its gate for the reason shown, ahead of any command to the medium"

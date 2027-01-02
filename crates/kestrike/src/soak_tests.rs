@@ -2627,7 +2627,7 @@ fn each_of_the_24_kinds_prints_its_failure_a_cause_sentence_and_an_act_of_its_cl
 #[test]
 fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
     use crate::failover::records::Reach;
-    use crate::storage::{GateRefusal, LoadRefusal, MetadataOutcome, Slot};
+    use crate::storage::{GateRefusal, GateStep, LoadRefusal, MetadataOutcome, Slot};
     let outcomes = [
         (
             MetadataOutcome::Bootstrapping,
@@ -2669,7 +2669,15 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
             "the attach was refused at its gate, ahead of any command to the medium: another registrant holds the volume's reservation",
         ),
         (
+            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Acquire)),
+            "the attach was refused at its gate, ahead of any command to the medium: that command was refused, failed or had no answer within KESTRIKE_T_PA, a count of microseconds",
+        ),
+        (
             MetadataOutcome::Unfenced(GateRefusal::AuthorityLost),
+            "the attach was refused at its gate, ahead of any command to the medium: the serving authority was lost while the gate ran, as where its Report had no answer within KESTRIKE_T_REPORT, a count of microseconds",
+        ),
+        (
+            MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Report)),
             "the attach was refused at its gate for the reason shown, ahead of any command to the medium",
         ),
         (
@@ -2731,4 +2739,9 @@ fn each_metadata_outcome_words_its_own_cause_apart_from_its_value() {
         outcomes.len(),
         "each outcome's cause line holds a sentence of its own beside its value: {sentences:#?}"
     );
+    let [register, acquire] = [GateStep::Register, GateStep::Acquire].map(|step| {
+        let outcome = MetadataOutcome::Unfenced(GateRefusal::CommandFailed(step));
+        SoakFailure::Metadata { outcome }.to_string()
+    });
+    assert_eq!(register.replace("(Register)", "(Acquire)"), acquire);
 }
