@@ -1,11 +1,14 @@
-use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use super::super::super::share::{Load, Metric};
+use super::super::super::start::Owner;
 use super::super::admitted::{Admitted, Swept};
-use super::super::call::arguments;
+use super::super::call::Call;
 use super::worked;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
@@ -54,15 +57,83 @@ fn answers(list: &str, status: &str) -> String {
     format!("#!/bin/sh\necho '{list}' >&2\nexit {status}\n")
 }
 
-fn ended(image: String) -> Result<Result<u8, String>, String> {
+/// What `run` returns and what this process wrote on its standard error while `run` ran: the descriptor stands
+/// on the file `into` for that time. The case runs alone in its process, so no other thread writes there.
+fn heard<T>(into: &Path, run: impl FnOnce() -> T) -> (T, String) {
+    let file = File::create(into).expect("a file for standard error");
+    let own = io::stderr().as_fd().try_clone_to_owned();
+    let own = own.expect("a second descriptor of standard error");
+    let turned = |to: &dyn AsRawFd| {
+        // SAFETY: `dup2` takes two descriptors that this process holds open and touches no memory.
+        let placed = unsafe { libc::dup2(to.as_raw_fd(), libc::STDERR_FILENO) };
+        assert_eq!(placed, libc::STDERR_FILENO, "standard error is turned");
+    };
+    turned(&file);
+    let ended = run();
+    turned(&own);
+    let said = fs::read_to_string(into).expect("what the run wrote on standard error");
+    (ended, said)
+}
+
+/// Two processors this process may run on, as `--raw-cpus` takes them. The condition reads its processors ahead
+/// of its drives and refuses one that the process may not run on.
+fn own_cpus() -> String {
+    let status = fs::read_to_string("/proc/self/status").expect("the process's status");
+    let mut lines = status.lines();
+    let list = lines.find_map(|line| line.strip_prefix("Cpus_allowed_list:"));
+    let own = list.and_then(|list| crate::tools::measure_raw::processors(list.trim()));
+    let own = own.expect("the processors the process may run on");
+    assert!(
+        own.len() >= 2,
+        "premise: the process may run on two processors"
+    );
+    format!("{},{}", own[0], own[1])
+}
+
+/// One run of `worked` over the real host.
+struct Ended {
+    /// What `worked` returned.
+    run: Result<Result<u8, String>, String>,
+    /// What the process wrote on its standard error meanwhile, where `measure-raw condition` names its refusal.
+    said: String,
+    /// The drive that the call named.
+    drive: String,
+}
+
+/// `worked` over the real host, for a measure of the text `image`. The first condition of a run discards the
+/// drive that its call names whole and fills it, so the call names no path that can be opened: the drive, the
+/// `fio` and each other path of the call lie below `no-directory`, a regular file of the case's scratch
+/// directory, and an open below a regular file fails on every host.
+fn ended(image: String) -> Ended {
     let scratch = Scratch::new("measure-host-run-measure");
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sizes = fs::read(top.join("verification/measurement/targets/workload-nvme.json"));
     let sizes = sizes.expect("the sealed workload");
-    let line = "--kind nvme --drive /dev/nvme99n1=A@0-1 --ceiling /c --metric hit --load half \
-                --pairs 2 --raw-cpus 0-1 --fio /fio --measure /m --wc-manifest /w --shape /s --dir /d \
-                --commit 0123456789abcdef0123456789abcdef01234567";
-    let args: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
+    let file = scratch.0.join("no-directory");
+    fs::write(&file, "").expect("a regular file");
+    let below = |name: &str| file.join(name);
+    let text = |name: &str| below(name).to_str().expect("a path in UTF-8").to_owned();
+    let drive = Owner {
+        device: text("drive"),
+        serial: "A".to_owned(),
+        cpus: vec![0, 1],
+    };
+    let call = Call {
+        drives: vec![drive],
+        ceilings: vec![below("ceiling")],
+        kind: "nvme".to_owned(),
+        metric: Metric::Hit,
+        load: Load::Half,
+        pairs: 2,
+        burst_s: 20,
+        raw_cpus: own_cpus(),
+        fio: text("fio"),
+        measure: below("measure"),
+        commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        wc_manifest: below("wc-manifest"),
+        shape: below("shape"),
+        dir: below("dir"),
+    };
     let swept = Swept {
         bytes: b"{}".to_vec(),
         per_s: 6_825_550_000.0,
@@ -87,7 +158,27 @@ fn ended(image: String) -> Result<Result<u8, String>, String> {
         read_ops: 64,
         environ: Vec::new(),
     };
-    worked(&arguments(&args).expect("a call"), admitted, &top)
+    let (run, said) = heard(&scratch.0.join("standard-error"), || {
+        worked(&call, admitted, &top)
+    });
+    let drive = text("drive");
+    Ended { run, said, drive }
+}
+
+/// The run of `ended` went past the admission of its measure and ended at its first condition, where the drive
+/// of its call does not open: `measure-raw condition` names the drive and the regular file above it on
+/// standard error and exits 1, and `worked` gives that status. A condition that opened its drive says
+/// another line, so a run that got past the open fails here.
+fn ended_where_the_drive_does_not_open(ended: Ended, row: &str) {
+    let refused = ended.run.expect(row).expect_err("no drive opens");
+    assert_eq!(
+        refused, "the condition condition ended with status 1",
+        "{row}"
+    );
+    let drive = ended.drive;
+    let why =
+        format!("measure-raw condition: {drive:?} does not open: Not a directory (os error 20)\n");
+    assert_eq!(ended.said, why, "{row}");
 }
 
 /// Whether this process is the child that runs the case `name` alone. A process that is not starts that child
@@ -127,15 +218,12 @@ fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_co
         (answers("another program", &status), "another program"),
         (late, "--help ran past 10 s"),
     ] {
-        let refused = ended(image).expect_err(why);
+        let ended = ended(image);
+        let refused = ended.run.expect_err(why);
         assert!(refused.contains(why), "{why}: {refused}");
+        assert_eq!(ended.said, "", "{why}: no condition ran");
     }
-    let run = ended(whole).expect("the measure's own answer");
-    let refused = run.expect_err("no such drive");
-    assert!(
-        refused.contains("the condition condition ended"),
-        "{refused}"
-    );
+    ended_where_the_drive_does_not_open(ended(whole), "the line the program prints");
 }
 
 /// The admission asks the line for the words `measure` and `kinds-measure` alone, so the run goes past a
@@ -154,10 +242,5 @@ fn a_measure_that_lists_the_cell_s_subcommands_alone_passes_the_admission_of_the
         program_s_answer().0,
         "the cell's line names no reader"
     );
-    let run = ended(answers(&list, &status)).expect("the cell's own line");
-    let refused = run.expect_err("no such drive");
-    assert!(
-        refused.contains("the condition condition ended"),
-        "{refused}"
-    );
+    ended_where_the_drive_does_not_open(ended(answers(&list, &status)), "the cell's own line");
 }
