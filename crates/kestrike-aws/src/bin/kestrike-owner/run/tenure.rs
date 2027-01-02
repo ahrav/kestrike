@@ -1074,13 +1074,18 @@ where
     let outcome = match (parking.get(), role) {
         (Parking::Standby, Some(Role::Unnamed)) => Outcome::Waits(Role::Unnamed),
         (Parking::Standby, _) => Outcome::Standby,
-        (Parking::Unstopped | Parking::Stopped, _) => Outcome::Ended {
-            cycle: Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck()),
-            exit,
-            left,
-            install,
-            late,
-        },
+        (Parking::Unstopped | Parking::Stopped, _) => {
+            let cycle = Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck());
+            // THE CYCLE'S STATUS WINS: the reading is made known here, ahead of the return, since the release behind it can end the process from the port's or the watchdog's asking before the returned end takes its status.
+            unproven.cycle_read(cycle);
+            Outcome::Ended {
+                cycle,
+                exit,
+                left,
+                install,
+                late,
+            }
+        }
     };
     let returned = match (returned, stopped_port.take()) {
         (Some(transport), _) => Returned::Transport(transport),

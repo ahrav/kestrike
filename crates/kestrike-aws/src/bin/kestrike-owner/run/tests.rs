@@ -60,7 +60,7 @@ use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
-    StartError, Supervisor,
+    StartError, Supervisor, Watchdog,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{Reading, Trust, Untrusted};
@@ -4103,6 +4103,15 @@ fn leaving() {
                 return Custody::Released(());
             }
             "controller" => unproven.hold("the controller's stop stayed unproven"),
+            "cycle" => {
+                // The body read its cycle as not proven and made that known ahead of its return. The teardown watchdog then finds its deadline passed inside the release, and its worker asks the supervisor from its own thread while this one stands in the release.
+                unproven.cycle_read(Cycle::Unproven);
+                let supervisor = Arc::new(Parked(unproven));
+                let _watchdog = Watchdog::arm(Duration::ZERO, supervisor).expect("the worker");
+                loop {
+                    std::thread::park();
+                }
+            }
             "twice" => {
                 let second = unproven.clone();
                 std::thread::spawn(move || Parked(second).contain());
@@ -4124,25 +4133,28 @@ fn leaving() {
     }
 }
 
-/// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
+/// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host. Each row ends its process with status 13 but the last, whose body read its cycle as not proven ahead of its return and whose teardown watchdog then asks the supervisor from its own thread, inside the release: that process ends with status 9, and its line names the reset. The row rejects a supervisor that ends every unproven stop with status 13, which permits a next start where the cycle's end forbids one.
 #[test]
 fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host() {
     if child::is_child(LEFT_CASE) {
         return leaving();
     }
     let card = "a stop of the dataplane stayed unproven or passed its deadline";
+    let reset = format!("{card}; no start follows until an operator has made the reset");
     let rows = [
-        ("late", Some(card), None),
-        ("card", Some(card), Some(BOOT)),
-        ("twice", Some(card), Some(BOOT)),
+        ("late", Some(card), None, 13),
+        ("card", Some(card), Some(BOOT), 13),
+        ("twice", Some(card), Some(BOOT), 13),
         (
             "controller",
             Some("the controller's stop stayed unproven"),
             Some(BOOT),
+            13,
         ),
-        ("unread", None, Some(BOOT)),
+        ("unread", None, Some(BOOT), 13),
+        ("cycle", Some(reset.as_str()), Some(BOOT), 9),
     ];
-    for (row, why, marked) in rows {
+    for (row, why, marked, ends) in rows {
         let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -4154,7 +4166,7 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         let child::Outcome::Failed { status, stderr, .. } = &outcome else {
             panic!("{row}: {outcome:?}");
         };
-        assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        assert_eq!(status.code(), Some(ends), "{row}: {outcome:?}");
         if let Some(why) = why {
             let last = [
                 "kestrike-owner: run: the library's line".to_owned(),

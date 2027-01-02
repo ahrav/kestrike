@@ -1,5 +1,6 @@
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{
@@ -8,6 +9,7 @@ use kestrike::native::{
 
 use super::exits::End;
 use super::lines::{DRAIN, kept_panic};
+use super::tenure::Cycle;
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
@@ -39,30 +41,57 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     !ahead && !proven
 }
 
-/// What a run does behind a stop that is not proven.
+/// What a run does behind a stop that is not proven. A run that ends keeps, beside the lines it drains,
+/// whether its incarnation read its store cycle as ended or as not proven ([`Unproven::cycle_read`]), which
+/// every copy of the value shares: the body holds one and the supervisor of the port and of the teardown
+/// watchdog another.
 #[derive(Clone)]
 pub(crate) enum Unproven {
     Parks,
-    Ends(Drained),
+    Ends(Drained, Arc<AtomicBool>),
 }
+
+/// What a hold behind a cycle that ended or is not proven adds to its cause: the instruction of the status
+/// it ends with.
+const RESET: &str = "no start follows until an operator has made the reset";
 
 impl Unproven {
     pub(crate) fn of(files: bool, err: &Handoff) -> Self {
         match files {
-            true => Self::Ends(err.drained()),
+            true => Self::Ends(err.drained(), Arc::default()),
             false => Self::Parks,
         }
     }
 
+    /// Makes `cycle`, the incarnation's reading of its store cycle, known to each hold behind it. The body
+    /// calls this where it has its end and ahead of its return, so ahead of the release: the port and the
+    /// teardown watchdog ask their supervisor inside the release, ahead of the place where the returned end
+    /// takes its status.
+    pub(crate) fn cycle_read(&self, cycle: Cycle) {
+        if let Self::Ends(_, reset) = self
+            && cycle != Cycle::Whole
+        {
+            reset.store(true, Ordering::Release);
+        }
+    }
+
+    /// Ends or parks the run behind a stop that is not proven. THE CYCLE'S STATUS WINS: behind a cycle
+    /// that was read as ended or as not proven, the run ends with [`End::Cycle`], whose status forbids the
+    /// next start, and its line says so; else with [`End::Left`], whose status permits one.
     pub(crate) fn hold(&self, why: &str) -> ! {
-        self.hold_as(End::Left, why)
+        match self {
+            Self::Ends(_, reset) if reset.load(Ordering::Acquire) => {
+                self.hold_as(End::Cycle, &format!("{why}; {RESET}"))
+            }
+            _ => self.hold_as(End::Left, why),
+        }
     }
 
     pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
-        let Self::Ends(lines) = self else {
+        let Self::Ends(lines, _) = self else {
             let line = format!("{head}; {KEPT}");
             let _ = writeln!(std::io::stderr().lock(), "{line}");
             let _ = std::io::stdout()
@@ -98,6 +127,6 @@ impl Supervisor for Parked {
     }
 
     fn leaves(&self) -> bool {
-        matches!(self.0, Unproven::Ends(_))
+        matches!(self.0, Unproven::Ends(..))
     }
 }

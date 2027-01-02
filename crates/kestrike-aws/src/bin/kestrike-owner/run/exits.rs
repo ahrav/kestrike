@@ -52,7 +52,10 @@ pub(crate) enum End {
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
-    /// that stood in no store call): the cycle ended, and the next start follows a reset.
+    /// that stood in no store call): the cycle ended, and the next start follows a reset. A stop of a
+    /// device that is not proven behind such a cycle, on a listed host, ends the run with this status as
+    /// well and not with [`End::Left`], with the start's files and the mark of the boot left as that end
+    /// leaves them (`hold::Unproven::hold`).
     Cycle = 9,
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
