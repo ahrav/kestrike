@@ -4,8 +4,8 @@
 //! recorded a cause, and with a suffix block that waits across the stop; and a device that stalls in each of two
 //! forms, one that ends no command and one that fails each Report with a status that neither aborts nor deposes,
 //! with a block that waits when the stall starts and with a read sent once the device answers again; a tenure
-//! that took an exit request and resumed it in place ahead of a stall; a block whose write, the first or the one
-//! that passes its retries, fails on the turn in which a failed Report closes the window; and a device whose
+//! that took an exit request and resumed it in place ahead of a stall; a block whose write, the first or the
+//! last that its retries hold, fails on the turn in which a failed Report closes the window; and a device whose
 //! queue turns each submission of a Report away.
 //! A read that is pending while the device answers nothing ends by the owner's refusal once the device answers again.
 //!
@@ -410,31 +410,38 @@ impl Tenure<'_, '_> {
     }
 
     /// Polls the tenure round by round, from the start of each next Report period, through the round in which the
-    /// device completes the first Report that it completes behind the helper's start, or through the first round
-    /// behind which the owner's state names an exit. The device answers each Report with the owner's own pair
-    /// holding, so that round takes the first Report answer that shows the owner holding, whatever the tenure's
-    /// authority makes of it: the device double counts the Reports it completed, and the helper reads no opening
-    /// from the owner. No round's duties name an exit. Returns what each round left, in order: the authority's
-    /// refusal, the exit the owner's state names, and how many writes the device has accepted behind the first
-    /// `from` events of its capture; and beside each round what [`Beside`] names.
-    fn reopens(&mut self, from: usize) -> (Vec<Reopening>, Vec<Beside>) {
+    /// device completes the first Report that it completes behind the helper's start. The device answers each
+    /// Report with the owner's own pair holding, so that round takes the first Report answer that shows the owner
+    /// holding, whatever the tenure's authority makes of it: the device double counts the Reports it completed,
+    /// and the helper reads no opening from the owner. No round's duties name an exit. On each round ahead of that
+    /// one the owner's state names no exit, and the suffix log, whose reading succeeds, holds no sealed block that
+    /// awaits a write with none outstanding; on that round the device's count rose by exactly one. The helper
+    /// panics where a round reads otherwise. Returns what each round left, in order: the authority's refusal, the
+    /// exit the owner's state names, and how many writes the device has accepted behind the first `from` events
+    /// of its capture.
+    fn reopens(&mut self, from: usize) -> Vec<Reopening> {
         let completed = |tenure: &Self| tenure.serving.registry.borrow().answered;
         let ahead = completed(self);
-        let (mut rounds, mut beside) = (Vec::new(), Vec::new());
+        let mut rounds = Vec::new();
         for _ in 0..2 {
             self.due = self.next();
             self.serving.turn = self.due / ROUND_US;
             for round in 1..=8 {
                 let logged = reports(self.serving);
-                let (status, [exit, ended]) = self.turn();
+                let (_, [exit, ended]) = self.turn();
                 assert_eq!(exit, None, "the duties keep the tenure");
                 let refusal = self.serving.owner.authority_report().refusal;
-                let last = completed(self) > ahead || ended.is_some();
+                let exited = ended.is_some();
                 rounds.push((refusal, ended, self.writes_behind(from).len()));
-                let requeued = (self.serving.storage).with_suffix(|log| log.pending());
-                beside.push((matches!(requeued, Ok(true)), status));
-                if last {
-                    return (rounds, beside);
+                match completed(self) - ahead {
+                    0 => {
+                        let at = rounds.len() - 1;
+                        assert!(!exited, "an exit ahead of the first answer: {rounds:?}");
+                        let (requeued, _) = self.block();
+                        assert!(!requeued, "round {at}: the log holds the block's write");
+                    }
+                    1 => return rounds,
+                    more => panic!("the device completed {more} Reports in one round: {rounds:?}"),
                 }
                 if round >= 2 && reports(self.serving) == logged {
                     break;
@@ -448,11 +455,6 @@ impl Tenure<'_, '_> {
 /// What one round of [`Tenure::reopens`] left: the refusal the tenure's authority carries, the exit the owner's
 /// state names, and the writes the device has accepted behind the caller's mark.
 type Reopening = (Option<AuthorityRefusal>, Option<crate::host::Exit>, usize);
-
-/// What [`Tenure::reopens`] read beside one round's [`Reopening`]: whether the suffix log holds a sealed block that
-/// awaits a write with none outstanding, which it does from the moment the metadata takes the block's failed result
-/// back, and the entry of the status the round published, if it published one.
-type Beside = (bool, Option<VolumeEntry>);
 
 /// Serves C's tenure of a clean takeover of `objects` objects under the production serving duties, runs `script`
 /// over it and returns the driver, which holds each sealed status, with what the script returned.
@@ -1139,19 +1141,26 @@ fn a_resumed_exit_request_ends_no_tenure_and_stands_on_the_entry_that_a_later_st
 /// block's write as outstanding, so the metadata has not taken its failed result, and the device has accepted
 /// no write behind the first. The page fires one status period behind its number, beside the tickets of the
 /// closed window, of the block's lag and of the failed write. Behind the stall the history takes the tenure
-/// round by round through the round in which the device completes its first Report, which is the first answer
-/// that shows the owner holding: each round ahead of that one leaves the authority's refusal, no exit in the
-/// owner's state, the one write at the device and the block's failed result outstanding, and that round leaves
-/// no refusal and no exit. Behind it the device holds one second write, of the first one's range, and completes
-/// it whole, and the first status with no refusal, a status of those rounds among them, reads the block durable
-/// under the same tenure and the same one failed write. Rejects a metadata that takes the block's failed result
-/// while the window is closed, through the stall or on a round behind it ahead of the first answer, whether or
-/// not a later gate keeps the write back, one that sends the block again on a round ahead of the one that renews
-/// the window, an owner that passes over the first answer that shows it holding and renews the window on a later
-/// one, a tenure whose first status with no refusal, on the round that opens the window or behind it, reads the
-/// block still pending, and one that marks the block written behind the reopening with no second write. The
-/// duties of these histories ask for no roll, so the case shows nothing of a roll that a failed write of the
-/// metadata area makes due.
+/// round by round through the round that takes the first Report answer that shows the owner holding: each
+/// round ahead of that one leaves the authority's refusal, no exit in the owner's state and the one write at
+/// the device, and that round leaves no refusal and no exit. Behind it the device holds one second write, of
+/// the first one's range, and completes it whole, and the first status with no refusal reads the block durable
+/// under the same tenure and the same one failed write. Rejects a metadata that takes the block's failed
+/// result while the window is closed, whether or not a later gate keeps the write back, one that sends the
+/// block again on a round ahead of the one that renews the window, and one that marks the block written
+/// behind the reopening with no second write. NOT KEPT for a metadata that takes the failed result and stages
+/// the block's retry in the same turn while a later gate keeps the staged write back: the log then holds the
+/// retry's write as outstanding, so its reading says of that metadata what it says while the failed result
+/// waits, and the history reads nothing else of the metadata. The duties of these histories ask for no roll,
+/// so the case shows nothing of a roll that a failed write of the metadata area makes due.
+///
+/// The round that takes the first answer is the one in which the device completes the first Report that it
+/// completes behind the stall, by the device double's count, and the history reads no opening from the owner.
+/// On each round ahead of that one the history reads the suffix log, and the reading succeeds and shows no
+/// sealed block that awaits a write with none outstanding. So the history also rejects an owner that passes
+/// over the first answer that shows it holding and renews the window on a later one, a metadata that takes the
+/// failed result on a round behind the stall and ahead of the first answer and leaves the block awaiting its
+/// write, and a round ahead of the first answer on which the log cannot be read.
 #[test]
 fn a_block_whose_write_fails_on_the_turn_a_failed_report_closes_the_window_waits_and_its_tenure_names_no_rerun()
  {
@@ -1179,11 +1188,7 @@ fn a_block_whose_write_fails_on_the_turn_a_failed_report_closes_the_window_waits
         );
         tenure.set_stall(None);
         let reopening = tenure.reopens(mark);
-        let early: Vec<VolumeEntry> = (reopening.1.iter())
-            .filter_map(|(_, status)| *status)
-            .collect();
-        let late = tenure.statuses(4);
-        let behind = (early.into_iter().chain(late)).find(|entry| entry.refusal.is_none());
+        let behind = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
         let behind = behind.expect("a status with no refusal");
         let turn = (open, closed, delivered);
         let journal = tenure.journal();
@@ -1229,18 +1234,11 @@ fn a_block_whose_write_fails_on_the_turn_a_failed_report_closes_the_window_waits
     let of_the_block = first.map(|(token, start, _)| (token, start));
     assert_eq!(of_the_block, Some((write, unit)), "the block's write");
     assert_eq!(through.len(), 1, "no write through the stall");
-    let (reopening, beside) = reopening;
     let (answered, closed) = reopening.split_last().expect("a round behind the stall");
     assert!(!closed.is_empty(), "a round ahead of the first answer");
     for (at, round) in closed.iter().enumerate() {
         let waits = (Some(AuthorityRefusal::ReportMalformed), None, 1);
         assert_eq!(*round, waits, "round {at} ahead of the first answer");
-    }
-    for (at, (requeued, _)) in beside[..closed.len()].iter().enumerate() {
-        assert!(
-            !requeued,
-            "round {at}: the block's failed result is outstanding"
-        );
     }
     let opened = (answered.0, &answered.1);
     assert_eq!(opened, (None, &None), "the first answer opens the window");
@@ -1277,14 +1275,22 @@ fn a_block_whose_write_fails_on_the_turn_a_failed_report_closes_the_window_waits
 /// status periods of the row's number and [`PAST`] more it reads the serving state `serving` under one tenure,
 /// with no withdrawal and no exit, every failed write counted, one block pending and no further write at the
 /// device, and no round names an exit: the last failure is charged to no retry while the window is closed.
-/// Behind the stall the history takes the tenure round by round through the round in which the device completes
-/// its first Report, which is the first answer that shows the owner holding: each round ahead of that one leaves
-/// the authority's refusal, no exit in the owner's state and no further write, and that round leaves no refusal
-/// and the owner's state naming the rerun of a failed metadata, with no further write. Rejects a metadata that
-/// charges the waiting failure while the window is closed, under which the tenure would end ahead of the page,
-/// one that names the rerun on a round ahead of the one that renews the window, an owner that passes over the
-/// first answer that shows it holding and renews the window on a later one, and one that sends the block again
-/// once the window opens whatever its retries hold.
+/// Behind the stall the history takes the tenure round by round: each round ahead of the one that takes the
+/// first Report answer that shows the owner holding leaves the authority's refusal, no exit in the owner's
+/// state and no further write, and that round leaves no refusal and the owner's state naming the rerun of a
+/// failed metadata, with no further write. Rejects a metadata that charges the waiting failure while the
+/// window is closed, under which the tenure would end ahead of the page, one that names the rerun on a round
+/// ahead of the one that renews the window, and one that sends the block again once the window opens whatever
+/// its retries hold.
+///
+/// The round that takes the first answer is the one in which the device completes the first Report that it
+/// completes behind the stall, by the device double's count, and the history reads no opening from the owner.
+/// It fails where the owner's state names an exit on a round ahead of that one, and on each such round it
+/// reads the suffix log: the reading succeeds and shows no sealed block that awaits a write with none
+/// outstanding. So the history also rejects an owner that passes over the first answer that shows it holding
+/// and renews the window on a later one, a tenure that names the rerun, under a refusal or under none, on a
+/// round ahead of the device's first answer, and a metadata that takes the waiting failure back on such a
+/// round and names no rerun there.
 #[test]
 fn a_block_whose_last_retry_fails_on_the_turn_a_failed_report_closes_the_window_waits_and_ends_its_tenure_once_the_window_opens()
  {
@@ -1327,7 +1333,7 @@ fn a_block_whose_last_retry_fails_on_the_turn_a_failed_report_closes_the_window_
         let stalled = tenure.statuses(number / STATUS_US + PAST);
         let requeued = tenure.block();
         tenure.set_stall(None);
-        let (opened, _) = tenure.reopens(mark);
+        let opened = tenure.reopens(mark);
         let writes = (
             tenure.writes_behind(first),
             tenure.writes_behind(mark).len(),
