@@ -884,7 +884,8 @@ fn line(row: Row, shown: &Shown) -> String {
 const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 const UNDETACHED: &str =
     "the closed end leaves this loss where C's commands still land behind its mark";
-const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
+pub(super) const UNSERVED: &str =
+    "a retained entry outside every damage set was never served after host loss";
 /// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
 pub(super) const DEPOSED: &str =
     "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
