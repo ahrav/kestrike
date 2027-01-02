@@ -6543,10 +6543,11 @@ boot, or a
 start of the unit, at any moment of the block runs one of the two pairs
 whole: the service manager starts what it read last, so a start by hand
 between the rename and `daemon-reload` runs the former pair, and a boot
-there runs the new one. In a way back from a build that was ruled out, stop
-the unit first, by `systemctl stop kestrike-reconciler` in a second shell of
-root while the block waits at its question and no hold stands, and then go
-through this block and the next with no pause:
+there runs the new one. Where the order leaves a build that was ruled
+out, in an upgrade as in a way back, stop the unit first, by
+`systemctl stop kestrike-reconciler` in a second shell of root while the
+block waits at its question and no hold stands, and then go through this
+block and the next with no pause:
 a boot ahead of the rename starts that build again. Behind `moved`,
 `systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
 `LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
@@ -6621,7 +6622,8 @@ pair, and the start behind it: the move sets `current` again as well, which
 a cut can leave at the other pair, where a command that a person enters
 reads that pair whole. An upgrade is ended ahead of its start in
 the same way, by the move to the former pair and its start. A way back has
-no such end: no act starts the pair that is being taken back. Where the
+no such end, and neither has an upgrade away from a build that was ruled
+out: no act starts the pair that either of them leaves. Where the
 unit file names neither pair of the order or does not read, change nothing,
 start nothing and take the line that it printed, with the record of the
 order, to the escalation owner of that step.

@@ -23,6 +23,9 @@ const ROOTS: [&str; 2] = ["/usr/local/", "/etc/"];
 /// The unit file's own path.
 const UNIT_FILE: &str = "/etc/systemd/system/kestrike-reconciler.service";
 
+/// The link by which a boot starts the unit: `enable` makes it, and `disable` removes it.
+const WANTED: &str = "/etc/systemd/system/multi-user.target.wants/kestrike-reconciler.service";
+
 /// The program that stands ahead of each act's own one on `PATH`. It numbers the acts of a run, keeps the tree
 /// and the unit file that the manager has loaded ahead of each one, with a second link to each inode so that no
 /// later file takes its number, and ends the block at the act that `CUT` numbers. `install` is shown in its
@@ -44,6 +47,7 @@ start() {
   read -r executable _ _ config < <(sed -n 's/^ExecStart=//p' "$TOP/loaded")
   bash "$executable" run --config "$config" 2>&1 | tee -a "$WALK/starts" > "$TOP/running"
 }
+wanted=$TOP/host/etc/systemd/system/multi-user.target.wants/kestrike-reconciler.service
 seen "$name" "$@"
 case $name in
   install)
@@ -61,6 +65,10 @@ case $name in
       show) sed -n 's/^ExecStart=\([^ ]*\)\(.*\)/ExecStart={ path=\1 ; argv[]=\1\2 ; }/p' "$TOP/loaded" ;;
       start) [ -s "$TOP/running" ] || start ;;
       restart) start ;;
+      stop) : > "$TOP/running" ;;
+      enable) ln -s -- "$TOP/host/etc/systemd/system/kestrike-reconciler.service" "$wanted" ;;
+      disable) rm -- "$wanted" ;;
+      is-enabled) if [ -L "$wanted" ]; then echo enabled; else echo disabled; exit 1; fi ;;
       *) exit 1 ;;
     esac ;;
   *) exec "$name" "$@" ;;
@@ -287,12 +295,13 @@ fn kept(walk: &Path, n: usize) -> Tree {
 }
 
 /// What a start gives: the line that the build printed behind its load, the words with which it refused its
-/// file, or what the start did not find.
+/// file, or what the start did not find; `Rests` where a boot starts no disabled unit.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Start {
     Runs(String),
     Refuses(String),
     Lacks(&'static str),
+    Rests,
 }
 
 /// One run of a block: each act with its words, the last of them `ended`, the tree and the unit file that the
@@ -361,6 +370,9 @@ impl Site {
         for (name, mode, text) in files {
             installed(mode, text, &path(name));
         }
+        let wanted = path(&format!("host{WANTED}"));
+        fs::create_dir(wanted.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(path(&unit_file), wanted).unwrap();
         site
     }
 
@@ -462,10 +474,16 @@ impl Site {
             }
             moments.push((act.join(" ").replace(&host, ""), starts));
             if act[0] == "sync" {
-                for path in act[1..].iter().filter(|word| *word != "--") {
-                    let path = path.strip_prefix(&host).unwrap();
-                    self.disk
-                        .sync(path.trim_start_matches('/'), &run.trees[at + 1]);
+                let behind = &run.trees[at + 1];
+                for path in act[1..].iter().filter(|word| !word.starts_with('-')) {
+                    let path = path.strip_prefix(&host).unwrap().trim_start_matches('/');
+                    self.disk.sync(path, behind);
+                    // `-f` writes out the file system: what stands below the named directory is a part of it.
+                    let below = format!("{path}/");
+                    let below = behind.keys().filter(|name| name.starts_with(&below));
+                    for name in below.filter(|_| act[1] == "-f") {
+                        self.disk.sync(name, behind);
+                    }
                 }
             }
         }
@@ -484,6 +502,9 @@ impl Site {
     }
 
     fn boot(&self, tree: &Tree) -> Start {
+        if !tree.contains_key(WANTED.trim_start_matches('/')) {
+            return Start::Rests;
+        }
         match resolved(tree, &self.host(), UNIT_FILE) {
             Some(unit) => self.start(tree, unit),
             None => Start::Lacks("no unit file"),

@@ -59,16 +59,18 @@ files already and a boot reads it whole, so its one rename has neither.
   since goes back with it.
 - **The unit is not stopped ahead of the rename,** since each start on the
   way is of a whole pair, so an install that fails leaves the service
-  running as before. Two orders stop it first: a way back from a build that
+  running as before. Two orders stop it first: one that leaves a build that
   was ruled out, and the put-back of step 11 behind a run that ended or onto
   such a build.
-- **In a rollback away from a build that was ruled out the put-back is made
-  over a unit that is stopped and disabled, and else not at all.** It names
-  that build for the next start, so two reads first show that no boot, no
-  other unit and no waiting restart makes one. Nobody enables or starts the
-  unit until the escalation owner has decided and the chosen executable has
-  been read back at the unit's path. Where the disable, the stop or a read
-  does not hold, nothing is put back and both pairs stay.
+- **Where the build of the pair that stood was ruled out, the put-back is
+  made over a unit that is stopped and disabled, and else not at all.** It
+  names that build for the next start, so two reads first show that no boot,
+  no other unit and no waiting restart makes one. Nobody enables or starts
+  the unit until the escalation owner has decided and the chosen executable
+  has been read back at the unit's path. While the unit is disabled no boot
+  brings a reconciler, and the zone can stand without one until he has
+  decided. Where the disable, the stop or a read does not hold, nothing is
+  put back and both pairs stay.
 - **A start that a person makes follows a move only behind the answer that no
   hold stands,** in the shell that gave it and while that shell holds the
   lock. A boot, and the unit's own restart behind an exit, ask for no answer,
@@ -80,7 +82,7 @@ files already and a boot reads it whole, so its one rename has neither.
 
 - Between the rename and the service manager's read of it, a boot starts the
   new pair and a start by hand the former one. Each is whole.
-- During a way back from a build that was ruled out, a boot ahead of the
+- During an order that leaves a build that was ruled out, a boot ahead of the
   rename starts that build again, as it did under the former order.
 - A pair that is made or removed changes the directory above the pairs, so
   the comparison of step 2 holds again only from the unit's next start.
@@ -93,6 +95,9 @@ files already and a boot reads it whole, so its one rename has neither.
 
 The cases of `crates/kestrike-reconciler/tests/service/pairs.rs` take the
 blocks from the guide and hold each moment of them to a whole pair, a loss
-of every unsynced name and content among them. They run over made files,
-with stand-ins for the builds, the service manager, `sudo` and the clock. No
-case starts the unit under a service manager, and none cuts a host's power.
+of every unsynced name and content among them. One case puts a ruled-out
+build back, behind an upgrade away from it and behind a way back from it, and
+holds each boot up to the decision to the other pair or to no start. They run
+over made files, with stand-ins for the builds, the service manager, `sudo`
+and the clock. No case starts the unit under a service manager, and none cuts
+a host's power.

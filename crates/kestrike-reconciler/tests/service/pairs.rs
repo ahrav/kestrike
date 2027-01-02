@@ -6,6 +6,9 @@
 //! two files by the paths of the shipped unit file. Behind a block's last word each of the three gives the pair
 //! that the block was given.
 //!
+//! RULED-OUT: a build that was ruled out goes back under a unit that is stopped and disabled. From the disable up
+//! to the decision no boot and no block starts that build, whether an upgrade or a way back left it.
+//!
 //! The cases take the blocks from the guide and run them over a host of made files ([`host`]). The builds, the
 //! service manager, `sudo` and the clock are stand-ins, and one case holds the words of the stand-in for this
 //! build to the built program's. No case shows a start under a real manager.
@@ -37,7 +40,18 @@ struct Blocks {
     /// The line that names the fields in which a pair's file differs from the kept one.
     fields: String,
     forms: [String; 3],
+    /// What step 11 of RB-activation enters ahead of a put-back of a build that was ruled out.
+    rest: String,
 }
+
+/// The disable, its sync, the stop and the read behind them, in the order of that step.
+const REST: &str = "systemctl disable kestrike-reconciler && sync -f /etc/systemd/system && \
+                    systemctl stop kestrike-reconciler && \
+                    [ \"$(systemctl is-enabled kestrike-reconciler)\" = disabled ]\n";
+
+/// What that step enters once the pair that the escalation owner chose stands at the unit's path.
+const RETURN: &str = "systemctl enable kestrike-reconciler && sync -f /etc/systemd/system && \
+                      systemctl start kestrike-reconciler && echo started\n";
 
 fn guide() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -73,6 +87,7 @@ fn blocks() -> Blocks {
         start: start.to_owned(),
         fields: format!("pairs={PAIRS}\n{fields}"),
         forms: [same, up, back].map(str::to_owned),
+        rest: REST.to_owned(),
     }
 }
 
@@ -294,6 +309,60 @@ fn unloaded(blocks: &Blocks) -> Result<(), String> {
     refused(&site.order(blocks, "two", "two", None))
 }
 
+/// The put-back of a build that was ruled out, behind an upgrade away from it and behind a way back from it. Up to
+/// the decision each boot runs the other pair or finds the unit disabled, and the block that starts a pair
+/// refuses. Behind the decision the unit is enabled and started on the pair that was chosen.
+fn stopped(blocks: &Blocks) -> Result<(), String> {
+    for (label, ruled_out, other, runs_other) in [
+        ("pairs-stopped-upgrade", "one", "two", NEW),
+        ("pairs-stopped-way-back", "two", "one", FORMER),
+    ] {
+        let mut site = upgraded(label, blocks)?;
+        if other == "one" {
+            let run = site.order(blocks, other, "two", None);
+            site.held(&run, "started", &[NEW, FORMER], FORMER)?;
+        }
+        let boots = |site: &mut Site, run: &Run| {
+            for (act, starts) in site.moments(run) {
+                for (who, start) in starts.iter().filter(|(who, _)| *who == "a boot") {
+                    let other = matches!(start, Start::Runs(pair) if pair == runs_other);
+                    if !other && *start != Start::Rests {
+                        return Err(format!("{label}: ahead of `{act}` {who} gives {start:?}"));
+                    }
+                }
+            }
+            Ok(())
+        };
+        site.reply = "no-start";
+        let order = [
+            &blocks.rest,
+            ENTERED,
+            &blocks.change,
+            ENTERED,
+            &blocks.start,
+        ]
+        .concat();
+        let run = site.entered(&order, ruled_out, "two", None);
+        assert!(run.printed.contains("\nmoved\n"), "{}", run.printed);
+        boots(&mut site, &run)?;
+        let [boot, _] = site.behind(&run);
+        let running = site.running();
+        if boot != Start::Rests || !run.starts.is_empty() || !running.is_empty() {
+            let starts = run.starts;
+            return Err(format!(
+                "{label}: {boot:?}, a start of {starts:?}, the unit runs {running:?}"
+            ));
+        }
+        let order = [&blocks.change, ENTERED, RETURN].concat();
+        let run = site.entered(&order, other, "two", None);
+        boots(&mut site, &run)?;
+        assert!(run.printed.ends_with("started\n"), "{}", run.printed);
+        assert_eq!(site.behind(&run)[0], Start::Runs(runs_other.to_owned()));
+        runs(&site, runs_other)?;
+    }
+    Ok(())
+}
+
 /// A block under the name of its pair, cut ahead of the act that the number names.
 type Step<'a> = &'a dyn Fn(&mut Site, &str, Option<usize>) -> Run;
 
@@ -396,6 +465,11 @@ fn a_pair_that_its_own_build_refuses_is_taken_by_no_move() {
     assert_eq!(unloaded(&blocks()), Ok(()));
 }
 
+#[test]
+fn a_build_that_was_ruled_out_is_put_back_under_a_unit_that_no_boot_and_no_block_starts() {
+    assert_eq!(stopped(&blocks()), Ok(()));
+}
+
 /// Each directory of the pairs and each executable is open to every user, a configuration file keeps the mode of
 /// the file it was made from, and every other file is its owner's alone.
 #[test]
@@ -467,7 +541,7 @@ type Wrong = (
 
 #[test]
 fn each_wrong_form_of_a_block_is_refused_by_the_moment_that_it_breaks() {
-    let wrong: [Wrong; 16] = [
+    let wrong: [Wrong; 19] = [
         (
             "a pair with no sync of its files",
             |blocks| &mut blocks.make,
@@ -595,6 +669,32 @@ fn each_wrong_form_of_a_block_is_refused_by_the_moment_that_it_breaks() {
             "systemctl start",
             whole,
             "the unit runs a run of the former pair",
+        ),
+        (
+            "a ruled-out build put back under an enabled unit",
+            |blocks| &mut blocks.rest,
+            "systemctl disable kestrike-reconciler && sync -f /etc/systemd/system && \
+             systemctl stop kestrike-reconciler && \
+             [ \"$(systemctl is-enabled kestrike-reconciler)\" = disabled ]",
+            "systemctl stop kestrike-reconciler",
+            stopped,
+            "a boot gives Runs(\"build 1 cap null\")",
+        ),
+        (
+            "a disable that no sync wrote out",
+            |blocks| &mut blocks.rest,
+            " && sync -f /etc/systemd/system &&",
+            " &&",
+            stopped,
+            "a boot gives Runs(\"build 1 cap null\")",
+        ),
+        (
+            "a ruled-out build put back under a unit that runs",
+            |blocks| &mut blocks.rest,
+            " && systemctl stop kestrike-reconciler &&",
+            " &&",
+            stopped,
+            "the unit runs \"build 2 cap null\"",
         ),
     ];
     for (form, block, from, to, check, finding) in wrong {
