@@ -29,14 +29,17 @@ campaign-monitor --file snap.json
 ```
 
 `--campaign` names the `campaign` binary on the host that runs it and
-defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
-(`--interval`), and waits at least four times the last fetch between
-polls. That floor counts the time awake alone, of the fetch and of the
-wait; a sleep counts in the interval, and one during a fetch in the age of
-its snapshot. The header shows the snapshot age and turns `STALE` when the
+defaults to `campaign` on `PATH`. The monitor pauses 15 seconds between its
+automatic reads (`--interval`), a sleep counted, and at least four times the
+last read. That floor counts the time awake alone, of the read and of the
+pause; a sleep during a read counts in the age of its snapshot. `r` shortens the
+pause, and never the floor. The duration that the header shows as `fetch` is the
+time awake. The header shows the snapshot age and turns `STALE` when the
 next snapshot is overdue. The age counts from the fetch.
 Where a source gives one observation several times with no other between, it
-counts from the first of them, also while the monitor is paused. For a saved
+counts from the first of them. Behind a pause it counts from the first of the
+reads in a row that gave the snapshot which the resume shows; where that is the
+one shown before, its age goes on. For a saved
 snapshot it counts from the observation where that is longer ago, so an old
 file reads as old at the first frame, and as `STALE` where that age is
 overdue. Where the terminal is narrow, the header leaves out words and keeps
@@ -50,7 +53,7 @@ why the fetch failed.
 
 | Option | Effect |
 | --- | --- |
-| `--interval SECONDS` | least time between snapshots |
+| `--interval SECONDS` | the normal pause of the automatic reads, a sleep counted; `r` shortens it, and never below four times the last read's time awake |
 | `--timeout SECONDS` | kill a snapshot command after this long (default 300) |
 | `--history PATH` / `--no-history` | where samples go, one file for each state directory; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
 | `--color never\|16\|256\|truecolor` | override color detection |
@@ -71,18 +74,22 @@ second records at most 3,600 samples an hour. Between history resets,
 watches that share a history record each stamp at most once; for three that
 each see stamps of their own, the most is 10,800. A stamp more than 15
 minutes behind the newest one starts the history over, as a clock that
-stepped back needs it. A `--history` file that is given with a saved
-snapshot (`--file`) keeps such a stamp beside the newer ones, in the order of
-the stamps, and compares the snapshot with those up to its own; without one
-the history of a `--file` is in memory, and starts over. Each such older file
-rewrites the history through a new file in its directory, and a history of
-20,000 samples is cut to its newest 10,000, the older ones first. Where the
-clock of the host that writes the file stepped back, name a new `--history`: in
-one file the samples of both runs of that clock stand among each other, and a
-forecast or a `NEW` can come from the other run. At the same rate of accepted
-samples per wall second, a slower clock leaves less snapshot time visible. Poll
-less often, or split histories with `--history` if the watches add different
-stamps.
+stepped back needs it, and one less far behind is skipped. A `--history` file
+that is given with a saved snapshot (`--file`) keeps each older stamp beside the
+newer ones, in the order of the stamps, and compares the snapshot with those up
+to its own; a stamp that stands is skipped. Without such a file the history of a
+`--file` is in memory, and starts over. An older stamp rewrites the history
+beside it and renames the new file over it, which takes room and the right to
+write in that directory. An append takes the right to write the file itself, and
+where a newer stamp could not be appended no older one is taken either: the
+`check` ends at 4. A history is bounded: one of 20,000 samples is cut to its
+newest 10,000, and an older stamp that would fill it takes the place of another
+sample. Where the clock of the host that writes the file stepped back, name a
+new `--history`: in one file the samples of both runs of that clock stand among
+each other, and a forecast or a `NEW` can come from the other run. At the same
+rate of accepted samples per wall second, a slower clock leaves less snapshot
+time visible. Poll less often, or split histories with `--history` if the
+watches add different stamps.
 
 While a history holds a sample newer than the snapshot, no group reads `NEW`
 and there is no forecast, except for a saved snapshot with a `--history`. The
@@ -115,14 +122,15 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `chaos` (controller interruptions).
 
 A cause, a profile, a campaign, an outcome or a signal's title that a table has
-no room for ends in `…`. A failure group's kind, a long run number and the
-first characters of an id are cut without a mark; the snapshot holds each
-whole. Where the subjects of a
-signal do not fit, `y` copies all of them as the screen has them, and
-refuses where one of them holds a control character or the whole passes
-16 MiB; a `check` reads the source anew and can find others. On Jobs, `2+/3`
-says that two attempts are listed of a history that is not whole, and `?/3`
-that the history is unavailable.
+no room for ends in `…`, or in `.` with `--ascii`. In `campaign/run` that mark is
+the campaign's. A failure group's kind, a long run number and the first
+characters of an id are cut without a mark of their own; the snapshot holds each
+whole, the run as `run`. Where the subjects of a signal do not fit, `y` copies
+all of them as the screen has them, and refuses where one of them holds a
+control character or the whole passes 16 MiB; a `check` reads the source anew
+and can find others. On Jobs, `2+/3` says that two attempts are listed of a
+history that is not whole, and `?/3` that the history is unavailable. Both count
+listed entries, and not runs that are known to have taken place.
 
 `campaign calibrate` runs faulty controls that have to fail, and two of
 them end `unsuccessful` where their plant works: `cluster-late-leak` under
@@ -178,8 +186,8 @@ came back between two samples can get no `NEW`.
 A failure identity names no build: a rule that fails again on the build of
 its fix joins the group of the old failure. The Findings tab therefore names
 builds, by the first twelve digits: they stand on the first members that fit
-beside the row kept for the remainder, and the results of the members behind
-them stand without builds.
+beside the row kept for the remainder, and as many of the members behind them
+as still fit stand without builds.
 
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
@@ -221,12 +229,15 @@ Signals, and the replay command for the target finding on Findings.
 1. Open Findings (`5`) and select a failure group.
 2. Press `y` to copy its replay command:
    `campaign triage --state … --cgroup-root "${CAMPAIGN_CGROUP_ROOT:?}" --from-run <id> --step replay`.
-   It names the first finding of the group that is still open, and a resolved
-   one where none is. The pane lists that one first, with the result of its
-   last triage step or `waiting`, which is no result. Ahead of a replay or a
-   disposition, hold the command against the finding's row in
-   `campaign status`: its raw `id`, its last disposition, and the
-   `triage.reason` and `triage.latest` of its replay.
+   It names the first finding of the group that is still open, and the first of
+   all where none is. Ahead of a replay or a disposition, hold it against
+   `campaign status`: the group, the raw `id` of its finding, the last
+   disposition, and `triage.reason` and `triage.latest`. Take no other finding
+   and no resolved one in the place of the one you mean; where two ids read
+   alike, the pane can show such a one as its target. The list starts with the
+   target, with as many others as fit, and a pane can be too short for any.
+   `waiting` is no result of a replay, and neither are `none`, `pending`, `held`
+   and `stalled`.
 3. Run it in the delegated shell on the campaign host once `dispatch` has
    exited; `triage` needs the state directory's lock.
 4. Record the decision with the `dispose` command the pane shows. A group is
