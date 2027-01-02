@@ -256,6 +256,11 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.dues > 0
     }
 
+    /// Whether a left request has a CANCEL or a PUT CANCEL due: a due record of a left upload, or of a left GET with no receipt kept, whose record draws a final ACK instead.
+    pub(super) fn left_cancel_due(&self) -> bool {
+        self.wires.cancel_due()
+    }
+
     pub(super) fn take_left(&mut self) -> Option<Left> {
         self.wires.take()
     }
@@ -772,6 +777,20 @@ impl Wires {
         self.due[word][kind] &= !(1 << bit);
         self.dues -= 1;
         self.left[word / self.words * self.width as usize + word % self.words * 64 + bit][kind]
+    }
+
+    /// Whether a due record draws a CANCEL or a PUT CANCEL where [`take`](Self::take) reaches it: a left upload's record, or a left GET's with no receipt kept. A wire slot can hold a due record of each operation, and each is read by its own kind.
+    fn cancel_due(&self) -> bool {
+        self.dues > 0
+            && (self.due.iter().enumerate()).any(|(word, [gets, puts])| {
+                let first = word / self.words * self.width as usize + word % self.words * 64;
+                let due = |bits: u64, kind: usize, cancels: &dyn Fn(usize) -> bool| {
+                    (0..u64::BITS as usize)
+                        .filter(|bit| bits & 1 << bit != 0)
+                        .any(|bit| self.left[first + bit][kind].is_some() && cancels(first + bit))
+                };
+                due(*gets, 0, &|at| self.receipts[at].is_none()) || due(*puts, 1, &|_| true)
+            })
     }
 
     fn unsend(&mut self, wire: u64) -> bool {

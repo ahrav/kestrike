@@ -172,3 +172,87 @@ fn a_put_s_begin_and_prepare_leave_in_one_turn_and_a_lone_fragment_with_them() {
         });
     }
 }
+
+/// A put whose BEGIN the link lost, behind a full link that left its PREPARE with the engine, publishes: the engine sends the BEGIN again ahead of the PREPARE. The owner takes a PREPARE with the BEGIN of an object of three fragments and takes no turn, and invalidates fill the link toward it. A put of three fragments is submitted, and the turn that sends it offers its BEGIN and its PREPARE.
+///
+/// - The control, with room for two datagrams on the link: both stand on the link, so the turn offers the two together, and the put publishes.
+/// - With room for one: the link takes the BEGIN alone and the PREPARE stays with the engine. The link then loses that BEGIN. Once the owner takes its turns again, the engine's next send carries the BEGIN ahead of the PREPARE, and the put publishes.
+///
+/// The owner drops a frame that was sent ahead and that reaches it with no BEGIN, and counts it. In both rows it counts none: each PREPARE reached it behind its BEGIN.
+///
+/// The case rejects an engine that sends the PREPARE alone behind a BEGIN that the transport took: the owner, which no BEGIN reached, drops that PREPARE and counts it, and the put waits for the upload's retry.
+#[test]
+fn a_put_whose_begin_the_link_lost_behind_a_full_link_publishes_at_its_repeated_begin() {
+    const LINK: usize = 64;
+    let mut owner = taking(1);
+    owner.put.ahead_large = 1;
+    let sizes = Sizes {
+        entries: 80,
+        owner,
+        shape: Some(Shape {
+            units: 512,
+            slots: 16,
+        }),
+        ..SIZES
+    };
+    for spare in [2, 1] {
+        scene_of(0x853, slot_zero, &[], sizes, 1, |mut scene| {
+            opened(&mut scene, 1);
+            scene.round();
+            scene.silent = true;
+            let room = LINK - scene.net.borrow().pending(1) - spare;
+            let interval = Request::Invalidate { low: 0, high: 9 };
+            let filling: Vec<_> = (1..=room as u8)
+                .map(|n| scene.submit(key(n), interval, &[], 400_000))
+                .collect();
+            scene.round();
+            assert_eq!(
+                scene.net.borrow().pending(1),
+                LINK - spare,
+                "premise: the room that the link toward the owner has left"
+            );
+            let (asked, bytes) = put_of(24_000, 7);
+            let put = scene.submit(key(200), asked, &bytes, 400_000);
+            for _ in 0..3 {
+                scene.round();
+            }
+            let mut left = Vec::new();
+            standing(&scene, 1, |kind, _| left.push(kind));
+            left.retain(|kind| *kind != Kind::Invalidate);
+            if spare == 2 {
+                assert_eq!(
+                    left,
+                    [Kind::PutBegin, Kind::PutPrepare],
+                    "the control: the turn offers the BEGIN and the PREPARE together"
+                );
+            } else {
+                assert_eq!(
+                    left,
+                    [Kind::PutBegin],
+                    "premise: the full link took the BEGIN and left the PREPARE"
+                );
+                // The link loses the BEGIN.
+                scene.net.borrow_mut().retain(1, |bytes| {
+                    let header = Message::decode(0, 1, 0, bytes).header;
+                    header.is_none_or(|header| header.kind != Kind::PutBegin)
+                });
+            }
+            scene.silent = false;
+            let ended = scene.end(put, 4_000);
+            let owner = scene.owner.as_ref().expect("an owner stands");
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.status,
+                    owner.put_report().ahead_unbegun
+                ),
+                (Outcome::Published, None, 0),
+                "room for {spare}: the put publishes, and no PREPARE reached the owner ahead of its BEGIN"
+            );
+            for id in filling {
+                scene.end(id, 400);
+            }
+            scene.drain();
+        });
+    }
+}

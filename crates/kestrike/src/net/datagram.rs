@@ -153,7 +153,10 @@ pub enum DatagramError {
     /// [`reclaim`](Datagrams::reclaim) runs. The caller keeps every datagram it offered, none of which failed,
     /// and can offer them again behind that reclaim: the answer states custody and promises no later send. An
     /// owner keeps the work that is still eligible for a retry it admits. The engine's client offers none again:
-    /// it records the answer as an input-output error and goes on. Only a send returns it.
+    /// it records the answer as an input-output error and goes on. Only a send returns it. Behind the answer the
+    /// engine's client names an immediate wake for the frames of its pass that no call carried. A transport that
+    /// puts its recovery off over a further reclaim is therefore polled without a wait until the recovery runs, and
+    /// each such poll loses every frame that its refused call carried, one at least.
     RecoveryDue,
 }
 

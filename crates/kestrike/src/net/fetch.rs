@@ -447,16 +447,19 @@ impl std::fmt::Debug for FragmentLease<'_> {
 #[derive(Debug, Clone, Copy)]
 pub struct Ask {
     pub peer: PeerId,
-    /// The request-table slot of the request [`FetchCore::poll`] built the frame from.
+    /// The request-table slot of the request [`FetchCore::poll`] built the frame from; 0 for a frame of a left request, which names no slot of the table.
     pub slot: u16,
+    /// Whether the frame is of a left request, built from the record that the wire slot keeps: its CANCEL, its PUT CANCEL or its final ACK.
+    pub left: bool,
     pub epoch: u64,
     pub header: Header,
 }
 
-/// The fields of an [`Ask`] that [`FetchCore::unsend`] needs to put it back, and [`FetchCore::taken`] to find its request: its request-table slot, wire request ID, kind, CANCEL status and whether an ACK carried a receipt mask.
+/// The fields of an [`Ask`] that [`FetchCore::unsend`] needs to put it back, and [`FetchCore::taken`] to find its request: its request-table slot, whether it is of a left request, its wire request ID, kind, CANCEL status and whether an ACK carried a receipt mask.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Asked {
     slot: u16,
+    left: bool,
     request: u64,
     kind: Kind,
     status: u16,
@@ -476,6 +479,7 @@ impl From<&Ask> for Asked {
     fn from(ask: &Ask) -> Self {
         Self {
             slot: ask.slot,
+            left: ask.left,
             request: ask.header.request,
             kind: ask.header.kind,
             status: ask.header.status,
@@ -1621,6 +1625,17 @@ impl<'p> FetchCore<'p> {
         self.marked() && self.marked_due(requests)
     }
 
+    /// Whether a CANCEL or a PUT CANCEL is due for the next `poll`: the CANCEL of a request that the client ended, or the CANCEL or PUT CANCEL of a left request. It reads what [`due`](Self::due) reads and answers for those frames alone: a final ACK, a GET and an ACK of an undecided request are no CANCEL. [`Client::close`](super::Client::close) asks it behind a pass that a refusal ended, where `due` would count a final ACK as a CANCEL that stayed unsent.
+    pub(super) fn cancel_due(&self, requests: &ClientRequests<'_>) -> bool {
+        self.check_pair(requests);
+        self.marked.any_with(&self.releases.marks, |slot| {
+            match requests.table().live_id(slot) {
+                Some(id) => (requests.fetch(id)).is_some_and(|fetch| fetch.cancel_due.is_some()),
+                None => slot == requests.table().slots() && requests.left_cancel_due(),
+            }
+        })
+    }
+
     #[inline]
     pub(super) fn marked(&self) -> bool {
         self.marked.maybe_any(&self.releases.marks)
@@ -1708,11 +1723,12 @@ impl<'p> FetchCore<'p> {
         }
     }
 
-    /// Puts back a frame [`poll`](Self::poll) handed to its `send` that the transport then refused, so the request's CANCEL, GET or ACK stays due. A GET put back leaves the request's count of GETs handed over, and a request with none left waits on its deadline alone until `poll` hands its GET over again.
+    /// Puts back a frame [`poll`](Self::poll) handed to its `send` that no call took, so the request's CANCEL, GET or ACK stays due. A GET put back leaves the request's count of GETs handed over, and a request with none left waits on its deadline alone until `poll` hands its GET over again. A frame of a left request goes back on the record that it was built from, by the wire request ID that it carries, whichever request stands in the table: the record is gone where the GET of the next request on its wire slot was handed over since, and the frame is then not offered again.
     pub(super) fn unsend(&mut self, requests: &mut ClientRequests<'p>, frame: Asked) {
         self.check_pair(requests);
-        let live = frame
-            .fetch_mut(requests)
+        let live = (!frame.left)
+            .then(|| frame.fetch_mut(requests))
+            .flatten()
             .filter(|fetch| fetch.outcome.is_none() || frame.kind == Kind::Cancel);
         let Some(fetch) = live else {
             if matches!(frame.kind, Kind::Cancel | Kind::PutCancel | Kind::Ack) {
@@ -2026,6 +2042,7 @@ fn send_left(
             Some(receipt) => Ask {
                 peer: left.peer,
                 slot: 0,
+                left: true,
                 epoch: left.epoch,
                 header: Header {
                     index: receipt.manifest.count(),
@@ -2041,6 +2058,7 @@ fn send_left(
                 Ask {
                     peer: left.peer,
                     slot: 0,
+                    left: true,
                     epoch: left.epoch,
                     header: Header {
                         allocation: left.serial,
@@ -2183,6 +2201,7 @@ fn next_ask(fetch: &Fetch, due: Due, slot: u16, now_us: u64, mask: u64) -> Ask {
     Ask {
         peer: fetch.peer,
         slot,
+        left: false,
         epoch: fetch.epoch,
         header,
     }

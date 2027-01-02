@@ -515,6 +515,10 @@ mod words;
 #[cfg(test)]
 pub(crate) use words::ACCEPTS;
 
+// The loan by its name, for the case of the engine's client over it, which stands with the client's own cases.
+#[cfg(test)]
+pub(crate) use runtime::OnLoan;
+
 pub use config::{
     Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
 };

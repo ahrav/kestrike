@@ -405,9 +405,27 @@ fn throttled<'m>(
     Rc<RefCell<Net<'m>>>,
     u64,
 ) {
+    throttled_under(WIDE, pool, releases, sources, owner, seed)
+}
+
+/// As [`throttled`], with the client under `config`, whose caps are [`WIDE`]'s.
+fn throttled_under<'m>(
+    config: ClientConfig,
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    sources: Box<[super::super::upload::SourceSlot<'m>]>,
+    owner: &mut Owner,
+    seed: u64,
+) -> (
+    Client<'m, Throttled<'m>>,
+    Rc<Limits>,
+    LinkEnd<'m>,
+    Rc<RefCell<Net<'m>>>,
+    u64,
+) {
     let (client_end, mut owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
     let (transport, limits) = Throttled::new(client_end);
-    let mut client = wide_client(pool, releases, transport, sources);
+    let mut client = pinned_client_with(pool, releases, transport, config, sources);
     let turn = opened(&mut client, owner, &mut owner_end, &net);
     (client, limits, owner_end, net, turn)
 }
@@ -1250,15 +1268,18 @@ fn a_failed_call_is_followed_by_a_call_for_the_datagrams_after_its_first() {
 /// the GET. A call carries eight datagrams, and the transport's recovery is due at the first call. The refused call
 /// loses every datagram it carried, as a failed call loses its leading one: the poll reports the input-output error
 /// number, no datagram sent and no refused send, and makes no second call. The two frames that no call carried were
-/// refused by nobody: they stay due, and the client names a wake for them within one retry interval. The poll 500 µs
-/// later, behind the reclaim that ran the recovery, offers exactly those two, once, each under a fresh sequence. Of the
-/// eight refused frames none comes back but by its request's own retry: the poll one retry interval behind that one
-/// sends the GET's retry alone, and no refused CANCEL is sent again.
+/// refused by nobody: they stay due, and the answer arms no clock, so the client names an immediate wake for them.
+/// The case polls at the time that `next_deadline_us` names and at no other: that poll, behind the reclaim that ran
+/// the recovery, offers exactly those two, once, each under a fresh sequence. Of the
+/// eight refused frames none comes back but by its request's own retry: the poll one retry interval behind the
+/// refused one sends the GET's retry alone, and no refused CANCEL is sent again.
 ///
 /// The case rejects a client that loses the refused call's leading datagram alone and calls again in the same poll
 /// for the datagrams behind it, which offers them a second time ahead of any recovery. It rejects a client that keeps
 /// a refused frame due, whose next poll offers more than the two; a client that drops the two with the refused call;
-/// and a client that reads the refusal as a send that took nothing, whose poll reports a refused send and no failure.
+/// a client that reads the refusal as a send that took nothing, whose poll reports a refused send and no failure; and
+/// a client that holds the two frames behind a retry clock, which names a wake one retry interval out and offers them
+/// there beside the GET's retry.
 #[test]
 fn a_call_refused_as_recovery_due_is_the_last_of_its_poll_and_its_frames_are_offered_no_second_time()
  {
@@ -1312,14 +1333,14 @@ fn a_call_refused_as_recovery_due_is_the_last_of_its_poll_and_its_frames_are_off
         (8, true, 2),
         "the refused call carried eight of the ten staged frames, each once: {refused:?}"
     );
-    assert!(
-        client
-            .next_deadline_us()
-            .is_some_and(|wake| now < wake && wake <= now + WIDE.fetch.retry_us),
-        "the two frames that no call carried stay due, with a wake within one retry interval"
+    let wake = client.next_deadline_us();
+    assert_eq!(
+        wake,
+        Some(0),
+        "the two frames that no call carried stay due, and the answer arms no clock: the wake is immediate"
     );
-    // The refused poll's reclaim ran the recovery, so the transport takes what this poll offers.
-    let report = client.poll(now + 500);
+    // The refused poll's reclaim ran the recovery, so the transport takes what the poll at the named wake offers. A wake at or before `now` means at once.
+    let report = client.poll(wake.map_or(now, |wake| wake.max(now)));
     assert_eq!(
         (report.sent, report.blocked, report.failed),
         (2, false, None)
@@ -1349,7 +1370,7 @@ fn a_call_refused_as_recovery_due_is_the_last_of_its_poll_and_its_frames_are_off
         again, left,
         "exactly the two frames that no call carried, and no frame of the refused call"
     );
-    let report = client.poll(now + 500 + WIDE.fetch.retry_us);
+    let report = client.poll(now + WIDE.fetch.retry_us);
     assert_eq!(
         (report.sent, report.blocked, report.failed),
         (1, false, None)
@@ -1360,6 +1381,274 @@ fn a_call_refused_as_recovery_due_is_the_last_of_its_poll_and_its_frames_are_off
         "the GET's retry at its own time is the one frame that comes back, and no refused CANCEL is sent again"
     );
     assert_eq!(client.fetch_report().get_retries, 1);
+}
+
+/// A GET admitted behind a pass that ended at a call refused as recovery due leaves at the wake that the client names,
+/// and no clock of that answer stands ahead of its deadline. Nine GETs leave and are then cancelled, so one poll stages
+/// nine CANCELs, each a datagram of its own. The transport's recovery is due at the first call, which carries eight of
+/// them and loses them; the ninth, which no call carried, stays due. The refused poll's reclaim runs the recovery. A
+/// GET is then admitted whose wait is a third of the fetch retry interval. The case polls at the time that
+/// `next_deadline_us` names and at no other, with no arrival: the wake is immediate, and that poll offers the CANCEL
+/// that no call carried and the GET, once, to a transport that takes both. The GET is undecided behind it. At the
+/// GET's own deadline, with no reply, the one frame that leaves is the CANCEL of its end, and no refused CANCEL is sent
+/// again.
+///
+/// The case rejects a client that arms its retry clock at the refusal: it names the GET's deadline as its wake, since
+/// the clock stands behind it, and the poll there ends the GET as timed out with no GET offered.
+#[test]
+fn a_get_admitted_behind_a_pass_that_ended_at_a_recovery_due_leaves_at_the_wake_the_client_names() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 34);
+    let now = turn * 100;
+    let ids = gets(&mut client, 9, now);
+    assert_eq!(client.poll(now).sent, 2, "premise: the nine GETs left");
+    assert_eq!(sent(&net).len(), 2);
+    for id in &ids {
+        client.cancel(*id);
+    }
+    limits.offered.borrow_mut().clear();
+    limits.due_after.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, Some(Some(libc::EIO))),
+        "premise: the refused call is a failed send"
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [vec![HEADER_LEN; 8]],
+        "premise: the refused call carried eight of the nine CANCELs and is the last call of its poll"
+    );
+    let refused: Vec<u64> = limits.refused.borrow()[0]
+        .iter()
+        .flat_map(|datagram| frames_of(datagram))
+        .map(|(_, request, _)| request)
+        .collect();
+    let left: Vec<u64> = (0..9u64)
+        .map(|n| n << 48 | n)
+        .filter(|request| !refused.contains(request))
+        .collect();
+    assert_eq!(left.len(), 1, "premise: one CANCEL that no call carried");
+    let wait = WIDE.fetch.retry_us / 3;
+    let fresh = client.get([1; 32], 0, 1 << 20, now, wait).unwrap();
+    assert_eq!(fresh.slot(), 9, "premise: the tenth request takes slot 9");
+    let wake = client
+        .next_deadline_us()
+        .expect("two frames are due, so the client names a wake");
+    // No other timer and no arrival brings a poll: the one poll is at the named wake, and a wake at or before `now` means at once.
+    let report = client.poll(wake.max(now));
+    let mut offered: Vec<(Kind, u64)> = sent(&net)
+        .into_iter()
+        .flat_map(|(_, frames)| frames)
+        .map(|(kind, request, _)| (kind, request))
+        .collect();
+    offered.sort_by_key(|(_, request)| *request);
+    assert_eq!(
+        (client.outcome(fresh), offered),
+        (
+            None,
+            vec![(Kind::Cancel, left[0]), (Kind::Get, 9 << 48 | 9)]
+        ),
+        "the poll at the named wake offers the CANCEL that no call carried and the GET, and the GET is not ended there"
+    );
+    assert_eq!(
+        (report.sent, report.blocked, report.failed, wake),
+        (2, false, None, 0),
+        "the transport takes both, and the wake was immediate"
+    );
+    assert_eq!(
+        limits.offered.borrow()[1..],
+        [vec![HEADER_LEN; 2]],
+        "one call of two datagrams"
+    );
+    let report = client.poll(now + wait);
+    assert_eq!(
+        client.outcome(fresh),
+        Some(Outcome::Failed(Status::TimedOut)),
+        "with no reply the GET ends at its own deadline"
+    );
+    assert_eq!(
+        (report.sent, sent(&net)),
+        (1, vec![(HEADER_LEN, vec![(Kind::Cancel, 9 << 48 | 9, 21)])]),
+        "the CANCEL of that end is the one frame that leaves, and no refused CANCEL is sent again"
+    );
+}
+
+/// A transport that puts its recovery off is polled without a wait until the recovery runs, and each such poll loses a
+/// frame that is due. A pass that ends at a call refused as recovery due arms no clock, and it loses every frame that
+/// the call carried, one datagram at least, which comes back only by its request's own retry. Twenty-eight GETs leave
+/// and are cancelled, so twenty-eight CANCELs are due, each a datagram of its own, in passes of at most twenty-four.
+/// The end puts its recovery off over two reclaims and runs it at the third, so it refuses the first call of three
+/// polls. The case polls at each wake that the client names: the first three polls each lose eight CANCELs and name an
+/// immediate wake, the fourth, behind the recovery, sends the last four and names no time. Each of the twenty-four
+/// refused CANCELs was in one refused call and in no second, and none of them left.
+///
+/// The case rejects a client that keeps a frame of a refused call due, which is polled without end over an end that
+/// never recovers, and one that arms a clock at the refusal, whose first wake lies one retry interval out.
+#[test]
+fn a_transport_that_defers_its_recovery_is_polled_at_once_until_it_runs_and_each_poll_loses_frames()
+{
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 35);
+    let now = turn * 100;
+    let ids = gets(&mut client, 28, now);
+    assert_eq!(
+        client.poll(now).sent + client.poll(now).sent,
+        4,
+        "premise: the twenty-eight GETs left"
+    );
+    take_toward(&net, 1);
+    for id in &ids {
+        client.cancel(*id);
+    }
+    limits.offered.borrow_mut().clear();
+    limits.defers.set(2);
+    limits.due_after.set(Some(0));
+    let mut wakes = Vec::new();
+    while wakes.len() < 29 && wakes.last().is_none_or(|wake| *wake == Some(0)) {
+        let _ = client.poll(now);
+        wakes.push(client.next_deadline_us());
+    }
+    assert_eq!(
+        wakes,
+        [Some(0), Some(0), Some(0), None],
+        "the wake behind each poll: at once while a frame is due, and no time behind the poll that sent the last"
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [
+            vec![HEADER_LEN; 8],
+            vec![HEADER_LEN; 8],
+            vec![HEADER_LEN; 8],
+            vec![HEADER_LEN; 4]
+        ],
+        "one call a poll: three refused, and the fourth behind the recovery"
+    );
+    let refused = limits.refused.borrow();
+    let lost = (refused.iter().flatten()).map(|frame| kind_request_sequence(frame));
+    let left = sent(&net).into_iter().flat_map(|(_, frames)| frames);
+    let (lost, left): (Vec<_>, Vec<_>) = (lost.collect(), left.collect());
+    let mut requests: Vec<u64> = (lost.iter().chain(&left))
+        .map(|(_, request, _)| *request)
+        .collect();
+    requests.sort_unstable();
+    assert_eq!(
+        (lost.len(), left.len(), requests),
+        (24, 4, (0..28u64).map(|n| n << 48 | n).collect::<Vec<_>>()),
+        "each CANCEL was in one refused call or left once, and none both"
+    );
+}
+
+/// A HELLO that the transport refuses as recovery due is the last call of its pass: the request frames that are due
+/// are not offered behind it. A GET is due on the active session, and the caller opens a fresh session beside it, so
+/// the poll sends the HELLO by a call of its own ahead of the request frames. The transport's recovery is due at that
+/// call. The opening spends the attempt and drops the frame, as before, and the poll makes no second call: the GET
+/// stays due as it stood, and the client names an immediate wake. The poll at that wake, behind the reclaim that ran
+/// the recovery, sends the GET.
+///
+/// The case rejects a pass that goes on to its request frames behind the refused HELLO, which offers the GET into a
+/// transport that has answered that it takes nothing, and loses it there.
+#[test]
+fn a_hello_refused_as_recovery_due_is_the_last_call_of_its_pass() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 36);
+    let now = turn * 100;
+    client.get([1; 32], 0, 1 << 20, now, 1_000_000).unwrap();
+    client.session(now);
+    limits.offered.borrow_mut().clear();
+    limits.due_after.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (
+            limits.offered.borrow().len(),
+            report.sent,
+            report.blocked,
+            report.failed
+        ),
+        (1, 0, false, Some(Some(libc::EIO))),
+        "the refused HELLO is the one call of its pass, a failed send"
+    );
+    assert_eq!(
+        client.next_deadline_us(),
+        Some(0),
+        "the GET is due as it stood, with no clock"
+    );
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, sent(&net)),
+        (1, vec![(HEADER_LEN, vec![(Kind::Get, 0, 1)])]),
+        "the poll behind the recovery sends the GET, its first offer"
+    );
+}
+
+/// A call that takes nothing with no error arms the client's retry clock, behind a failed call of the same pass and
+/// behind a pass that ended at a call refused as recovery due. Ten GETs leave and are cancelled. In the first pass
+/// the transport fails the first call, which loses its leading CANCEL, and takes nothing of the call behind it: the
+/// poll reports the failure and the refused send, the nine CANCELs behind the lost one stay due, and the wake is one
+/// fetch retry interval out. In the second pass the transport's recovery is due at the first call, which loses eight;
+/// the wake is immediate. In the third pass the transport takes nothing of the one CANCEL that is left: the wake is
+/// one fetch retry interval behind that poll.
+///
+/// The case rejects a client that reads the input-output error number of a failed call as the refusal that arms no
+/// clock, and one that keeps the note of a refused pass, which holds the clock of the pass behind it back.
+#[test]
+fn a_call_that_takes_nothing_arms_the_retry_clock_behind_a_failed_call_and_behind_a_refused_pass() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 37);
+    let now = turn * 100;
+    let ids = gets(&mut client, 10, now);
+    assert_eq!(client.poll(now).sent, 2, "premise: the ten GETs left");
+    take_toward(&net, 1);
+    for id in &ids {
+        client.cancel(*id);
+    }
+    limits.offered.borrow_mut().clear();
+    limits.fail_next.set(true);
+    limits.allowance.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, Some(Some(libc::EIO))),
+        "the failed call and, behind it, the call that took nothing"
+    );
+    assert_eq!(
+        (limits.offered.take(), client.next_deadline_us()),
+        (
+            vec![vec![HEADER_LEN; 8], vec![HEADER_LEN; 8]],
+            Some(now + WIDE.fetch.retry_us)
+        ),
+        "the second call started behind the lost CANCEL, and the clock stands one retry interval out"
+    );
+    limits.due_after.set(Some(0));
+    let report = client.poll(now + 100);
+    assert_eq!(
+        (report.blocked, report.failed, client.next_deadline_us()),
+        (false, Some(Some(libc::EIO)), Some(0)),
+        "the pass that ended at a recovery that is due arms no clock"
+    );
+    let report = client.poll(now + 200);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, None),
+        "the transport takes nothing of the CANCEL that is left"
+    );
+    assert_eq!(
+        (limits.offered.take(), client.next_deadline_us()),
+        (
+            vec![vec![HEADER_LEN; 8], vec![HEADER_LEN]],
+            Some(now + 200 + WIDE.fetch.retry_us)
+        ),
+        "and the clock stands one retry interval behind that poll"
+    );
+    assert!(take_toward(&net, 1).is_empty(), "no CANCEL left");
 }
 
 /// A call that the transport refuses as recovery due behind a prefix that an earlier call of the same poll took keeps
@@ -1435,6 +1724,449 @@ fn a_call_refused_as_recovery_due_behind_a_taken_prefix_keeps_the_prefix_and_los
         "each GET's retry is a fresh frame under a fresh sequence at its own time"
     );
     assert_eq!(client.fetch_report().get_retries, 17);
+}
+
+/// How the last call of a pass ends that leaves frames with the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// The transport refuses the call as recovery due: the frames that it carried are lost, and no call carried the
+    /// frames behind it.
+    RecoveryDue,
+    /// The call takes nothing with no error, so its frames and the frames behind it stay with the client.
+    TookNothing,
+}
+
+const ROADS: [Left; 2] = [Left::RecoveryDue, Left::TookNothing];
+
+/// The words of a READY whose owner takes a PREPARE with its BEGIN: an upload of two fragments or more whose lengths
+/// are given ahead of its BEGIN's first send then has the two due as a pair, with no fragment ahead.
+const LENGTHS_AHEAD: (u16, u16) = (0, 1 << 8 | 1);
+
+/// The kind of each frame in flight toward the owner, taken off the link.
+fn kinds_sent(net: &Rc<RefCell<Net<'_>>>) -> Vec<Kind> {
+    let frames = sent(net).into_iter().flat_map(|(_, frames)| frames);
+    frames.map(|(kind, _, _)| kind).collect()
+}
+
+/// [`WIDE`] with an upload that may be sent once and resent once, and a batch of `batch`.
+fn one_resend(batch: u32) -> ClientConfig {
+    ClientConfig {
+        upload: super::super::upload::UploadConfig {
+            attempts: 1,
+            ..WIDE.upload
+        },
+        batch,
+        ..WIDE
+    }
+}
+
+/// Behind a call refused as recovery due, a PREPARE waits for the upload's retry with the BEGIN that the call lost,
+/// and it never goes alone; behind a call that took nothing, both frames are due again, as before this case. Seven
+/// GETs leave and are cancelled, and an upload's lengths are given ahead of its BEGIN's first send, so one pass stages
+/// nine datagrams: seven CANCELs, the BEGIN and the PREPARE. The first call carries eight, the BEGIN last. The upload
+/// may be sent once and resent once.
+///
+/// - `RecoveryDue`: the transport refuses that call as recovery due, which loses the BEGIN, and no call carries the
+///   PREPARE. The pair waits for the upload's retry: the poll 100 µs later offers nothing, the poll at the retry
+///   offers the BEGIN and the PREPARE, and one retry interval behind that the upload ends `Unknown`.
+/// - `TookNothing`: the transport takes the eight and takes nothing of the call for the PREPARE, its ring full. Both
+///   frames are due again, the BEGIN ahead of the PREPARE: the poll 100 µs later offers both, and the ring takes the
+///   BEGIN and is full again at the PREPARE; the poll 100 µs behind that one offers both again, and the ring takes
+///   both. Two full rings in a row used no send: that pair is the first send that counts, the retry one interval
+///   behind it offers the pair, and the upload ends `Unknown` one interval behind that.
+///
+/// Where the caller cancels the upload behind the first pass, the next poll offers one PUT CANCEL on both roads.
+///
+/// The case rejects an upload whose PREPARE goes alone, or with a fresh BEGIN, behind a BEGIN that a call refused as
+/// recovery due lost; one whose PREPARE goes alone behind a full ring, with no BEGIN ahead of it; one that counts a
+/// send for a full ring; and one whose cancel stages a PUT CANCEL for each frame of the pair.
+#[test]
+fn behind_recovery_due_a_prepare_waits_for_the_retry_with_the_begin_that_its_call_lost() {
+    let retry_us = WIDE.upload.retry_us;
+    for (road, cancels) in ROADS
+        .into_iter()
+        .flat_map(|road| [(road, false), (road, true)])
+    {
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        owner.ready_words = LENGTHS_AHEAD;
+        let (mut client, limits, _owner_end, net, turn) = throttled_under(
+            one_resend(WIDE.batch),
+            &pool,
+            &releases,
+            Box::default(),
+            &mut owner,
+            41,
+        );
+        let now = turn * 100;
+        let pads = gets(&mut client, 7, now);
+        assert_eq!(client.poll(now).sent, 1, "premise: the seven GETs left");
+        take_toward(&net, 1);
+        for id in &pads {
+            client.cancel(*id);
+        }
+        let put = client
+            .put([7; 32], CacheVersion(0), now, 1_000_000)
+            .unwrap();
+        (client.prepare(put, 0, 20_000, 60_000)).expect("the owner takes a PREPARE with its BEGIN");
+        limits.offered.borrow_mut().clear();
+        match road {
+            Left::RecoveryDue => limits.due_after.set(Some(0)),
+            Left::TookNothing => limits.allowance.set(Some(8)),
+        }
+        let _ = client.poll(now);
+        limits.allowance.set(None);
+        let (calls, carried) = match road {
+            Left::RecoveryDue => {
+                let refused = limits.refused.borrow();
+                let kinds = refused[0]
+                    .iter()
+                    .map(|frame| kind_request_sequence(frame).0);
+                (vec![vec![HEADER_LEN; 8]], kinds.collect::<Vec<_>>())
+            }
+            Left::TookNothing => (
+                vec![vec![HEADER_LEN; 8], vec![HEADER_LEN]],
+                kinds_sent(&net),
+            ),
+        };
+        let mut eight = vec![Kind::Cancel; 7];
+        eight.push(Kind::PutBegin);
+        assert_eq!(
+            (limits.offered.take(), carried),
+            (calls, eight),
+            "{road:?}: premise: the first call carried seven CANCELs and the BEGIN, and no call took the PREPARE"
+        );
+        if cancels {
+            client.cancel(put);
+            let _ = client.poll(now + 100);
+            assert_eq!(
+                kinds_sent(&net),
+                [Kind::PutCancel],
+                "{road:?}: the cancelled upload stages one PUT CANCEL"
+            );
+            continue;
+        }
+        // The poll 100 µs later. On the road of the full ring the ring takes one datagram and is full again.
+        if road == Left::TookNothing {
+            limits.allowance.set(Some(1));
+        }
+        let _ = client.poll(now + 100);
+        limits.allowance.set(None);
+        let (left, calls) = match road {
+            Left::RecoveryDue => (vec![], vec![]),
+            Left::TookNothing => (
+                vec![Kind::PutBegin],
+                vec![vec![HEADER_LEN; 2], vec![HEADER_LEN]],
+            ),
+        };
+        assert_eq!(
+            (kinds_sent(&net), limits.offered.take()),
+            (left, calls),
+            "{road:?}: nothing behind a lost BEGIN; behind a full ring the BEGIN ahead of the PREPARE"
+        );
+        let counted = match road {
+            Left::RecoveryDue => now,
+            Left::TookNothing => {
+                let _ = client.poll(now + 200);
+                assert_eq!(
+                    kinds_sent(&net),
+                    [Kind::PutBegin, Kind::PutPrepare],
+                    "{road:?}: behind two full rings the pair leaves, the first send that counts"
+                );
+                now + 200
+            }
+        };
+        let _ = client.poll(counted + retry_us - 1);
+        assert_eq!(kinds_sent(&net), [], "{road:?}: nothing ahead of the retry");
+        let _ = client.poll(counted + retry_us);
+        assert_eq!(
+            (kinds_sent(&net), client.put_outcome(put)),
+            (vec![Kind::PutBegin, Kind::PutPrepare], None),
+            "{road:?}: the retry offers the pair, the one resend that the budget allows"
+        );
+        let _ = client.poll(counted + 2 * retry_us);
+        assert_eq!(
+            (kinds_sent(&net), client.put_outcome(put)),
+            (vec![], Some(UploadOutcome::Unknown)),
+            "{road:?}: the upload ends one retry interval behind its resend"
+        );
+    }
+}
+
+/// A BEGIN that the pass's budget cut from its PREPARE, and that its call lost, waits for the upload's retry with
+/// its PREPARE, and the lost send counts. A batch of one stages the BEGIN alone. The transport loses the call that
+/// carries it: on one road it refuses the call as recovery due, on the other it fails the call. No PREPARE goes
+/// behind it: the poll 100 µs later offers nothing. At the upload's retry the BEGIN goes again, and its PREPARE in
+/// the poll behind it. The upload may be sent once and resent once, and the lost BEGIN was its first send: one retry
+/// interval behind the resent pair the upload ends `Unknown`.
+///
+/// The case rejects an upload that reads a lost BEGIN as one that the transport took, whose next poll offers the
+/// PREPARE alone, which an owner that no BEGIN reached drops, a send spent for nothing; and one that counts no send for
+/// the lost BEGIN, which stands undecided where its budget ended it.
+#[test]
+fn a_begin_cut_from_its_prepare_that_its_call_lost_waits_for_the_retry_and_counts_one_send() {
+    let retry_us = WIDE.upload.retry_us;
+    for fails in [false, true] {
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        owner.ready_words = LENGTHS_AHEAD;
+        let (mut client, limits, _owner_end, net, turn) = throttled_under(
+            one_resend(1),
+            &pool,
+            &releases,
+            Box::default(),
+            &mut owner,
+            44,
+        );
+        let now = turn * 100;
+        let put = client
+            .put([7; 32], CacheVersion(0), now, 1_000_000)
+            .unwrap();
+        (client.prepare(put, 0, 20_000, 60_000)).expect("the owner takes a PREPARE with its BEGIN");
+        limits.offered.borrow_mut().clear();
+        match fails {
+            false => limits.due_after.set(Some(0)),
+            true => limits.fail_next.set(true),
+        }
+        let report = client.poll(now);
+        assert_eq!(
+            (limits.offered.take(), report.sent, report.failed),
+            (vec![vec![HEADER_LEN]], 0, Some(Some(libc::EIO))),
+            "failed: {fails}: premise: the one call carried the BEGIN alone and lost it"
+        );
+        let _ = client.poll(now + 100);
+        assert_eq!(
+            (kinds_sent(&net), limits.offered.take()),
+            (vec![], vec![]),
+            "failed: {fails}: no PREPARE goes behind the lost BEGIN"
+        );
+        let _ = client.poll(now + retry_us - 1);
+        assert_eq!(
+            kinds_sent(&net),
+            [],
+            "failed: {fails}: nothing ahead of the retry"
+        );
+        let (_, _) = (client.poll(now + retry_us), client.poll(now + retry_us));
+        assert_eq!(
+            (kinds_sent(&net), client.put_outcome(put)),
+            (vec![Kind::PutBegin, Kind::PutPrepare], None),
+            "failed: {fails}: the retry offers the BEGIN and, in the poll behind it, the PREPARE"
+        );
+        let _ = client.poll(now + 2 * retry_us);
+        assert_eq!(
+            (kinds_sent(&net), client.put_outcome(put)),
+            (vec![], Some(UploadOutcome::Unknown)),
+            "failed: {fails}: the lost BEGIN was the first send, so the upload ends one retry interval behind its resend"
+        );
+    }
+}
+
+/// An upload whose BEGIN a call carried stays handed where the transport took nothing of that call: the put-back
+/// gives the BEGIN's send back and keeps the word that a call was offered it, since that call may have shown the
+/// frame to the owner. The transport takes nothing of the one call that carries the BEGIN. A cancel behind it then
+/// queues a PUT CANCEL and leaves the upload undecided, and the upload's deadline ends it `Unknown`; neither ends it
+/// `NotStarted`, which is the end of an upload that no call was offered.
+///
+/// The case rejects a put-back that takes the hand-over back with the send.
+#[test]
+fn an_upload_whose_begin_a_call_carried_and_left_stays_handed() {
+    for cancels in [false, true] {
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        let (mut client, limits, _owner_end, net, turn) =
+            throttled(&pool, &releases, Box::default(), &mut owner, 45);
+        let now = turn * 100;
+        let put = client.put([7; 32], CacheVersion(0), now, 10_000).unwrap();
+        limits.offered.borrow_mut().clear();
+        limits.allowance.set(Some(0));
+        assert!(client.poll(now).blocked);
+        assert_eq!(
+            limits.offered.take(),
+            [vec![HEADER_LEN]],
+            "premise: the one call carried the BEGIN, and the transport took nothing"
+        );
+        limits.allowance.set(None);
+        if cancels {
+            client.cancel(put);
+            assert_eq!(client.put_outcome(put), None, "a cancel: undecided");
+            let _ = client.poll(now + 100);
+            assert_eq!(
+                kinds_sent(&net),
+                [Kind::PutCancel],
+                "a cancel: the PUT CANCEL of an upload that a call was offered"
+            );
+        } else {
+            limits.allowance.set(Some(0));
+            let _ = client.poll(now + 10_000);
+            assert_eq!(
+                client.put_outcome(put),
+                Some(UploadOutcome::Unknown),
+                "the deadline: the owner may have seen the upload"
+            );
+        }
+    }
+}
+
+/// A pair that no call took gives its one send back once, and a BEGIN that the pass's budget cut from its PREPARE,
+/// which took no send, gives none back: the upload's count of sends reads as ahead of the staging, so a silent owner
+/// sees the offers that the resend budget allows and no more. The upload may be sent once and resent once. Its pair
+/// leaves, and at its retry the pass stages CANCELs of GETs that left ahead of the upload's frames, so the first call
+/// carries eight CANCELs and no frame of the upload. On one road the transport refuses that call as recovery due, on
+/// the other it takes nothing. Row `pair`: the pass staged the BEGIN and the PREPARE behind eight CANCELs. Row `cut`:
+/// a batch of ten staged nine CANCELs and the BEGIN alone. The polls behind the refused pass offer the upload's
+/// frames again, and one retry interval behind that offer the upload ends `Unknown`, with two BEGINs on the link in
+/// all.
+///
+/// The case rejects a put-back that gives a send back for each header of the pair, and one that gives a send back
+/// for a BEGIN whose staging took none: either forgets the first send, so the upload is offered a third time and
+/// stands undecided where its budget ended it.
+#[test]
+fn a_control_frame_that_no_call_took_gives_back_the_one_send_its_staging_took_and_no_more() {
+    for ((row, batch, pads), road) in [("pair", 24, 8), ("cut", 10, 9)]
+        .into_iter()
+        .flat_map(|row| ROADS.map(|road| (row, road)))
+    {
+        let config = one_resend(batch);
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        owner.ready_words = LENGTHS_AHEAD;
+        let (mut client, limits, _owner_end, net, turn) =
+            throttled_under(config, &pool, &releases, Box::default(), &mut owner, 42);
+        let now = turn * 100;
+        let pads = gets(&mut client, pads, now);
+        let put = client
+            .put([7; 32], CacheVersion(0), now, 1_000_000)
+            .unwrap();
+        (client.prepare(put, 0, 20_000, 60_000)).expect("the owner takes a PREPARE with its BEGIN");
+        // The first offer: the GETs and the pair, over two polls where the batch leaves the PREPARE to the second.
+        let (_, _) = (client.poll(now), client.poll(now));
+        let begins = |net: &Rc<RefCell<Net<'_>>>| {
+            let begin = |kind: &Kind| *kind == Kind::PutBegin;
+            kinds_sent(net).iter().filter(|kind| begin(kind)).count()
+        };
+        let mut offers = begins(&net);
+        assert_eq!(offers, 1, "{row}, {road:?}: premise: the pair left once");
+        let retry = now + config.upload.retry_us;
+        for id in &pads {
+            client.cancel(*id);
+        }
+        limits.offered.borrow_mut().clear();
+        match road {
+            Left::RecoveryDue => limits.due_after.set(Some(0)),
+            Left::TookNothing => limits.allowance.set(Some(0)),
+        }
+        let _ = client.poll(retry);
+        limits.allowance.set(None);
+        assert_eq!(
+            (&*limits.offered.borrow(), begins(&net)),
+            (&vec![vec![HEADER_LEN; 8]], 0),
+            "{row}, {road:?}: premise: the one call carried eight CANCELs, and no call took a frame of the upload"
+        );
+        // The offers behind the refused pass: a BEGIN that the batch cuts from its PREPARE leaves it to the next poll.
+        let (_, _) = (client.poll(retry + 100), client.poll(retry + 100));
+        offers += begins(&net);
+        let _ = client.poll(retry + 100 + config.upload.retry_us);
+        offers += begins(&net);
+        assert_eq!(
+            (offers, client.put_outcome(put)),
+            (2, Some(UploadOutcome::Unknown)),
+            "{row}, {road:?}: the BEGINs that a call carried, and the upload's end one retry interval behind its resend"
+        );
+    }
+}
+
+/// A PUT DATA frame that no call took goes again under the count of the sends that stood before it. An upload's one
+/// supplied fragment leaves once. At the upload's retry the fragment is due again with the PREPARE, behind eight
+/// CANCELs of GETs that left, so the first call carries the eight CANCELs. On one road the transport refuses that call
+/// as recovery due, on the other it takes nothing. The next poll offers the fragment again, and the transport is told
+/// one earlier send of it.
+///
+/// The case rejects a put-back that keeps the count of the staging that no call took: the fragment then goes out as
+/// sent twice before.
+#[test]
+fn a_put_data_frame_that_no_call_took_goes_again_under_the_count_of_its_earlier_sends() {
+    const DATA: usize = HEADER_LEN + 16 + 8192;
+    for road in ROADS {
+        let shared = crate::storage::owner_fixture::arena(4);
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        let (mut client, limits, mut owner_end, net, mut turn) =
+            throttled(&pool, &releases, four_sources(&shared), &mut owner, 43);
+        let key = [7; 32];
+        let put = client
+            .put(key, CacheVersion(0), turn * 100, 1 << 40)
+            .unwrap();
+        let wire = client.put_wire(put).unwrap();
+        quiet(&mut client, &net, turn);
+        let (authority, _) = put_frame(Kind::PutAuthority, &header(Kind::PutAuthority, wire, key));
+        deliver(
+            &mut client,
+            &mut owner,
+            &mut owner_end,
+            &net,
+            authority,
+            turn,
+        );
+        client.prepare(put, 0, PUT_TOTAL, 60_000).unwrap();
+        turn += 1;
+        quiet(&mut client, &net, turn);
+        let prepared = Manifest {
+            allocation: PUT_SERIAL,
+            metadata_len: 0,
+            body_len: PUT_TOTAL,
+        };
+        let ready = Header {
+            status: 0,
+            grant: 2,
+            ..super::super::serve::manifest_header(Kind::PutReady, wire, key, &prepared)
+        };
+        turn += 1;
+        assert_eq!(
+            deliver(&mut client, &mut owner, &mut owner_end, &net, ready, turn).dropped,
+            0,
+            "{road:?}: premise: the READY is taken"
+        );
+        take_toward(&net, 1);
+        assert!(client.supply(put, 0, &object(8192, 29)).is_ok());
+        let now = turn * 100;
+        let pads: Vec<_> = (0..8)
+            .map(|_| client.get([1; 32], 0, 1 << 20, now, 1 << 40).unwrap())
+            .collect();
+        // The earlier sends that the transport was told of each PUT DATA datagram, over the calls since the last reading.
+        let told = || {
+            let (offered, counted) = (limits.offered.take(), limits.counted.take());
+            let calls = offered.iter().zip(&counted);
+            let datagrams = calls.flat_map(|(lengths, resends)| lengths.iter().zip(resends));
+            let data = datagrams.filter(|(length, _)| **length == DATA);
+            data.map(|(_, resends)| *resends).collect::<Vec<u8>>()
+        };
+        let _ = told();
+        let _ = client.poll(now);
+        assert_eq!(told(), [0], "{road:?}: premise: the fragment's first send");
+        take_toward(&net, 1);
+        for id in &pads {
+            client.cancel(*id);
+        }
+        match road {
+            Left::RecoveryDue => limits.due_after.set(Some(0)),
+            Left::TookNothing => limits.allowance.set(Some(0)),
+        }
+        let retry = now + WIDE.upload.retry_us;
+        let _ = client.poll(retry);
+        limits.allowance.set(None);
+        assert_eq!(
+            (&*limits.offered.borrow(), take_toward(&net, 1).len()),
+            (&vec![vec![HEADER_LEN; 8]], 0),
+            "{road:?}: premise: the one call carried eight CANCELs, and no call took the fragment"
+        );
+        let _ = told();
+        let _ = client.poll(retry + 100);
+        assert_eq!(
+            told(),
+            [1],
+            "{road:?}: the fragment that no call took goes again as sent once before"
+        );
+    }
 }
 
 /// A poll whose hand-out is GET, 22 CANCELs of other requests, GET holds the 22 CANCELs and sends them after the two
@@ -1750,4 +2482,131 @@ fn a_poll_of_one_fetch_datagram_makes_one_call_and_keeps_its_result() {
         counters(&client),
         (gets_per_datagram, 400, buckets(&[(0, 1), (8, 1)]))
     );
+}
+
+/// The hosted order over the loan: the frames that no call carried leave once, behind the recovery half, and behind a
+/// closed admission they are offered by the close alone. The client's transport is the hosted runtime's loan over an
+/// end whose reclaim comes in two halves, as the port's burst's does: each poll's ask makes the cleanup half, and
+/// the case makes the recovery half behind the poll, with the body's word on admission, as the runtime's loop does
+/// behind a turn. Twenty GETs leave and are cancelled, and the end's recovery is due at the first call of the poll
+/// that stages their CANCELs: the call carries eight and loses them, twelve stay due, and the client names an
+/// immediate wake. The poll's ask made the cleanup half and ran no recovery.
+///
+/// - Admission open: the recovery half behind the turn runs the recovery, and the next poll offers the twelve, in two
+///   calls that the end takes. The poll behind it makes no call.
+/// - Admission closed: the recovery half begins no recovery, and no poll follows. The client's next act is its close,
+///   which makes one call, of eight of the twelve: the end refuses it, the close ends there, and its report holds the
+///   failure with `blocked`, since four CANCELs are left that no call carried. No CANCEL of the twelve left.
+///
+/// The case rejects a loan whose poll-time reclaim recovers, a client that offers ahead of the recovery half, which
+/// the end refuses again, and a close that goes on behind the refusal.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[test]
+fn the_frames_that_no_call_carried_leave_behind_the_loan_s_recovery_half_and_at_a_closed_admission_by_the_close()
+ {
+    use crate::native::hosted::OnLoan;
+    let eio = Some(Some(libc::EIO));
+    for closed in [false, true] {
+        let (pool, releases) = (wide_pool(), wide_releases());
+        let mut owner = Owner::wide(vec![]);
+        let (client_end, mut owner_end, net) = network(64, 8400, 46, [Faults::default(); 2]);
+        let (mut transport, limits) = Throttled::new(client_end);
+        let loan = OnLoan::new(&mut transport).halved(Throttled::returns, Throttled::recovery);
+        let mut client = wide_client(&pool, &releases, &loan, Box::default());
+        client.session(0);
+        let mut turn = 0;
+        while client.state() != SessionState::Active {
+            assert!(turn < 1_000, "premise: the session opens");
+            round(&mut [
+                Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
+                Act::new(Actor::Client(0), &mut || {
+                    let _ = client.poll(turn * 100);
+                    loan.reclaim_owed(|| false);
+                }),
+                Act::new(Actor::Double(0), &mut || {
+                    owner.turn(&mut owner_end, turn * 100)
+                }),
+            ]);
+            turn += 1;
+        }
+        take_toward(&net, 1);
+        let now = turn * 100;
+        let ids = gets(&mut client, 20, now);
+        assert_eq!(client.poll(now).sent, 3, "premise: the twenty GETs left");
+        loan.reclaim_owed(|| false);
+        take_toward(&net, 1);
+        for id in &ids {
+            client.cancel(*id);
+        }
+        limits.offered.borrow_mut().clear();
+        limits.halves.borrow_mut().clear();
+        limits.due_after.set(Some(0));
+        // The turn whose poll is refused.
+        let report = client.poll(now);
+        assert_eq!(
+            (report.sent, report.failed, client.next_deadline_us()),
+            (0, eio, Some(0)),
+            "closed: {closed}: the refused poll, and the wake for the twelve CANCELs that no call carried"
+        );
+        assert_eq!(
+            (&*limits.offered.borrow(), &*limits.halves.borrow()),
+            (&vec![vec![HEADER_LEN; 8]], &vec![(1, Half::Cleanup)]),
+            "closed: {closed}: the poll's ask made the cleanup half behind its one call, and no recovery"
+        );
+        // Behind the turn: the recovery half, with the body's word on admission.
+        loan.reclaim_owed(|| closed);
+        if closed {
+            let (report, _loan) = client.close(now);
+            assert_eq!(
+                (report.sent, report.blocked, report.failed),
+                (0, true, eio),
+                "the close ends at the refusal, and four CANCELs are left that no call carried"
+            );
+            assert_eq!(
+                (&*limits.offered.borrow(), &*limits.halves.borrow()),
+                (
+                    &vec![vec![HEADER_LEN; 8]; 2],
+                    &vec![(1, Half::Cleanup), (1, Half::HeldBack)]
+                ),
+                "the recovery half began no recovery, and the close made one call"
+            );
+            assert!(take_toward(&net, 1).is_empty(), "no CANCEL left");
+            continue;
+        }
+        let report = client.poll(now);
+        loan.reclaim_owed(|| false);
+        assert_eq!(
+            (report.sent, report.blocked, report.failed),
+            (12, false, None),
+            "the next turn's poll sends the twelve"
+        );
+        assert_eq!(
+            (&*limits.offered.borrow(), &*limits.halves.borrow()),
+            (
+                &vec![
+                    vec![HEADER_LEN; 8],
+                    vec![HEADER_LEN; 8],
+                    vec![HEADER_LEN; 4]
+                ],
+                &vec![(1, Half::Cleanup), (1, Half::Recovery), (3, Half::Cleanup)]
+            ),
+            "the recovery half stands between the refused call and the two calls that carry the twelve"
+        );
+        let refused = limits.refused.borrow();
+        let lost = (refused.iter().flatten()).map(|frame| kind_request_sequence(frame).1);
+        let left = sent(&net).into_iter().flat_map(|(_, frames)| frames);
+        let mut requests: Vec<u64> = lost.chain(left.map(|(_, request, _)| request)).collect();
+        requests.sort_unstable();
+        assert_eq!(
+            requests,
+            (0..20u64).map(|n| n << 48 | n).collect::<Vec<_>>(),
+            "each CANCEL was lost in the refused call or left once"
+        );
+        assert_eq!(
+            client.poll(now).sent,
+            0,
+            "and the poll behind it has none due"
+        );
+        assert_eq!(limits.offered.borrow().len(), 3, "so it makes no call");
+    }
 }

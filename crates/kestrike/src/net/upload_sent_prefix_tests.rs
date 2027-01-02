@@ -229,3 +229,63 @@ fn a_receipt_of_an_upload_its_resends_ended_draws_its_put_cancel_at_and_above_th
         );
     });
 }
+
+/// A staged fragment that no call took leaves its upload as it stood ahead of the staging: the fragment's count of sends, its due mark, the upload's count of fragments sent and its cursor. Each row reads the upload, stages the fragment, reports it unsent, and reads the upload again.
+///
+/// - The fragment's first send.
+/// - Its second send, at the upload's retry, behind a first send that stood.
+/// - A send at a full count: the fragment went out at each of 255 retries, each answered by a receipt below it, which restarts the upload's resends.
+///
+/// The case rejects a report that takes back a first send alone, which leaves the second send's count at two; and one that takes one send off a count that the staging found full and did not raise.
+#[test]
+fn a_staged_fragment_that_no_call_took_leaves_the_upload_as_it_stood_ahead_of_the_staging() {
+    run(8, 1, |run| {
+        run.supply(0);
+        let unsent_leaves = |run: &mut Run<'_, '_>, row: &str| {
+            let before = run.core.snapshot(run.requests, run.id);
+            let staged = run.send();
+            let &[(0, slot)] = &staged[..] else {
+                panic!("{row}: the one fragment is staged: {staged:?}");
+            };
+            run.core.unsent(run.requests, slot);
+            assert_eq!(
+                run.core.snapshot(run.requests, run.id),
+                before,
+                "{row}: the upload behind the staging that no call took"
+            );
+            slot
+        };
+        let slot = unsent_leaves(run, "the first send");
+        assert_eq!(run.send(), [(0, slot)], "the first send stands");
+        // Each retry stages the upload's PREPARE and makes the fragment due again.
+        let mut now = RETRY_AT_US;
+        let mut retry = |run: &mut Run<'_, '_>| {
+            run.core.tick(run.requests, now, &0);
+            run.core.poll(run.requests, now, 8, |_, _| true);
+            now += RETRY_US;
+            now - RETRY_US
+        };
+        retry(run);
+        unsent_leaves(run, "the second send");
+        assert_eq!(run.send(), [(0, slot)], "the second send stands");
+        for _ in 2..u8::MAX {
+            let at = retry(run);
+            assert!(run.takes_receipt(0, at), "a receipt below the fragment");
+            assert_eq!(run.send(), [(0, slot)]);
+        }
+        assert_eq!(
+            run.core.slots()[usize::from(slot)].resends(),
+            u8::MAX - 1,
+            "premise: the fragment's count is full"
+        );
+        let at = retry(run);
+        assert!(run.takes_receipt(0, at));
+        unsent_leaves(run, "a send at a full count");
+        assert_eq!(run.send(), [(0, slot)], "the fragment goes again");
+        assert_eq!(
+            run.core.slots()[usize::from(slot)].resends(),
+            u8::MAX - 1,
+            "and the transport is told of 254 earlier sends, as behind any send at a full count"
+        );
+    });
+}

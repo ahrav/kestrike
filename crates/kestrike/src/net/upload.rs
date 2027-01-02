@@ -155,6 +155,18 @@ enum Phase {
     Received,
 }
 
+/// What the send batch's report finds of the control frames that the batch under way staged for an upload, from [`UploadCore::send_marked`]'s staging to the report that ends it: [`UploadCore::handed`], or [`UploadCore::lost`]. A report follows a staging of the same batch alone, so it never meets the record of an earlier one: a staging that no report follows, as one whose frame failed to encode, leaves its record standing, and the upload's next staging writes over it. An upload that ended keeps its record unread, and a new upload starts with none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Staged {
+    /// No staging waits for a report.
+    #[default]
+    Reported,
+    /// The staging whole, with the upload's `lead` and its retry time as they stood ahead of it: one frame, or a BEGIN with its PREPARE behind it, or that BEGIN alone where the poll's budget ended behind it.
+    Frames { lead: bool, retry_us: u64 },
+    /// The PREPARE of a pair whose BEGIN a call took or lost, with the upload's retry time as it stood ahead of the staging.
+    Prepare { retry_us: u64 },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shape {
     metadata_len: u32,
@@ -245,8 +257,10 @@ pub struct Upload {
     cursor: Option<u32>,
     due: bool,
     handed: bool,
-    /// The count starts at admission and resets on prepare, READY, ACK, PUT AUTHORITY matching the upload's serial in `Prepared`, full receipt or cancel. It counts staged control frames, including the first send, and subtracts frames the transport leaves untaken. Its 64-bit width accommodates the first send plus `u32::MAX` resends.
+    /// The count starts at admission and resets on prepare, READY, ACK, PUT AUTHORITY matching the upload's serial in `Prepared`, full receipt or cancel. It counts staged control frames, including the first send, a BEGIN with the PREPARE behind it once, and gives one send back where no call took a frame of a staging that counted one, once for the staging. Its 64-bit width accommodates the first send plus `u32::MAX` resends.
     sends: u64,
+    /// What the send batch's report puts back or lets stand of the staging under way.
+    staged: Staged,
     retry_us: u64,
     /// The least end of a gap's wait among the held fragments, or `u64::MAX`.
     gap_us: u64,
@@ -451,6 +465,8 @@ pub struct SourceSlot<'a> {
     due: bool,
     /// The sends that took the held fragment's frame, at most `u8::MAX`.
     sends: u8,
+    /// Whether the fragment's latest staging raised `sends`, which one at a full count does not: [`UploadCore::unsent`] takes back what the staging added.
+    raised: bool,
     /// The crc32c of the held fragment's bytes, as the frame's body crc carries it.
     crc: u32,
     /// When `hash` supplies a digest, `digest` holds the upload session's data digest of the fragment bytes.
@@ -470,6 +486,7 @@ impl<'a> SourceSlot<'a> {
             gap: false,
             due: false,
             sends: 0,
+            raised: false,
             crc: 0,
             digest: None,
         }
@@ -803,6 +820,7 @@ impl<'a> UploadCore<'a> {
                 due: true,
                 handed: false,
                 sends: 0,
+                staged: Staged::Reported,
                 retry_us: now_us,
                 gap_us: u64::MAX,
                 deadline_us: now_us.saturating_add(wait_us),
@@ -1351,7 +1369,8 @@ impl<'a> UploadCore<'a> {
         }
         let taken = &mut self.slots[at as usize];
         taken.due = false;
-        taken.sends = taken.sends.saturating_add(1);
+        taken.raised = taken.sends < u8::MAX;
+        taken.sends += u8::from(taken.raised);
         // The count passes this fragment where it is the next one, and behind it each sent fragment that follows with no gap.
         let mut next = Some(at);
         while let Some(here) = next {
@@ -1366,7 +1385,7 @@ impl<'a> UploadCore<'a> {
         true
     }
 
-    /// Returns a staged DATA frame the transport left unsent to due, from source slot `slot`. Where that send was the fragment's first, the fragment's count as sent is taken back and the upload's count falls to the fragment's index where it stood above it; a resend left unsent keeps the count of the send that stood. The caller reports within the send batch that staged the frame: a report made later would take back the count of a first send that stood, and the owner's receipt of that fragment would be dropped until the fragment goes out again.
+    /// Returns a staged DATA frame that no call took to due, from source slot `slot`, and leaves the fragment and its upload as they stood ahead of the staging: the fragment's count of sends loses what the staging added, which is nothing at a full count, and where that send was the fragment's first, the fragment no longer counts as sent and the upload's count falls to the fragment's index where it stood above it. A resend that no call took keeps the count of the sends that stood, so the fragment's next send tells the transport of those and of no other. The caller reports within the send batch that staged the frame: a report made later would take back the count of a send that stood, and the owner's receipt of that fragment would be dropped until the fragment goes out again.
     pub fn unsent(&mut self, requests: &mut ClientRequests<'_>, slot: u16) {
         self.check_pair(requests);
         let at = u32::from(slot);
@@ -1377,9 +1396,12 @@ impl<'a> UploadCore<'a> {
         let Some(upload) = requests.upload_mut(id) else {
             return;
         };
-        if self.slots[at as usize].sends == 1 {
-            self.slots[at as usize].sends = 0;
-            upload.sent_prefix = upload.sent_prefix.min(index);
+        let held = &mut self.slots[at as usize];
+        if std::mem::take(&mut held.raised) {
+            held.sends -= 1;
+            if held.sends == 0 {
+                upload.sent_prefix = upload.sent_prefix.min(index);
+            }
         }
         if upload
             .cursor
@@ -1817,10 +1839,17 @@ impl<'a> UploadCore<'a> {
             from = next;
             self.cursor = from;
             self.marked.remove(slot);
+            upload.staged = Staged::Frames {
+                lead: upload.lead,
+                retry_us: upload.retry_us,
+            };
             let mut taken = send(upload.epoch, upload.frame(now_us));
-            if taken && std::mem::take(&mut upload.lead) {
+            // A BEGIN that leads is followed by its PREPARE. A cancelled upload's one frame is its PUT CANCEL, whatever its lead reads.
+            if taken && !upload.cancelled && std::mem::take(&mut upload.lead) {
                 staged += 1;
                 if staged == budget {
+                    // The poll's budget ended behind the BEGIN: the PREPARE is left to the next poll, and the staging counts no send. The retry time is the one that a BEGIN which its call loses waits to, with its PREPARE; the PREPARE's own staging sets it anew.
+                    upload.retry_us = now_us.saturating_add(self.config.retry_us);
                     self.marked.set(slot);
                     self.cursor = at;
                     break;
@@ -1840,12 +1869,35 @@ impl<'a> UploadCore<'a> {
         staged
     }
 
+    /// The send batch's report of one control frame that it staged for the upload of `wire`: whether a send call carried the frame (`reached`) and whether the transport took it (`taken`). A frame that a call carried hands the upload, whatever the transport did with it, since that call may have shown the frame to the owner, and no report takes that back.
+    ///
+    /// A frame that the transport did not take leaves its upload as it stood ahead of the staging: due, with its retry time and its count of sends, of which the staging's one send goes back, once for the staging, and only where the staging counted one. So a BEGIN and its PREPARE that no call took give back one send between them, and a BEGIN that the poll's budget cut from its PREPARE, whose staging counted none, gives back none. The lead goes back as it stood, and an upload that sends its PREPARE ahead of the owner's answer is led by its BEGIN again whichever of its frames was not taken, a PREPARE that went alone among them. Two cases stand apart, both of a PREPARE behind a BEGIN that a call took or lost:
+    ///
+    /// - a call carried the PREPARE and took nothing: both frames are due again, the BEGIN ahead of the PREPARE, and the staging's one send goes back;
+    /// - no call carried the PREPARE: the call that carried its BEGIN was refused as recovery due, which lost the BEGIN and ended the pass. The pair's one send stands, and the two wait for the upload's retry. A PREPARE never goes alone behind a BEGIN that its call lost: an owner that no BEGIN reached drops a PREPARE that was sent ahead, so the frame would spend one of the upload's sends and reach nothing.
     pub(super) fn handed(
+        &mut self,
+        requests: &mut ClientRequests<'_>,
+        wire: (PeerId, u64),
+        reached: bool,
+        taken: bool,
+    ) {
+        self.reported(requests, wire, reached, taken, false);
+    }
+
+    /// The send batch's report of a staged control frame that a send call carried and lost: the transport failed the call that the frame led, or refused the call as recovery due. The frame hands the upload, as one that the transport took does, and is offered no second time ahead of the upload's retry. One staging reads it otherwise: a BEGIN that the poll's budget cut from its PREPARE. Where the transport took that BEGIN the next poll stages the PREPARE alone; where its call lost it, the two wait for the upload's retry as a pair, and the lost BEGIN counts as the staging's one send.
+    pub(super) fn lost(&mut self, requests: &mut ClientRequests<'_>, wire: (PeerId, u64)) {
+        self.reported(requests, wire, true, true, true);
+    }
+
+    /// [`handed`](Self::handed), and [`lost`](Self::lost) where `lost` is set beside `reached` and `taken`.
+    fn reported(
         &mut self,
         requests: &mut ClientRequests<'_>,
         (peer, wire): (PeerId, u64),
         reached: bool,
         taken: bool,
+        lost: bool,
     ) {
         self.check_pair(requests);
         let Some((id, upload)) = requests.route_upload_mut(peer, wire) else {
@@ -1854,10 +1906,37 @@ impl<'a> UploadCore<'a> {
         let slot = id.slot();
         let first = reached && !upload.handed;
         upload.handed |= reached;
-        if !taken && upload.undecided() {
+        // The lead and the retry time that go back with the frame, where it goes back.
+        let mut back = None;
+        match std::mem::take(&mut upload.staged) {
+            Staged::Frames { lead, retry_us } if !taken => back = Some((lead, retry_us)),
+            // A BEGIN that leads: a staging that left the upload due cut it from its PREPARE, and any other staged the PREPARE behind it.
+            Staged::Frames {
+                lead: true,
+                retry_us,
+            } if !upload.cancelled && upload.undecided() => {
+                if !upload.due {
+                    upload.staged = Staged::Prepare { retry_us };
+                } else if lost {
+                    upload.due = false;
+                    upload.sends += 1;
+                    self.timers.set(usize::from(slot), upload.timer());
+                }
+            }
+            Staged::Prepare { retry_us } if !taken && reached => back = Some((true, retry_us)),
+            Staged::Reported | Staged::Frames { .. } | Staged::Prepare { .. } => {}
+        }
+        if let Some((lead, retry_us)) = back
+            && upload.undecided()
+        {
+            // An upload that is due behind its staging counted no send for it.
+            if !upload.due {
+                upload.sends = upload.sends.saturating_sub(1);
+            }
             upload.due = true;
-            upload.lead = upload.phase == Phase::Ahead;
-            upload.sends = upload.sends.saturating_sub(1);
+            // The lead goes back as it stood, and an upload that sends its PREPARE ahead is led by its BEGIN again, also where the frame that no call took was a PREPARE that went alone: a second BEGIN costs a datagram, and a PREPARE sent ahead that reaches an owner with no BEGIN is dropped there, which leaves the upload to its retry.
+            upload.lead = lead || (upload.phase == Phase::Ahead && !upload.cancelled);
+            upload.retry_us = retry_us;
             self.timers.set(usize::from(slot), upload.timer());
             self.marked.set(slot);
         }

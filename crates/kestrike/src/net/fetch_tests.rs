@@ -1567,6 +1567,219 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     client.check_timers();
 }
 
+/// A request of key `[7; 32]` that completed with its one fragment and was closed, over `client`, with the GET's header: its final ACK waits in the kept record.
+fn completed<'p>(client: &mut Fetcher<'p>, pool: &'p PacketPool<'_>) -> Header {
+    let crc = Crc32c::detect();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(client, 0);
+    let body = vec![7u8; 1000];
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 1000,
+        metadata_len: 0,
+        body_len: 1000,
+        index: 0,
+        count: 1,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(pool, &bytes), 0);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    drop(client.take(id).expect("the fragment"));
+    assert!(client.close(id));
+    get
+}
+
+/// One poll of `client` at `now`, whose send takes every frame: each frame's kind and wire slot, with what the client needs to put it back.
+fn handed_out(client: &mut Fetcher<'_>, now: u64) -> (Vec<(Kind, u64)>, Vec<Asked>) {
+    let (mut kinds, mut handed) = (Vec::new(), Vec::new());
+    client.poll(now, 4, |ask| {
+        kinds.push((ask.header.kind, ask.header.request >> 48));
+        handed.push(Asked::from(&ask));
+        true
+    });
+    (kinds, handed)
+}
+
+/// A final ACK that no call took is due again, and it is overtaken where the next request takes its wire slot. A request completes and is closed, and its final ACK falls due.
+///
+/// - No request follows on the wire slot: the poll hands out the final ACK, the transport does not take it, and the client puts it back. The next poll hands it out again.
+/// - A GET of a new request on the same wire slot is admitted, and one poll hands out both: the final ACK first, then the GET, whose hand-over drops the kept record of the request before it. The transport takes neither, and the client puts both back. The GET is due again. The final ACK names a record that is gone: it is not offered again, and the owner ends the earlier request at the GET that takes its slot.
+///
+/// The case rejects a put-back that drops a final ACK which no call took, in the first row, and one that makes it due again beside the GET of the request that replaced its own, in the second.
+#[test]
+fn a_final_ack_that_no_call_took_is_due_again_unless_the_next_get_took_its_wire_slot() {
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let slot = completed(&mut client, &pool).request >> 48;
+    client.tick(GAP_WAIT_US);
+    let (kinds, handed) = handed_out(&mut client, GAP_WAIT_US);
+    assert_eq!(kinds, [(Kind::Ack, slot)], "premise: the final ACK alone");
+    for frame in handed {
+        client.unsend(frame);
+    }
+    assert_eq!(
+        handed_out(&mut client, GAP_WAIT_US).0,
+        [(Kind::Ack, slot)],
+        "the final ACK that no call took is handed out again"
+    );
+    client.check_timers();
+
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let slot = completed(&mut client, &pool).request >> 48;
+    client.tick(GAP_WAIT_US);
+    client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, GAP_WAIT_US, 1_000_000)
+        .unwrap();
+    let (kinds, handed) = handed_out(&mut client, GAP_WAIT_US);
+    assert_eq!(
+        kinds,
+        [(Kind::Ack, slot), (Kind::Get, slot)],
+        "premise: one poll handed out the final ACK and the GET on its wire slot"
+    );
+    // No call took either frame: the client puts both back, in the order of their staging.
+    for frame in handed {
+        client.unsend(frame);
+    }
+    assert_eq!(
+        handed_out(&mut client, GAP_WAIT_US).0,
+        [(Kind::Get, slot)],
+        "the GET is handed out again, alone: the final ACK left with the record that the GET's hand-over dropped"
+    );
+    client.tick(2 * GAP_WAIT_US);
+    assert_eq!(
+        handed_out(&mut client, 2 * GAP_WAIT_US).0,
+        [],
+        "and no later poll hands it out"
+    );
+    client.check_timers();
+}
+
+/// The CANCEL of a left request that no call took is due again from its own record, also where the request it names still stands in the first slot of the table. A GET in table slot 0 is cancelled and its CANCEL leaves. A DATA frame of the owner, which still holds the request, makes the CANCEL due again from the left record. The transport does not take it, and the client puts it back. The request is as it stood: decided with no CANCEL of its own due, so it retires, and the left record's CANCEL is handed out again behind the retirement.
+///
+/// The case rejects a put-back that finds the left CANCEL's request by the table slot that a left frame is built with, slot 0, and makes the CANCEL due on the request itself: the request then does not retire until a poll sent that CANCEL.
+#[test]
+fn a_left_cancel_that_no_call_took_is_put_back_on_its_own_record_beside_its_request_in_slot_0() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    assert_eq!(id.slot(), 0, "premise: the request stands in table slot 0");
+    let get = last_sent(&mut client, 0);
+    let slot = get.request >> 48;
+    client.cancel(id);
+    assert_eq!(
+        handed_out(&mut client, 0).0,
+        [(Kind::Cancel, slot)],
+        "premise: the request's CANCEL leaves"
+    );
+    let body = vec![7u8; 1000];
+    let header = Header {
+        kind: Kind::Data,
+        allocation: 9,
+        total: 1000,
+        metadata_len: 0,
+        body_len: 1000,
+        index: 0,
+        count: 1,
+        offset: 0,
+        grant: 0,
+        remaining_ms: 0,
+        ..get
+    };
+    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    let (kinds, handed) = handed_out(&mut client, 0);
+    assert_eq!(
+        kinds,
+        [(Kind::Cancel, slot)],
+        "premise: the owner's frame makes the left record's CANCEL due"
+    );
+    for frame in handed {
+        client.unsend(frame);
+    }
+    assert!(
+        client.close(id),
+        "the request stands as ahead of the staging, with no CANCEL of its own due, and retires"
+    );
+    assert_eq!(
+        handed_out(&mut client, 0).0,
+        [(Kind::Cancel, slot)],
+        "the left record's CANCEL is handed out again"
+    );
+}
+
+/// `cancel_due` answers for a CANCEL or a PUT CANCEL that is due and for no final ACK, each record read by its own kind where two share a wire slot. A request completes and is closed, and its final ACK falls due: no CANCEL is due. An upload that the client gave up on the same wire slot has its PUT CANCEL due beside it: a CANCEL is due. The poll's send takes the final ACK, which leaves first, and refuses the PUT CANCEL: a CANCEL is still due. Once a send took the PUT CANCEL, none is.
+///
+/// The case rejects an answer read from the wire slot's kept receipt alone, which takes the PUT CANCEL for a final ACK, and one that answers for any due frame, as `due` does.
+#[test]
+fn cancel_due_reads_a_left_put_cancel_beside_the_final_ack_on_its_wire_slot() {
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let get = completed(&mut client, &pool);
+    client.tick(GAP_WAIT_US);
+    let cancel_due = |client: &Fetcher<'_>| client.core.cancel_due(&client.requests);
+    assert!(
+        client.due() && !cancel_due(&client),
+        "a final ACK alone is due, and no CANCEL"
+    );
+    // An upload of an earlier generation on the same wire slot, which the client gave up after a send: its PUT CANCEL falls due once the owner was heard.
+    client.requests.leave(super::client_namespace::Left {
+        peer: SESSION.peer,
+        epoch: SESSION.epoch,
+        wire: get.request ^ 1,
+        key: [9; 32],
+        serial: 5,
+        status: Status::Cancelled,
+        operation: super::namespace::Operation::Put,
+    });
+    client.requests.heard();
+    assert!(cancel_due(&client), "a PUT CANCEL is due beside the ACK");
+    let mut kinds = Vec::new();
+    client.poll(GAP_WAIT_US, 4, |ask| {
+        kinds.push(ask.header.kind);
+        kinds.len() == 1
+    });
+    assert_eq!(
+        (kinds, cancel_due(&client)),
+        (vec![Kind::Ack, Kind::PutCancel], true),
+        "the send took the final ACK and refused the PUT CANCEL, which stays due"
+    );
+    let mut kinds = Vec::new();
+    client.poll(GAP_WAIT_US, 4, |ask| {
+        kinds.push(ask.header.kind);
+        true
+    });
+    assert_eq!(
+        (kinds, cancel_due(&client), client.due()),
+        (vec![Kind::PutCancel], false, false),
+        "a send took the PUT CANCEL, and nothing is due"
+    );
+}
+
 #[test]
 fn an_empty_object_s_data_frame_binds_its_manifest_and_completes_the_request() {
     let crc = Crc32c::detect();
