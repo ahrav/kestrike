@@ -56,10 +56,10 @@
 //! that census read by read, as a file of the fixture's `proc` that hands
 //! each read the next of the case's texts, and the case of a host without
 //! IPv6 takes the census away. The case
-//! `a_capture_holds_its_last_census_reading_to_the_one_behind_the_kept_run_and_not_to_the_first`
+//! `a_capture_holds_the_census_of_the_kernel_s_listing_to_the_reading_behind_the_kept_run`
 //! scripts it the same way through one capture that returns a state, on
-//! to the reading the capture takes behind the kernel's own listing of
-//! the IPv6 routes.
+//! through the readings around the capture's read of the kernel's own
+//! listing of the IPv6 routes.
 //!
 //! The proxy listing of a bind's neighbor read is one JSON array on one
 //! line, and the kernel flags no listing of proxy entries either. The two
@@ -2477,40 +2477,42 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
     });
 }
 
-/// A capture holds its last reading of the route census, the one behind
-/// the kernel's own listing of the IPv6 routes, to the reading behind the
-/// kept run of its IPv6 program, and to no earlier reading of that
-/// program's census. The census here counts one deletion across the
-/// program's first run and stands from there on. The first run does not
-/// count; the second and the third count and agree, so the third is the
-/// kept run; the kernel's listing settles under the moved counts; and the
-/// reading behind it equals the one behind the third run. The capture
+/// A capture holds the census that its read of the kernel's own listing
+/// of the IPv6 routes stood under to the reading behind the kept run of
+/// its IPv6 program, and to no earlier reading of that program's census.
+/// The stand-in prints three equal outputs, and the census counts one
+/// deletion across the second run and stands before it and behind it.
+/// The first run counts under the earlier counts; the second does not
+/// count; the third counts under the later ones and agrees with the
+/// first, so the third is the kept run and its reading holds the later
+/// counts; and the kernel's listing settles under those. The capture
 /// returns a state behind three runs of the stand-in, which tears none,
-/// and takes each of the thirteen scripted readings: four around the two
-/// listings of the address table, one ahead of the program's first run,
-/// one behind each of its three runs, four around the two listings of the
-/// kernel's route table and the last one behind them. The host's own
+/// and takes each of the twelve scripted readings and no more: four
+/// around the two listings of the address table, one ahead of the
+/// program's first run, one behind each of its three runs, and four
+/// around the two listings of the kernel's route table. The host's own
 /// listing of its IPv6 routes stands, the root entries of two tables,
 /// beside a listing of `ip` that holds the kernel's own entries of the
 /// ENI.
 ///
-/// The wrong build this rejects keeps the first reading that the program's
-/// census gave, the one ahead of its first run: the last reading differs
-/// from that one by the deletion, and such a capture refuses with
+/// The wrong builds this rejects keep an earlier reading of the program's
+/// census: the one behind the first run that completed, or the one ahead
+/// of it. Each holds the earlier counts, the listing's census differs
+/// from them by the deletion, and such a capture refuses with
 /// `"ipv6_route"`. Each case of `eni_tests` that scripts the census around
 /// the two views reads it around the fake kernel's one answer, where the
 /// reading ahead of the run and the one behind it are equal, and passes
-/// that build.
+/// those builds.
 #[test]
-fn a_capture_holds_its_last_census_reading_to_the_one_behind_the_kept_run_and_not_to_the_first() {
+fn a_capture_holds_the_census_of_the_kernel_s_listing_to_the_reading_behind_the_kept_run() {
     let id = "bind::interrupted_listing_tests::\
-              a_capture_holds_its_last_census_reading_to_the_one_behind_the_kept_run_and_not_to_the_first";
+              a_capture_holds_the_census_of_the_kernel_s_listing_to_the_reading_behind_the_kept_run";
     exact_child::run(id, ALONE, || {
         let fixture = Fixture::new(4096);
         let counts = |deleted: u32| format!("0003 0002 0000 0002 0000 0000 {deleted:04x}\n");
-        let (ahead, behind) = (counts(0), counts(1));
-        let reads: Vec<&str> = (std::iter::repeat_n(ahead.as_str(), 5))
-            .chain(std::iter::repeat_n(behind.as_str(), 8))
+        let (earlier, later) = (counts(0), counts(1));
+        let reads: Vec<&str> = (std::iter::repeat_n(earlier.as_str(), 6))
+            .chain(std::iter::repeat_n(later.as_str(), 6))
             .collect();
         let census = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &reads);
         let kernel = FakeKernel::new(&fixture.host);

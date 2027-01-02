@@ -10,13 +10,18 @@ listing in the shape of one of the kernel's own entries is admitted for a
 route of that entry in the listing of `ip`.
 
 **A census that moved between the two views refuses the capture, and the
-capture runs nothing again.** Behind the kernel's listing the capture
-reads the census once more and returns a state only where that reading
-equals the one behind the kept run of its IPv6 program. A reading that
-differs refuses, and so does one that cannot be taken. The capture makes
-no further run and no further reading for it. The bind ends at status 1,
-and a bind that an operator starts behind his check reads both views
-anew.
+capture runs nothing again.** The read of the kernel's listing hands the
+capture the census that its answering listing stood under: the reading
+ahead of that listing, which the reading behind it equals. The capture
+returns a state only where the four counts of that census equal the
+reading behind the kept run of its IPv6 program. A census that differs
+refuses. A census that cannot be read around the kernel's listing fails
+that listing's read, which refuses under the same word. The capture runs
+nothing again because of the mismatch and takes no reading behind the
+listing. Where that refusal is the error that the bind returns, the
+command ends at status 1. A bind is not held to read nothing further: its
+definitive lookup of the name can take a fresh capture in the same bind. A
+bind that an operator starts behind his check reads both views anew.
 
 **The detail is `ipv6_route`.** It stands behind each refusal of what the
 two listings hold, `routes` and `tables` among them, so a capture that was
@@ -41,19 +46,30 @@ still holds can be a route of another table that no run of `ip` printed.
 Such a capture returned a state, the bind took the device, and no release
 makes that route again.
 
-**Limit: the last reading is held against the kept run's reading alone.**
-The readings around the kernel's own listing are held to each other,
-under all seven counts, and not to the reading behind the kept run. A
-further reading kept around the kernel's listing is ruled out: it changes
-the host's interface for no route that it protects.
+**The census of the listing is compared, and no reading behind it.** The
+lines that the capture admits stood under the census of the kernel's
+listing, so that census is the one held to the kept run's reading. A
+reading behind the listing does not stand in its place: the counts can
+read otherwise while the listing is read and as behind the kept run once
+more behind it, as where a route is added ahead of the listing and a
+further sibling of a multipath route is taken out by a replacement behind
+it. What moves behind the listing moves behind the capture's whole read,
+and a reading there would hold nothing that the lines rest on.
 
-The ground of that limit: every entry the capture admits has no next hop.
-`kernel_line6` of `eni.rs` admits a hop of zeros alone, under flags that
-hold no gateway flag. Such an entry is no sibling of a multipath route. It
-leaves its table by a deletion, which the seventh count keeps, or by a
-replacement in place, which moves no count and which no reading of the
-census shows. The ground is established by the kernel's own source, its
-tree at the tag `v6.12`, in two functions:
+**What no count shows.** A replacement of a route in place moves none of
+the four counts, so no reading of the census shows it. Changes that leave
+all four counts as they were by the time of the kernel's listing are not
+shown either, as a route added and a further sibling of a multipath route
+taken out by a replacement, both ahead of the listing. Under such counts
+the capture judges the two listings as they read.
+
+The ground, for which change moves which count: every entry the capture
+admits has no next hop. `kernel_line6` of `eni.rs` admits a hop of zeros
+alone, under flags that hold no gateway flag. Such an entry is no sibling
+of a multipath route. It leaves its table by a deletion, which the
+seventh count keeps, or by a replacement in place, which moves no count.
+The ground is established by the kernel's own source, its tree at the tag
+`v6.12`, in two functions:
 
 - `rt6_qualify_for_ecmp` of `include/net/ip6_route.h`: a route can be a
   sibling only where its flags hold no `RTF_ADDRCONF`, it names no nexthop
@@ -75,8 +91,10 @@ no case of this tree would show that. Nothing is claimed for another
 release of the kernel.
 
 Cases: five cases of `bind::eni_tests` hold the refusal for each of the
-four counts and for a reading that cannot be taken, the one reading that
-decides by its own value, the record under still counts, the three counts
-that are left out, and `routes` and `tables` ahead of the counts. One case
-of `bind::interrupted_listing_tests` holds the last reading to the one
-behind the kept run and not to the first reading of the program's census.
+four counts, for counts that read otherwise at the listing and as before
+behind it, and for a reading inside the listing that fails and is not
+taken again; the record under still counts with no reading behind the
+listing; the three counts that are left out; and `routes` and `tables`
+ahead of the counts. One case of `bind::interrupted_listing_tests` holds
+the listing's census to the reading behind the kept run and to no earlier
+reading of the program's census.
