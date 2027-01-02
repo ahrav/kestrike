@@ -140,8 +140,8 @@
 //! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
 //! one.
 //!
-//! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
-//! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
+//! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], six hours, so an object ends its
+//! life six hours of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
 //! one that was lost: either reads as a miss, `check:miss` behind a fresh open and no fault behind a warm
 //! or a cold one.
 //!
