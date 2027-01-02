@@ -15,16 +15,20 @@ records it credited.
    The top reaches the walk on the root it starts from
    (`Root::within`), and `libtest_root` of
    `crates/kestrike-tools/src/verify_receipts/witnesses.rs` asks the
-   check for a lane's root. The check of a module file is of the
-   descriptor the walk reads it through and opens the checkout's top
-   alone beside it, so the read of a module that one candidate file
-   stands for stays within the four descriptors that the read of one
-   source takes. A reader asks for each root and for each module file
-   once: its sources stand still while it lives, the ground on which it
-   already reads a sibling file once, and a refused file is asked again
-   each time. The root is read by its path first, so a fault of the
-   root's own read or of a sibling it includes comes ahead of this
-   refusal.
+   check for a lane's root. On Linux the check of a module file is of
+   the descriptor the walk reads it through and opens the checkout's
+   top alone beside it, so the file held to the checkout is the file
+   read, and the read of a module that one candidate file stands for
+   stays within the four descriptors that the read of one source
+   takes. That guarantee on an opened module is Linux's: on another
+   host the check resolves the module's path anew and is of the file
+   that the name stands for then, which a rename behind the walk's
+   open makes another file than the one read. A reader asks for each
+   root and for each module file once: its sources stand still while
+   it lives, the ground on which it already reads a sibling file once,
+   and a refused file is asked again each time. The root is read by
+   its path first, so a fault of the root's own read or of a sibling
+   it includes comes ahead of this refusal.
 2. A walk refuses, with the file that holds the declarations, a module
    on the way to the test that the lookup's build declares twice
    (`compiled_once` of `walk.rs`). A declaration that the gate passes
@@ -46,8 +50,8 @@ attributes, the inline bodies and the paths that the index of a name's
 declarations copies (`RETAINED` of `reader.rs`, `Declared::charge` of
 `walk.rs`). The lookup that would pass the bound is a `FileTooLarge`
 fault with the file of the scope that passes it. The reader keeps none
-of that lookup's scopes, and what the walk read on the way stays read
-and charged. The value is 128 times the 8 MiB of one root's splice.
+of that walk's final scopes, and what the walk read on the way stays
+read and charged. The value is 128 times the 8 MiB of one root's splice.
 
 ## Reason
 
@@ -110,7 +114,10 @@ It adds one sentence to the entry of 2026-12-20 that opens "The lookup
 from one root that `verify-receipts admit` places and reads a control's
 test with owns a function's whole run of attributes": the lookup places
 no function inside a macro call's input, so a record that cites such a
-function reads as `nonexistent-test` before its control's text is taken.
+function as a test of a Rust target reads as `nonexistent-test` before
+its control's text is taken. A case that the citing checker itself
+declares needs no judgment of a source's existence and is not refused
+so.
 
 It replaces no sentence. The refusal of a module on the way that opens
 with an inner `path` attribute, which the entry of 2026-12-26 under
