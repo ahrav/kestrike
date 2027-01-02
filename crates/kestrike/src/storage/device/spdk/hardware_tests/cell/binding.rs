@@ -2506,6 +2506,10 @@ pub(crate) fn shares(kind: &str, rated: Option<&Rated>) -> Result<bool, String> 
     Ok(planned(kind, rated)?.shares_tails())
 }
 
+pub(crate) fn shortens(kind: &str) -> bool {
+    DeviceKind::parse(kind).is_some_and(crate::storage::AttachShape::shortens_removals)
+}
+
 /// # Errors
 ///
 /// The refusal of [`planned`].

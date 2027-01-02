@@ -1062,12 +1062,7 @@ pub(super) fn filling_with<C: Call>(
         .and_then(|workload| commands::patterned(exercise, &workload));
     match begun {
         Ok((_, stands)) if !stands || second => {}
-        Ok(_) => {
-            return usage(
-                "the cycle's pattern record stands: an earlier fill connected, and the owner may count one \
-                 acknowledgment more than the ledger holds rows",
-            );
-        }
+        Ok(_) => return usage(commands::PATTERN_STANDS),
         Err(why) => return usage(&why),
     }
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
@@ -1479,33 +1474,11 @@ impl Reused {
     /// cycle or ordinal, for one that lacks a member or holds one outside the type, and for text that is
     /// another than [`instants::line`]'s rendering of the record read.
     pub(super) fn read(exercise: &Exercise, ordinal: u64) -> Result<Option<Self>, String> {
-        let (base, name) = (&exercise.base, record_name("reuse", ordinal));
+        let base = &exercise.base;
         let key = exercise.keys.to_string().len() + 1;
         let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
         let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(2 * key));
-        let unread = |kind: std::io::ErrorKind| format!("{name}: {kind:?}");
-        let read = state::read_bounded(&base.state, &name, limit);
-        let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
-            return Ok(None);
-        };
-        let text = String::from_utf8(bytes).ok();
-        let text = text.filter(|text| text.len() <= limit);
-        let text = text.ok_or_else(|| unread(std::io::ErrorKind::InvalidData))?;
-        let unformed = || format!("{name} is no record");
-        let value: Value = serde_json::from_str(&text).map_err(|_| unformed())?;
-        let own = value["form"].as_u64() == Some(FORM)
-            && value["ordinal"].as_u64() == Some(ordinal)
-            && value["run"].as_str() == Some(&base.run)
-            && value["cycle"].as_u64() == Some(base.cycle);
-        if !own {
-            return Err(format!("{name} is of another form, run, cycle or ordinal"));
-        }
-        let record: Self = serde_json::from_value(value)
-            .map_err(|_| format!("{name} holds other members than its kind's"))?;
-        if instants::line(&record) != text {
-            return Err(unformed());
-        }
-        Ok(Some(record))
+        instants::recorded_within(&base.state, "reuse", ordinal, base, limit)
     }
 }
 
@@ -4780,7 +4753,8 @@ thread_local! {
 /// that hold pins and for the start that [`read_start`] names: the one the standing check judged. Ahead of the
 /// standing check it samples, in that directory, the last start and the digest of the record that names it, as
 /// [`super::reading::launched`] reads it, and where no later start began [`read_start`] holds the start it
-/// names to both.
+/// names to both. It takes that hold and that sample by [`super::check::sampled`], as the reading exercise's
+/// check does.
 ///
 /// Where the standing check exits 0 it takes the ledger's lock over from that check, through
 /// [`commands::Seam::keeping`], with the ledger as that check read it, and holds the lock with no release from
@@ -4885,15 +4859,15 @@ pub(crate) fn checking<C: Call>(
         Ok(held) => held,
         Err(why) => return usage(&why),
     };
-    exercise.base.state = commands::pinned(&held);
-    let start = match last_start(&exercise.base.state) {
-        Ok(start) => start,
+    let sampled = match super::check::sampled(held) {
+        Ok(sampled) => sampled,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
+    let (held, start, launch) = (sampled.dir, sampled.start, sampled.launch);
+    exercise.base.state = commands::pinned(&held);
     if let Err(why) = takeover::judges(&exercise.base, start, form) {
         return usage(&why);
     }
-    let launch = super::reading::launched(&exercise.base.state, start);
     let reads = RefCell::new(Reads::default());
     // Behind a refused open that no owner listens behind, the standing check makes no request.
     let heard = |dir: &Path| {
@@ -5175,8 +5149,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// directory once and reads each record through that handle. It runs the standing stop of its kind ahead of the
 /// lifecycle lock, where a refusal is a usage error. Under that lock `kill_run` reads the identity record once
 /// and makes that stop's comparison on that read, through [`identified`] and [`compared`], so this command
-/// hands it the kind's release and no second read of the identity: its `own` runs the stop's admission of the
-/// state path again under the lock, as the standing stop of the kind does there, and reads no identity. Its
+/// hands it the kind's release and no second read of the identity. It reads its base once, at its start, and
+/// uses that base throughout: the stop of its kind takes it, and its `own` resolves no path and reads no
+/// identity, so a state path that another entry takes behind the hold ends no kill ahead of its signal. Its
 /// release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
 /// into the buffer that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal
 /// where the device was not released, beside the directory that the settlement's step admitted under the owner
@@ -5188,7 +5163,7 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =
-        |base: &Base| commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()));
+        |base: &Base| commands::ebs_stop(base, Binder::new(Host::system(), base.state.clone()));
     let read = Reader(var).stop_base().and_then(|base| {
         commands::ruled(&base, 0, caller)?;
         let held = commands::state_opened(&base.state, 0)?;
@@ -5204,9 +5179,6 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
     let own = || {
-        // The standing stop's placement admission of the state path, under the lifecycle lock as the stop of
-        // the kind runs it there. It reads no identity record: `kill_run` has read and compared it.
-        Reader(var).stop_base()?;
         let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
             released_into(&binder, serial, limit, line)

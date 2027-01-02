@@ -2099,15 +2099,13 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
     fields
 }
 
-/// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
+/// The digest of a host run covers every field of its host log: the drawn boot order and arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
 /// recovery and the entry's volume, the stale refusals, beside each count and
 /// list the host line already held. Each field the log's `Debug` form prints has a case that edits it alone
 /// ([`printed`]), so a field the form stops printing fails its case, and a field it starts printing fails the
-/// comparison of the two sets until a case edits it. A report that lists a dropped target differs from the run's
-/// and keeps its host log's `Debug` form and its digest.
+/// comparison of the two sets until a case edits it.
 #[test]
-fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
+fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
     let edits: [(&str, Edit); 50] = [
@@ -2246,14 +2244,9 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         holding(unknown),
         "a held entry's store class"
     );
-    let mut listed = report.clone();
-    listed.hosts.dropped_targets.push((1, 1, H1, H0));
-    assert_ne!(listed, report);
-    assert_eq!(format!("{:?}", listed.hosts), format!("{:?}", report.hosts));
-    assert_eq!(listed.digest(), report.digest());
 }
 
-/// The digest covers the whole report outside the host log's dropped targets: each oracle input, a record version's
+/// The digest covers the whole report: each oracle input, a record version's
 /// checkpoint included, the drawn cycles' unserved entries and boundary records, and whether the profile's plant
 /// changed the run. A boundary's record differs by its healed flag alone.
 #[test]
@@ -13547,67 +13540,138 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
     assert_eq!((entry, start, listed), (Some((round - 1, true)), None, 0));
 }
 
-/// The host log lists a dropped target for a view period that finds both waiting processes on a shard, and for no
-/// other. s2's standby waits while the boot owner holds the cell, and H1 holds a third attach of s2's volume. Under
-/// the seeded record the standby's period runs alone. Under a record that names the waiting host owner and no
-/// standby, that process's period runs alone and reads its role change. Under a record that names the waiting host
-/// owner and H1 standby, the tick is listed with both hosts: H1's period runs in that tick and the next and takes
-/// the cell's waiting entry, the first process reads no role change and queues no next incarnation, and the next
-/// tick finds none to drop.
+/// A view period of a shard on which two processes wait steps both, each a process of its own host: the standby
+/// that the record names and the process whose host the record names owner. s2's standby waits while the boot owner
+/// holds the cell, and H1 holds a third attach of s2's volume. Under a record that names the waiting host owner, that
+/// process's period reads its role change and queues its next incarnation, with H1 named standby as with no standby
+/// named, and H1's wait then stands alone. While the waiting host's store answers nothing, both waits stand, also
+/// where one of them ends its read of an earlier record last: the first period behind the
+/// outage's end reads the role change. Each tick runs one period for each process that waits, and
+/// `Plant::TargetUnwaited` withholds the named owner's alone.
 #[test]
-fn a_view_period_lists_a_dropped_target_only_when_a_standby_and_a_named_owner_both_wait() {
-    let waited = |owner: bool, other: bool| {
-        let config = Config::attach_survivor(1);
-        let (mut fleet, _draws) = hosted(&config);
-        let at = 2;
+fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it() {
+    let at = 2;
+    let unplanted = Config::attach_survivor(1);
+    let planted = unplanted.hostile(Plant::TargetUnwaited, at as u32);
+    let cases = [
+        (&unplanted, false, false),
+        (&unplanted, true, false),
+        (&unplanted, true, true),
+        (&planted, true, false),
+    ];
+    for (config, other, down) in cases {
+        let (mut fleet, _draws) = hosted(config);
+        let withheld = config == &planted;
         let read = fleet.record_now(at);
         let host = read.standby.expect("s2's standby");
         let member = fleet.member_of(host).expect("the standby's member");
         let third = (fleet.cells[at].third.as_ref()).map(|(third, ..)| *third);
         let third = third.expect("s2's third attached host");
-        let h1 = fleet.topology.members[third].host;
-        assert_eq!(h1.get(), H1);
-        fleet.standby_waits();
-        assert_eq!(fleet.cells[at].waiting.map(|(of, ..)| of), Some(member));
-        assert_eq!(fleet.log.dropped_targets, []);
-        if owner {
-            let named = ShardRecord {
-                owner: host,
-                standby: other.then_some(h1),
-                attempts: read.attempts + 1,
-                ..read
-            };
+        let waits = |fleet: &Fleet<'_>| {
+            let cell = &fleet.cells[at];
+            [cell.waiting, cell.target_waits].map(|wait| wait.map(|(of, ..)| of))
+        };
+        let read_role = |fleet: &Fleet<'_>| {
+            let queued = fleet.refused.contains_key(&(at, member));
+            (fleet.log.role_changes.len(), queued)
+        };
+        let period = |fleet: &mut Fleet<'_>| {
+            let periods = fleet.cells[at].waits.len();
+            fleet.standby_waits();
+            fleet.cells[at].waits.len() - periods
+        };
+        assert_eq!(period(&mut fleet), 1);
+        assert_eq!(waits(&fleet), [Some(member), None]);
+        // The next period's role read of that process is answered here and ends behind the writes below.
+        let counts = owners::WaitCounts::default();
+        let mut client = fleet.standby_client(member, &counts);
+        let volume = crate::storage::store::Key::Volume(fleet.cells[at].placement.volume);
+        let shard = crate::storage::store::Key::Shard(read.shard);
+        (client.read::<crate::failover::records::VolumeRecord>(volume)).expect("the volume's read");
+        (client.read::<ShardRecord>(shard)).expect("the shard's read");
+        drop(client);
+        {
+            let returned = counts.returned.borrow();
+            assert!(returned.contains_key(&volume), "the volume record waits");
+            let waits = ShardRecord::decode(&returned[&shard].value);
+            assert_eq!(
+                waits.expect("a shard record"),
+                read,
+                "ahead of the transfer"
+            );
+        }
+        // The transfer's write names no standby, and a later write names H1.
+        let mut named = ShardRecord {
+            owner: host,
+            standby: None,
+            attempts: read.attempts + 1,
+            ..read
+        };
+        commit_shard(&fleet, &named);
+        if other {
+            named.standby = Some(fleet.topology.members[third].host);
             commit_shard(&fleet, &named);
         }
-        fleet.standby_waits();
+        let (standing, of_h1) = (other.then_some(third), usize::from(other));
+        if other {
+            fleet.publish_wait(at, third, crate::failover::retire::Target::of(&named));
+            assert_eq!(waits(&fleet), [Some(third), Some(member)]);
+        }
+        fleet.publish_read(at, member, &counts.returned);
+        assert!(
+            counts.returned.borrow().is_empty(),
+            "both records were taken"
+        );
+        let both = if other {
+            [Some(third), Some(member)]
+        } else {
+            [Some(member), None]
+        };
+        assert_eq!(waits(&fleet), both, "an earlier role read ends last");
+        if down {
+            let store = fleet.faults.store.clone();
+            let (began, heals) = (fleet.round, fleet.round + 2);
+            store.borrow_mut().set_now(began);
+            (store.borrow_mut()).outage(Some(member as u32), began, heals);
+            for round in began..heals {
+                fleet.round = round;
+                store.borrow_mut().set_now(round);
+                assert_eq!(period(&mut fleet), 1 + of_h1, "round {round}");
+                assert_eq!(waits(&fleet), [standing, Some(member)]);
+                assert_eq!(read_role(&fleet), (0, false));
+            }
+            fleet.round = heals;
+            store.borrow_mut().set_now(heals);
+        }
+        let of_target = usize::from(!withheld);
+        assert_eq!(period(&mut fleet), of_target + of_h1, "planted {withheld}");
+        assert_eq!(fleet.planted, withheld);
+        assert_eq!(waits(&fleet), [standing, None], "a standby named {other}");
+        let changed = (of_target, !withheld);
+        assert_eq!(read_role(&fleet), changed, "a standby named {other}");
         let round = fleet.round - fleet.host_start;
-        let shard = fleet.cells[at].placement.shard.get();
-        let dropped = (round, shard, host.get(), H1);
-        let waiting = fleet.cells[at].waiting.map(|(of, ..)| of);
-        let waiting = waiting.map(|of| fleet.topology.members[of].host);
-        let queued = fleet.refused.contains_key(&(at, member));
-        let first = (fleet.log.dropped_targets.clone(), waiting, queued);
-        fleet.standby_waits();
-        let changes = fleet.log.role_changes.len();
-        let listed = fleet.log.dropped_targets.len();
-        let periods = fleet.cells[at].waits.len();
-        (first, (host, h1), dropped, (changes, listed, periods))
-    };
-    let ((listed, waiting, queued), (standby, _), _, after) = waited(false, false);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![], Some(standby), false, (0, 0, 3))
-    );
-    let ((listed, waiting, queued), _, _, after) = waited(true, false);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![], None, true, (1, 0, 2))
-    );
-    let ((listed, waiting, queued), (_, h1), dropped, after) = waited(true, true);
-    assert_eq!(
-        (listed, waiting, queued, after),
-        (vec![dropped], Some(h1), false, (0, 1, 3))
-    );
+        let logged = fleet.log.role_changes.iter().map(|&(read, ..)| read);
+        assert_eq!(logged.collect::<Vec<_>>(), vec![round; of_target]);
+        assert_eq!(period(&mut fleet), of_h1);
+        assert_eq!(waits(&fleet), [standing, None]);
+        assert_eq!(read_role(&fleet), changed, "one role change, read once");
+        if other {
+            // Under a record that names another owner, a wait read from the record ahead of the transfer stands last.
+            let earlier = crate::failover::retire::Target::of(&read);
+            let elsewhere = ShardRecord {
+                owner: read.owner,
+                attempts: named.attempts + 1,
+                ..named
+            };
+            commit_shard(&fleet, &elsewhere);
+            fleet.stand_waiting(at, (member, earlier, read.active));
+            assert_eq!(
+                waits(&fleet),
+                [standing, None],
+                "the standby that the record names"
+            );
+        }
+    }
 }
 
 /// A restart's incarnation whose role read returns the standby role waits as that standby, and its wait publishes
@@ -14004,7 +14068,7 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
 /// A standby's view period that ends with a rerun exit at its role read ends the process, and the host loop runs
 /// its next incarnation. s5's record is rewritten to name H1, its standby, owner at the next attempt, as a takeover
 /// whose reply H1 never read leaves it, and a witness for s5 then reaches H1's wait. The period's role read finds
-/// the restart role and ends `Rerun(RoleChanged)` with the attempt logged refused. The next round's incarnation
+/// the restart role and ends `Rerun(RoleUnsettled)` with the attempt logged refused. The next round's incarnation
 /// reads the same role and runs H1's restart of s5, which serves; in the second run H1's bump times out and the
 /// restart holds. In both runs H4's boot tenure, which still held the cell, moves to the deposed slots when H1's
 /// incarnation takes the cell: it ends `Deposed` at its next record view and counts as a withdrawal.

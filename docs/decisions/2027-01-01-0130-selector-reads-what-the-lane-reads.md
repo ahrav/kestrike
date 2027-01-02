@@ -91,6 +91,15 @@ whether Bash keeps the list or gives it away. Its words are elements: of
 `TSAN_FILTERS+=(`, `cargo test ... -- --exact NAME` and `) true` on three
 lines Bash runs `true` alone.
 
+Two limits stand, and each gives a credit that Bash does not bear out. No
+line of the lane script gives a test's name in one of these forms.
+
+- A `cargo test` line inside a list of a variable outside `DECLARED` is read
+  as a command.
+- Of `NAME) && {` with the closing brace and a `&` on a later line the check
+  keeps the list, since the line ends in no operator. Bash leaves the array
+  as it was.
+
 This replaces two sentences of that entry. One says that a list "runs to
 the first word whose one mark is a closing parenthesis at its end, on that
 line or a later one, with assignments alone behind it on its line". The

@@ -350,6 +350,8 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v126-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
         b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
         b"fleet-v128-a-shard-s-report-names-the-checkpoint-slot-units-that-each-recovery-s-load-read",
+        b"fleet-v129-a-view-period-steps-the-target-of-a-handoff-that-waits-beside-the-standby-the-record-names",
+        b"fleet-v129-a-shard-s-report-names-the-units-of-each-recovery-s-reads-behind-a-write-that-covers-them",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),

@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use spdk_sys as sys;
 
 use super::dma::{DmaObserved, NativeDma};
-use crate::bind::{Word, raw};
+use super::named::{Check, Outside, Unlaid};
+use crate::bind::{HeldMemory, Word, raw};
 
 pub(crate) const SLOTS: u32 = 1 << 14;
 
@@ -21,6 +22,28 @@ pub enum PinStep {
     Arena,
     Library,
     Page,
+    /// A held start's reading of the posture at its environment's initialization gives a device no
+    /// frames: the start is refused ahead of the latch and of the library's call, since no check
+    /// would stand over the pages the library maps.
+    Reread,
+    /// A held start's table of mappings did not open, so nothing tells where a range lies.
+    Mappings,
+    /// A held start's list was not laid in its directory.
+    List,
+    /// A held start refused a range: it does not lie in a named file of the start's directory, the
+    /// table of mappings did not read as far as the range, or the start's list did not take it.
+    Outside(Outside),
+}
+
+impl PinStep {
+    /// Whether the step refused a page the native library mapped, inside or behind the call of the
+    /// library's initialization.
+    pub(crate) fn of_the_library(self) -> bool {
+        matches!(
+            self,
+            Self::Page | Self::Outside(Outside { library: true, .. })
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +57,21 @@ impl PinError {
         match (self.step, self.code) {
             (PinStep::Posture, _) => {
                 "the kernel's IOMMU class or VFIO's no-IOMMU parameter could not be read, so nothing tells whether a device is given frames; start the process where /sys/class/iommu lists with no mount over it and where /sys/module/vfio/parameters/enable_unsafe_noiommu_mode is absent or reads"
+            }
+            (PinStep::Reread, _) => {
+                "the start keeps its device memory in named files, as a start does on a host whose posture gives a device frames, and the posture read at its environment's initialization gives none: the kernel lists an IOMMU unit there, or VFIO is not in its no-IOMMU mode, or neither could be read for a start that is allowed no device; with no frames by that reading nothing checks the pages the native library maps, so the start is refused ahead of the library's call and nothing was probed; start the process again once /sys/class/iommu and /sys/module/vfio/parameters/enable_unsafe_noiommu_mode read as they will stay"
+            }
+            (PinStep::Mappings, _) => {
+                "the process's table of mappings, /proc/self/maps, did not open, so nothing tells in which file a page lies"
+            }
+            (PinStep::List, libc::ENOMEM | libc::EFAULT) => {
+                "the start's list, the file held-pages of its directory, found no page: the pool is short of one, or a limit on this start, as the hugetlb limit of its control group, refused it"
+            }
+            (PinStep::List, libc::EEXIST) => {
+                "the start's list could not be laid: a file held-pages stands in its directory already"
+            }
+            (PinStep::List, _) => {
+                "the start's list, the file held-pages of its directory, could not be laid"
             }
             (_, libc::ENOSPC) => "the ring's table of 16,384 ranges is full",
             (PinStep::Library, libc::ENOSYS) => {
@@ -60,10 +98,16 @@ impl PinError {
 
 impl fmt::Debug for PinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A refused range's cause is its own words, with its addresses and what the kernel reads there: a start's line prints this form.
+        let outside = match self.step {
+            PinStep::Outside(outside) => Some(outside.to_string()),
+            _ => None,
+        };
+        let cause = outside.as_deref().unwrap_or_else(|| self.cause());
         f.debug_struct("PinError")
             .field("step", &self.step)
             .field("code", &self.code)
-            .field("cause", &self.cause())
+            .field("cause", &cause)
             .finish()
     }
 }
@@ -75,11 +119,19 @@ impl fmt::Display for PinError {
             0 => String::new(),
             code => format!(" with error {code}"),
         };
-        write!(
-            f,
-            "on a host with no IOMMU a device is given each page's frame, and the pin that keeps the pages at their frames failed at {step:?}{number}: {}",
-            self.cause()
-        )
+        match step {
+            PinStep::Outside(outside) => write!(f, "{outside}"),
+            PinStep::Reread | PinStep::Mappings | PinStep::List => write!(
+                f,
+                "on a host with no IOMMU a start lets a range into a device's reach only from a named file of its directory, and its check of that failed at {step:?}{number}: {}",
+                self.cause()
+            ),
+            _ => write!(
+                f,
+                "on a host with no IOMMU a device is given each page's frame, and the pin that keeps the pages at their frames failed at {step:?}{number}: {}",
+                self.cause()
+            ),
+        }
     }
 }
 
@@ -120,11 +172,16 @@ impl<R: Ring> Pins<R> {
         (at - base < len).then_some((base, base + len))
     }
 
-    pub(crate) fn cover(&mut self, va: usize, len: usize) -> Result<bool, i32> {
-        if self.covers(va, len) {
-            return Ok(false);
+    /// The pinned ranges, each run of adjoining pieces as one range.
+    fn ranges(&self) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for (&base, &(_, len)) in &self.pieces {
+            match ranges.last_mut() {
+                Some((start, held)) if *start + *held == base => *held += len,
+                _ => ranges.push((base, len)),
+            }
         }
-        self.pin(va, len).map(|()| true)
+        ranges
     }
 
     pub(crate) fn covers(&self, va: usize, len: usize) -> bool {
@@ -309,6 +366,83 @@ struct Process {
     pins: Pins<Box<dyn Ring + Send>>,
     library: Library,
     refused: Option<PinError>,
+    /// A held start's check of its ranges and its list, from the installation that named its directory.
+    check: Option<Check>,
+}
+
+impl Process {
+    /// Lets `va..va + len` in: pins it, on a held start behind the check that it lies in a named file
+    /// of the start's directory, and writes its lines into the start's list ahead of the answer. A
+    /// range whose lines the list does not take leaves the table again.
+    fn admit(&mut self, va: usize, len: usize, library: bool) -> Result<(), PinError> {
+        let outside = |reading| {
+            let refused = Outside {
+                va,
+                len,
+                library,
+                reading,
+            };
+            PinError {
+                step: PinStep::Outside(refused),
+                code: 0,
+            }
+        };
+        let lines = match self.check.as_mut() {
+            Some(check) => Some(check.placed(va, len).map_err(outside)?),
+            None => None,
+        };
+        let step = if library {
+            PinStep::Page
+        } else {
+            PinStep::Arena
+        };
+        self.pins
+            .pin(va, len)
+            .map_err(|code| PinError { step, code })?;
+        let listed = self.check.as_mut().zip(lines);
+        if let Some(Err(reading)) = listed.map(|(check, lines)| check.list(&lines)) {
+            self.pins.unpin(va, len);
+            return Err(outside(reading));
+        }
+        Ok(())
+    }
+
+    /// Installs a held start's check over `directory`, once: it lays the list first, and then
+    /// walks each range that was pinned ahead of this call, as the arena of a start that pins it
+    /// ahead of its environment, through the check and into the list.
+    fn name(&mut self, directory: &HeldMemory) -> Result<(), PinError> {
+        if self.check.is_some() {
+            return Ok(());
+        }
+        let mut check = Check::over(directory).map_err(|unlaid| match unlaid {
+            Unlaid::Mappings(code) => PinError {
+                step: PinStep::Mappings,
+                code,
+            },
+            Unlaid::List(code) => PinError {
+                step: PinStep::List,
+                code,
+            },
+        })?;
+        for (va, len) in self.pins.ranges() {
+            let listed = check.placed(va, len);
+            let listed = listed.and_then(|lines| check.list(&lines));
+            listed.map_err(|reading| {
+                let refused = Outside {
+                    va,
+                    len,
+                    library: false,
+                    reading,
+                };
+                PinError {
+                    step: PinStep::Outside(refused),
+                    code: 0,
+                }
+            })?;
+        }
+        self.check = Some(check);
+        Ok(())
+    }
 }
 
 static PINS: Mutex<Option<Process>> = Mutex::new(None);
@@ -325,11 +459,10 @@ unsafe extern "C" fn hold(addr: *mut c_void, len: usize) -> c_int {
     let Some(process) = process.as_mut() else {
         return -1;
     };
-    match process.pins.pin(addr.addr(), len) {
+    match process.admit(addr.addr(), len, true) {
         Ok(()) => 0,
-        Err(code) => {
-            let step = PinStep::Page;
-            process.refused.get_or_insert(PinError { step, code });
+        Err(refused) => {
+            process.refused.get_or_insert(refused);
             -1
         }
     }
@@ -347,37 +480,53 @@ fn linked_eal(hold: Option<Hold>, release: Option<Release>) -> c_int {
     unsafe { sys::spdk_sys_page_hold_set(hold, release) }
 }
 
-pub(crate) fn install() -> Result<bool, PinError> {
-    install_with(kernel_ring, linked_eal)
+pub(crate) fn install(named: Option<&HeldMemory>) -> Result<bool, PinError> {
+    install_with(kernel_ring, linked_eal, named)
 }
 
 pub(crate) fn posture() -> Option<bool> {
     DmaObserved::read(&NativeDma).frames()
 }
 
+/// Makes the process's ring and gives the library its page hold, where none stands, and tells
+/// whether this call made them. With `named`, a held start's directory, it then installs the
+/// start's check over that directory. Behind a call that returns `Ok`, every range that stood
+/// pinned lies in a named file of the directory and stands in the start's list, and each later pin
+/// refuses a range that does not, by [`PinStep::Outside`]. The call refuses by
+/// [`PinStep::Mappings`], [`PinStep::List`] or [`PinStep::Outside`], and a refused call installs no
+/// check. A call that made the ring and then refuses ends the ring again.
 pub(crate) fn install_with(
     ring: impl FnOnce() -> Result<Box<dyn Ring + Send>, PinError>,
     library: impl Fn(Option<Hold>, Option<Release>) -> c_int + Send + 'static,
+    named: Option<&HeldMemory>,
 ) -> Result<bool, PinError> {
     let mut process = pins();
-    if process.is_some() {
-        return Ok(false);
-    }
-    let made = Pins::new(ring()?);
-    match library(Some(hold), Some(released)) {
-        0 => {
-            *process = Some(Process {
-                pins: made,
-                library: Box::new(library),
-                refused: None,
+    let made = process.is_none();
+    if made {
+        let pins = Pins::new(ring()?);
+        let code = library(Some(hold), Some(released));
+        if code != 0 {
+            return Err(PinError {
+                step: PinStep::Library,
+                code: code.saturating_abs(),
             });
-            Ok(true)
         }
-        code => Err(PinError {
-            step: PinStep::Library,
-            code: code.saturating_abs(),
-        }),
+        *process = Some(Process {
+            pins,
+            library: Box::new(library),
+            refused: None,
+            check: None,
+        });
     }
+    let named = named.zip(process.as_mut());
+    let checked = named.map_or(Ok(()), |(directory, standing)| standing.name(directory));
+    if checked.is_err()
+        && made
+        && let Some(ended) = process.take()
+    {
+        (ended.library)(None, None);
+    }
+    checked.map(|()| made)
 }
 
 pub(crate) fn begin(base: usize, extent: usize) -> Result<bool, PinError> {
@@ -390,21 +539,25 @@ pub(crate) fn begin_with(
     base: usize,
     extent: usize,
 ) -> Result<bool, PinError> {
-    let made = install_with(ring, library)?;
-    let pinned = arena(base, extent).map_err(|code| PinError {
-        step: PinStep::Arena,
-        code,
-    });
+    let made = install_with(ring, library, None)?;
+    let pinned = arena(base, extent);
     if pinned.is_err() && made {
         end();
     }
     pinned.map(|_| made)
 }
 
-pub(crate) fn arena(va: usize, len: usize) -> Result<bool, i32> {
+/// Pins `va..va + len` for the start, where the table does not hold the range already, and tells
+/// whether this call pinned it. On a held start the range passes the start's check and enters its
+/// list first.
+pub(crate) fn arena(va: usize, len: usize) -> Result<bool, PinError> {
     match pins().as_mut() {
-        None => Err(libc::ENXIO),
-        Some(process) => process.pins.cover(va, len),
+        None => Err(PinError {
+            step: PinStep::Arena,
+            code: libc::ENXIO,
+        }),
+        Some(process) if process.pins.covers(va, len) => Ok(false),
+        Some(process) => process.admit(va, len, false).map(|()| true),
     }
 }
 
