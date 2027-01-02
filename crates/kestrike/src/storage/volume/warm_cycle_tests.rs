@@ -19,6 +19,11 @@
 //! S, and fill reservations occupy units disjoint from the served objects' units. A miss of a member of S fails
 //! retention whatever else served, so a cold attach, which serves nothing, fails.
 //!
+//! A [`Workload`] names what the tenures fill. That of the package cases captures every object and journals none; one
+//! with journaled groups opens the tenure's suffix log behind the checkpoint, and tenure two replays it. [`judged`]
+//! holds any workload's cycle to what its load owes, a refusal among the ends it can owe, and the module `damage`
+//! runs the cycle over a unit that is damaged between the two tenures.
+//!
 //! Once its fill reservations drop, tenure two takes its residual inventory from the pool report: the filling slots,
 //! reserved bytes, pending marks, escrowed units and quarantined slots, each against a zero baseline, the resident
 //! slots against the entries the load installed, and the retired slots against the fill reservations the cycle
@@ -28,6 +33,8 @@
 //! the tools crate's `recovery_packages` library parses; `scripts/recovery-package-lines.json` holds one fixed instance of each
 //! line, which the formatters and the package judge's tests both read.
 
+#[cfg(test)]
+use std::ops::Range;
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
@@ -53,9 +60,9 @@ use super::super::super::recovery::Session;
 #[cfg(test)]
 use super::super::super::recovery::capture_tests::drain;
 #[cfg(test)]
-use super::super::super::recovery::checkpoint::Checkpoint;
+use super::super::super::recovery::checkpoint::{Checkpoint, UnitDamage};
 #[cfg(test)]
-use super::super::super::recovery::session_at;
+use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal, delta, session_at};
 #[cfg(test)]
 use super::super::super::store_tests::record;
 use super::super::super::test_platform::TestPlatform;
@@ -68,6 +75,8 @@ use super::super::super::volume_fixture::{
 #[cfg(test)]
 use super::super::super::volume_fixture::{attach_granted, step};
 #[cfg(test)]
+use super::super::super::writable::WritableFill;
+#[cfg(test)]
 use super::super::super::{BufferArena, ExtentLease, ReadStatus, Storage};
 use super::super::super::{Disk, ReadEvent, ServingAuthority, Volume};
 #[cfg(test)]
@@ -75,19 +84,25 @@ use super::super::super::{MetadataOutcome, QuiesceStatus, Quiesced, ReserveError
 #[cfg(test)]
 use super::super::checkpoint::UnitDone;
 #[cfg(test)]
+use super::super::report::WarmReport;
+#[cfg(test)]
 use super::HOLD_SKIPS_RESTORE;
 use super::WarmSource;
 #[cfg(test)]
-use super::sim_tests::{layout, storage};
+use super::sim_tests::{SUFFIX_LIMITS, layout, storage};
 #[cfg(test)]
 use super::tests::live;
 use crate::failover::records::NamedCheckpoint;
 #[cfg(test)]
-use crate::failover::records::{Ancestry, ShardRecord};
+use crate::failover::records::{Ancestry, ShardRecord, Suffix};
 #[cfg(test)]
 use crate::index::ShardIndex;
 #[cfg(test)]
 use crate::net::ownership::ShardGeneration;
+
+#[cfg(test)]
+#[path = "warm_cycle_damage_tests.rs"]
+pub(crate) mod damage;
 
 /// Tenure one fills objects `1..=OBJECTS`, keyed [`key`].
 #[cfg(test)]
@@ -114,10 +129,53 @@ pub(crate) fn payload(n: u8) -> Vec<u8> {
     with_metadata(&key(n), &[n; 40])
 }
 
-/// S: the captured objects other than [`COVERED`], in key order.
+/// What tenure one fills, and what the harness does to its history in a store's place.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Workload {
+    /// The objects filled ahead of the capture, in the order of their fills.
+    pub(crate) captured: Vec<u8>,
+    /// The objects filled behind the checkpoint's writes: the INSERT records of one group leave in one journal
+    /// command. A tenure with no group opens no suffix log.
+    pub(crate) journaled: Vec<Vec<u8>>,
+    /// How many of the groups, from the first, the harness certifies as a store's answer would.
+    pub(crate) certified: usize,
+    /// The object the fixture's INVALIDATE names.
+    pub(crate) covered: u8,
+}
+
+#[cfg(test)]
+impl Workload {
+    /// The package cases' workload: [`OBJECTS`] objects in key order, [`COVERED`] covered, and no journal.
+    fn standing() -> Self {
+        Self {
+            captured: (1..=OBJECTS).collect(),
+            journaled: Vec::new(),
+            certified: 0,
+            covered: COVERED,
+        }
+    }
+
+    /// Every object tenure one fills, in key order.
+    pub(crate) fn objects(&self) -> Vec<u8> {
+        let mut objects = self.captured.clone();
+        objects.extend(self.journaled.iter().flatten());
+        objects.sort_unstable();
+        objects
+    }
+
+    /// S: the filled objects other than the covered one, in key order.
+    pub(crate) fn eligible(&self) -> Vec<u8> {
+        let mut eligible = self.objects();
+        eligible.retain(|&n| n != self.covered);
+        eligible
+    }
+}
+
+/// S of the package cases' workload.
 #[cfg(test)]
 fn eligible() -> Vec<u8> {
-    (1..=OBJECTS).filter(|&n| n != COVERED).collect()
+    Workload::standing().eligible()
 }
 
 #[cfg(test)]
@@ -241,16 +299,30 @@ impl Captured {
     }
 }
 
+/// What tenure one left on its volume, as its own writers report it.
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Wrote {
+    pub(crate) captured: Captured,
+    /// The captured entries in the pass's order, which is the order of the checkpoint's rows.
+    pub(crate) entries: Vec<CaptureEntry>,
+    /// The suffix as the tenure's log held it ahead of the close, and the LSNs of each of its commands.
+    pub(crate) suffix: Option<Suffix>,
+    pub(crate) commands: Vec<Range<u64>>,
+    /// The end up to which the volume counted its journal as certified.
+    pub(crate) certified_to: u64,
+}
+
 /// How tenure two treats the record: the warm load, or one of the three controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(test)]
 pub(crate) enum Treatment {
-    /// The warm load: the warm source names the checkpoint and the coverage copy holds the INVALIDATE of
-    /// [`COVERED`].
+    /// The warm load: the warm source names the checkpoint and the coverage copy holds the INVALIDATE of the
+    /// workload's covered object.
     Warm,
     /// Control: tenure two attaches with no warm source, the treatment of an actual volume loss.
     Cold,
-    /// Control: the coverage copy loses the INVALIDATE of [`COVERED`].
+    /// Control: the coverage copy loses the INVALIDATE of the covered object.
     CoverageDropped,
     /// Control: the warm load, with the first fill reservation at `Live` held open across the residual inventory.
     HeldFill,
@@ -299,7 +371,7 @@ pub(crate) struct Retirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg(test)]
 pub(crate) struct Retained {
-    /// Objects served their exact bytes, in key order, [`COVERED`] included when it served.
+    /// Objects served their exact bytes, in key order, the covered one included when it served.
     pub(crate) served: Vec<u8>,
     /// Objects whose read failed the exact-bytes check, each with the status its read ended with: `Complete` marks a
     /// read that completed with other bytes.
@@ -325,29 +397,86 @@ pub(crate) struct Retained {
     /// The inventory taken once the fill reservations dropped, before the reader and the volume close.
     pub(crate) residuals: Residuals,
     pub(crate) retirement: Retirement,
+    pub(crate) load: Load,
 }
 
-/// Tenure one: attaches cold under `authority` carrying [`layout`], which the attach binds, fills [`OBJECTS`]
-/// objects and reads each back, captures them, writes the checkpoint under that layout, and hands the live volume
-/// to the rig's fault.
+/// How the attach of tenure two ended, and its account of what it lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
+pub(crate) struct Load {
+    pub(crate) outcome: MetadataOutcome,
+    pub(crate) report: WarmReport,
+}
+
+#[cfg(test)]
+impl Load {
+    /// A load that opened and lost nothing.
+    fn whole() -> Self {
+        Self {
+            outcome: MetadataOutcome::Open,
+            report: WarmReport::default(),
+        }
+    }
+}
+
+/// What the load of a cycle owes beyond its [`Workload`]: the standing cycle owes [`Owed::default`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg(test)]
+pub(crate) struct Owed {
+    /// The load refuses as `StaleWrite` of the cause `Saved` and installs nothing; otherwise it opens.
+    pub(crate) refuses: bool,
+    /// The one slot unit that fails its chunk check.
+    pub(crate) failed_unit: Option<u32>,
+    /// The objects that an open load loses with that unit, in key order.
+    pub(crate) lost: Vec<u8>,
+    /// The suffixes whose first hole is damage.
+    pub(crate) damaged_suffixes: u32,
+}
+
+#[cfg(test)]
+impl Owed {
+    /// The objects a cycle of `workload` serves, in key order; every other one misses.
+    pub(crate) fn hits(&self, workload: &Workload) -> Vec<u8> {
+        let mut hits = workload.eligible();
+        hits.retain(|n| !self.refuses && !self.lost.contains(n));
+        hits
+    }
+
+    /// The entries an open load omits for the INVALIDATE: the covered object's, unless the damage took it.
+    pub(crate) fn omitted(&self, workload: &Workload) -> u64 {
+        u64::from(!self.lost.contains(&workload.covered))
+    }
+}
+
+/// Tenure one of the package cases' workload, [`wrote`] by its checkpoint alone.
 #[cfg(test)]
 pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -> Captured {
+    wrote(rig, authority, &Workload::standing()).captured
+}
+
+/// Tenure one: attaches cold under `authority` carrying [`layout`], which the attach binds, fills the workload's
+/// captured objects and reads each back, captures them, writes the checkpoint under that layout, journals the
+/// workload's groups, and hands the live volume to the rig's fault.
+#[cfg(test)]
+pub(crate) fn wrote<'a, R: Rig<'a>>(
+    rig: &mut R,
+    authority: ServingAuthority,
+    workload: &Workload,
+) -> Wrote {
     let storage = storage(1);
     let (tenure, session) = (authority.session().shard(), authority.session().get());
     let mut volume = rig.attach(&storage, authority.laid_out(layout()));
     let mut out = Vec::with_capacity(16);
     open(rig, &mut volume, &mut out);
-    for n in 1..=OBJECTS {
+    for &n in &workload.captured {
         let lease = publish(rig, &storage, &mut volume, n, &mut out);
-        let (bytes, status) = read(rig, &mut volume, lease, &mut out);
-        assert_eq!(status, ReadStatus::Complete, "object {n} reads back");
-        assert!(bytes == payload(n), "object {n} reads back exact");
+        reads_back(rig, &mut volume, (n, lease), &mut out);
     }
     storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(&storage);
     assert_eq!(
         entries.len(),
-        usize::from(OBJECTS),
+        workload.captured.len(),
         "the pass captures every object"
     );
     let mut possible = PossiblyNamed::new((tenure, session), layout(), None);
@@ -389,51 +518,167 @@ pub(crate) fn before<'a, R: Rig<'a>>(rig: &mut R, authority: ServingAuthority) -
         named: stage.named(),
         entries: entries.len(),
     };
+    let (suffix, commands) = match workload.journaled.is_empty() {
+        true => (None, Vec::new()),
+        false => journaled(rig, &storage, &mut volume, workload, &mut out),
+    };
+    let certified_to = volume.certified_to();
     drop(out);
     rig.fault(volume, captured);
-    captured
+    Wrote {
+        captured,
+        entries,
+        suffix,
+        commands,
+        certified_to,
+    }
 }
 
-/// Tenure two: attaches a new storage over the same media under `authority`, as `treatment` builds it, loads,
-/// reaches `Live` and reads every object tenure one filled.
+/// Opens the tenure's suffix log at LSN 0 over the whole delta region of [`layout`], where a tenure's log opens
+/// behind its first Publish, and journals each group of `workload`: the group's fills are written first and then
+/// published with no step of the volume between them, so the volume's delta writer finds their records in one open
+/// block and sends them in one command, which ends before the next group's first record. Returns the suffix as the
+/// log records it and each command's LSNs.
+#[cfg(test)]
+fn journaled<'s, 'a, R: Rig<'a>>(
+    rig: &mut R,
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut RigVolume<'s, 'a, R::Disk>,
+    workload: &Workload,
+    out: &mut Vec<ReadEvent<'a>>,
+) -> (Option<Suffix>, Vec<Range<u64>>) {
+    let (shard, session) = (volume.tenure().shard(), volume.tenure().get());
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: delta::blocks(&layout()),
+    };
+    let block = (Crc32c::detect(), shard);
+    let opened = storage.with_suffix(|log| log.open(block, (SUFFIX_LIMITS, &layout()), own, 0));
+    assert_eq!(opened, Ok(true), "the tenure's suffix log opens");
+    let ends = || {
+        let ends = storage.with_suffix(|log| (log.durable(), log.head(), log.idle()));
+        ends.expect("the log is free between steps")
+    };
+    let mut commands = Vec::new();
+    for (at, group) in workload.journaled.iter().enumerate() {
+        let (from, _, _) = ends();
+        let fills: Vec<_> = (group.iter())
+            .map(|&n| (n, filled(rig, storage, volume, n, out)))
+            .collect();
+        let leases: Vec<_> = (fills.into_iter())
+            .map(|(n, fill)| (n, published(storage, volume, fill)))
+            .collect();
+        let end = wait(
+            R::PATIENCE,
+            &format!("the journal command from {from}"),
+            || {
+                rig.step(volume, out);
+                out.clear();
+                let (durable, head, idle) = ends();
+                (idle && durable == head).then_some(head)
+            },
+        );
+        if at < workload.certified {
+            storage.with_suffix(|log| log.certified(end)).unwrap();
+            volume.certify_to(end);
+        }
+        commands.push(from..end);
+        for read in leases {
+            reads_back(rig, volume, read, out);
+        }
+    }
+    let suffix = storage.with_suffix(|log| log.recorded()).unwrap();
+    (Some(suffix), commands)
+}
+
+/// Reads object `n` back through `lease` and holds it to its payload.
+#[cfg(test)]
+fn reads_back<'s, 'a, R: Rig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'s, 'a, R::Disk>,
+    (n, lease): (u8, ExtentLease<'s, TestPlatform>),
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    let (bytes, status) = read(rig, volume, lease, out);
+    assert_eq!(status, ReadStatus::Complete, "object {n} reads back");
+    assert!(bytes == payload(n), "object {n} reads back exact");
+}
+
+/// The shard record a tenure of `session` recovers from: the fixture's record naming `captured`'s checkpoint and
+/// `suffix`, with the cut where that suffix starts, or at LSN 0 without one.
+#[cfg(test)]
+pub(crate) fn recorded(
+    session: &Session,
+    captured: Captured,
+    suffix: Option<Suffix>,
+) -> ShardRecord {
+    ShardRecord {
+        shard: session.shard(),
+        generation: ShardGeneration::new(session.generation().get()).unwrap(),
+        checkpoint: Some(captured.named),
+        cut: suffix.map_or(0, |suffix| suffix.start),
+        ancestry: Ancestry::new(suffix.as_slice()).unwrap(),
+        ..record()
+    }
+}
+
+/// Tenure two of the package cases' workload, [`recovered`] from the checkpoint alone.
+///
+/// # Panics
+///
+/// When the load ends other than open.
 #[cfg(test)]
 pub(crate) fn after<'a, R: Rig<'a>>(
     rig: &mut R,
-    mut authority: ServingAuthority,
+    authority: ServingAuthority,
     captured: Captured,
     treatment: Treatment,
 ) -> Retained {
-    let storage = storage(1);
-    let (session, generation) = (
-        authority.session().get(),
-        authority.session().generation().get(),
+    let record = recorded(authority.session(), captured, None);
+    let retained = recovered(rig, authority, (&record, &Workload::standing()), treatment);
+    assert_eq!(
+        retained.load.outcome,
+        MetadataOutcome::Open,
+        "the warm load commits: {:?}",
+        retained.load.report
     );
+    retained
+}
+
+/// Tenure two: attaches a new storage over the same media under `authority`, as `treatment` builds it from `record`,
+/// loads, reaches `Live` where the load opens, and looks up and reads every object of `workload` whether it opened or
+/// refused.
+#[cfg(test)]
+pub(crate) fn recovered<'a, R: Rig<'a>>(
+    rig: &mut R,
+    mut authority: ServingAuthority,
+    (record, workload): (&ShardRecord, &Workload),
+    treatment: Treatment,
+) -> Retained {
+    let storage = storage(1);
+    let session = authority.session().get();
+    let named = record.checkpoint.expect("the record names the checkpoint");
     assert!(
-        session > captured.named.session,
+        session > named.session,
         "the recovered tenure's session is above the checkpoint's"
     );
     let coverage = match treatment {
-        Treatment::Warm | Treatment::HeldFill => Some(fenced(&[key(COVERED)])),
+        Treatment::Warm | Treatment::HeldFill => Some(fenced(&[key(workload.covered)])),
         Treatment::CoverageDropped => Some(fenced(&[])),
         Treatment::Cold => None,
     };
     if let Some(coverage) = &coverage {
-        let record = ShardRecord {
-            shard: authority.session().shard(),
-            generation: ShardGeneration::new(generation).unwrap(),
-            checkpoint: Some(captured.named),
-            cut: 0,
-            ancestry: Ancestry::new(&[]).unwrap(),
-            ..record()
-        };
-        let source = WarmSource::new(&record, layout(), authority.session(), coverage);
+        let source = WarmSource::new(record, layout(), authority.session(), coverage);
         authority.warm = source.map(Box::new);
-        assert!(authority.warm.is_some(), "the record names the checkpoint");
     }
-    let eligible = eligible();
+    let eligible = workload.eligible();
     let eligible_bytes = eligible.iter().map(|&n| payload(n).len() as u64).sum();
     let started = Instant::now();
     let mut volume = rig.attach(&storage, authority);
+    // A refused load closes the storage, which then registers no reader.
+    let mut reader = storage.register().unwrap();
     let mut out = Vec::with_capacity(16);
     match coverage {
         None => open(rig, &mut volume, &mut out),
@@ -445,16 +690,16 @@ pub(crate) fn after<'a, R: Rig<'a>>(
                 }
                 (!volume.readiness().initializing()).then_some(())
             });
-            assert_eq!(
-                volume.metadata_outcome(),
-                MetadataOutcome::Open,
-                "the warm load commits: {:?}",
-                volume.recovery_report().warm
-            );
-            live(&storage, &mut volume);
+            if volume.metadata_outcome() == MetadataOutcome::Open {
+                live(&storage, &mut volume);
+            }
         }
     }
-    let warm = volume.recovery_report().warm;
+    let load = Load {
+        outcome: volume.metadata_outcome(),
+        report: volume.recovery_report().warm,
+    };
+    let warm = &load.report;
     let damaged_units = warm.failed_units + warm.unread_units;
     let mut retained = Retained {
         eligible_bytes,
@@ -468,13 +713,14 @@ pub(crate) fn after<'a, R: Rig<'a>>(
         omitted: warm.omitted.saturating_add(warm.expired),
         installed: warm.installed,
         session,
-        checkpoint_session: captured.named.session,
+        checkpoint_session: named.session,
         residuals: Residuals::default(),
         retirement: Retirement::default(),
+        load,
     };
-    let mut reader = storage.register().unwrap();
+    let open = load.outcome == MetadataOutcome::Open;
     let mut held = Vec::new();
-    for n in 1..=OBJECTS {
+    for n in workload.objects() {
         match lookup(&mut reader, &key(n), 4) {
             Ok(lease) => {
                 let locator =
@@ -492,10 +738,13 @@ pub(crate) fn after<'a, R: Rig<'a>>(
                 }
             }
             Err(LookupError::Missing) => {}
+            Err(LookupError::Closed) if !open => {}
             Err(other) => panic!("object {n}: {other:?}"),
         }
     }
-    storage.readiness.opened();
+    if open {
+        storage.readiness.opened();
+    }
     let mut reservations = Vec::new();
     loop {
         match storage.reserve(Some(0), Some(100), &mut WorkBudget::new(1 << 20)) {
@@ -512,6 +761,7 @@ pub(crate) fn after<'a, R: Rig<'a>>(
             ) => {
                 break;
             }
+            Err(_) if !open => break,
             Err(other) => panic!("a fill reservation at Live: {other:?}"),
         }
         assert!(reservations.len() <= 256, "the payload fills");
@@ -627,30 +877,94 @@ fn inventory(
     (residuals, retirement)
 }
 
-/// The rule a cycle broke, or `Ok` when tenure two served every member of S its exact bytes, missed the covered
-/// object, loaded with exactly one entry omitted and every member of S installed, reserved fills at `Live` only on
-/// units disjoint from the served objects' units, and left every residual at zero: `CoveredObjectMisses` when the
-/// covered object served, `ExactBytes` when a read returned other bytes, `RetainedSetServed` when a member of S
-/// missed, `LoadCounts` when the load omitted other than one entry or installed other than S's size,
-/// `DisjointAllocation` when a reservation overlapped a served object's units or zero reservations opened, and
-/// `ResidualsZero` when a residual is nonzero. The load's counts show how many entries it omitted; the covered
-/// object's miss shows which.
+/// Holds tenure two of the package cases' workload, whose load owes no loss, to [`judged`].
 #[cfg(test)]
 pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
-    if retained.served.contains(&COVERED) {
-        return Err("CoveredObjectMisses");
+    judged(retained, &Workload::standing(), &Owed::default())
+}
+
+/// The rule a cycle of `workload` broke, or `Ok` when tenure two's load ended as `owed` states and served every
+/// object that `owed` leaves its exact bytes and no other.
+///
+/// Where the load owes a refusal, an open names the wrong recovery by what it installed: `OpensWithNothingInstalled`,
+/// `DamageTakenAsWhole` when it installed every member of S, and `DamageTakenAsTail` when it installed some. Then
+/// `RefusalClass` stands for another refusal or cause, `RefusedLoadServes` for an object served behind it,
+/// `RefusedLoadInstalls` for an entry, and `AccountStands` for a load that recorded no account.
+///
+/// Where the load owes an open, `LoadOpens` stands for any other end, `CoveredObjectMisses` when the covered object
+/// served, `ExactBytes` when a read returned other bytes, `FailedUnitEntryInstalled` when an object with a row on the
+/// failed unit served, `RetainedSetServed` when any other member of S missed, and `LoadCounts` when the load omitted
+/// or installed other than `owed` leaves. The load's counts show how many entries it omitted; the covered object's
+/// miss shows which. `DisjointAllocation` stands for a reservation that overlapped a served object's units and for
+/// zero reservations; a load that lost a unit takes no fill before its first Publish, so the rule reads none there.
+///
+/// Both ends owe the account of the loss, `FailedUnits`, `DamagedSuffixes` and `NothingWithheld`, and every residual
+/// at zero, `ResidualsZero`.
+#[cfg(test)]
+pub(crate) fn judged(
+    retained: &Retained,
+    workload: &Workload,
+    owed: &Owed,
+) -> Result<(), &'static str> {
+    let Load { outcome, report } = &retained.load;
+    let s = workload.eligible();
+    if owed.refuses {
+        match outcome {
+            MetadataOutcome::Open if retained.installed == 0 => {
+                return Err("OpensWithNothingInstalled");
+            }
+            MetadataOutcome::Open if retained.installed == s.len() as u64 => {
+                return Err("DamageTakenAsWhole");
+            }
+            MetadataOutcome::Open => return Err("DamageTakenAsTail"),
+            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
+                if report.cause == Some(LoadCause::Saved) => {}
+            _ => return Err("RefusalClass"),
+        }
+        if !retained.served.is_empty() || !retained.wrong.is_empty() {
+            return Err("RefusedLoadServes");
+        }
+        if retained.installed != 0 {
+            return Err("RefusedLoadInstalls");
+        }
+        // The slot's version is recorded with the account alone, so its absence tells an unrecorded count from a zero.
+        if report.slot_version.is_none() {
+            return Err("AccountStands");
+        }
+    } else {
+        if *outcome != MetadataOutcome::Open {
+            return Err("LoadOpens");
+        }
+        if retained.served.contains(&workload.covered) {
+            return Err("CoveredObjectMisses");
+        }
+        if !retained.wrong.is_empty() {
+            return Err("ExactBytes");
+        }
+        if retained.served.iter().any(|n| owed.lost.contains(n)) {
+            return Err("FailedUnitEntryInstalled");
+        }
+        let hits = owed.hits(workload);
+        if retained.served != hits {
+            return Err("RetainedSetServed");
+        }
+        if retained.omitted != owed.omitted(workload) || retained.installed != hits.len() as u64 {
+            return Err("LoadCounts");
+        }
     }
-    if !retained.wrong.is_empty() {
-        return Err("ExactBytes");
+    let failed = owed.failed_unit.map(|unit| UnitDamage::Chunk { unit });
+    if report.failed_units != u32::from(failed.is_some()) || report.first_damage != failed {
+        return Err("FailedUnits");
     }
-    let s = eligible();
-    if retained.served != s {
-        return Err("RetainedSetServed");
+    if report.suffix_damage != owed.damaged_suffixes {
+        return Err("DamagedSuffixes");
     }
-    if retained.omitted != 1 || retained.installed != s.len() as u64 {
-        return Err("LoadCounts");
+    let unread = u64::from(report.unread_units) + report.suffix_unread;
+    if unread + report.slot_withheld + report.expired != 0 {
+        return Err("NothingWithheld");
     }
-    if retained.overlapping > 0 || retained.reserved == 0 {
+    let fills = !owed.refuses && failed.is_none();
+    if fills && (retained.overlapping > 0 || retained.reserved == 0) {
         return Err("DisjointAllocation");
     }
     if retained.residuals != Residuals::default() {
@@ -783,6 +1097,19 @@ fn publish<'s, 'a, R: Rig<'a>>(
     n: u8,
     out: &mut Vec<ReadEvent<'a>>,
 ) -> ExtentLease<'s, TestPlatform> {
+    let fill = filled(rig, storage, volume, n, out);
+    published(storage, volume, fill)
+}
+
+/// Writes object `n`'s record through a fill and returns the fill once every write of it succeeded.
+#[cfg(test)]
+fn filled<'s, 'a, R: Rig<'a>>(
+    rig: &mut R,
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut RigVolume<'s, 'a, R::Disk>,
+    n: u8,
+    out: &mut Vec<ReadEvent<'a>>,
+) -> WritableFill<'s, 'a, TestPlatform> {
     let bytes = payload(n);
     let mut fill = reserved(storage, &key(n), &bytes[4..]).expect("a reservation");
     let mut taken = 0;
@@ -802,6 +1129,16 @@ fn publish<'s, 'a, R: Rig<'a>>(
         assert!(!progress.failed, "every write of object {n} succeeds");
         progress.is_ready().then_some(())
     });
+    fill
+}
+
+/// Publishes `fill`, whose writes all succeeded, with no step of the volume, and services both index shards' fills.
+#[cfg(test)]
+fn published<'s, 'a, D: Disk>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut RigVolume<'s, 'a, D>,
+    fill: WritableFill<'s, 'a, TestPlatform>,
+) -> ExtentLease<'s, TestPlatform> {
     let lease = fill
         .publish(volume, DEADLINE, TRIES, &mut budget())
         .expect("published");
@@ -1032,6 +1369,7 @@ fn passing() -> Retained {
             bytes: 4100,
             waste: 257_032,
         },
+        load: Load::whole(),
     }
 }
 
@@ -1345,6 +1683,7 @@ fn the_witness_prints_each_field_in_its_own_place() {
             bytes: 8,
             waste: 10,
         },
+        load: Load::whole(),
     };
     assert_eq!(
         witness(&retained, "r1"),
