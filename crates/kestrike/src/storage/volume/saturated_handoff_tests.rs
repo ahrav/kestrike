@@ -25,8 +25,7 @@
 //! is served again. The object [`Outgoing::spared`] lies on the same page and no INVALIDATE named it: the
 //! gain is that a load behind a closed suffix serves its bytes, which a rule that restores nothing does not.
 //!
-//! Not shown here: the volume side of a handoff, which is the restart's, and a suffix of another tenure
-//! above the cut of the named capture, which [`Condition::Closed`] refuses and no case here builds.
+//! Not shown here: the volume side of a handoff, which is the restart's.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -53,8 +52,8 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::{arena_with, block_write, read_back};
 use crate::storage::warm_sim::{
-    SuffixRecord, TenureA, block_unit, invalidation_of, layout, object_key, removal_of,
-    shard_store, storage, tenure_a_with, warm_device,
+    SuffixRecord, TenureA, block_unit, invalidation_of, layout, object_key, predecessor_session,
+    removal_of, shard_store, storage, tenure_a_with, tenure_replacing, warm_device,
 };
 use crate::storage::{IO_UNIT, MetadataOutcome, ReadStatus};
 
@@ -70,19 +69,20 @@ fn content(n: u8) -> Vec<u8> {
     [&object_key(n)[..4], &[n; 40][..]].concat()
 }
 
-/// A condition of the loading tenure's rule. The load passes over a saturated page where both hold.
+/// A condition of the loading tenure's rule. The load passes over a saturated page where all hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Condition {
     /// The page value that the loading tenure's fence replaced carries the session of the named
     /// checkpoint: the tenure that fenced the page last is the one whose capture the record names.
     Fence,
-    /// The chain holds nothing, or one suffix of the checkpoint's session whose reserved end stands at
-    /// its certified end.
+    /// The chain holds no suffix of another session than the named checkpoint's.
+    Own,
+    /// The chain holds nothing, or one suffix whose reserved end stands at its certified end.
     Closed,
 }
 
 impl Condition {
-    const ALL: [Self; 2] = [Self::Fence, Self::Closed];
+    const ALL: [Self; 3] = [Self::Fence, Self::Own, Self::Closed];
 
     /// Every condition but `self`: the wrong form that a control of `self` names.
     fn taken_out(self) -> Vec<Self> {
@@ -170,11 +170,13 @@ fn passes_over(conditions: &[Condition], record: &ShardRecord, met: &CoveragePag
     let Some(named) = record.checkpoint else {
         return false;
     };
+    let chain = record.ancestry.as_slice();
     let holds = |condition: &Condition| match condition {
         Condition::Fence => met.fence == named.session,
-        Condition::Closed => match record.ancestry.as_slice() {
+        Condition::Own => chain.iter().all(|suffix| suffix.session == named.session),
+        Condition::Closed => match chain {
             [] => true,
-            [own] => own.session == named.session && own.end == own.certified,
+            [one] => one.end == one.certified,
             _ => false,
         },
     };
@@ -207,7 +209,11 @@ struct Outgoing {
 /// A tenure of session `(3, 8)` that published and captured [`COUNT`] objects: the record names it owner at
 /// `E = 4` with its own checkpoint at cut 0, no suffix and the handoff's target as standby.
 fn outgoing() -> Outgoing {
-    let a = tenure_a_with(COUNT, content);
+    outgoing_of(tenure_a_with(COUNT, content))
+}
+
+/// [`outgoing`] over what the tenure `a` left.
+fn outgoing_of(a: TenureA) -> Outgoing {
     let records = shard_store(a.named, false);
     let pages = shard_now(&records).pages;
     let page = page_of(&object_key(NAMED), pages);
@@ -360,6 +366,16 @@ struct Loaded {
 /// loading tenure's fence replaces, with an empty page in the saturated one's place where `rule` passes over
 /// it. Returns how the load ended and a lookup of every object at `Live`.
 fn recovered(from: &Outgoing, record: &ShardRecord, rule: Option<&[Condition]>) -> Loaded {
+    recovered_as(from, record, rule, &content)
+}
+
+/// [`recovered`] that holds the bytes of object `n` to `bytes(n)`.
+fn recovered_as(
+    from: &Outgoing,
+    record: &ShardRecord,
+    rule: Option<&[Condition]>,
+    bytes: &dyn Fn(u8) -> Vec<u8>,
+) -> Loaded {
     assert_eq!(
         ShardRecord::decode(&record.encode()),
         Ok(*record),
@@ -391,7 +407,7 @@ fn recovered(from: &Outgoing, record: &ShardRecord, rule: Option<&[Condition]>) 
                 Ok(lease) => {
                     let delivered = read_back(&mut dev.volume, &dev.control, &lease);
                     let exact =
-                        delivered.status == ReadStatus::Complete && delivered.bytes == content(n);
+                        delivered.status == ReadStatus::Complete && delivered.bytes == bytes(n);
                     served.push((n, exact));
                 }
                 Err(LookupError::Missing) => missing.push(n),
@@ -729,4 +745,55 @@ fn no_write_of_this_tree_lowers_a_reserved_end() {
         handed(&read).ancestry,
     ];
     assert_eq!(kept, [read.ancestry; 3]);
+}
+
+/// The bytes of the later version that a history puts under [`NAMED`]'s key.
+fn renewed() -> Vec<u8> {
+    [&object_key(NAMED)[..4], &[0xa7; 40][..]].concat()
+}
+
+/// A suffix of another tenure above the cut. The tenure of `E = 4` captured the checkpoint and fenced the
+/// page. The chain's one suffix is of `E = 5`, its reserved end at its certified end, and it holds the
+/// REPLACE that put a later version under [`NAMED`]'s key; the INVALIDATE of that version was acknowledged
+/// and its REMOVE is in no block. No exit leaves such a record, and the codec admits it. The control of
+/// [`Condition::Own`]: less the condition the load passes over the page and the key serves the later
+/// version's bytes.
+#[test]
+fn a_version_that_another_tenure_s_suffix_inserts_stays_out_where_the_suffix_is_not_the_capture_s()
+{
+    let replaced = Some((NAMED, renewed()));
+    let (a, replace) = tenure_replacing(predecessor_session(), COUNT, content, replaced);
+    let from = outgoing_of(a);
+    from.saturate(session(4));
+    from.restart();
+    let replace = [replace.expect("the replacement's record")];
+    from.journal(
+        1,
+        Journal {
+            certified: &replace,
+            ..Journal::default()
+        },
+    );
+    let record = handed(&from.stored());
+    let other = Suffix {
+        session: session(5),
+        start: 0,
+        certified: 1,
+        end: 1,
+    };
+    assert_eq!(record.ancestry.as_slice(), [other]);
+    assert_eq!(
+        recovered(&from, &record, RULE),
+        open_without(false, &page_and(&from, &[]))
+    );
+    let later = |n: u8| match n {
+        NAMED => renewed(),
+        _ => content(n),
+    };
+    let wrong = recovered_as(&from, &record, Some(&Condition::Own.taken_out()), &later);
+    assert!(
+        wrong.passed && revived(&wrong),
+        "the history is no control of {:?}: {wrong:?}",
+        Condition::Own
+    );
 }
