@@ -27,7 +27,9 @@ use super::hosted::{mapped, shown};
 /// of the polling thread's turns and its longest turn stand as the snapshot's own two and under
 /// no name. The driver's counts of the puts and the invalidates that an engine refused and of
 /// the puts' waits for a source slot stand above zero in the second snapshot and give no name
-/// there either: the count of the names is the count without them. Each count
+/// there either: the count of the names is the count without them, and the whole second
+/// snapshot is the snapshot of the same counters with the three absent, so a name that holds
+/// one of the three in another count's place shows. Each count
 /// below is another number, so two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
@@ -106,7 +108,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         request_pressure: 32,
         unrouted: 33,
     };
-    let read = mapped(&Counters {
+    let populated = Counters {
         fetch: Some(fetch),
         refusals: Some(refusals),
         bw_in_allowance_exceeded: Some(40),
@@ -136,7 +138,20 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         }),
         put_source_waits: Some(90),
         ..table
-    });
+    };
+    let read = mapped(&populated);
+    // THE THREE ARE LEFT OUT WHOLE: the snapshot of the populated counters is the snapshot of the same counters with the three members absent, in every name and every other member, so no name of the seam stands for one of the three.
+    let without = Counters {
+        put_refusals: None,
+        invalidate_refusals: None,
+        put_source_waits: None,
+        ..populated
+    };
+    assert_eq!(
+        read,
+        mapped(&without),
+        "the snapshot of the populated counters beside that of the same counters with the three absent"
+    );
     let port = Port {
         bw_in_allowance_exceeded: Some(40),
         bw_out_allowance_exceeded: Some(41),
