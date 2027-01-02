@@ -539,19 +539,39 @@ fn a_list_that_holds_the_own_record_alone_lists_it_alone() {
     assert_eq!(replay.sent().len(), 1);
 }
 
-/// A provider that takes the request and answers nothing gives no list, at the owner's deadline and inside
-/// the wire's slack of it: the read returns `Unlisted` below `LISTING_BOUND_US` and sends one request. A
-/// client that waited for the bound the adapter sets itself, or for the service's own deadline, would hold
-/// its caller past the time the owner's periods count for a listing.
+/// A provider that takes the request and answers nothing gives no list. The exact deadline is read where the
+/// wire gets it, over a scripted wire: the owner's deadline behind the read's start, which is neither the
+/// bound the adapter sets itself nor the service's own. A client that waited for either of those would hold
+/// its caller past the time the owner's periods count for a listing, and it fails that comparison whatever
+/// the runner's pace. The silent socket then holds a coarse bound alone: the read returns `Unlisted` once
+/// its deadline has passed and ahead of the end of the server's hold, four deadlines long, so the client's
+/// own deadline ended it and no close of the server's; and the server, once its thread has read the
+/// request, has read one.
 #[test]
 fn a_provider_that_gives_no_answer_is_unlisted_at_the_owner_s_deadline() {
-    let server = serve(|_| silent(OWNER_DEADLINE * 4));
+    let replay = Replay::new([ok(&attached(&[(OWN, "attached")]))]);
+    let mut scripted = owner_s(replay.clone(), "fake");
+    let start = Instant::now();
+    assert_eq!(scripted.attachments(&volume()), Ok(vec![OWN.to_owned()]));
+    let end = Instant::now();
+    let deadline = replay.sent()[0].deadline;
+    assert!(
+        start + OWNER_DEADLINE <= deadline && deadline <= end + OWNER_DEADLINE,
+        "the wire gets the owner's deadline"
+    );
+
+    let hold = OWNER_DEADLINE * 4;
+    let server = serve(move |_| silent(hold));
     let mut volumes = owner_s(Https::plain(), &server.host());
     let start = Instant::now();
     assert_eq!(volumes.attachments(&volume()), Err(Unlisted));
     let elapsed = start.elapsed();
-    assert!(elapsed >= OWNER_DEADLINE, "{elapsed:?}");
-    assert!(elapsed < OWNER_DEADLINE + WIRE_SLACK, "{elapsed:?}");
+    assert!(elapsed >= OWNER_DEADLINE && elapsed < hold, "{elapsed:?}");
+    // The server's thread may read the request behind the client's return.
+    let returned = Instant::now();
+    while server.served.requests() == 0 && returned.elapsed() < hold {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(server.served.requests(), 1);
 }
 

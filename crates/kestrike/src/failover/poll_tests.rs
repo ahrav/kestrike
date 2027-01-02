@@ -2500,8 +2500,11 @@ fn an_ended_holder_withdraws_and_an_unbound_instance_retires() {
 /// listing shows it or not (ENDED-NEVER-RETIRES), so an attachment of the former owner that the control plane
 /// still lists behind the takeover retires nobody. Once the entry reads gone, one listing that shows the
 /// instance again retires the volume on `Attachment(Foreign)`, as an attach that landed late, and a listing
-/// without it continues. A poll that read a marked entry as gone would retire the new owner while the control
-/// plane still lists the former one, and one that admitted a gone entry's instance would serve on beside it.
+/// without it continues. The gone row is the marked row whose pair was dropped, with that one entry's kind
+/// changed, as the release writes it (`moved` of `failover::reconcile`): the fence's mark stays behind it. A
+/// poll that read a marked entry as gone would retire the new owner while the control plane still lists the
+/// former one, and one that admitted a gone entry's instance, with the fence's mark behind it or without,
+/// would serve on beside it.
 #[test]
 fn a_former_owner_s_listed_instance_retires_the_new_owner_only_once_its_entry_reads_gone() {
     let alone = registered(&[(own_pair(), true)]);
@@ -2516,8 +2519,13 @@ fn a_former_owner_s_listed_instance_retires_the_new_owner_only_once_its_entry_re
         );
         assert_eq!(record.events[2].instance, None);
     }
-    let mut gone = with_ended_standby(false);
+    let mut gone = dropped.clone();
     gone.events[1].kind = EventKind::Gone;
+    assert_eq!(
+        (gone.events.len(), &gone.events[2], &gone.events[0]),
+        (3, &dropped.events[2], &dropped.events[0]),
+        "the gone row differs from the marked one in that entry's kind alone"
+    );
     let relisted = owner_retired(Trigger::Attachment(Mismatch::Foreign(STANDBY.to_owned())));
     for (state, record, listed) in [
         ("ended with its pair, marked", &marked, Verdict::Continue),
