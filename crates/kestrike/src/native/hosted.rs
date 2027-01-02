@@ -832,8 +832,9 @@ impl Start {
     /// validated configuration's backing length over the page's bytes, which
     /// divide it. `None` for words that give the arena no valid
     /// configuration, which the bring-up refuses ahead of every stage.
-    /// No command line gives it: [`parse`] refuses such words first, by the
-    /// same validator.
+    /// No command line gives `None`: [`parse`] refuses such words first, by
+    /// the same validator. A start that is built with such an arena by
+    /// other means gives it.
     pub(crate) fn backing(&self) -> Option<u64> {
         let arena = self.config().arena.validate().ok()?;
         u64::try_from(arena.backing_len() / arena.hugepage().bytes()).ok()
