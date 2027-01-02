@@ -672,9 +672,14 @@ where
         mappings_refused(kind, format!("the mappings' directory: {faulted}"))
     })?;
     let entry = admitted.path.join(MAPPINGS_NAME);
-    let guard = admitted
+    // The kernel's lookup of the directory as spelled and the duplication of the descriptor the walk judged look at the directory and at no lock entry, so a failure of either is the directory's, under the sentence of the step that takes the lock.
+    let locked = |kind, error: std::io::Error| {
+        mappings_refused(kind, format!("the lock of {directory:?}: {error}"))
+    };
+    let held = admitted
         .held
-        .and_then(|held| OwnerLock::acquire_held(&held, directory));
+        .map_err(|error| locked(MappingsKind::Directory, error))?;
+    let guard = OwnerLock::acquire_held(&held, directory);
     let guard = guard.map_err(|error| match OtherDirectory::of(&error) {
         Some(other) => {
             let moved = elsewhere(directory, other);
@@ -683,10 +688,9 @@ where
                 format!("the mappings' directory: {moved}"),
             )
         }
-        None => mappings_refused(
-            MappingsKind::Lock,
-            format!("the lock of {directory:?}: {error}"),
-        ),
+        // The owner lock says `WouldBlock` where another holder has the lock or another acquisition of it is under way; every other refusal of the acquisition is one that no holder's release ends.
+        None if error.kind() == std::io::ErrorKind::WouldBlock => locked(MappingsKind::Lock, error),
+        None => locked(MappingsKind::LockStep, error),
     })?;
     let pin = pinned(&guard, &entry).map_err(|faulted| {
         let kind = match faulted.proc {
