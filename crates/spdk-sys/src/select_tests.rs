@@ -2068,10 +2068,10 @@ fn listed() -> String {
 }
 
 /// `Tree` attempts scratch-directory cleanup even when an assertion unwinds.
-struct Tree(PathBuf);
+pub(crate) struct Tree(PathBuf);
 
 impl Tree {
-    fn new(case: &str) -> Self {
+    pub(crate) fn new(case: &str) -> Self {
         Self(crate::generators_tests::scratch(case))
     }
 }
@@ -5871,7 +5871,7 @@ struct Ran {
 }
 
 #[cfg(not(spdk_sys_asan))]
-struct Warm {
+pub(crate) struct Warm {
     tree: Tree,
     lib: PathBuf,
     headers: PathBuf,
@@ -6118,7 +6118,7 @@ fn copied_headers(
 
 #[cfg(not(spdk_sys_asan))]
 impl Warm {
-    fn new(case: &str) -> Self {
+    pub(crate) fn new(case: &str) -> Self {
         Self::within(Tree::new(case))
     }
 

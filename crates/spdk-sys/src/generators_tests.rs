@@ -326,6 +326,8 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         } else {
             let directory = taken.expect("the private lineage is taken");
             assert_eq!(directory.parent(), Some(root.as_path()));
+            let mode = fs::metadata(&directory).unwrap().mode();
+            assert_eq!(mode & 0o077, 0, "the group or others reach {mode:o}");
             assert!(
                 directory.is_dir() && entries == 1,
                 "{}",
@@ -533,7 +535,9 @@ pub unsafe extern "C" fn statx(
 /// one test thread the harness writes the case's start line to standard output with no line
 /// feed, so a path on standard output would stand behind it and start no line. Under
 /// `build-script` it compiles the build script, as the first case of a process that starts the
-/// script does.
+/// script does. Under `tree` and `warm` it makes that fixture of the cases on the install. Under
+/// `taken` directories with a file in each stand at the three names that [`made`] tries next: the
+/// directory it then takes is empty, and each of the three keeps its file.
 #[test]
 fn a_scratch_child_takes_a_directory_and_prints_it() {
     let Some(kind) = std::env::var_os(SCRATCH_CHILD) else {
@@ -546,6 +550,31 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
             fs::remove_dir(&dir).unwrap();
         }
         Some("build-script") => drop(crate::select_tests::compiled_build_script()),
+        Some("tree") => drop(crate::select_tests::Tree::new("child")),
+        #[cfg(not(spdk_sys_asan))]
+        Some("warm") => drop(crate::select_tests::Warm::new("child")),
+        Some("taken") => {
+            let root = scratch("child");
+            let (stem, count) = root.to_str().unwrap().rsplit_once('-').unwrap();
+            let count: u32 = count.parse().unwrap();
+            let standing = [1, 2, 3].map(|next| PathBuf::from(format!("{stem}-{}", count + next)));
+            for directory in &standing {
+                fs::create_dir(directory).unwrap();
+                fs::write(directory.join("kept"), "kept").unwrap();
+            }
+            let taken = scratch("child");
+            let held = fs::read_dir(&taken).unwrap().count();
+            let kept = standing.each_ref().map(|directory| {
+                let kept = fs::read_to_string(directory.join("kept"));
+                fs::remove_dir_all(directory).unwrap();
+                kept.ok()
+            });
+            for directory in [root, taken] {
+                let _ = fs::remove_dir(directory);
+            }
+            assert_eq!(held, 0, "the helper returned a directory that stood");
+            assert_eq!(kept, [(); 3].map(|()| Some("kept".to_string())));
+        }
         _ => panic!("no body of the kind {kind:?}"),
     }
 }
@@ -639,17 +668,38 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// What a case compiles and runs stands below the judged output directory. With `/` read as a
-/// sticky directory of root that others can write, each child that compiles a program there and
-/// runs it is refused by `/` ahead of the compiler: the compile of the build script, and where
-/// the install's driver holds their marks the cases of the ENA driver's probe and start, which
-/// run as they stand. A place that read `OUT_DIR` itself would compile and pass.
-#[test]
-fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
-    let dir = scratch("compiled");
+/// The children of `rows`, each a case by its full name and the kind of its body, that the helper
+/// does not refuse by `/` where they read `/` as a sticky directory of root that others can
+/// write, or that leave an entry of their process in the output directory, each with what the
+/// child wrote.
+fn unrefused(rows: &[(&str, &str)]) -> Vec<String> {
+    let dir = scratch("unrefused");
     built(&dir, "cdylib", "answered", ANSWERED);
     let refusal = "another user owns or can write [\"/\"]; build under a target directory of your \
                    own and a umask that clears 022";
+    let mut unrefused = Vec::new();
+    for (case, kind) in rows {
+        let (process, passed, said) = answered_child(&dir, case, kind, real_user(), "root");
+        let own = format!("-{process}-");
+        let left = fs::read_dir(judged_output()).unwrap().any(|entry| {
+            let entry = entry.unwrap().file_name();
+            entry.to_string_lossy().contains(&own)
+        });
+        if passed || left || !said.lines().any(|line| line == refusal) {
+            unrefused.push(format!("{case} {kind}:\n{said}"));
+        }
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    unrefused
+}
+
+/// What a case compiles and runs stands below the judged output directory: each child that
+/// compiles a program there and runs it is refused by `/` ahead of the compiler. The children
+/// are the compile of the build script and, where the install's driver holds their marks, the
+/// cases of the ENA driver's probe and start as they stand. A place that read `OUT_DIR` itself
+/// would compile and pass.
+#[test]
+fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
     let mut rows = vec![(CHILD_CASE, "build-script")];
     if cfg!(spdk_sys_ena_probe_marked) {
         rows.push((
@@ -663,14 +713,30 @@ fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
             "",
         ));
     }
-    let mut taken = Vec::new();
-    for (case, kind) in rows {
-        let (_, passed, said) = answered_child(&dir, case, kind, real_user(), "root");
-        if passed || !said.lines().any(|line| line == refusal) {
-            taken.push(format!("{case} {kind}:\n{said}"));
-        }
+    assert_eq!(unrefused(&rows), [] as [String; 0]);
+}
+
+/// The two fixtures of the cases on the install, `Tree` and the warm copy, take their directory
+/// from [`scratch`]: a child that makes one is refused by `/` with no directory made. A
+/// constructor that made its directory below the output directory itself would pass.
+#[test]
+fn no_fixture_of_the_install_s_cases_stands_below_an_output_lineage_that_the_judgment_refuses() {
+    let mut rows = vec![(CHILD_CASE, "tree")];
+    if cfg!(not(spdk_sys_asan)) {
+        rows.push((CHILD_CASE, "warm"));
     }
-    assert!(taken.is_empty(), "not refused:\n{}", taken.join("\n"));
+    assert_eq!(unrefused(&rows), [] as [String; 0]);
+}
+
+/// A name that stands is no new directory: [`made`] passes over each one, leaves what it holds
+/// and returns an empty directory of its own. The child is alone in its process, so the names
+/// that it fills are the ones the helper tries next.
+#[test]
+fn a_scratch_name_that_stands_is_passed_over_with_what_it_holds() {
+    let dir = scratch("standing");
+    built(&dir, "cdylib", "answered", ANSWERED);
+    let (_, passed, said) = answered_child(&dir, CHILD_CASE, "taken", real_user(), "");
+    assert!(passed, "{said}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
