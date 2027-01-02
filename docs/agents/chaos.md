@@ -295,7 +295,8 @@ toolchain. A change to the bytes of a file the set holds whole, to the closure, 
 line or to the set changes the digest; a line of `Cargo.lock` outside the closure and a line
 of the workflow other than the pin line change none. The finding names the tool; the inventory
 case that guide names prints each file of the set in this checkout with its SHA-256, to
-compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run behind the lead's word and make new
+compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run behind the
+decision record that [When the receipts of record are made again](#when-the-receipts-of-record-are-made-again) asks for and make new
 runs and receipts, then render again. An edit under `frozen_paths` first takes the
 route that `chaos/approval-policy.md` states for it.
 
@@ -625,17 +626,18 @@ claim. [The pre-push checks](ci.md#pre-push-checks) state what a push that chang
 path under `chaos/` must pass: the contract check compared with the pushed ref's base,
 and the receipt replay. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
-or retire a run only with the owner, which means the lead ("Who decides"). The validator enforces no approval, and it cannot
-see a run whose evidence and receipts were removed together.
+or retire a run only with the owner, which means behind the decision record below. The validator enforces no approval, and it cannot
+see a run whose evidence and receipts were removed together. So a retirement rests on that record alone.
 
 1. Before the commit that makes receipts stale, the session pushes a stop note under
    `chaos/loop/stops/`, from a tip that passes the contract check. The note names the
-   change and each run id whose receipts the change makes stale. The lead's answer,
-   under "Answer" in the note, names the pairs it lets the session retire.
+   change and each run id whose receipts the change makes stale. The answer, under
+   "Answer" in the note, names the pairs it lets the session retire. The lead gives it, or
+   a sitting of three judges where the lead wrote the note, as where no campaign runs.
 
    A step that meets a commit that retires a run and receipt pair, or that makes a
-   receipt stale, pushes the stop note first and waits for the lead's answer before the
-   commit. The confirmations of 25 November 2026
+   receipt stale, pushes the stop note first and waits for that answer, and a retirement
+   waits for the whole decision record below, before the commit. The confirmations of 25 November 2026
    accept a stop note written after its commit for the commits that
    `chaos/loop/stops/remakes-after-the-record.md`,
    `chaos/loop/stops/record-retirement.md` and
@@ -657,12 +659,46 @@ see a run whose evidence and receipts were removed together.
    `chaos/tests/README.md` name a run of record by its scenario and its mode and point to
    the newest such note, so a make edits none of the three. A later campaign that keeps its own
    log under `chaos/loop/<campaign>/` writes the note in `chaos/loop/log.md` as well.
-3. In the commit that adds the replacements, the session removes the approved stale run
-   and receipt directories, renders the claim once, and runs `--check-claim` on that tree
-   before the push.
+3. In the commit that adds the replacements, the session removes the stale run and receipt
+   directories that the decision record names and no other, renders the claim once, and runs
+   `--check-claim` on that tree before the push.
 
-Without the answer, the session keeps the stale records, pushes no tip that holds a stale
-receipt, and waits. The live and control runs of each invariant are what the validator asks
+**The decision record of a retirement.** Every session commits under one login, so a commit
+that names the lead shows that an answer was written and not who wrote it. A pair leaves the
+tree only behind a record in the stop note that holds all of this:
+
+- **The answer.** It names, one by one, each run id and each receipt that may leave the
+  tree, the session that gave it by its id and its role, and the time. An answer of three
+  judges names each judge's session and model.
+- **What shows it.** A third session, which neither asked nor answered and wrote no line of
+  the change, asks the session that gave the answer. It draws a random word and sends it into
+  that session's own input, and to nobody else, with one question: which pairs did you let go?
+  The answering session gives back the word, the pairs and the SHA-256 of its answer's text.
+  The third session adds to the note, under "Shown by", its own id and role, the word, the
+  time of the question and of the reply, and that SHA-256, and says whether the pairs and the
+  text are those of the note. Judges are started by the third session itself, which adds each
+  one's session, model and answer as the judge's own program gave them. The session that asked
+  carries none of these messages, and a copy that it hands over shows nothing.
+- **Its place.** The answer and what shows it stand in the history ahead of the retiring
+  commit: each is in a commit that is an ancestor of it and that removes no run and no
+  receipt.
+
+The driver of the campaign is the third session and merges the retirement itself. Where the
+driver asked, answered or wrote a line of the change, another session is the third one and
+merges. So the merge rests on a reply that the merging session got itself and on no line of
+the note that another session could have written. Ahead of the merge it compares the pairs
+that leave the tree with the pairs of that reply and of the note, and it merges where the
+three are equal. One pair more, or a session that gives back no word or other pairs, retires
+nothing: the runs and their receipts stay. This rule binds beside
+`chaos/approval-policy.md`, "What a stop contains": an answer that is enough there to lift
+another stop is not enough to retire a pair.
+
+What the record does not reach: one Unix user runs the sessions of a host ("What the driver
+provides and lacks"), so it finds a name that nobody stands behind, and it does not find a
+session that types into another one's input.
+
+Without the answer, or for a retirement without the whole record, the session keeps the stale
+records, pushes no tip that holds a stale receipt, and waits. The live and control runs of each invariant are what the validator asks
 for: `witness-missing` and `control-missing` name a row that lacks them.
 
 ## The chaos loop
@@ -741,7 +777,7 @@ the coordinator starts a worker.
 | A run started the loop's way | The harness in a delegated scope, as "Run a scenario" above shows; one run at a time |
 | A probe command that records a fence's receipt | `bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>`, the tool `probe-fence` of the tools crate, run as the campaign's user |
 | A worker with its own context, and the audit skill where it runs | The agent host's sub-agent tool, a general-purpose agent that starts with `worker-prompt.md`, the path of `run-rules.md` and its one item; the plugin `chaos-testing` is installed |
-| A place for stop notes the lead reads, and an answer that the asking session does not write | Stop notes go to `chaos/loop/stops/` on the campaign's branch. The lead answers under "Answer" in the note, in a commit of the lead's own, and no session answers its own note |
+| A place for stop notes the lead reads, and an answer that the asking session does not write | Stop notes go to `chaos/loop/stops/` on the campaign's branch. The lead answers under "Answer" in the note, in a commit of the lead's own, or a sitting of three judges does where the lead wrote the note, and no session answers its own note. The shared login does not show who answered: a retirement takes the decision record of "When the receipts of record are made again" |
 | The rules read again after a compaction | Lacking: no project-root pointer or session-start hook names `run-rules.md`. The coordinator reads the file again at each iteration, as rule 10 asks |
 | A cap on spend and a wall-clock limit | The rehearsal budget in `budgets` of `chaos/project.yaml`, counted by the coordinator; no cap below the session enforces it |
 | A status set by a named session | During the rehearsal the coordinator sets `status` and commits it; after the freeze, a status of `held` or `fixed` is set as a record by a pull request and its merge into `main`, as "Statuses" and the ruling on OQ-1 state (`chaos/interview.md`, "Ruled for the owner"). A committed status is `open` or `broken`; a hold is checked as "Statuses" describes and stays in `chaos/loop/log.md` with its build digest |
@@ -762,7 +798,8 @@ Every record that names a freeze other than the one that the item on the freeze 
 status it sets is quoted as held under that item's freeze.
 
 The table gives the rehearsal's paths. A later campaign keeps its tool text and its
-records under `chaos/loop/<campaign>/`, as "Render the briefs" describes, and starts its
+records under `chaos/loop/<campaign>/`, as "Render the briefs" describes, but for its stop
+notes, which go to `chaos/loop/stops/` in every campaign, and starts its
 log with a first entry that names its freeze, its build and every run directory that
 stood before it. The rehearsal's records stay at the paths above.
 
@@ -777,7 +814,9 @@ head lead".
 - **The answer to a stop note** comes from another session than the one that wrote the
   note: the campaign's lead, or a sitting of three judges where the lead wrote the note,
   as where no campaign runs. The answer names who gave it. A commit shows the shared login alone, so the repository does
-  not prove that name.
+  not prove that name. An answer that lets a run and receipt pair leave the tree counts only with the decision record
+  that [When the receipts of record are made again](#when-the-receipts-of-record-are-made-again) asks for, in which a
+  third session shows it by its own question to the session that gave it.
 - **The freeze** is the full commit id of each merge into `main` that changes a frozen
   path, and the record of each such merge names that id as the freeze
   (`chaos/project.yaml`, `freeze:`; `docs/DECISIONS.md`, "Guidance", the entry of

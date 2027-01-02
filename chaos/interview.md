@@ -672,11 +672,15 @@ bring the question back.
   check reads, and each pushed tip that changes one passes the pre-push checks. Those
   compare a tip with its base: a finding that both hold passes, and they name no freeze, so
   they cannot tell that a frozen row or an exclusion was changed. Two checks by hand close
-  that. Ahead of a landing that changes `chaos/ledger.json` or a path under `frozen_paths`,
-  its session runs the contract check with `--freeze-commit` and the freeze that stands on
-  `main`, and names each finding with the ruling that covers it. A tip that reached `main`
-  by another road, such as a merge button or a skipped hook, is checked in the hour in which it is
-  seen, with the freeze that stood ahead of it. Comes back when a contract finding stands on
+  that, and each makes two calls of the contract check over the whole tip: one with
+  `--freeze-commit` and the freeze that stands on `main`, and one with
+  `--check-claim chaos/READINESS.md` and no freeze. The second call is its own because the
+  validator compares no claim while a finding of the freeze stands. Ahead of a landing that
+  changes `chaos/ledger.json`, `chaos/READINESS.md` or a path under `frozen_paths`, its session
+  makes both calls and names each finding with the ruling that covers it; a stale claim has
+  none, and is rendered again. A tip that reached `main` by another road, such as a merge
+  button or a skipped hook, gets both calls in the hour in which it is seen, with the freeze
+  that stood ahead of it. Comes back when a contract finding stands on
   `main` that neither check named. The other scheduled job of this question, for the ordering
   figure of M6-2, is asked no more, by the workstream lead's instruction of 25 November 2026
   (decision L275).
