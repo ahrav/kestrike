@@ -480,44 +480,57 @@ fn is_control(job: &Job) -> bool {
     job.class.as_deref() == Some("control")
 }
 
-/// Whether `outcome` is that of a control whose run caught nothing, under the
-/// two rules that the supervisor's `calibration/controls.rs` names for it: the
-/// plant met no check, or it took no effect.
-fn caught_nothing(outcome: &Outcome) -> bool {
+/// Whether `job` is a control that ended `unsuccessful` as it has to. No
+/// snapshot says under which rule a control has to end, so these are the two
+/// that the README names, each under its own rule as the supervisor's
+/// `calibration/controls.rs` declares it and a summary cuts it at 41 bytes.
+fn planted(job: &Job, outcome: &Outcome) -> bool {
     matches!(
-        outcome.label.as_str(),
-        "unsuccessful: the control's plant met no check"
-            | "unsuccessful: the control's plant took no effect"
+        (job.profile.as_str(), outcome.label.as_str()),
+        (
+            "cluster-late-leak",
+            "unsuccessful: a healed owner kept the resources of fini"
+        ) | (
+            "cluster-version-end",
+            "unsuccessful: a key's version counter reached its end"
+        )
     )
 }
 
 /// Emits a signal for each workload whose settled runs end in more than one
-/// outcome. A control is no such workload: under a seed where its plant takes
-/// no effect it ends otherwise, and the operator is told to calibrate again.
+/// outcome. A control has to fail and can fail in two ways under two seeds, so
+/// two failures of one raise nothing. Where one of its runs passed, the signal
+/// is of that pass, which no other one reports.
 fn seed_sensitive(context: &Context) -> Vec<Signal> {
-    type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
+    type Workload<'a> = (&'a str, &'a str, &'a str, &'a str, bool);
     let mut by_workload: BTreeMap<Workload, BTreeMap<&Outcome, BTreeSet<u64>>> = BTreeMap::new();
     for (job, outcome) in settled(context) {
         let Some(run) = job.run else {
             continue;
         };
-        if is_control(job)
-            || outcome.admitted_stop().is_some()
+        if outcome.admitted_stop().is_some()
             || outcome.is_held()
             || outcome.domain == Some(Domain::Chaos)
         {
             continue;
         }
+        let control = is_control(job);
         by_workload
-            .entry((&job.campaign, &job.profile, &job.build, &job.variant))
+            .entry((
+                &job.campaign,
+                &job.profile,
+                &job.build,
+                &job.variant,
+                control,
+            ))
             .or_default()
             .entry(outcome)
             .or_default()
             .insert(run);
     }
     let mut signals = Vec::new();
-    for ((campaign, profile, build, variant), outcomes) in by_workload {
-        if outcomes.len() < 2 {
+    for ((campaign, profile, build, variant, control), outcomes) in by_workload {
+        if outcomes.len() < 2 || control && !outcomes.keys().any(|outcome| outcome.is_pass()) {
             continue;
         }
         let domain = outcomes
@@ -535,12 +548,20 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
             .map(|(outcome, runs)| format!("{} in runs {}", outcome.label, list(runs)))
             .collect::<Vec<_>>()
             .join("; ");
+        let (title, meant) = if control {
+            (
+                format!("control {profile} passed under one seed and failed under another"),
+                "a control has to fail, so its pass was not meant; ",
+            )
+        } else {
+            (format!("{profile} changes outcome with the seed"), "")
+        };
         signals.push(signal(
             severity,
             domain,
             "seed-sensitive",
-            format!("{profile} changes outcome with the seed"),
-            format!("campaign {campaign}, build {build}, variant {variant}: {detail}"),
+            title,
+            format!("{meant}campaign {campaign}, build {build}, variant {variant}: {detail}"),
             vec![serde_json::json!([campaign, profile, build, variant]).to_string()],
         ));
     }
@@ -581,8 +602,8 @@ fn undersized_counts(context: &Context) -> Vec<Signal> {
 
 /// Dedicated detectors report findings minted on `job.outcome_attempt()`,
 /// violations, held outcomes, and admitted stops. A finding covers the
-/// attempt it names. A control ([`is_control`]) that ended `unsuccessful`
-/// raises nothing here, unless its run [caught nothing](caught_nothing).
+/// attempt it names. A control that ended as it has to ([`planted`]) raises
+/// nothing here.
 fn outcomes(context: &Context) -> Vec<Signal> {
     let mut groups: BTreeMap<(Domain, &Outcome), Vec<&Job>> = BTreeMap::new();
     for (job, outcome) in settled_or_waiting(context) {
@@ -592,9 +613,8 @@ fn outcomes(context: &Context) -> Vec<Signal> {
         let found = job
             .outcome_attempt()
             .is_some_and(|row| row.finding.is_some() && row.finding == row.attempt);
-        let planted = is_control(job) && outcome.is_unsuccessful() && !caught_nothing(outcome);
         let covered = found
-            || planted
+            || planted(job, outcome)
             || outcome.is_violation()
             || outcome.is_held()
             || outcome.admitted_stop().is_some();

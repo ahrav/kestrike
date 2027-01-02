@@ -112,13 +112,15 @@ attempts are listed of a history that is not whole, and `?/3` that the
 history is unavailable.
 
 `campaign calibrate` runs faulty controls that have to fail, and two of
-them, `cluster-late-leak` and `cluster-version-end`, end `unsuccessful`
-where their plant works. So a control that ended `unsuccessful` is no
-warning here, and one that ends otherwise at its next run is no seed
-change. A control whose run caught nothing keeps its warning: it ends
-`unsuccessful` because `the control's plant met no check` or `the control's
-plant took no effect`. One that ends so under any other rule than its own is
-silent here: the verdict of `calibrate` alone tells of it.
+them end `unsuccessful` where their plant works: `cluster-late-leak` under
+`a healed owner kept the resources of finished work`, and
+`cluster-version-end` under `a key's version counter reached its end`. So
+each of the two is no warning here under its own rule, and a control that
+fails in two ways under two seeds is no seed change. Every other control
+that ended `unsuccessful` keeps its warning, as one whose plant met no check
+or took no effect does, and so does a control that passed under one seed and
+failed under another. One that passed in each of its runs is silent here:
+the verdict of `calibrate` alone tells of it.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`

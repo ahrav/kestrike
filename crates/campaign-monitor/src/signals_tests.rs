@@ -911,8 +911,8 @@ fn simulator_faults_and_campaign_outcomes_are_critical() {
 
 /// A calibration settles two planted controls `unsuccessful` and passes, and
 /// a run of the profile it calibrates then fails under the rule of one.
-/// Rejects a warning that counts a planted failure, and one that drops every
-/// control, a host fault among them.
+/// Rejects a warning that counts a planted failure, a rule whose words are not
+/// the supervisor's, and a silence over every control, a host fault among them.
 #[test]
 fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     let failed = |id: &str, profile: &str, class: &str, campaign: &str, rule: &str| {
@@ -923,8 +923,14 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
         row["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
         row
     };
-    let leak = "a healed owner kept the resources of fini";
-    let version = "a key's version counter reached its end";
+    let declared = |rule: &'static str| {
+        let supervisor =
+            include_str!("../../campaign-supervisor/src/campaign/calibration/controls.rs");
+        assert!(supervisor.contains(&format!("= \"{rule}\";")), "{rule}");
+        &rule[..rule.len().min(41)]
+    };
+    let leak = declared("a healed owner kept the resources of finished work");
+    let version = declared("a key's version counter reached its end");
     let planted = [
         failed("k", "cluster-late-leak", "control", "calibration", leak),
         failed(
@@ -960,28 +966,77 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
-/// A control whose plant met no check, or took no effect, caught nothing: the
-/// rule of its run says so in the words of the supervisor. Rejects silence for
-/// each `unsuccessful` control, with which such a run ends a `check` at 0, and
-/// words that the supervisor does not write.
+/// A control that ends `unsuccessful` and not under its own rule did not do
+/// what it is there for: its plant met no check or took no effect, its summary
+/// names no rule or the rule of another control, or it has to end in a
+/// violation. Rejects silence for each `unsuccessful` control, for each but the
+/// runs that caught nothing, and for either rule under any control: with each,
+/// such a run ends a `check` at 0.
 #[test]
-fn a_control_that_caught_nothing_keeps_its_service_warning() {
-    let supervisor = include_str!("../../campaign-supervisor/src/campaign/calibration/controls.rs");
-    for rule in [
-        "the control's plant met no check",
-        "the control's plant took no effect",
+fn a_control_that_ends_under_another_rule_than_its_own_keeps_its_service_warning() {
+    let leak = Some("a healed owner kept the resources of fini");
+    let version = Some("a key's version counter reached its end");
+    for (profile, rule) in [
+        (
+            "cluster-version-end",
+            Some("the control's plant met no check"),
+        ),
+        (
+            "cluster-version-end",
+            Some("the control's plant took no effect"),
+        ),
+        ("cluster-version-end", Some("the control met no check")),
+        ("cluster-version-end", leak),
+        ("cluster-version-end", None),
+        ("cluster-late-leak", version),
+        ("cluster-wrong-owner", version),
     ] {
-        assert!(supervisor.contains(&format!("= \"{rule}\";")), "{rule}");
-        let mut missed = job("v", "cluster-version-end", 1, "unsuccessful", None);
+        let mut missed = job("v", profile, 1, "unsuccessful", None);
         missed["class"] = json!("control");
         missed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
         let signals: Vec<_> = detect(&snapshot(json!({"jobs": [missed]})), &[])
             .into_iter()
             .map(|signal| (signal.severity, signal.domain, signal.title))
             .collect();
-        let title = format!("unsuccessful: {rule} in 1 job(s)");
-        assert_eq!(signals, [(Severity::Warning, Domain::Service, title)]);
+        let named = rule.map(|rule| format!(": {rule}")).unwrap_or_default();
+        let title = format!("unsuccessful{named} in 1 job(s)");
+        assert_eq!(
+            signals,
+            [(Severity::Warning, Domain::Service, title)],
+            "{profile}"
+        );
     }
+}
+
+/// A control that passes under seed 71 and ends in its violation under seed 72
+/// passed where it had to fail, and no other signal says so. Rejects silence
+/// for each control, and words that give the service an outcome that its seed
+/// changes.
+#[test]
+fn a_control_that_passes_under_one_seed_keeps_a_warning_of_that_pass() {
+    let ended = |id: &str, run: u64, end: &str| {
+        let mut row = job(id, "cluster-wrong-owner", run, end, None);
+        row["class"] = json!("control");
+        row["campaign"] = json!("calibration");
+        row["seed"] = json!(70 + run);
+        row
+    };
+    let jobs = [ended("a", 1, "pass"), ended("b", 2, "violation")];
+    let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
+        .into_iter()
+        .map(|signal| (signal.severity, signal.domain, signal.title, signal.detail))
+        .collect();
+    assert_eq!(
+        signals,
+        [(
+            Severity::Warning,
+            Domain::Service,
+            "control cluster-wrong-owner passed under one seed and failed under another".to_owned(),
+            "a control has to fail, so its pass was not meant; campaign calibration, build b1, \
+             variant v1: pass in runs 1; violation in runs 2"
+                .to_owned()
+        )]
+    );
 }
 
 /// A control's plant takes no effect under the first seed, so the operator
