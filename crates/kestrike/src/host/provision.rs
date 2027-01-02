@@ -18,7 +18,9 @@
 //!   directory, where that configuration's owner and its supervisor write those entries, and a path at or
 //!   below such a directory's store directory, which that configuration's reset empties; the lock's own
 //!   name, in any ASCII case, in every directory but the state directory, where it is an entry of the
-//!   owner's, since a file under it would tell its own directory as a state directory; in the host's
+//!   owner's, since a file under it would tell its own directory as a state directory; a file in a
+//!   directory, other than the state directory, that holds an entry a store laid, or
+//!   that cannot be listed; in the host's
 //!   device lock directory, a name that the owners' budget table takes for an entry or for a file beside
 //!   one (`OwnerBudgets::scans` of the bind module, the table's own rule of names), since a start's scan
 //!   of the table unlinks such an entry once it reads its owner as ended; one that stands
@@ -29,7 +31,13 @@
 //!   judged; and a key file's name that its directory cannot hold with the staging suffix behind it, looked
 //!   up through a descriptor of that directory as the key file's write stages it: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
-//!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
+//!   paths stay as they were admitted. NOT KEPT on the input that
+//!   `host::provision::tests::an_empty_store_directory_under_another_name_tells_nothing_and_its_reset_removes_the_key_file`
+//!   plays, which gives the directory its second name by a rename and makes no mount. Another
+//!   configuration's store directory that holds no entry, as one whose open ended ahead of its first record
+//!   or one that a reset emptied is, is told under another name by nothing: a file in it is admitted, `init`
+//!   writes a key file there, and that configuration's reset removes it.
+//!   The places are judged once, here: the admission holds the state
 //!   directory and, where one stands, the store directory by a descriptor each, and a reset compares the
 //!   directory under the store's name with the held one ahead of its first removal: where a store directory
 //!   stood at the admission, a reset that finds another one under the name removes nothing. While the
@@ -77,11 +85,19 @@
 //!   was made yet: a bind that makes the lock's file where none stands sweeps the staging names of its
 //!   directory and looks at its mappings entry, and nothing it reads tells it of a path this configuration
 //!   admitted. A key file admitted under a name that owner or its supervisor writes can then be replaced
-//!   ahead of this configuration's next command, which is the first to refuse the place. Two places the
-//!   admission does not see as they stand. Another configuration's store directory is told by its name
-//!   beside that configuration's lock file, where the own one is told by identity: a mount that shows that
-//!   store directory under another name shows neither the name nor the lock's file, a file under it is
-//!   admitted, and that configuration's reset removes it. And the lock's own name is refused by its ASCII
+//!   ahead of this configuration's next command, which is the first to refuse the place. Another
+//!   configuration's store directory is told in two ways, where the own one is told by identity: at or
+//!   below it by its name beside that configuration's lock file, and under whatever name a path or a mount
+//!   shows it by what the store laid in it. The file's own directory is listed once, through the descriptor
+//!   the walk left of it, and an entry under a record's name by the store's own rule of names
+//!   (`store_record` of the soak module: the keyed records, the label record and the watermark) or under
+//!   such a record's staging name refuses the place ([`laid`]), as a listing that fails does; a private
+//!   directory that holds a file under such a name beside the key file is refused with it. No directory
+//!   above the file's own is listed: a file below a store directory that a mount shows under another name
+//!   is admitted, and that configuration's reset then ends, with nothing removed, on the entry of its store
+//!   directory that is no regular file, the directory the file stands in or one above it, until that
+//!   directory is moved out of the store directory. One place the admission does not see as it stands:
+//!   the lock's own name is refused by its ASCII
 //!   case variants, while the premise of no case folding is the state directory's alone: in a keys
 //!   directory apart from it that folds names beyond ASCII, a name the directory reads as the lock's is
 //!   admitted while no entry stands under the lock's name, `init` writes the key file there, and each later
@@ -195,14 +211,14 @@ use crate::bind::{
     HOST_KEY_NAME, HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings,
     MappingsError, NvmeBinding, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
     Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach,
-    private_canonical_outside_proc, sweep,
+    private_canonical_outside_proc, staged_record, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError, Content, verify};
 use crate::failover::identity::{Generation, Incarnation, Split};
 use crate::net::KEY_LEN;
-use crate::soak::store::{STORE_DIR, emptied_with};
+use crate::soak::store::{STORE_DIR, emptied_with, store_record};
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -289,6 +305,13 @@ enum Unplaced {
     /// configuration's next admission and to every other configuration's. A key file that stands under
     /// the name is refused with one that does not, and is admitted under another name.
     LockName(Place),
+    /// The file's directory holds this entry, under a name that a store lays in its own directory
+    /// ([`laid`]): the directory is a store directory, under whatever name a path or a mount shows it, and
+    /// a reset of that store's configuration removes each regular file of it.
+    Laid(Place, OsString),
+    /// The file's directory cannot be listed, with the directory and the listing's error: nothing says
+    /// whether a store laid its records there.
+    Unlisted(Place, PathBuf, String),
     /// The file stands at or below the store directory, whose every regular file a reset removes.
     Store(Place),
     /// The file stands in the host's device lock directory under a name that the owners' budget table takes
@@ -365,6 +388,19 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} is the owner lock's name, {LOCK_NAME:?}, which tells a state directory wherever an entry stands under it, so no file of a configuration carries it"
+                )
+            }
+            Self::Laid(place, entry) => {
+                write!(
+                    f,
+                    "the directory of {place} holds the entry {entry:?}, under a name that a store lays in its own directory, which tells a store directory under whatever name shows it, and a reset of that store's configuration removes each file beside its records; give {place} a directory of its own"
+                )
+            }
+            Self::Unlisted(place, dir, error) => {
+                write!(
+                    f,
+                    "the directory of {place}, {}, cannot be listed ({error}), so nothing says whether a store laid its records there",
+                    dir.display()
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -468,6 +504,13 @@ fn reserved(name: &OsStr) -> bool {
     let spelled = name.as_bytes();
     let plain = spelled.is_ascii() && !spelled.ends_with(b".") && !spelled.ends_with(b" ");
     !plain || entry(name) || check_record_name(name).is_err()
+}
+
+/// Whether `name` is one a store lays in its own directory: a record's name by the store's own rule of
+/// names ([`store_record`]), the keyed records, the label record and the watermark, or such a record's
+/// staging name, which the store's write links beside the record.
+fn laid(name: &[u8]) -> bool {
+    store_record(name) || staged_record(name).is_some_and(store_record)
 }
 
 /// What the admission holds each entry of a path to: the identities of the state directory and of the store
@@ -576,7 +619,10 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// store directory that an owner's open makes between that read and this walk is not compared here. A reset
 /// holds each entry of the store directory it empties against both files by identity, whenever that
 /// directory was made.
-/// Another configuration's store directory is told by its name beside that configuration's lock file. The
+/// Another configuration's store directory is told by its name beside that configuration's lock file,
+/// and under whatever name shows it by an entry that a store laid in the file's own directory
+/// ([`laid`]), read in one listing through the held descriptor; a listing that fails refuses the place.
+/// The
 /// lock's own name, in any ASCII case, is refused in every directory but the state directory, where it is an
 /// entry of the owner's: an entry under it tells a state directory, so a file admitted under it would
 /// tell its own directory as one. The look for another configuration's lock file is made only for a name
@@ -669,6 +715,18 @@ fn placed(
         let (holder, within) = held(holds).map_err(|_| unread(holds))?;
         if within != state && locked(&holder).map_err(|_| unread(holds))? {
             return Err(Unplaced::Elsewhere(place));
+        }
+    }
+    // A store lays its records in its own directory, and what it laid tells that directory under whatever
+    // name a path or a mount shows it. The entries are read once, through the descriptor the walk left
+    // of the file's directory, and a listing that fails refuses the place.
+    if !own {
+        let told = match parent.names_where(laid) {
+            Ok(told) => told,
+            Err(error) => return Err(Unplaced::Unlisted(place, above, error.to_string())),
+        };
+        if let Some(record) = told.into_iter().min() {
+            return Err(Unplaced::Laid(place, record));
         }
     }
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
@@ -1023,7 +1081,8 @@ impl Provision {
     /// remove; for the configuration and then for the key file, `Path`,
     /// `Staging`, `Above`, `LockName`, `Budget`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
     /// `Entry`,
-    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through` and `Link`;
+    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Unlisted` or `Laid`,
+    /// `Through` and `Link`;
     /// for the key file, `Unstaged`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;

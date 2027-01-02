@@ -3370,3 +3370,191 @@ pub(crate) fn reset(config: &Config, files: &Path, host: &Host, lock: &mut Owner
     let removed = provision.reset(lock);
     removed.unwrap_or_else(|refused| panic!("reset: {refused}"));
 }
+
+/// The mode and the two times of change of `dir` itself and of each entry of it, with the entry's name and
+/// its bytes, in name order: what a write, a removal, or an entry that was made and removed again would
+/// change. The time of the last read is left out, since a listing may move it.
+fn stamped(dir: &Path) -> Vec<(OsString, u32, [i64; 4], Vec<u8>)> {
+    let times = |entry: &fs::Metadata| {
+        let (changed, moved) = (entry.mtime_nsec(), entry.ctime_nsec());
+        [entry.mtime(), changed, entry.ctime(), moved]
+    };
+    let own = fs::metadata(dir).unwrap();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let meta = entry.metadata().unwrap();
+            let bytes = match meta.is_file() {
+                true => fs::read(entry.path()).unwrap(),
+                false => Vec::new(),
+            };
+            (entry.file_name(), meta.mode(), times(&meta), bytes)
+        })
+        .collect();
+    entries.sort();
+    entries.insert(
+        0,
+        (OsString::from("."), own.mode(), times(&own), Vec::new()),
+    );
+    entries
+}
+
+/// A reset of `other`, another configuration with a store directory of one record: the count of entries it
+/// removed.
+fn reset_of(other: &Rig) -> Result<usize, String> {
+    let store = other.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let (provision, _) = other.provision();
+    let ended = provision.reset(&mut other.lock());
+    fs::remove_dir(&store).unwrap();
+    ended
+}
+
+/// The sentence of a place whose directory holds `entry`, a name that a store lays.
+fn laid_words(place: &str, entry: &str) -> Option<String> {
+    Some(format!(
+        "the directory of {place} holds the entry {entry:?}, under a name that a store lays in its own \
+         directory, which tells a store directory under whatever name shows it, and a reset of that store's \
+         configuration removes each file beside its records; give {place} a directory of its own"
+    ))
+}
+
+/// PLACES-BEFORE-LOCK: another configuration's store directory is told by what the store laid in it,
+/// whatever name shows the directory. A mount shows such a directory under a second name while the first
+/// stands; a host that grants a case no mount gives the second name by a rename, which keeps the
+/// directory's device and inode numbers, and the admission reads the directory's entries through its
+/// descriptor and not its name. An admission that told a store by its name and the lock beside it alone
+/// would admit the key file and the configuration under that second name, `init` would write the key file
+/// there, and the other configuration's reset would remove it. Both places are refused with the record
+/// named, at a first run and at a second, and no entry, byte, mode or time of change of either directory
+/// differs behind them; the other configuration's reset then removes its own record and nothing else
+/// stood there. Each name the store's rule takes refuses a private directory, a staging name among them,
+/// and the same directory with names beside that rule is admitted.
+#[test]
+fn a_directory_that_holds_a_store_s_records_is_refused_under_whatever_name_shows_it() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let host = Host::system();
+    let store = other.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let (theirs, _) = other.provision();
+    let shown = rig.files.path("shown");
+    fs::rename(&store, &shown).unwrap();
+    let (path, config) = rig.configured("owner.conf", &shown.join("principals.1"), &[]);
+    let refused = |at: &Path| {
+        let refused = Provision::admitted(at, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let before = (stamped(&shown), rig.entries());
+    for run in ["a first run", "a second run"] {
+        let keys = laid_words("the principal key file", "watermark");
+        assert_eq!(refused(&path), keys, "{run}");
+        let configured = laid_words("the configuration", "watermark");
+        assert_eq!(refused(&shown.join("owner.conf")), configured, "{run}");
+        let after = (stamped(&shown), rig.entries());
+        assert_eq!(after, before, "{run}: a refusal writes nothing");
+    }
+    // The directory under the store's name again, where the mount's other side shows it throughout.
+    fs::rename(&shown, &store).unwrap();
+    assert_eq!(theirs.reset(&mut other.lock()), Ok(1));
+    assert_eq!(
+        listed(&store),
+        [],
+        "the record went, and nothing else stood"
+    );
+
+    let apart = Scratch::new("provision-no-store");
+    let keys = apart.path("principals.1");
+    let (path, config) = rig.configured("apart.conf", &keys, &[]);
+    let refused = || {
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    for name in ["watermarks", "label.1", "shard-x", "principals.1"] {
+        fs::write(apart.path(name), b"no record of a store").unwrap();
+    }
+    assert_eq!(refused(), None, "names beside the store's rule");
+    for record in [
+        "watermark",
+        "label",
+        "shard-1",
+        "replacement-1",
+        "standbys-1",
+        "volume-vol-0123456789abcdef0",
+        "page-1-2",
+        "watermark.tmp",
+        "shard-1.TMP",
+    ] {
+        fs::write(apart.path(record), b"").unwrap();
+        let before = stamped(&apart.path(""));
+        let words = laid_words("the principal key file", record);
+        assert_eq!(refused(), words, "{record}");
+        assert_eq!(stamped(&apart.path("")), before, "{record}");
+        fs::remove_file(apart.path(record)).unwrap();
+        assert_eq!(refused(), None, "{record} removed");
+    }
+}
+
+/// NOT KEPT of PLACES-BEFORE-LOCK, the one case: another configuration's store directory that holds no
+/// entry, as one whose open ended ahead of its first record or one that a reset emptied, under a second
+/// name. Nothing stands there that a store laid, so nothing tells the directory: the key file is admitted,
+/// `init` writes it, and that configuration's reset removes it.
+#[test]
+fn an_empty_store_directory_under_another_name_tells_nothing_and_its_reset_removes_the_key_file() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let store = other.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    let (theirs, _) = other.provision();
+    let shown = rig.files.path("shown");
+    fs::rename(&store, &shown).unwrap();
+    let keys = shown.join("principals.1");
+    let (path, config) = rig.configured("owner.conf", &keys, &[]);
+    let provision = Provision::admitted(&path, &config, &Host::system());
+    let provision = provision.expect("nothing tells the empty store directory");
+    assert_eq!(provision.written(&rig.lock(), HOST, draws()), Ok([true; 3]));
+    assert!(fs::exists(&keys).unwrap(), "init wrote the key file");
+    fs::rename(&shown, &store).unwrap();
+    assert_eq!(theirs.reset(&mut other.lock()), Ok(1));
+    assert_eq!(listed(&store), [], "that reset removed the key file");
+}
+
+/// PLACES-BEFORE-LOCK: a directory whose entries cannot be listed tells nothing of what a store laid in
+/// it, so a place there is refused with the directory's path and the listing's error, at a first run and
+/// at a second, with another
+/// configuration's reset between them, and nothing is written. An admission that took a failed listing
+/// for an empty one would admit a key file beside a store's records. The same directory with its read bit
+/// is admitted.
+#[test]
+fn a_directory_whose_entries_cannot_be_listed_is_refused_ahead_of_the_lock() {
+    if crate::bind::fixture::euid() == 0 {
+        return crate::bind::fixture::not_run("root lists a directory whatever its mode");
+    }
+    let (rig, other) = (Rig::new(), Rig::new());
+    let host = Host::system();
+    let apart = Scratch::new("provision-unlisted");
+    let dir = fs::canonicalize(apart.path("")).unwrap();
+    let (path, config) = rig.configured("owner.conf", &apart.path("principals.1"), &[]);
+    let refused = || {
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    assert_eq!(refused(), None, "the directory with its read bit");
+    let mode = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o300);
+    let before = (fs::metadata(&dir).unwrap().mtime_nsec(), rig.entries());
+    let unlisted = Some(format!(
+        "the directory of the principal key file, {}, cannot be listed ({}), so nothing says whether a \
+         store laid its records there",
+        dir.display(),
+        io::Error::from_raw_os_error(libc::EACCES)
+    ));
+    assert_eq!(refused(), unlisted, "a first run");
+    assert_eq!(reset_of(&other), Ok(1));
+    assert_eq!(refused(), unlisted, "a second run");
+    let after = (fs::metadata(&dir).unwrap().mtime_nsec(), rig.entries());
+    assert_eq!(after, before, "a refusal writes nothing");
+    mode(0o700);
+    assert_eq!(stamped(&dir).len(), 1, "no entry was made");
+}
