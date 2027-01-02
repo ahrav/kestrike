@@ -6921,7 +6921,7 @@
    "region": [{"section": "## Deployment"}, {"after": "The commands stand in two blocks."}, {"before": "The directory file takes another order"}],
    "order": ["Here and below, each path written in the place of a placeholder is absolute and quoted for the shell.",
              "Each first block, here and on the way back below, makes `$capture`, a fresh file that its maker alone can read, for the standard error of its `verdict`: a line of an earlier build can quote a value of the configuration file.",
-             "Remove that file once the run is recorded as [Commands](#commands) states.",
+             "Record and route that file as [Commands](#commands) states: a stream that is withheld stays whole, unread and private for `{escalation_security}`, and nobody removes it for having recorded the run.",
              "capture=$(mktemp) && { sudo -u kestrike-reconciler <the new file> verdict --config \"$config.new\"; echo \"verdict $?\"; } 2> \"$capture\" ```",
              "Go on only behind a line `verdict 0` or `verdict 5`.",
              "capture=$(mktemp) && { sudo -u kestrike-reconciler <the kept copy> verdict --config \"$config.kept\"; echo \"verdict $?\"; } 2> \"$capture\" ```",

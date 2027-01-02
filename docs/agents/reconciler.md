@@ -6459,8 +6459,10 @@ fails and makes no change behind it. Here and below, each path written in
 the place of a placeholder is absolute and quoted for the shell. Each first
 block, here and on the way back below, makes `$capture`, a fresh file that
 its maker alone can read, for the standard error of its `verdict`: a line
-of an earlier build can quote a value of the configuration file. Remove
-that file once the run is recorded as [Commands](#commands) states. The
+of an earlier build can quote a value of the configuration file. Record
+and route that file as [Commands](#commands) states: a stream that is
+withheld stays whole, unread and private for `{escalation_security}`, and
+nobody removes it for having recorded the run. The
 first block makes points 1 to 3 and changes no file that a unit names. Its
 first test goes on only over a file of format 1, so that an entry behind
 the rename writes nothing over the kept copy:
