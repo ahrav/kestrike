@@ -15,13 +15,15 @@ the programs that ask one with no hosted runtime over it. A turn's
 unwind, which asks no supervisor and parks no thread, changes no action,
 as before.
 
-This replaces two clauses of the decision of 2027-01-01 that opens "A
-controller's containment asks for SIGINT, SIGHUP and SIGQUIT to be
+This replaces three passages of the decision of 2027-01-01 that opens
+"A controller's containment asks for SIGINT, SIGHUP and SIGQUIT to be
 ignored ahead of its exchange": its item "One site for both
-supervisors" under "Weighed and not taken", which is taken here, and its
+supervisors" under "Weighed and not taken", which is taken here; its
 sentence that the rule starts at a change and not at the containment's
 notice, "which the runtime tells its callers ahead of the supervisor's
-call". That entry keeps its words.
+call"; and its sentences that a change which the host turns down leaves
+that signal's action as it stood, which the paragraph on such a change
+below answers. That entry keeps its words.
 
 The invariant: WAKE FIRST, THEN HOLD of `contained.rs` keeps every word
 and gains the order ahead of it. The setting waits for nobody, so no

@@ -13,7 +13,9 @@
 //! each run a `serve` to its end over `c_client/scripted.c`, a stand-in for
 //! the library whose start answers with no runtime behind it, and the hold's
 //! case runs one to its hold behind a stop that the stand-in reports as
-//! contained. The two peers' case reads from the stand-in what the start of
+//! contained. The contained start's case runs the service and the reload host,
+//! each to its hold behind a start that the stand-in answers as contained.
+//! The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
 //! stand-in's script gives. The exercise's case, the sessions' case, the
