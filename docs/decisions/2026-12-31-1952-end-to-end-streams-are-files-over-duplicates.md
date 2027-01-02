@@ -32,3 +32,16 @@ the program's body over the cases' double in a child of its own, with
 descriptor 1 open for reading alone, then under `load` with descriptor 2
 open for reading alone, then with descriptor 1 closed. No run with a
 hosted client on a device was made for this entry.
+
+**Amended 2027-01-02.** Of the limits above, the clause "The driver's
+lines of the load's progress go through the standard library's handle of
+standard error, as a best effort that the driver's text states" does not
+hold in the tree that joins main, and this stands in its place. The
+thread that runs the load writes no line of the load's progress: the
+driver forms each line there and hands it to its writer, the thread
+`load-progress` (`Progress` of
+`crates/kestrike-tools/src/tools/measure_drive/driver.rs`), which writes
+it to a duplicate of standard error of its own, as a best effort that the
+driver's text states. The program's two streams take none of those lines.
+Reason: this entry was written on a branch that main had not joined, and
+on main the driver hands its lines to that writer.
