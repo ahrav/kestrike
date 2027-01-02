@@ -851,12 +851,12 @@ Beside this step: [what the code does](#the-code-at-step-1).
   The stop on a build without the closed-end rule: where the earlier artifact, a build of either list or a digest
   that a fresh host of the zone reports is not shown to carry the rule that What the code does states for a
   followed suffix, the procedure ends here the same way, with no `Rollback` sent and no host moved outside the
-  gate. A build that is not shown to carry the rule counts as one without it. The read that shows it:
-  `TBD - BLOCKS EXECUTION`. The rule stands whole from the commit `66a48c888c`. The commit says where the rule came
+  gate. A build that is not shown to carry the rule counts as one without it. The read that shows it
+  finds the rule in the source of the build's commit. The rule stands whole from the commit `66a48c888c`. The commit says where the rule came
   in and shows it for no build: a later revision can have taken the rule out, and a build can come from a tree with
   changes that no commit holds. The showing is about the exact build, whose digest is bound to sources that hold
   the rule; the read that binds the two is the one that
-  [RB-activation](RB-activation.md) step 11 marks `TBD - BLOCKS EXECUTION`. This stop reads the builds and no shard record, so it holds whatever suffix a record holds
+  [RB-activation](RB-activation.md) step 11 states. This stop reads the builds and no shard record, so it holds whatever suffix a record holds
   at the read. Each later read of this step's stops, ahead of a send, a renewal, a `Resume` and a host's move
   outside the gate, applies this stop again.
   The stop on a build without the single-reach window rule, while a stored shard record of the zone, by the listing
