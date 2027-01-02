@@ -138,10 +138,14 @@ no item is asked for: the request for the table's description failed, or
 its reply does not open with the table's name or holds no TableId of 32
 hexadecimal digits in groups of 8, 4, 4, 4 and 12. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
-key as written, in the table whose TableId the `instance:` line prints:
-the reply holds its consumed capacity under the table's
+key as written, in the table that stood under the name at the item's
+request: the reply holds its consumed capacity under the table's
 name and no item, and the strongly consistent read shows that no item
-stands under the key there. `item unreadable` leaves the record unread as well:
+stands under the key there. The reply names no table instance: the
+`instance:` line is of another request. A second read can show that the
+name has more than one, and neither two equal nor two different lines tell
+which table answered an item's request.
+`item unreadable` leaves the record unread as well:
 the reply does not open with the table's name, as the output for an HTTP
 200 with an empty or a cut body does not, or it is not, behind that name,
 the one line of the key entered, a version, a value and a 16-byte write ID
@@ -256,7 +260,8 @@ active volume or a standby equal to the owner.
 Behind that line the command prints two lines more, `kestrike-record:
 cause:` and `kestrike-record: remedy:`, where the value's own bytes show one
 of five things, tried in this order: the value decodes without a last line
-feed; it is base64 text whose bytes open with a record's magic; it is
+feed; it is base64 text whose bytes open with a record's magic, on one line
+or in the lines of 76 columns that `base64` writes by itself; it is
 hexadecimal text whose bytes open with a record's magic; it opens with the
 magic of another kind than the key's; or it opens with the kind's magic,
 holds its format field and was refused as Length or Version, where the

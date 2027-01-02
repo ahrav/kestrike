@@ -1284,8 +1284,9 @@ request: record that line with the decode as well. Hold it to the `TableId`
 in the line `store table ... opened` of the zone's running reconciler
 ([the reconciler guide](../../agents/reconciler.md#configuration-file)
 states the line, and step 3 of [RB-control-plane](RB-control-plane.md) reads
-it from the unit's journal). Equal, the reply behind the line is of the
-zone's store. Another `TableId` is another table under that name, as one of
+it from the unit's journal). Equal, the table described is the zone's store;
+the reply behind the line names no table instance, as the rule for `no item:`
+below states. Another `TableId` is another table under that name, as one of
 another account or Region, or a restored copy: take every reply behind it,
 `no item:` among them, as a record that cannot be read, set the three values
 right and read again. A key
@@ -1437,12 +1438,19 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written, in the table whose `TableId` the `instance:` line prints. The lines
-beside it are the same where the three values lead to an empty table of the
-same name, in another account for example, so the `instance:` line is the
-proof of the place: where it holds the `TableId` of the running reconciler's
-line `store table ... opened`, a step that states a rule for that absence
-follows it. A decoded record proves no place: a restored copy of the table
+written, in the table that stood under the name at the item's request. The
+reply names no table instance: the `instance:` line is of another request. A
+second read can show that the name has more than one, and neither two equal
+nor two different lines tell which table answered an item's request. The lines
+beside `no item:` are the same where the three values lead to an empty table of the
+same name, in another account for example, so hold the `instance:` line to the
+running reconciler's line `store table ... opened`. Where it holds the same
+`TableId`, the name stood for the zone's table when the tool had it described,
+and a step that states a rule for that absence follows it. This check does not
+see a table that was deleted and made or restored anew under that name around
+the read: where somebody is at such work, or was since the reconciler wrote its
+line, take the reply as a record that cannot be read. A decoded record proves
+no place: a restored copy of the table
 keeps its bytes, `namespace:` among them. Under another `TableId`, and in every
 other step, take the reply as a record that cannot be read. The scan of
 [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 and the capture of

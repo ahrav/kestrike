@@ -343,6 +343,11 @@ fn carried(name: &str, value: &[u8]) -> String {
     )
 }
 
+const BASED_SHARD: &str = "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of \
+                           a shard record\n";
+const DECODE_IT: &str = "kestrike-record: remedy: pass the text through base64 -d ahead of the command, as the example \
+                         of kestrike-record --help does\n";
+
 fn based(bytes: &[u8]) -> Vec<u8> {
     const SYMBOLS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = Vec::new();
@@ -367,30 +372,18 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     let length = |len: usize| {
         format!("kestrike-record: the {len} bytes do not decode as the record of shard#7: Length\n")
     };
-    let decode_it = "kestrike-record: remedy: pass the text through base64 -d ahead of the command, as the example of \
-                     kestrike-record --help does\n";
     let mut fed = record.clone();
     fed.push(b'\n');
     let mut based_line = based(&record);
     based_line.push(b'\n');
     let cases = [
-        (
-            based(&record),
-            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a shard \
-             record\n",
-            decode_it,
-        ),
-        (
-            based_line,
-            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a shard \
-             record\n",
-            decode_it,
-        ),
+        (based(&record), BASED_SHARD, DECODE_IT),
+        (based_line, BASED_SHARD, DECODE_IT),
         (
             based(&volume),
             "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a volume \
              record\n",
-            decode_it,
+            DECODE_IT,
         ),
         (
             fed,
@@ -410,6 +403,56 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
         &decode(&["shard#7"], &plain),
         &length(plain.len()),
     );
+}
+
+/// The remedy of base64 text stands for the lines that `base64` writes by itself: 76 symbols in each but the last,
+/// and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other widths.
+#[test]
+fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
+    let record = shard_record().encode();
+    let lines = |bytes: &[u8], widths: &[usize]| {
+        let flat = based(bytes);
+        let mut rest = flat.as_slice();
+        let cut = widths.iter().map(|&width| rest.split_off(..width).unwrap());
+        let text = cut.collect::<Vec<_>>().join(&b'\n');
+        assert!(rest.is_empty(), "premise: the lines hold the whole text");
+        text
+    };
+    let written = lines(&record, &[76, 76, 76, 76, 44]);
+    let ended = [&written[..], b"\n"].concat();
+    let emptied = [&ended[..], b"\n"].concat();
+    let mut broken = written.clone();
+    broken[77] = b'!';
+    let remedy = [BASED_SHARD, DECODE_IT].concat();
+    let cases = [
+        ("lines of 76", written, &remedy[..]),
+        ("a last line feed", ended, &remedy),
+        (
+            "a last line of 76",
+            lines(&record[..228], &[76; 4]),
+            &remedy,
+        ),
+        ("an empty line behind the text", emptied, ""),
+        ("a last line of 120", lines(&record, &[76, 76, 76, 120]), ""),
+        ("lines of 72", lines(&record, &[72, 72, 72, 72, 60]), ""),
+        (
+            "lines of 75 behind the first",
+            lines(&record, &[76, 75, 75, 75, 47]),
+            "",
+        ),
+        (
+            "a symbol outside the alphabet in the second line",
+            broken,
+            "",
+        ),
+    ];
+    for (case, value, hint) in cases {
+        let refusal = format!(
+            "kestrike-record: the {} bytes do not decode as the record of shard#7: Length\n{hint}",
+            value.len()
+        );
+        assert_refused(case, &decode(&["shard#7"], &value), &refusal);
+    }
 }
 
 #[test]
@@ -1646,6 +1689,41 @@ fn store_read_section(readme: &str) -> &str {
     let section = sections.nth(1).unwrap();
     assert!(sections.next().is_none());
     section.split("\n### ").next().unwrap()
+}
+
+/// The item's request names its table by the name alone, and its reply holds no `TableId`. It rejects a text that
+/// gives the reply to the table of the `instance:` line, in the help and in each of the README's two places, and one
+/// that calls that line the proof of the place.
+#[test]
+fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it() {
+    let readme = runbooks_readme();
+    let readme = store_read_section(&readme);
+    let miss = "and the key the read asked for";
+    let places = [
+        ("the help on a miss", HELP, miss, "`item unreadable`"),
+        ("README on a miss", readme, miss, "hold the"),
+        ("README on the line", readme, "journal). Equal,", "Another"),
+    ];
+    for (place, page, from, to) in places {
+        let words: Vec<&str> = page.split_whitespace().collect();
+        let page = words.join(" ").replace("`TableId`", "TableId");
+        let (_, behind) = page.split_once(from).expect(place);
+        let (said, _) = behind.split_once(to).expect(place);
+        for given in [
+            "in the table whose TableId the `instance:` line prints",
+            "the reply behind the line is of the zone's store",
+            "proof of the place",
+        ] {
+            assert!(
+                !said.contains(given),
+                "{place} gives the reply to the table described: {given}"
+            );
+        }
+        assert!(
+            said.contains("no table instance"),
+            "{place} leaves out that the reply names no table: {said}"
+        );
+    }
 }
 
 fn store_read_blocks(readme: &str) -> Vec<&str> {
