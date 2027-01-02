@@ -56,6 +56,12 @@ The cost is a build from nothing in each new checkout, for the lanes that
 build there, and a directory that stays when the checkout goes. No lane removes it: the guide says
 that the whole of `$HOME/.cache/kestrike-target` is a cache.
 
+This narrows one reason of the entry of 2026-12-06 that makes the whole plant
+store due behind a change of the lock file. It says that every `plants` lane
+of one user on one host builds in one target cache. That holds for the lanes
+of one checkout now. The runner still gets its copy of the `campaign`, since
+two of those lanes share the directory.
+
 **The summary.** `lane-summary report` holds a run to the checkout that
 prints it, ahead of every line of the run: by `commit.txt`, which a lane
 writes ahead of the build of what it tests, and for `quint` by the
