@@ -960,7 +960,7 @@ impl<P: Platform> Storage<P> {
                 }
                 MaintainStage::Headroom => {
                     let minimum = minima[stage as usize];
-                    self.headroom_stage(marks, (minimum, sampled), budget, report, removed);
+                    self.headroom_stage(marks, (minimum, sampled), budget, report, removed, None);
                 }
             }
             stage = stage.next();
@@ -1514,7 +1514,11 @@ impl<P: Platform> Storage<P> {
 
     /// `report.headroom.done` describes the final step. Where the removal refused the window's victim because an upload of
     /// its key is open, the stage is done and leaves `report.more_work` as it found it: the window names that victim again
-    /// at each call until the upload ends, and the owner rests ahead of it.
+    /// at each call until the upload ends, and the owner rests ahead of it. Where the same reading has the volume short of
+    /// units, the policy's hand takes the rest of that stage.
+    ///
+    /// `beside` holds the visits left to the hand for that turn: no window steps, and the turn ends once the units meet
+    /// their mark, so where the kept run alone is short the hand evicts nothing.
     #[inline(never)]
     fn headroom_stage(
         &self,
@@ -1523,6 +1527,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
+        beside: Option<usize>,
     ) {
         report.headroom.ran = true;
         #[cfg(test)]
@@ -1531,8 +1536,8 @@ impl<P: Platform> Storage<P> {
         }
         let left = self.maintain.left_short.load(Ordering::Relaxed);
         let asked = report.more_work;
-        let mut first = true;
-        let mut hand_left = HAND_PASS;
+        let mut first = beside.is_none();
+        let mut hand_left = beside.unwrap_or(HAND_PASS);
         loop {
             report.headroom.done = false;
             // The predicate is read under the selection hold, so an extent or a
@@ -1577,6 +1582,10 @@ impl<P: Platform> Storage<P> {
                     self.maintain.window().leave();
                 }
                 let admit = match read.admit() {
+                    Admit::Place(_) if beside.is_some() => match read.low_short() {
+                        true => Admit::Policy,
+                        false => Admit::Rest,
+                    },
                     Admit::Place(_) if read.low_short() && self.maintain.window().resting() => {
                         if first {
                             self.maintain.window().rested();
@@ -1614,7 +1623,19 @@ impl<P: Platform> Storage<P> {
             if let Some(stepped) = evicted.window {
                 self.window_step(stepped, &evicted, report, removed);
                 if evicted.commit == Some(Commit::Replacing) {
-                    report.more_work = asked;
+                    let units_short = report.domain.is_some_and(|domain| domain.low_short());
+                    let funded = budget.remaining() >= minimum;
+                    if units_short && funded && !self.closed().load(Ordering::Relaxed) {
+                        self.headroom_stage(
+                            marks,
+                            (minimum, sampled),
+                            budget,
+                            report,
+                            removed,
+                            Some(hand_left),
+                        );
+                    }
+                    (report.headroom.done, report.more_work) = (true, asked);
                     return;
                 }
                 let recorded = matches!(
