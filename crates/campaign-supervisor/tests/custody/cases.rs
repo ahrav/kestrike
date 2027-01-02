@@ -2467,6 +2467,7 @@ pub(crate) fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
 }
 
 pub(crate) use super::calibration::{
+    an_attempt_that_never_started_earns_no_lost_check,
     calibrated_controls_lost_attempt_and_two_fresh_replays_grant_scoped_capacity,
     lost_calibration_replay_reconciles_under_dispatch_and_preserves_dependencies,
     missing_controls_and_disagreeing_fresh_replays_preserve_explicit_verdicts,

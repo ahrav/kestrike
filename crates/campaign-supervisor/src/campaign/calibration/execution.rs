@@ -313,6 +313,12 @@ fn run_job(
     }
 }
 
+/// The number that the identity of `finished` ends with.
+pub(super) fn attempt_number(finished: &crate::record::Finished) -> Option<u64> {
+    let (_, number) = finished.attempt.as_str().rsplit_once('-')?;
+    number.parse().ok()
+}
+
 fn raw(
     store: &impl ReadStore,
     evidence: &CalibrationEvidence,
@@ -322,12 +328,7 @@ fn raw(
     {
         return Ok(None);
     }
-    let number = evidence
-        .finished
-        .attempt
-        .as_str()
-        .rsplit_once('-')
-        .and_then(|(_, n)| n.parse::<u64>().ok())
+    let number = attempt_number(&evidence.finished)
         .ok_or_else(|| Error::Held("calibration evidence identity malformed".into()))?;
     let job = crate::layout::attempts(store, &evidence.job.to_string())?
         .ok_or_else(|| Error::Held("calibration job evidence missing".into()))?;
@@ -543,6 +544,37 @@ fn admit_profile(
     }
 }
 
+/// Whether custody started the worker of attempt `number`: it writes the
+/// `started` record ahead of the byte that releases the worker.
+fn started(store: &Store, admission: &Admission, number: u64) -> Result<bool, Error> {
+    let directory = attempt_directory(store, admission, number)?;
+    Ok(store
+        .read_record::<crate::record::Started>(&directory, &name("started"))?
+        .is_some())
+}
+
+/// The healthy attempt that serves as the lost check, the first one that
+/// started, or `None` where a start has to make it. An attempt that a kill
+/// cut ahead of its `started` record ran nothing, so its `interrupted`
+/// finish shows no reconciled tree.
+fn lost_attempt(store: &Store, healthy: &Admission) -> Result<Option<Attempt>, Error> {
+    let Some(current) = Attempt::current(store, job(store, healthy)?)? else {
+        return Ok(None);
+    };
+    for number in 1..=current.number() {
+        if started(store, healthy, number)? {
+            return if number == current.number() {
+                Ok(Some(current))
+            } else {
+                Err(Error::Held(
+                    "lost check missing before later healthy attempt".into(),
+                ))
+            };
+        }
+    }
+    Ok(None)
+}
+
 fn lost_check(
     store: &Store,
     custody: &mut Custody,
@@ -554,14 +586,8 @@ fn lost_check(
         store.barrier(found.read())?;
         return Ok(found.record().clone());
     }
-    let current = Attempt::current(store, job(store, &plan.healthy)?)?;
-    let attempt = match current {
-        Some(current) if current.number() == 1 => current,
-        Some(_) => {
-            return Err(Error::Held(
-                "lost check missing before later healthy attempt".into(),
-            ));
-        }
+    let attempt = match lost_attempt(store, &plan.healthy)? {
+        Some(current) => current,
         None => {
             capacity(store, custody, &plan.config)?;
             let (attempt, running) = attempt::start_calibration(
@@ -572,13 +598,14 @@ fn lost_check(
             )?;
             if let Err(error) = custody.stop_for_reconcile(running) {
                 if let Some(running) = custody.take_retained().pop() {
+                    let number = attempt.number();
                     let stopped = custody.stop(running)?;
                     let completed = attempt.finish(store, stopped, attempt::EVIDENCE_BOUND)?;
                     capture(
                         store,
                         &plan.healthy,
                         &completed,
-                        &attempt_directory(store, &plan.healthy, 1)?,
+                        &attempt_directory(store, &plan.healthy, number)?,
                         plan.healthy.job().id().digest(),
                     )?;
                     super::super::once(store, directory, "lost", completed.finished().record())?;
@@ -588,12 +615,13 @@ fn lost_check(
             attempt
         }
     };
+    let number = attempt.number();
     let completed = attempt.reconcile(store, custody, attempt::EVIDENCE_BOUND)?;
     capture(
         store,
         &plan.healthy,
         &completed,
-        &attempt_directory(store, &plan.healthy, 1)?,
+        &attempt_directory(store, &plan.healthy, number)?,
         plan.healthy.job().id().digest(),
     )?;
     let lost = completed.finished().record().clone();
@@ -709,6 +737,10 @@ pub(in crate::campaign) fn execute(
         })?;
     let lost = lost_check(store, &mut custody, &directory, &plan, &executable)?;
     let lost_product = retained_product(store, &lost)?;
+    let lost_started = match attempt_number(&lost) {
+        Some(number) => started(store, &plan.healthy, number)?,
+        None => false,
+    };
     let healthy = run_job(store, &mut custody, &plan.healthy, config, &executable, id)?;
     let mut record = Calibration {
         contract: contract(&plan)?,
@@ -731,6 +763,11 @@ pub(in crate::campaign) fn execute(
         record
             .reasons
             .push(text("duplicate admission created two jobs")?)
+    }
+    if !lost_started {
+        record
+            .missing
+            .push(text("lost attempt has no started record")?)
     }
     let summary = inspect(store, listing, &record.healthy)?;
     minima(&mut record, &plan, summary.as_ref())?;

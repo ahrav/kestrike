@@ -130,9 +130,11 @@ fn bound(
             .ok_or_else(|| Error::Held("calibration control undeclared".into()))?;
         attempt(store, admission, observed)?;
     }
-    let (root, _) = crate::attempt::history(store, &plan.healthy)?
+    let (root, maximum) = crate::attempt::history(store, &plan.healthy)?
         .ok_or_else(|| Error::Held("lost attempt missing".into()))?;
-    let (_, _, lost) = crate::attempt::completed_at(store, &plan.healthy, &root, 1)?;
+    let number = numbered(&result.lost, maximum)
+        .ok_or_else(|| Error::Held("lost attempt snapshot differs".into()))?;
+    let (_, _, lost) = crate::attempt::completed_at(store, &plan.healthy, &root, number)?;
     if lost.finished().record() != &result.lost {
         return Err(Error::Held("lost attempt snapshot differs".into()));
     }
@@ -149,6 +151,12 @@ fn bound(
     Ok(())
 }
 
+/// The number of the attempt that `finished` names, within a history of
+/// `maximum` attempts.
+fn numbered(finished: &crate::record::Finished, maximum: u64) -> Option<u64> {
+    execution::attempt_number(finished).filter(|number| (1..=maximum).contains(number))
+}
+
 fn attempt(
     store: &impl ReadStore,
     admission: &Admission,
@@ -163,13 +171,7 @@ fn attempt(
     }
     let (root, maximum) = crate::attempt::history(store, admission)?
         .ok_or_else(|| Error::Held("calibration attempts missing".into()))?;
-    let number = expected
-        .finished
-        .attempt
-        .as_str()
-        .rsplit_once('-')
-        .and_then(|(_, n)| n.parse::<u64>().ok())
-        .filter(|n| *n > 0 && *n <= maximum)
+    let number = numbered(&expected.finished, maximum)
         .ok_or_else(|| Error::Held("calibration attempt number invalid".into()))?;
     let (directory, _, done) = crate::attempt::completed_at(store, admission, &root, number)?;
     evidence(store, &directory, &done, expected)

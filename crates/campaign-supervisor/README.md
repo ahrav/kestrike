@@ -2278,7 +2278,13 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    with `"verdict":"uncalibrated"`. `calibrate` refuses `recovery` and
    `control` profiles with exit 2. A control ends `unsuccessful` on a seed
    where its plant takes no effect, and that run's verdict is `refused`;
-   calibrate again with another `--run`.
+   calibrate again with another `--run`. A calibration first starts one
+   healthy attempt and stops it, to check that a lost attempt is reconciled
+   as interrupted. If a kill cuts that attempt ahead of its `started`
+   record and behind its `attempt` record, the attempt ran nothing and
+   counts as no such check: the next `calibrate` starts the check anew.
+   That spends the second and last attempt of the healthy job, so this
+   verdict is `refused` as well.
 
    ```sh
    campaign calibrate --state "$STATE" --archive "$ARCHIVE" --profile upload --run 1

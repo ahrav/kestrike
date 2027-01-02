@@ -368,6 +368,50 @@ fn a_full_calibrations_directory_resumes_an_existing_root_and_holds_a_new_one() 
     assert!(!roots.join(fresh.to_string()).exists());
 }
 
+/// Custody writes an attempt's `started` record ahead of the byte that
+/// releases its worker. An attempt without it ran nothing, so its
+/// `interrupted` finish shows no lost tree, and the lost check goes to the
+/// next attempt. A started attempt behind which another one stands was the
+/// lost check, and its record is missing.
+#[test]
+fn only_a_started_attempt_serves_as_the_lost_check() {
+    type Served = Result<Option<u64>, String>;
+    let missing = Err("lost check missing before later healthy attempt".to_owned());
+    // For each attempt of the history, whether it holds `started`; then the
+    // attempt that serves, `None` for a start.
+    let rows: [(&[bool], Served); 7] = [
+        (&[], Ok(None)),
+        (&[false], Ok(None)),
+        (&[true], Ok(Some(1))),
+        (&[false, false], Ok(None)),
+        (&[false, true], Ok(Some(2))),
+        (&[true, false], missing.clone()),
+        (&[true, true], missing),
+    ];
+    let found = rows.each_ref().map(|(started, _)| {
+        let classes = vec![Class::Interrupted; started.len()];
+        let f = crate::attempt::tests::settlement::Fixture::new(&classes);
+        let attempts = f
+            .case
+            .state
+            .join(crate::campaign::state_fixture::attempts_dir(
+                f.job.job().id().to_string(),
+            ));
+        for (index, started) in started.iter().enumerate() {
+            if !started {
+                let directory = attempts.join(format!("{:04}", index + 1));
+                std::fs::remove_file(directory.join("started")).unwrap();
+            }
+        }
+        match lost_attempt(&f.store, &f.job) {
+            Ok(attempt) => Ok(attempt.map(|attempt| attempt.number())),
+            Err(Error::Held(reason)) => Err(reason),
+            Err(error) => panic!("{error}"),
+        }
+    });
+    assert_eq!(found, rows.map(|(_, expected)| expected));
+}
+
 #[test]
 fn control_dispositions_use_a_constant_descriptor_budget() {
     let _processes = crate::store::fixture::processes();

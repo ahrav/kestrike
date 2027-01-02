@@ -1242,6 +1242,7 @@ fn declared_controls_require_their_obligation_rule_hash_or_planted_panic() {
 fn later_calibrated_roots_qualify_after_harness_loss_and_preserve_product_defects() {
     for history in [
         "interrupted",
+        "lost-at-two",
         "product-defect",
         "null-original",
         "changed-contract",
@@ -1300,14 +1301,14 @@ fn later_calibrated_roots_qualify_after_harness_loss_and_preserve_product_defect
             config(),
             record().healthy.resources,
             |role, staged| match (history, role) {
-                ("interrupted", Role::Healthy) => {
+                ("interrupted" | "lost-at-two", Role::Healthy) => {
                     *staged = Some(Staged {
                         artifact: None,
                         exit: None,
                         class: Class::Interrupted,
                     });
                 }
-                ("interrupted", Role::Replay(_)) => *staged = None,
+                ("interrupted" | "lost-at-two", Role::Replay(_)) => *staged = None,
                 ("product-defect", Role::Replay(1)) => {
                     let artifact = staged.as_mut().unwrap().artifact.as_mut().unwrap();
                     let comparison = artifact.comparison.as_mut().unwrap();
@@ -1316,6 +1317,18 @@ fn later_calibrated_roots_qualify_after_harness_loss_and_preserve_product_defect
                 _ => {}
             },
         );
+        if history == "lost-at-two" {
+            // Attempt 1 never started, so the lost check took the last
+            // attempt, and the healthy run found none left.
+            older.lost = older.healthy.finished.clone();
+            store
+                .replace_record(
+                    &directory(&store, older.root).unwrap(),
+                    &name("result"),
+                    &older,
+                )
+                .unwrap();
+        }
         if history == "null-original" {
             older
                 .healthy
@@ -1343,7 +1356,7 @@ fn later_calibrated_roots_qualify_after_harness_loss_and_preserve_product_defect
         );
         assert_eq!(
             qualify(&store, &capacity).is_ok_and(|qualified| qualified),
-            matches!(history, "interrupted" | "changed-contract"),
+            matches!(history, "interrupted" | "lost-at-two" | "changed-contract"),
             "{history}"
         );
         assert_ne!(capacity.root(), older.root);

@@ -107,6 +107,7 @@ fn main() -> std::process::ExitCode {
         missing_controls_and_disagreeing_fresh_replays_preserve_explicit_verdicts,
         lost_calibration_replay_reconciles_under_dispatch_and_preserves_dependencies,
         unsealed_replay_disagreement_blocks_every_later_capacity_root,
+        an_attempt_that_never_started_earns_no_lost_check,
         retained_run_replays_in_fresh_processes_and_drift_starts_nothing,
         retained_rerun_and_reduction_keep_full_identity,
         retained_step_owner_loss_at_worker_seam_is_interrupted_and_exclusive,

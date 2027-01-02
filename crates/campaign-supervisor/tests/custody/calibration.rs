@@ -917,6 +917,92 @@ pub(crate) fn lost_calibration_replay_reconciles_under_dispatch_and_preserves_de
     );
 }
 
+/// A kill can cut a calibration's first healthy attempt ahead of its
+/// `started` record. The attempt then ran nothing, and its `interrupted`
+/// finish shows no lost tree that was reconciled, so it earns no lost check.
+/// The next `calibrate` starts the check as attempt 2, the last one of the
+/// job, and no attempt is left for the healthy run: the root is sealed
+/// `refused`. A root can also hold a `lost` record that names such an
+/// attempt: the record stands, and the verdict stays `uncalibrated`.
+/// Neither root grants capacity, and neither withholds it from a later one.
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+pub(crate) fn an_attempt_that_never_started_earns_no_lost_check() {
+    for recorded in [false, true] {
+        let case = Case::new(if recorded {
+            "unstarted-recorded"
+        } else {
+            "unstarted"
+        });
+        let whole = case.calibrate();
+        assert_eq!(whole.verdict, CalibrationVerdict::Calibrated, "{whole:?}");
+        let id = whole.root.to_string();
+        let root = case.state.join("calibrations").join(&id);
+        let attempts = case.state.join(crate::sharded::attempts_dir(&id));
+        let result = crate::sharded::job_file(format!("{id}.result.json"));
+        fs::remove_file(case.state.join(result)).unwrap();
+        fs::remove_file(root.join("result")).unwrap();
+        fs::remove_dir_all(root.join("replays")).unwrap();
+        fs::remove_dir_all(case.state.join("capacity")).unwrap();
+        fs::remove_dir_all(attempts.join("0002")).unwrap();
+        if recorded {
+            fs::remove_file(attempts.join("0001/started")).unwrap();
+        } else {
+            fs::remove_file(root.join("lost")).unwrap();
+            for entry in fs::read_dir(attempts.join("0001")).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    fs::remove_dir_all(entry.path()).unwrap();
+                } else if entry.file_name() != "attempt" {
+                    fs::remove_file(entry.path()).unwrap();
+                }
+            }
+        }
+        let record = case.calibrate();
+        assert_eq!(record.root, whole.root);
+        let first = format!("{id}-0001");
+        let second = format!("{id}-0002");
+        assert_eq!(record.healthy.finished.attempt.as_str(), second);
+        assert_eq!(record.lost.class, Class::Interrupted, "{record:?}");
+        assert!(!attempts.join("0001/started").exists());
+        assert!(attempts.join("0002/started").exists());
+        if recorded {
+            assert_eq!(record.lost.attempt.as_str(), first, "{record:?}");
+            assert_eq!(record.healthy.finished.class, Class::Pass, "{record:?}");
+            assert_eq!(
+                record.missing,
+                [text("lost attempt has no started record")],
+                "{record:?}"
+            );
+            assert_eq!(record.verdict, CalibrationVerdict::Uncalibrated);
+        } else {
+            assert_eq!(record.lost.attempt.as_str(), second, "{record:?}");
+            assert!(
+                record
+                    .reasons
+                    .contains(&text("healthy control is interrupted")),
+                "{record:?}"
+            );
+            assert_eq!(record.verdict, CalibrationVerdict::Refused, "{record:?}");
+        }
+        assert!(!case.state.join("capacity").exists());
+        let later = case.command("calibrate", &["--profile", "long", "--run", "2"]);
+        case.require(&later, 0);
+        let later: Calibration = serde_json::from_slice(&later.stdout).unwrap();
+        assert_eq!(later.verdict, CalibrationVerdict::Calibrated, "{later:?}");
+        let report = case.command("report", &[]);
+        case.require(&report, 0);
+        let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+        let qualified: Vec<_> = report["calibrations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["qualified"] == true)
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(qualified, [later.root.to_string()], "{report}");
+    }
+}
+
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 pub(crate) fn unsealed_replay_disagreement_blocks_every_later_capacity_root() {
     let case = Case::new("partial-defect");
