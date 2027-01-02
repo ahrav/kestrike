@@ -744,9 +744,22 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
         );
         let mut twice = good.clone();
         twice.extend_from_slice(&good[at..at + 2]);
-        // A `--pool` is given once for each kind, so the same pool a second time is the arena's validator's to refuse, by the row of a kind given twice of `named_by_word`.
+        let twice = parse(twice);
+        // A `--pool` is given once for each kind, so the same pool a second time is the arena's validator's to refuse, by that pool's own kind: a program that names another pool's kind for it fails here.
+        if name_of(at) == "--pool" {
+            let pool = good[at + 1].to_str().unwrap();
+            let kind = match pool.split(':').next().unwrap() {
+                "packet-receive" => "PacketReceive",
+                "packet-header" => "PacketHeader",
+                "read-response" => "ReadResponse",
+                other => panic!("the case's line names no pool {other}"),
+            };
+            let refused = format!("--pool: the list holds the `{kind}` pool more than once");
+            assert_eq!(twice, Err(refused), "a second {pool}");
+            continue;
+        }
         let many = ["--peer", "--endpoint"].contains(&name_of(at).as_str());
-        assert_eq!(parse(twice).is_ok(), many, "a second {}", name_of(at));
+        assert_eq!(twice.is_ok(), many, "a second {}", name_of(at));
     }
     let mut fourth = good.clone();
     fourth.extend(["--pool", "maintenance:2x8192"].map(OsString::from));
