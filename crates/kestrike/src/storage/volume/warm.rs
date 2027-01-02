@@ -140,7 +140,7 @@ use super::super::owner::{Pool, Rekey};
 #[cfg(test)]
 use super::super::owner_fixture::UNPLACED;
 use super::super::portable::recovery::{Recovery, Withheld, absent};
-use super::super::portable::{ClockContract, ClockReason, Reading};
+use super::super::portable::{ClockContract, ClockReason, PortableExpiry, Reading};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
@@ -558,6 +558,8 @@ pub(super) struct Converted {
     omitted: u64,
     /// Entries outside the fence's coverage whose deadline is `Err(Withheld::Expired)`.
     expired: u64,
+    /// The pair of the highest reading among the entries whose deadline decides the load, the expired ones included: a later load of the same checkpoint judges them again.
+    highest: PortableExpiry,
     units: usize,
     payload: usize,
     refusal: Option<MetadataOutcome>,
@@ -637,6 +639,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
         left: Vec::new(),
         omitted: 0,
         expired: 0,
+        highest: PortableExpiry::ABSENT,
         units: 0,
         payload: 0,
         refusal: None,
@@ -687,6 +690,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 out.left.extend_from_slice(extents);
                 continue;
             }
+            out.highest = out.highest.higher(entry.expiry());
             if deadline == Err(Withheld::Expired) {
                 out.expired += 1;
                 out.left.extend_from_slice(extents);
@@ -2904,6 +2908,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.stop();
         }
         warm.stage = Stage::Done;
+        let highest = warm.converted.iter().map(|piece| piece.highest);
+        let report = &mut self.clock.report;
+        report.highest = highest.fold(report.highest, PortableExpiry::higher);
         self.metadata.places = None;
         self.recovery.warm_installed(warm.installed);
         if let Some(touches) = self.touches.as_mut().filter(|_| warm.installed > 0) {

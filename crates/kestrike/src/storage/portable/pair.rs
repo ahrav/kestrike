@@ -27,6 +27,16 @@ impl PortableExpiry {
         self.deadline_ns.saturating_sub(lifetime_ns)
     }
 
+    /// The pair of the two that came from the higher reading.
+    #[inline(always)]
+    pub(crate) fn higher(self, other: Self) -> Self {
+        if other.reading() > self.reading() {
+            other
+        } else {
+            self
+        }
+    }
+
     /// The pair for `reading`, taken before the monotonic `sample`, of a binding whose whole-second live deadline is `live_s`, under `contract`.
     ///
     /// [`portable`]'s lifetime counts true time. A stepped scale's labels can lag true time by one leap second per month end, so the pair subtracts the scale's [leap allowance](super::ClockScale::leap_allowance_ns) from both `lifetime_ms` and `deadline_ns`.
@@ -87,4 +97,6 @@ pub struct ClockReport {
     /// The monotonic sample taken after the last trusted reading; `None` before the first. A reader subtracts it from its own sample for the reading's age.
     pub last_trusted_at: Option<u64>,
     pub absent: AbsentCounts,
+    /// The pair of the highest reading among those that the volume bound and those that its committed load judged; absent before the first. It never falls, also when its member leaves: a start that it holds back is admitted once the clock has passed that reading.
+    pub(crate) highest: PortableExpiry,
 }

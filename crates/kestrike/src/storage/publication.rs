@@ -378,6 +378,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if let Err(error) = self.bind(expires_at_ticks, expiry, naming, budget) {
             return Err(self.unbound(volume, error, kept));
         }
+        volume.pair_stored(expiry);
         let (id, tail) = (self.id(), self.kept());
         self.spent = true;
         self.end_writes(volume);

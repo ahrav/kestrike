@@ -14,6 +14,11 @@
 //!   `Composed::load_limits` derives both sides.
 //! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
 //!   differs from the serving storage's clock scale.
+//! - READING-KEPT: where the start loads, `admit_start` returns [`StartRefusal::Clock`] with the reason
+//!   `BackwardStep` when [`Recovery::retained`], the load's own judgment of a stored pair, gives it under the
+//!   start's reading for the pair of the volume's highest reading (`ClockReport::highest`). That pair stays when its
+//!   member leaves, so a start can be refused over a pair that its load would not meet, until the start's latest
+//!   bound reaches that reading.
 //! - RECORD-HELD: `admit_restart` returns [`StartRefusal::Named`] when `restart::layout_holds` refuses the record
 //!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
 //! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
@@ -37,7 +42,10 @@ use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
 use super::super::os::Platform;
 use super::super::placement::PlacementConfig;
-use super::super::portable::{ClockContract, ClockReason, ClockScale, ProviderShape, StartReading};
+use super::super::portable::recovery::{Recovery, Withheld};
+use super::super::portable::{
+    ClockContract, ClockReason, ClockScale, PortableExpiry, ProviderShape, StartReading,
+};
 use super::super::recovery::{LoadLimits, LoadRefusal, MetadataOutcome};
 use super::super::register::RegisterError;
 use super::ServingClock;
@@ -616,9 +624,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         match loads {
-            true => clock_admits(&composed.clock, &next.reading),
+            true => clock_admits(&composed.clock, &next.reading, self.clock.report.highest),
             false => Ok(()),
         }
+    }
+
+    /// Raises the volume's highest reading to the one that `pair` came from, where that is higher. Each caller has just
+    /// bound `pair` to a slot of this volume.
+    #[inline(always)]
+    pub(crate) fn pair_stored(&mut self, pair: PortableExpiry) {
+        let report = &mut self.clock.report;
+        report.highest = report.highest.higher(pair);
     }
 
     pub(crate) fn count_members(&self, count: &mut MemberCount) -> Counted {
@@ -659,9 +675,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
-fn clock_admits(next: &ClockContract, read: &StartReading) -> Result<(), StartRefusal> {
+fn clock_admits(
+    next: &ClockContract,
+    read: &StartReading,
+    highest: PortableExpiry,
+) -> Result<(), StartRefusal> {
     let reading = read.reading;
-    let reason = match super::warm::clock_verdict(next, &(read.sample, reading)) {
+    let recovery = Recovery::new(&next.encode(), next, &reading, read.sample);
+    let verdict = match recovery.retained((highest.deadline_ns, highest.lifetime_ms)) {
+        Err(Withheld::BackwardStep) => Err(Withheld::BackwardStep),
+        _ => recovery.verdict(),
+    };
+    let reason = match verdict {
         Ok(()) if !read.waits => return Ok(()),
         Ok(()) => None,
         Err(withheld) => ClockReason::of(withheld, &reading),

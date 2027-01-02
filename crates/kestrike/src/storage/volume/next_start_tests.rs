@@ -5,15 +5,16 @@
 use std::rc::Rc;
 
 use super::super::config::StorageConfig;
-use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, sim_attached};
+use super::super::device::sim::{Media, SimConfig, SimControl, SimDisk, media, sim_attached};
 use super::super::device::{
     AttachFacts, AttachShape, BufferArena, BufferConfigError, Disk, HostGrant, Operation, PoolKind,
     PoolSpec, ReservationLimits, ShapeMember, ShapeRefusal, TableError,
 };
 use super::super::ledger::EngineBudget;
 use super::super::mapping::Region;
+use super::super::owner_fixture::{invalidate, last_sample};
 use super::super::placement::{NodeMask, PlacementConfig, PlacementError};
-use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+use super::super::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
 use super::super::portable::{
     ClockContractFailure, ClockInput, ClockOther, ClockReason, ClockScale, PhysicalClock,
     ProviderCause, ProviderShape, Reading, StartReading, Trust, Untrusted,
@@ -23,16 +24,16 @@ use super::super::recovery::{LoadCause, LoadRefusal, MetadataOutcome, session_at
 use super::super::tail_page::TailPlace;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
-    BUFFER, DEPTH, TICK, TestVolume, attach_under_clock, buffer_config, config_for, facts, fenced,
-    maintenance_len, specs_with,
+    BUFFER, DEPTH, Device, MEDIA, TICK, TestVolume, attach_under_clock, bootstrap, buffer_config,
+    config_for, facts, fenced, maintenance_len, specs_with,
 };
 use super::super::{ConfigError, Storage};
 use super::composed::{Composed, Counts, Pooled};
 use super::gate_fixture::{self, Reserving};
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, SHARDS, cold, config_changed, driven, fill_beside, formed, index_over, layout,
-    object_key, prefix, storage, storage_changed, storage_over, tenure_a_with,
+    FILLS, SECOND, SHARDS, checkpointed, cold, config_changed, driven, fill_beside, formed,
+    index_over, layout, object_key, prefix, storage, storage_changed, storage_over, tenure_a_with,
 };
 use super::{
     AttachError, ChainMember, ChainShort, Counted, MemberCount, NextStart, PlanMember, PlanShort,
@@ -246,16 +247,21 @@ struct Written {
 fn written() -> Written {
     let _restarted = crate::storage::restart_sessions();
     let a = tenure_a_with(40, |n| [&[n; 4][..], &[n; 40][..]].concat());
+    written_as(a.media, a.named)
+}
+
+/// The record of a start over `media` whose named checkpoint is `named`.
+fn written_as(media: Media, named: NamedCheckpoint) -> Written {
     let session = session_at(3, 4);
     let record = ShardRecord {
         shard: session.shard(),
         generation: session.generation(),
-        checkpoint: Some(a.named),
+        checkpoint: Some(named),
         ..crate::storage::store_tests::record()
     };
     Written {
-        media: a.media,
-        named: a.named,
+        media,
+        named,
         record,
     }
 }
@@ -2143,6 +2149,173 @@ fn the_reading_of_the_start_s_own_reader_is_judged_and_the_serving_volume_s_read
     };
     let unread = volume.admit_start(&unsampled.start(), source);
     assert_eq!(unread, Err(refused), "a reading with no sample ahead of it");
+}
+
+/// `stood` gives the trusted reading whose latest bound is `latest`, 2 ms wide.
+fn stood(latest: u64) -> Reading {
+    Reading {
+        earliest: latest - 2_000_000,
+        latest,
+        trust: Trust::Trusted,
+    }
+}
+
+#[test]
+fn a_start_whose_load_would_meet_a_member_s_pair_ahead_of_its_reading_is_refused() {
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let (mut volume, control) = serving(&storage, &arena, &written);
+    driven(&storage, &mut volume, &control);
+    assert_eq!(volume.readiness(), crate::storage::Readiness::Live);
+    assert_eq!(volume.recovery_record().warm.installed, 40);
+    let layout = layout();
+    let source = Some(sourced(&written, &layout));
+
+    let level = read_as(TRUSTED, false);
+    assert_eq!(loaded(&level, &written, TRUSTED), Load::LIVE);
+    assert_eq!(volume.admit_start(&level.start(), source), Ok(()));
+
+    let behind = stood(TRUSTED.latest - 5 * SECOND);
+    let lower = read_as(behind, false);
+    assert_eq!(loaded(&lower, &written, behind), Load::clocked(BACKWARD));
+    assert_eq!(volume.admit_start(&lower.start(), source), Err(BEHIND));
+    assert_eq!(BEHIND.stage(), "load");
+}
+
+const BACKWARD: ClockReason = ClockReason::Other(ClockOther::BackwardStep);
+
+/// The refusal of a start whose reading of [`stood`] ends below a member's.
+const BEHIND: StartRefusal = StartRefusal::Clock {
+    reason: Some(BACKWARD),
+    width_ns: 2_000_000,
+    bound_ns: 4_000_000,
+    waits: false,
+};
+
+/// Whether the check of `volume` admits a start on `scale` under the reading that ends at `latest`, and whether the
+/// load of `written` under it restores `members`.
+fn answers(
+    volume: &TestVolume<'_, '_>,
+    (written, scale, members): (&Written, ClockScale, u64),
+    latest: u64,
+) -> (bool, bool) {
+    let reading = stood(latest);
+    let next = read_as(reading, false).changed(|c| {
+        c.storage.volume.clock.scale = scale;
+        c.clock = ProviderShape::of(&*clock_on(scale));
+    });
+    let layout = layout();
+    let checked = volume.admit_start(&next.start(), Some(sourced(written, &layout)));
+    assert!([Ok(()), Err(BEHIND)].contains(&checked), "{checked:?}");
+    let load = loaded(&next, written, reading);
+    let restored = Load {
+        installed: members,
+        ..Load::LIVE
+    };
+    assert!(
+        [restored, Load::clocked(BACKWARD)].contains(&load),
+        "{load:?}"
+    );
+    (checked.is_ok(), load == restored)
+}
+
+/// Publishes member `n` under a reading whose earliest bound is `earliest`, over the member of that number if one
+/// stands. Publications inside one millisecond share a reading, so the monotonic clock goes on by one.
+fn put<'s>(
+    (storage, dev): (&'s Storage<TestPlatform>, &mut Device<'s, '_>),
+    script: &ClockScript,
+    (n, earliest): (u8, u64),
+) {
+    let sample = last_sample(storage).unwrap_or(1);
+    storage.platform.ticks(&[Some(sample + 1_000_000)]);
+    script.trusted(earliest, earliest + 2_000_000);
+    assert_eq!(published(storage, dev, (n, 40)), Ok(()), "member {n}");
+}
+
+/// The checkpoint of `dev`'s members, whose slot is none of `known`'s, over a copy of its medium.
+fn saved(
+    storage: &Storage<TestPlatform>,
+    dev: &mut super::super::volume_fixture::Device<'_, '_>,
+    store: &Media,
+    known: Option<NamedCheckpoint>,
+) -> Written {
+    let shard = session_at(3, 4).shard();
+    let (volume, control) = (&mut dev.volume, &dev.control);
+    let (pass, _, named) = checkpointed(storage, volume, control, shard, known, None);
+    super::super::recovery::capture_tests::finish(storage, pass).expect("the pass ends");
+    written_as(Rc::new((**store).clone()), named)
+}
+
+/// A check that leaves out the bound itself, adds a slack of its own, or keeps the latest time in place of the
+/// highest answers one of these readings otherwise than the load.
+#[test]
+fn the_check_and_the_load_answer_alike_around_the_highest_reading_that_a_member_s_time_came_from() {
+    const AHEAD: u64 = TEST_EARLIEST + 5 * SECOND;
+    const ALIKE: [(bool, bool); 3] = [(false, false), (true, true), (true, true)];
+    for scale in [ClockScale::UtcSmeared, ClockScale::UtcStepped] {
+        let _restarted = crate::storage::restart_sessions();
+        let storage = storage_changed(|config| config.volume.clock.scale = scale);
+        let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let store = media(MEDIA);
+        let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+        let (clock, script) = ScriptedClock::on(scale);
+        let (mut volume, control) =
+            attach_under_clock(&storage, &arena, &store, authority, clock).expect("attach");
+        bootstrap(&mut volume, &control);
+        let mut dev = Device { volume, control };
+
+        put((&storage, &mut dev), &script, (1, TEST_EARLIEST));
+        put((&storage, &mut dev), &script, (2, TEST_EARLIEST));
+        let level = saved(&storage, &mut dev, &store, None);
+        let around = |volume: &TestVolume<'_, '_>, written: &Written, kept: u64| {
+            [kept - 1, kept, kept + 1].map(|latest| answers(volume, (written, scale, 2), latest))
+        };
+        let filled = around(&dev.volume, &level, TEST_EARLIEST);
+        assert_eq!(filled, ALIKE, "{scale:?}: behind two fills");
+
+        put((&storage, &mut dev), &script, (1, AHEAD));
+        let right = TEST_EARLIEST + 1_000_000;
+        put((&storage, &mut dev), &script, (2, right));
+        let ahead = saved(&storage, &mut dev, &store, Some(level.named));
+        let overwritten = around(&dev.volume, &ahead, AHEAD);
+        assert_eq!(overwritten, ALIKE, "{scale:?}: behind two overwrites");
+
+        invalidate(&storage, &object_key(1)).expect("member 1 leaves");
+        let left = saved(&storage, &mut dev, &store, Some(ahead.named));
+        let held = [AHEAD - 1, AHEAD].map(|at| answers(&dev.volume, (&left, scale, 1), at));
+        assert_eq!(
+            held,
+            [(false, true), (true, true)],
+            "{scale:?}: the time of the member that left holds the start back to its reading and no longer"
+        );
+    }
+}
+
+/// The record goes on naming the checkpoint that this tenure loaded, so the next load judges each of its times
+/// again, and it judges the reading ahead of the expiry. A check that keeps the times of restored members alone
+/// admits that start.
+#[test]
+fn a_time_that_the_load_found_expired_refuses_a_start_that_would_load_the_same_checkpoint_below_it()
+{
+    let written = written();
+    let (storage, arena) = (
+        storage(1),
+        super::super::volume_fixture::arena_with(POOLS.0, POOLS.1),
+    );
+    let authority = authority(&written, layout(), None).expect("the record names a checkpoint");
+    let (clock, script) = ScriptedClock::with_script();
+    script.queue(&[stood(TEST_EARLIEST + 50 * 86_400 * SECOND)]);
+    let (mut volume, control) =
+        attach_under_clock(&storage, &arena, &written.media, authority, clock).expect("attach");
+    driven(&storage, &mut volume, &control);
+    let warm = volume.recovery_record().warm;
+    assert_eq!((warm.installed, warm.expired), (0, 40));
+    let smeared = (&written, ClockScale::UtcSmeared, 40);
+    let around = [TEST_EARLIEST - 1, TEST_EARLIEST].map(|at| answers(&volume, smeared, at));
+    assert_eq!(around, [(false, false), (true, true)]);
 }
 
 #[test]

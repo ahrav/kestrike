@@ -1280,6 +1280,32 @@ fn a_requested_restart_is_refused_where_the_next_start_s_reader_finds_the_clock_
     held_under(&left, STOPPED);
 }
 
+/// The members' times came from a reading five seconds above the one of the next start's reader. The owner that
+/// drains on it ends, and each start behind it refuses its load.
+#[test]
+fn a_requested_restart_is_refused_by_name_where_the_next_start_s_clock_stands_below_a_member_s() {
+    let earliest = TEST_EARLIEST - 5_000_000_000;
+    let behind = Reading {
+        earliest,
+        latest: earliest + 2_000_000,
+        trust: Trust::Trusted,
+    };
+    let refused = StartRefusal::Clock {
+        reason: Some(ClockReason::Other(ClockOther::BackwardStep)),
+        width_ns: 2_000_000,
+        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
+        waits: false,
+    };
+    refused_before_any_drain(read_as(behind, false), refused);
+    // The owner's report line ends with the refusal's debug text.
+    let told = format!("{refused:?}");
+    assert!(told.contains("reason: Some(Other(BackwardStep))"), "{told}");
+
+    let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    held_under(&left, behind);
+}
+
 #[test]
 fn a_requested_restart_is_admitted_where_the_segment_was_made_anew_behind_the_serving_reader() {
     use crate::host::serve::loop_tests::staged_over_on;
