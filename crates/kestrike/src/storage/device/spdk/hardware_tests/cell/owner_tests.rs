@@ -2575,13 +2575,13 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (6, false));
 }
 
-/// Behind `stop_driver`, at either of its answers, a control that the case kept shows no pending and no posted command of the stopped driver, and a tick of it runs and posts none. A stop that leaves the queue as the driver's drop left it keeps the read pending behind either answer, where a tick of the kept control runs it into memory that the owner of a stopped driver has taken back. The case holds the read's buffer past the tick and reads no byte of it.
+/// Behind `stop_driver`, at either of its answers, a control that the case kept shows no pending and no posted command of the stopped driver, and a tick of it runs and posts none. The case stops a driver over a read that waits, over one that the drive ran and over one whose completion the drive posted. A stop that leaves the queue as the driver's drop left it keeps the read behind either answer, where a tick of the kept control runs it into memory that the owner of a stopped driver has taken back; one that ends the waiting commands alone keeps the read that ran, which the tick posts, and the posted completion. The case holds the read's buffer past the tick and reads no byte of it.
 #[test]
 fn behind_either_answer_of_a_driver_s_stop_a_kept_control_holds_and_runs_no_command_of_its_queue() {
     use crate::storage::device::sim::Event;
     use crate::storage::{DeviceRange, Disk, IO_UNIT};
-    // The stop's answer, the kept control's pending and outstanding commands behind the stop and behind one tick, and the commands its log shows as run or posted.
-    let stopped = |refuses: bool| {
+    // The stop's answer, the kept control's pending and outstanding commands behind the stop and behind one tick, and the commands that its log shows as run or posted behind the stop. Ahead of the stop the drive has moved the read by `steps`: none, its run, or its run and its completion's post.
+    let stopped = |steps: usize, refuses: bool| {
         let arena = shape().arena(TestPlatform::heap(4096));
         let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let mut rig = Sim::new(&arena, shape().bytes);
@@ -2590,23 +2590,72 @@ fn behind_either_answer_of_a_driver_s_stop_a_kept_control_holds_and_runs_no_comm
         let kept = rig.control().cloned().expect("an attached drive");
         let device = DeviceRange::new(0, IO_UNIT as u32).unwrap();
         let memory = buffer.range(device.byte_len()).unwrap();
+        let token = CommandToken::from_raw(1);
         // SAFETY: `buffer` outlives the driver and each copy of its control, and the simulated drive reaches it on this thread alone, inside a call of the driver or of the control.
-        unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) }.unwrap();
-        assert_eq!((kept.pending(), kept.outstanding()), (1, 1), "premise");
+        unsafe { disk.submit_read(token, device, memory) }.unwrap();
+        let moves: [fn(&SimControl, CommandToken); 2] = [SimControl::execute, SimControl::post];
+        moves[..steps].iter().for_each(|step| step(&kept, token));
+        let held = (kept.pending(), kept.executed_unposted(), kept.outstanding());
+        assert_eq!(held, [(1, 0, 1), (1, 1, 1), (0, 0, 1)][steps], "premise");
+        let logged = kept.events().len();
         let answer = rig.stop_driver(disk).map_err(|cut| cut.what);
         assert_eq!((rig.stops, rig.attached()), (1, false));
         let behind = (kept.pending(), kept.outstanding());
         kept.tick(64);
         let ticked = (kept.pending(), kept.outstanding());
         let moved = |event: &Event| matches!(event, Event::Executed { .. } | Event::Posted(_));
-        let ran = kept.events().into_iter().filter(moved).count();
+        let ran = (kept.events().into_iter().skip(logged))
+            .filter(moved)
+            .count();
         (answer, behind, ticked, ran)
     };
     let ended = |answer: Result<(), &str>| (answer.map_err(str::to_owned), (0, 0), (0, 0), 0);
+    let each = [ended(Ok(())), ended(Err("stop-driver"))];
     assert_eq!(
-        [stopped(false), stopped(true)],
-        [ended(Ok(())), ended(Err("stop-driver"))]
+        [0, 1, 2].map(|steps| [stopped(steps, false), stopped(steps, true)]),
+        [each.clone(), each.clone(), each]
     );
+}
+
+/// Of two drivers that one rig handed out, each with a waiting read, a stop ends the queue of the driver that it was handed and leaves the other's, in either order of the two stops, and answers well. A stop that ends the queue of the rig's last control leaves the read of the driver handed out first behind a good answer where the last one stops first, and in the other order ends the queue of the driver that still lives. A driver that carries no control of the rig's ends no queue at its stop, which returns the cut. The case holds each read's buffer past the stops and reads no byte of it.
+#[test]
+fn of_two_drivers_of_one_rig_a_stop_ends_the_queue_of_its_own_driver_in_either_order() {
+    use crate::storage::{DeviceRange, Disk, IO_UNIT};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let buffers = [(); 2].map(|()| arena.acquire(PoolKind::ReceiveWrite).unwrap());
+    let device = DeviceRange::new(0, IO_UNIT as u32).unwrap();
+    // A driver of `rig` with one waiting read into `buffer`, and a copy of its control.
+    let reading = |rig: &mut Sim<'_>, buffer: usize| {
+        let mut disk = rig.driver().unwrap();
+        let kept = rig.control().cloned().expect("an attached drive");
+        let memory = buffers[buffer].range(device.byte_len()).unwrap();
+        // SAFETY: the buffers outlive each driver and each copy of a control, and the simulated drives reach them on this thread alone, inside a call of a driver or of a control.
+        unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) }.unwrap();
+        (disk, kept)
+    };
+    // Each stop's answer, with the pending commands of the stopped driver and of the other one behind it.
+    let stopped = |last_first: bool| {
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let mut pair = [reading(&mut rig, 0), reading(&mut rig, 1)];
+        if last_first {
+            pair.reverse();
+        }
+        let [(first, kept_first), (second, kept_second)] = pair;
+        assert_eq!((kept_first.pending(), kept_second.pending()), (1, 1));
+        let one = rig.stop_driver(first).map_err(|cut| cut.what);
+        let behind_one = (kept_first.pending(), kept_second.pending());
+        let two = rig.stop_driver(second).map_err(|cut| cut.what);
+        let behind_two = (kept_second.pending(), kept_first.pending());
+        [(one, behind_one), (two, behind_two)]
+    };
+    let each = [(Ok(()), (0, 1)), (Ok(()), (0, 0))];
+    assert_eq!([stopped(false), stopped(true)], [each.clone(), each]);
+
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let (mut stray, kept) = reading(&mut rig, 0);
+    stray.control = None;
+    let answer = rig.stop_driver(stray).map_err(|cut| cut.what);
+    assert_eq!((answer, kept.pending()), (Err("stop-driver".to_owned()), 1));
 }
 
 /// If owner-file removal fails, a cold open reports `Opened::Refused` with reason `owner-file` and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner-file path, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver. Both `clean_stop` and `zero` return a cut whose `what` starts with `owner-file`.
