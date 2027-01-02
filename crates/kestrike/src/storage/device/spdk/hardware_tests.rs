@@ -80,6 +80,14 @@ mod io2;
 mod io2_ceiling;
 #[cfg(test)]
 mod io2_duties;
+// Both files stand in the directory of `io2_duties` and call `io2_ceiling`, which the tree of the `io2` kind's start
+// commit lacks. The root of that directory is copied to that tree as it stands, so this file names them in its place.
+#[cfg(test)]
+#[path = "hardware_tests/io2_duties"]
+mod io2_duties_ceilings {
+    mod ceiling;
+    mod ceiling_tests;
+}
 #[cfg(test)]
 mod io2_journal;
 #[cfg(test)]
