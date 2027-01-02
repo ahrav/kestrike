@@ -11,8 +11,11 @@
 //! or with a space at its edge included, reads `insufficient-data`, the
 //! value of a check with no result yet: the listing keeps the row and every
 //! other row, since that value makes no host live and none lost. An
-//! instance row repeated with the same state and checks lists again in
-//! reply order. An instance ID that `InstanceId` refuses, a state outside
+//! instance row repeated with the same state and the same text in each
+//! check lists again in reply order. Two rows of one instance are compared
+//! by the texts of their checks, so two that differ refuse the listing also
+//! where neither text is a documented value. An instance ID that
+//! `InstanceId` refuses, a state outside
 //! the documented values, a check that is absent or blank, two differing
 //! rows for one instance of any workload in the zone, and any page failure
 //! make the view `Unlisted`, never a view with instances
@@ -103,14 +106,14 @@ impl<W: Wire, C: Clock> Instances<W, C> {
         self.listing
             .read(&mut self.client, &ZONE_INSTANCES, deadline, |item| {
                 self.listing.check_row(item)?;
-                let instance = instance(item).ok_or(Unlisted)?;
-                match rows.insert(instance.instance, instance) {
-                    Some(prior) if prior != instance => Err(Unlisted),
-                    _ => {
-                        listed.push(instance);
-                        Ok(())
-                    }
+                let (instance, texts) = instance(item).ok_or(Unlisted)?;
+                let row = (instance, texts.map(str::to_owned));
+                if (rows.get(&instance.instance)).is_some_and(|prior| *prior != row) {
+                    return Err(Unlisted);
                 }
+                rows.insert(instance.instance, row);
+                listed.push(instance);
+                Ok(())
             })?;
         Ok(listed)
     }
@@ -126,14 +129,18 @@ impl<W: Wire, C: Clock> InstanceSource for Instances<W, C> {
     }
 }
 
-fn instance(item: &Element) -> Option<Instance> {
-    let summary = |name: &str| item.child(name)?.text_of("status").and_then(status_check);
-    Some(Instance {
+/// The instance a row states, with the texts of its system and its
+/// instance status check.
+fn instance(item: &Element) -> Option<(Instance, [&str; 2])> {
+    let text = |check: &str| item.child(check)?.text_of("status");
+    let texts = [text("systemStatus")?, text("instanceStatus")?];
+    let instance = Instance {
         instance: InstanceId::new(item.text_of("instanceId")?)?,
         state: instance_state(item.child("instanceState")?.text_of("name")?)?,
-        system_check: summary("systemStatus")?,
-        instance_check: summary("instanceStatus")?,
-    })
+        system_check: status_check(texts[0])?,
+        instance_check: status_check(texts[1])?,
+    };
+    Some((instance, texts))
 }
 
 fn instance_state(text: &str) -> Option<InstanceState> {

@@ -19,7 +19,9 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict};
 use crate::failover::zone_loop::directory::{DirectoryState, DiskEntry};
 use crate::failover::zone_loop::disks::{NoDisk, left_by_create};
-use crate::failover::zone_loop::evidence::{HostEvidence, ListedVolumeState};
+use crate::failover::zone_loop::evidence::{
+    HostEvidence, ListedVolumeState, VolumeCondition, VolumeStatus,
+};
 use crate::failover::zone_loop::observe::{ShardRecords, ShardView, ZoneView};
 use crate::failover::zone_loop::plan::{Moves, created, pending, stated};
 use crate::failover::zone_loop::replace::Replaced;
@@ -128,8 +130,13 @@ pub(super) fn unfit(view: &ZoneView, disk: &DiskEntry, instance: InstanceId) -> 
     let Some(rows) = view.volumes.as_ref().ok().filter(|_| !view.late_volumes) else {
         return Some(NoDisk::Unsurveyed);
     };
+    // State and attachment say where a volume is, not whether it serves. A status word that the listing does not know
+    // can say that it does not, so it refuses the disk as the state `error` does, and the pick goes on to the next.
+    // `Failed` under such a word states no `error`: the word can go, and the wait ends with it.
     let fails = |row: &ListedVolume| {
-        row.volume == disk.volume && row.condition.state == ListedVolumeState::Error
+        let VolumeCondition { state, status } = row.condition;
+        row.volume == disk.volume
+            && (state == ListedVolumeState::Error || status == VolumeStatus::UnknownWord)
     };
     if rows.iter().any(fails) {
         return Some(NoDisk::Failed(disk.volume));

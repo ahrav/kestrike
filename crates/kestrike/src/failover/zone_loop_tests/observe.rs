@@ -84,6 +84,10 @@ pub(super) fn unvalued() -> VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData)
 }
 
+pub(super) fn unknown_word() -> VolumeCondition {
+    condition(ListedVolumeState::InUse, VolumeStatus::UnknownWord)
+}
+
 pub(crate) fn period() -> NonZeroU64 {
     NonZeroU64::new(REPORT_PERIOD_US).unwrap()
 }

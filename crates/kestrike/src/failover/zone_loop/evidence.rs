@@ -62,7 +62,8 @@
 //!   observations of state `error` under every status; [`VolumeMemory::judge`] checks the other volumes on the
 //!   tick it judges. A volume in state `error` has health `Impaired` while its run is shorter than
 //!   `max(loss_ticks, LOSS_TICKS_MIN)`. A volume in another state has health `None` under status
-//!   `insufficient-data`. Every volume has health `None` when a complete listing leaves it out and under a failed
+//!   `insufficient-data` and under a status word that the listing does not know. Every volume has health `None`
+//!   when a complete listing leaves it out and under a failed
 //!   listing. `judge` reports the zone view incomplete while another named volume has health `None` or the
 //!   tick has an incomplete listing. For an isolated loss, the caller defers its decision on an incomplete view, on a
 //!   tick with an incomplete record read, and while the shard's [`VolumeJudgement::streak`] is below [`loss_run`].
@@ -170,6 +171,9 @@ pub enum VolumeStatus {
     Warning,
     Impaired,
     InsufficientData,
+    /// A word that the listing does not know, which can mean that the volume does not serve. It gives no health
+    /// value, as `InsufficientData` gives none, and `succession::unfit` gives no shard an attached disk under it.
+    UnknownWord,
 }
 
 /// One volume's state and status in a zone listing.
@@ -360,7 +364,7 @@ pub fn instance_healthy(instance: InstanceEvidence) -> bool {
 
 fn status_ok(status: VolumeStatus) -> Option<bool> {
     match status {
-        VolumeStatus::InsufficientData => None,
+        VolumeStatus::UnknownWord | VolumeStatus::InsufficientData => None,
         VolumeStatus::Ok => Some(true),
         VolumeStatus::Warning | VolumeStatus::Impaired => Some(false),
     }

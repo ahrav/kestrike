@@ -637,35 +637,32 @@ fn a_zone_listing_joins_every_volume_page_with_its_status_as_reported() {
     assert!(start + DEADLINE <= deadline && deadline <= end + DEADLINE);
 }
 
-/// A status text outside the words the adapter knows reads as no value and
-/// takes no row away: the authored pages with one volume's status turned to
-/// such a text list every other row as reported and that volume with
-/// `insufficient-data`. The volume is in turn the one that reads `ok`,
-/// `warning` and `impaired`. The texts are a word of no meaning to the
-/// adapter and the known word in upper case, with a capital letter, with a
-/// space ahead of it or behind it and with a line end behind it.
-///
-/// The adapter reads such a row and does not drop it, which a listing of the
-/// one row cannot show, since a volume with no status row reads
-/// `insufficient-data` as well. A volume that the authored status pages
-/// leave out lists with the known word of one added row, and with a second
-/// added row of such a text, ahead of the first or behind it, the zone is
-/// unlisted.
+/// A status text outside the words the adapter knows reads as an unknown
+/// word and takes no row away: the authored pages with one volume's status
+/// turned to such a text list every other row as reported and that volume
+/// with `UnknownWord`, which is neither the `insufficient-data` of a volume
+/// with no status row nor the value of a known word. The volume is in turn
+/// the one that reads `ok`, `warning` and `impaired`. The texts are two
+/// words of no meaning to the adapter and the known word in upper case,
+/// with a capital letter, with a space ahead of it or behind it and with a
+/// line end behind it.
 #[test]
-fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
-    use VolumeStatus::{Impaired, InsufficientData as Unvalued, Ok as Passed, Warning};
+fn a_status_outside_the_known_words_lists_as_an_unknown_word_beside_every_other_row() {
+    use VolumeStatus::{
+        Impaired, InsufficientData as Unvalued, Ok as Passed, UnknownWord, Warning,
+    };
     for (word, statuses) in [
         (
             "ok",
-            [Unvalued, Warning, Impaired, Unvalued, Unvalued, Passed],
+            [UnknownWord, Warning, Impaired, Unvalued, Unvalued, Passed],
         ),
         (
             "warning",
-            [Passed, Unvalued, Impaired, Unvalued, Unvalued, Passed],
+            [Passed, UnknownWord, Impaired, Unvalued, Unvalued, Passed],
         ),
         (
             "impaired",
-            [Passed, Warning, Unvalued, Unvalued, Unvalued, Passed],
+            [Passed, Warning, UnknownWord, Unvalued, Unvalued, Passed],
         ),
     ] {
         let mut expected = authored();
@@ -675,6 +672,7 @@ fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_r
         let from = format!("<status>{word}<");
         for text in [
             "throttled".to_owned(),
+            "degraded".to_owned(),
             word.to_uppercase(),
             word[..1].to_uppercase() + &word[1..],
             format!(" {word}"),
@@ -686,18 +684,6 @@ fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_r
             assert_eq!(view.as_ref(), Ok(&expected), "{text:?}");
             assert_eq!(replay.sent().len(), 5, "{text:?}");
         }
-    }
-    let added = |texts: &[&str]| {
-        let row = |text: &&str| status_row("vol-00000000000000a05", text);
-        let mut bodies = zone_bodies();
-        let rows: String = texts.iter().map(row).collect();
-        bodies[4] = prepended(&bodies[4], "volumeStatusSet", &rows);
-        let view = zone(answers(&bodies), 3).0;
-        view.map(|view| view[4].condition.status)
-    };
-    assert_eq!(added(&["warning"]), Ok(Warning), "the control row");
-    for texts in [["throttled", "warning"], ["warning", "throttled"]] {
-        assert_eq!(added(&texts), Err(Unlisted), "{texts:?}");
     }
 }
 
@@ -1582,26 +1568,44 @@ fn an_empty_page_with_a_token_continues_the_listing() {
     );
 }
 
-/// A status repeated with the same value for one volume lists once. A
-/// status text outside the known words has the value of
-/// `insufficient-data`, so a row of each, or two rows of two such texts,
-/// repeat one value. Ahead of a row that reads `ok` such a text is another
-/// value, and the zone is unlisted.
+/// A status repeated with the same text for one volume lists once, for a
+/// known word, for `insufficient-data` and for a text outside the known
+/// words. Two rows of one volume whose texts differ leave the zone
+/// unlisted in both orders, also where one of the two or neither is a known
+/// word and where both give the volume no health value. The rows are added
+/// for a volume that the authored status pages leave out.
 #[test]
 fn a_repeated_identical_status_lists_the_volume_once() {
+    use VolumeStatus::{InsufficientData, UnknownWord, Warning};
     let script = zone_page(4, "vol-00000000000000a99", "vol-00000000000000a06");
     assert_eq!(zone(script, 3).0, Ok(authored()));
-    let ahead = |id: &str, texts: &[&str]| {
-        let rows: String = texts.iter().map(|text| status_row(id, text)).collect();
+    let added = |texts: &[&str]| {
+        let row = |text: &&str| status_row("vol-00000000000000a05", text);
+        let rows: String = texts.iter().map(row).collect();
         let mut bodies = zone_bodies();
         bodies[4] = prepended(&bodies[4], "volumeStatusSet", &rows);
-        zone(answers(&bodies), 3).0
+        let view = zone(answers(&bodies), 3).0;
+        view.map(|view| view[4].condition.status)
     };
-    let (unvalued, sound) = ("vol-00000000000000a04", "vol-00000000000000a06");
-    assert_eq!(ahead(unvalued, &["throttled"]), Ok(authored()));
-    assert_eq!(ahead(unvalued, &["throttled", "paused"]), Ok(authored()));
-    assert_eq!(ahead(sound, &["ok"]), Ok(authored()));
-    assert_eq!(ahead(sound, &["throttled"]), Err(Unlisted));
+    for (text, status) in [
+        ("warning", Warning),
+        ("insufficient-data", InsufficientData),
+        ("throttled", UnknownWord),
+    ] {
+        assert_eq!(added(&[text]), Ok(status), "{text:?} once");
+        assert_eq!(added(&[text, text]), Ok(status), "{text:?} twice");
+    }
+    for [one, other] in [
+        ["ok", "throttled"],
+        ["warning", "throttled"],
+        ["warning", "warning "],
+        ["insufficient-data", "throttled"],
+        ["paused", "throttled"],
+    ] {
+        for texts in [[one, other], [other, one]] {
+            assert_eq!(added(&texts), Err(Unlisted), "{texts:?}");
+        }
+    }
 }
 
 /// A client of a region whose name the zone's name does not extend in the

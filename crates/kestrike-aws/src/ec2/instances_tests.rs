@@ -168,11 +168,11 @@ fn a_zone_listing_holds_every_instance_page_as_reported() {
 /// space ahead of it or behind it and with a line end behind it.
 ///
 /// Each check reads its own text: beside such a text in one check, the other
-/// keeps its known value, `ok` or `impaired`, in both places. Two rows of one
-/// instance, one with a known word and one with such a text in the same
-/// check, leave the listing unlisted in both orders. Beside a row that reads
-/// `insufficient-data` in that check, the row with such a text repeats it, and
-/// both list.
+/// keeps its known value, `ok` or `impaired`, in both places, and `OK` beside
+/// `ok` is such a text in both. Two rows of one instance whose texts of one
+/// check differ leave the listing unlisted in both orders, also where one of
+/// the two or neither is a known word and where both give the check no
+/// value. Two rows with the same such text list as one row repeated.
 #[test]
 fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
     use StatusCheck::{Impaired, InsufficientData, Ok as Passed};
@@ -212,31 +212,17 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
         (("ok", "degraded"), Passed, InsufficientData),
         (("impaired", "degraded"), Impaired, InsufficientData),
         (("degraded", "impaired"), InsufficientData, Impaired),
+        (("OK", "ok"), InsufficientData, Passed),
+        (("ok", "OK"), Passed, InsufficientData),
     ] {
         assert_eq!(listed(&[texts]), Ok((1, system, own)), "{texts:?}");
+        assert_eq!(listed(&[texts; 2]), Ok((2, system, own)), "{texts:?} twice");
     }
-    let known = ("ok", "ok");
-    for unknown in [("degraded", "ok"), ("ok", "degraded")] {
-        for rows in [[known, unknown], [unknown, known]] {
-            assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
-        }
-    }
-    for (unknown, literal, system, own) in [
-        (
-            ("degraded", "ok"),
-            ("insufficient-data", "ok"),
-            InsufficientData,
-            Passed,
-        ),
-        (
-            ("ok", "degraded"),
-            ("ok", "insufficient-data"),
-            Passed,
-            InsufficientData,
-        ),
-    ] {
-        for rows in [[unknown, literal], [literal, unknown]] {
-            assert_eq!(listed(&rows), Ok((2, system, own)), "{rows:?}");
+    for other in ["ok", "insufficient-data", "stalled"] {
+        for (one, two) in [(other, "degraded"), ("degraded", other)] {
+            for rows in [[(one, "ok"), (two, "ok")], [("ok", one), ("ok", two)]] {
+                assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
+            }
         }
     }
 }
@@ -405,11 +391,8 @@ fn a_client_of_another_service_or_region_builds_no_instance_adapter() {
 }
 
 /// An instance row repeated unchanged on a later page lists again in reply
-/// order. A check text outside the known words has the value of
-/// `insufficient-data`, so two rows that differ in those two texts alone
-/// are one row repeated. A repeat on a page that carries a token, which
-/// differs in its state, in either check, a text outside the known words
-/// beside `ok` included, or in one check while both fold to the same
+/// order. A repeat on a page that carries a token, which differs in its
+/// state, in either check, or in one check while both fold to the same
 /// `Instance::checks`, leaves the listing unlisted with no later page sent.
 /// Each differing row lists on its own.
 #[test]
@@ -428,16 +411,6 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
     let (view, replay) = repeated(&same);
     assert_eq!(view, Ok(expected));
     assert_eq!(replay.sent().len(), 3);
-    let unvalued = row(
-        "i-1a2b3c4d",
-        (16, "running"),
-        ("degraded", "failed"),
-        ("impaired", "failed"),
-    );
-    let mut expected = authored();
-    let copy = expected[5];
-    expected.insert(3, copy);
-    assert_eq!(repeated(&unvalued).0, Ok(expected));
     let second = "i-0000000000000a002";
     let cases = [
         (
@@ -458,10 +431,6 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
             row(first.0, first.1, ("ok", "passed"), ("impaired", "failed")),
         ),
         (
-            "system check outside the known words",
-            row(first.0, first.1, ("degraded", "failed"), ("ok", "passed")),
-        ),
-        (
             "instance check under an impaired system check",
             row(
                 second,
@@ -478,7 +447,7 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
         assert_eq!(view, Err(Unlisted), "{name}");
         assert_eq!(replay.sent().len(), 2, "{name}");
     }
-    let folded = read(vec![ok(&single(&cases[4].1))], 1).0.unwrap()[0];
+    let folded = read(vec![ok(&single(&cases[3].1))], 1).0.unwrap()[0];
     assert_eq!(folded.checks(), authored()[1].checks());
 }
 

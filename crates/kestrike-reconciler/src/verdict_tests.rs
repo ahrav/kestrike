@@ -213,20 +213,24 @@ fn the_fake_volume_source_hands_a_failed_listing_s_sighting_out_once() {
     assert!(whole.sighted().is_empty());
 }
 
-/// The volume source gives a volume its status listing left out the status `InsufficientData`, the row this case
-/// feeds: the read stays complete and the volume has no verdict.
+/// The volume source gives a volume its status listing left out the status `InsufficientData`, the first row this
+/// case feeds, and one whose status is a word it does not know the status `UnknownWord`, the second: the read stays
+/// complete, neither volume has a verdict, and the two lines tell the two apart.
 #[test]
 fn a_listed_volume_with_no_status_row_prints_insufficient_data_and_no_verdict_in_a_complete_read() {
     let scratch = Scratch::new("verdict-no-status");
     let service = load(&scratch.config(|_| {})).unwrap();
-    let unreported = volume(
-        "vol-0a",
-        ListedVolumeState::InUse,
-        VolumeStatus::InsufficientData,
-    );
-    let (text, code) = read(&service, NOW_US, Ok(vec![unreported]));
-    let line = "volume=vol-0a state=InUse status=InsufficientData verdict=none\n";
-    assert_eq!(text, head("complete", Some(1)) + line);
+    let listed = |id, status| volume(id, ListedVolumeState::InUse, status);
+    let listing = vec![
+        listed("vol-0a", VolumeStatus::InsufficientData),
+        listed("vol-0b", VolumeStatus::UnknownWord),
+    ];
+    let (text, code) = read(&service, NOW_US, Ok(listing));
+    let lines = [
+        "volume=vol-0a state=InUse status=InsufficientData verdict=none\n",
+        "volume=vol-0b state=InUse status=UnknownWord verdict=none\n",
+    ];
+    assert_eq!(text, head("complete", Some(2)) + &lines.concat());
     assert_eq!(code, 0);
 }
 
@@ -244,6 +248,11 @@ fn a_volume_in_state_error_prints_impaired_under_every_status() {
             ListedVolumeState::Error,
             VolumeStatus::InsufficientData,
         ),
+        volume(
+            "vol-0e",
+            ListedVolumeState::Error,
+            VolumeStatus::UnknownWord,
+        ),
     ];
     let (text, code) = read(&service, NOW_US, Ok(listing));
     let lines = [
@@ -251,8 +260,9 @@ fn a_volume_in_state_error_prints_impaired_under_every_status() {
         "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
         "volume=vol-0c state=Error status=Impaired verdict=Impaired\n",
         "volume=vol-0d state=Error status=InsufficientData verdict=Impaired\n",
+        "volume=vol-0e state=Error status=UnknownWord verdict=Impaired\n",
     ];
-    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
+    assert_eq!(text, head("complete", Some(5)) + &lines.concat());
     assert_eq!(code, 0);
 }
 

@@ -1495,6 +1495,7 @@ fn a_listing_in_state_error_extends_the_run_under_every_status_and_a_valueless_o
         VolumeStatus::Warning,
         VolumeStatus::Impaired,
         VolumeStatus::InsufficientData,
+        VolumeStatus::UnknownWord,
     ];
     let error = |status| [(volume(1), condition(ListedVolumeState::Error, status))];
     for first in statuses {
@@ -1573,6 +1574,7 @@ fn one_error_observation_is_never_lost_whatever_the_loss_count() {
         VolumeStatus::Warning,
         VolumeStatus::Impaired,
         VolumeStatus::InsufficientData,
+        VolumeStatus::UnknownWord,
     ] {
         let error = Some(condition(ListedVolumeState::Error, status));
         for loss_ticks in [0, 1, 2] {
@@ -1600,6 +1602,7 @@ fn volume_status_and_state_map_to_health() {
         VolumeStatus::Warning,
         VolumeStatus::Impaired,
         VolumeStatus::InsufficientData,
+        VolumeStatus::UnknownWord,
     ];
     for state in states {
         for status in statuses {
@@ -1613,7 +1616,10 @@ fn volume_status_and_state_map_to_health() {
                         true => Health::Lost,
                         false => Health::Impaired,
                     })
-                } else if status == VolumeStatus::InsufficientData {
+                } else if matches!(
+                    status,
+                    VolumeStatus::InsufficientData | VolumeStatus::UnknownWord
+                ) {
                     None
                 } else if serving && status == VolumeStatus::Ok {
                     Some(Health::Available)

@@ -12,9 +12,10 @@
 //! - A read returns every row its replies hold for the volumes or
 //!   instances it lists, or `Unlisted`; a failed, throttled, timed-out or
 //!   incomplete read is never a listing. States, statuses and checks are
-//!   the replies' values, with two exceptions, each read as
-//!   `insufficient-data`: the status of a volume the status listing leaves
-//!   out, and a status or check text outside the documented values. The
+//!   the replies' values, with two exceptions. The status of a volume the
+//!   status listing leaves out reads `insufficient-data`. Of a text outside
+//!   the documented values, a status reads `VolumeStatus::UnknownWord` and
+//!   a check `insufficient-data`, and neither keeps the word. The
 //!   zone volume read drops the status of a volume the volume listing
 //!   leaves out. The loop decides loss from
 //!   these observations, under LOSS-NEEDS-EVIDENCE for volumes and

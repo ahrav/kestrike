@@ -111,17 +111,19 @@ mod verification {
     }
 
     fn volume_status() -> VolumeStatus {
-        let status = match kani::any::<u8>() % 4 {
+        let status = match kani::any::<u8>() % 5 {
             0 => VolumeStatus::Ok,
             1 => VolumeStatus::Warning,
             2 => VolumeStatus::Impaired,
-            _ => VolumeStatus::InsufficientData,
+            3 => VolumeStatus::InsufficientData,
+            _ => VolumeStatus::UnknownWord,
         };
         match status {
             VolumeStatus::Ok
             | VolumeStatus::Warning
             | VolumeStatus::Impaired
-            | VolumeStatus::InsufficientData => status,
+            | VolumeStatus::InsufficientData
+            | VolumeStatus::UnknownWord => status,
         }
     }
 
@@ -330,6 +332,7 @@ mod verification {
                 })
             }
             Some(condition) if condition.status == VolumeStatus::InsufficientData => None,
+            Some(condition) if condition.status == VolumeStatus::UnknownWord => None,
             Some(condition) => Some(
                 if condition.status == VolumeStatus::Ok
                     && (condition.state == ListedVolumeState::Available

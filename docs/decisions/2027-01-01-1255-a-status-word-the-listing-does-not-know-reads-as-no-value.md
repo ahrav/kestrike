@@ -4,29 +4,65 @@ The zone's volume listing and its instance listing cover every volume
 and every instance of the account in the zone that EC2 shows to the
 account's list calls, of whichever workload. A volume status or an
 instance status check whose text is outside EC2's documented words, in
-another letter case or with a space at its edge included, reads as
-`insufficient-data` (`volume_status` in
-`crates/kestrike-aws/src/ec2/volumes.rs`, `status_check` in
-`crates/kestrike-aws/src/ec2/instances.rs`). An otherwise valid row
-lists, and so does every other row of the listing.
+another letter case or with a space at its edge included, gives no value
+(`volume_status` in `crates/kestrike-aws/src/ec2/volumes.rs`,
+`status_check` in `crates/kestrike-aws/src/ec2/instances.rs`). A check
+reads as `insufficient-data`. A volume status reads as
+`VolumeStatus::UnknownWord`, which every judgement of a health takes as
+it takes `insufficient-data`. An otherwise valid row lists, and so does
+every other row of the listing. One thing stays as it was: a shard takes
+no attached disk whose own status is such a word.
 
-Reason: one such row of a volume or an instance that no shard uses took
-its whole listing away, until the row changed or a new build ran.
-Without the volume listing no volume of the zone has a health, so the
-loop reads no volume lost and plans no replacement for one. Without the
-instance listing each host that is not retired reads neither live nor
-lost, so the loop plans no move off a lost one. Each listing takes its
-own evidence with it and no more: the other still reads, a shard of
-reach `Instance` whose bound instance ended moves with no volume
-listing, and a retired host reads lost without either. EC2 can add a
-word at any time.
+## The old rule, superseded
+
+The adapter's text said: "a state or status outside the documented
+values" and, for an instance, "a state or check outside the documented
+values" make "the view `Unlisted`". For a status and for a check this
+entry supersedes that rule. For a state it stands.
+
+Reason: the rule contradicts the promise that a lost host or a lost
+volume is replaced. One such row of a volume or an instance that no
+shard uses took its whole listing away, until the row changed or a new
+build ran. Without the volume listing no volume of the zone has a
+health, so the loop reads no volume lost and plans no replacement for
+one. Without the instance listing each host that is not retired reads
+neither live nor lost, so the loop plans no move off a lost one. Each
+listing takes its own evidence with it and no more: the other still
+reads, a shard of reach `Instance` whose bound instance ended moves with
+no volume listing, and a retired host reads lost without either. EC2 can
+add a word at any time.
+
+## The attached disk under such a word
+
+Where the replacement is an attached disk, the choice of the disk, the
+record of its attach and the step onto it read the disk's state and its
+attachment (`unfit` in
+`crates/kestrike/src/failover/zone_loop/succession.rs`). These say where
+a disk is and not whether it serves, and a new word can say that it does
+not. The refused listing stopped the choice of a disk with no record,
+the record and the step, so for the one disk that carries the word they
+stay stopped: it is not chosen and the next disk that fits is, its
+attach gets no record, and the shard does not step onto it. The wait
+ends with the word. The refusal is the one of a disk in state `error`:
+the shard's row reads the blocker `NoEligibleHost`, and a receipt past
+`Open` leaves its unit of `replacements_inflight_max` to another shard
+while it waits, as every receipt does whose disk cannot be taken. So a
+word that stays on one disk does not keep the zone's units. Once the
+word goes, the receipt takes a unit anew ahead of its next step and
+waits while none is free (`grant_replacements` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`), so the bound holds. A
+disk whose record this shard's own create left is still taken, as it was
+under a refused listing, and waits ahead of its attach record. Under
+`insufficient-data` and with no status row all three go on, as before
+this decision.
+
+## Why no value is safe
 
 The invariant: a whole listing leaves out no volume and no instance that
 its own rows name. The row is otherwise valid: it is present and its ID
 reads, and one word of it is unknown. A row of the volume status listing
 whose volume the volume listing leaves out names no listed volume, and
-it drops under every word; two such rows of one volume that differ
-refuse the listing first. The value the word takes makes nothing live
+it drops under every word. The value the word takes makes nothing live
 and nothing lost. A host reads live by its own fresh report, and a check
 helps to make a host lost only where it reads `impaired`. A volume with
 this status has no health in every state but `error`, and in state
@@ -34,43 +70,51 @@ this status has no health in every state but `error`, and in state
 
 What stays refused, each with its whole listing: a row with no status or
 a blank one, a state outside the documented words, an ID that does not
-read, two rows of one volume or instance whose values differ as the
-adapter reads them, and a row that names another zone. The line of a
-refused row now ends with the row's ID field where that field reads as 1
-to 64 ASCII letters, digits or hyphens. A reply is outside text, so no
-other text of a row goes into the line.
+read, two rows of one volume or instance that differ, and a row that
+names another zone. The words of two rows are compared as the replies
+give them, ahead of the value they take. So an unknown word beside
+`insufficient-data`, and two unknown words that differ, refuse the
+listing as an unknown word beside `ok` does. The line of a refused row
+now ends with the row's ID field where that field reads as 1 to 64 ASCII
+letters, digits or hyphens. A reply is outside text, so no other text of
+a row goes into the line.
 
-What it costs: a cache volume under a word that means a fault reads as a
-volume with no value: the word gives it no health and is no impairment.
-An isolated loss of another shard whose judgement counts that volume
-waits while the word stands, as it does for a volume whose first check
-has not run. Beside a receipt of a `Shared` shard that reads `Issued`, a
-listed volume that no record names holds back the isolated loss of every
-other shard under such a word, of whichever workload it is, since that
-shard's create can have made it (`look_up` in
-`crates/kestrike/src/failover/zone_loop/observe.rs`). It does so under
-`insufficient-data` as well. An enrollment of the volume's own shard
-waits too, and a counted volume in a state other than `error` whose word
-stays raises the ticket `volume-unjudged`. Two rows of one volume, one
-with an unknown word and one with `insufficient-data`, are equal and
-list. The output of `verdict` prints `InsufficientData` for such a volume
-and does not show the word.
+## What it costs
 
-Limit: not every step of a replacement asks for a health. Where the
-replacement is an attached disk, the record of its attach and the step
-onto the new disk read the disk's state and its attachment and ask no
-status (`unfit` in
-`crates/kestrike/src/failover/zone_loop/succession.rs`), and the choice
-of the disk ahead of both asks that beside the disk's capacity and its
-host. They go on over a disk that reads `insufficient-data`, as they did
-before this decision, and so they go on over a disk with an unknown word
-as well. The refused listing held the record and the step; a disk that
-has a record could be chosen under it too. The rejection of a created
-replacement whose attachment listing showed another attachment also
-comes ahead of its health.
+A cache volume under a word that means a fault reads as a volume with no
+value: the word gives it no health and is no impairment. An isolated
+loss of another shard whose judgement counts that volume waits while the
+word stands, as it does for a volume whose first check has not run.
 
-Rejected: a value of its own for an unknown word. Each judgement would
-treat it as it treats `insufficient-data`. Beside a row with
-`insufficient-data` a row with such a value would be a second form of
-the volume and refuse the listing, and `verdict` would print another
-status, unless both read the two values as one.
+Beside a receipt of a `Shared` shard that reads `Issued`, a listed
+volume that no record names leaves the view of every other shard
+incomplete under such a word, whatever its tags say and of whichever
+workload it is, since that shard's create can have made it (`look_up` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`). Each decision of
+those shards that needs a complete view then waits, an isolated loss
+among them. It does so under `insufficient-data` as well. A lost tenure
+of reach `Instance` that a terminated instance proves needs no such
+view. That volume is in no count of `part.volumes.unknown`, since no
+record names it, so this wait alone raises no ticket.
+
+An enrollment of the volume's own shard that has a step to take waits
+too. A counted volume in a state other than `error` whose word stays
+raises the ticket `volume-unjudged` once 36 accepted statuses in a row
+count a volume.
+
+The rejection of a created replacement comes ahead of its health only
+where the loop retries a rejection that it has made already. A new
+mismatch of the volume's attachment is read behind the health, so under
+such a word it waits.
+
+`verdict` prints `UnknownWord` for such a volume, a fifth word in its
+lines, and not the word that EC2 gave.
+
+## Rejected
+
+- One value for an unknown word and for `insufficient-data`. Nothing
+  could then keep an attached disk under an unknown word from a shard
+  and let one go on whose first check has not run.
+- The refusal of the whole listing kept beside it. It withholds the
+  replacement of a volume in state `error` and the life that a fresh
+  report shows, both of which stand whatever the word says.

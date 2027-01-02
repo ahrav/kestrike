@@ -1628,7 +1628,7 @@ only as one volume id with one state (`creating`, `available`, `in-use`, `deleti
 one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing knows: a
 row of another shape, and an id that stands twice with two words, is printed on standard error as
 `refused row:` and fails the form. The check reads the id, the state and the status alone. The reconciler's
-listing keeps a volume whose status is another word and reads it as `insufficient-data`, so a status row that
+listing keeps a volume whose status is another word and gives it no health value under that word, so a status row that
 the form refuses for its word alone ends no listing of the reconciler. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
 as it reads `insufficient-data`: the volume has no health value in every state but `error`. A status row for a volume that the first

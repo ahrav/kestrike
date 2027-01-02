@@ -73,16 +73,19 @@
 //!   volume lists with a stated layout only where every row of it states
 //!   that layout. A volume the status listing leaves out reads
 //!   `insufficient-data`, which the loop's volume memory treats as no
-//!   value, and so does a status whose text is outside the documented
-//!   values, one in another letter case or with a space at its edge
-//!   included: the listing keeps that row and every other, since a volume
-//!   with no value reads neither available nor lost by its status. The
-//!   status of a volume the volume listing leaves out is dropped. A volume
-//!   row repeated with the same state, the same capacity, the same stated
+//!   value. A status whose text is outside the documented values, one in
+//!   another letter case or with a space at its edge included, reads
+//!   `VolumeStatus::UnknownWord`, which that memory treats as no value as
+//!   well: the listing keeps that row and every other, since a volume with
+//!   no value reads neither available nor lost by its status. The status
+//!   of a volume the volume listing leaves out is dropped. A volume row
+//!   repeated with the same state, the same capacity, the same stated
 //!   layout and the same attachment entries, in any order, lists again in
-//!   reply order, and a status repeated with the same value counts once. A
-//!   volume ID that `VolumeId` refuses, a state outside the documented
-//!   values, a status that is absent or blank, a
+//!   reply order, and a status row repeated with the same text counts
+//!   once. Two status rows of one volume are compared by their texts, so
+//!   two that differ refuse the listing also where neither text is a
+//!   documented value. A volume ID that `VolumeId` refuses, a state outside
+//!   the documented values, a status that is absent or blank, a
 //!   `size` that is absent or is no decimal number of 1 to 4,294,967,295
 //!   written without sign or leading zero, a `tagSet` that is present and
 //!   is no set of items, and two differing rows or two differing statuses
@@ -272,12 +275,13 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
             .read(&mut self.client, &ZONE_STATUSES, deadline, |item| {
                 let volume = volume_id(item)?;
                 self.listing.check_row(item)?;
-                let reported = item
+                let word = item
                     .child("volumeStatus")
-                    .and_then(|info| info.text_of("status"));
-                let status = reported.and_then(volume_status).ok_or(Unlisted)?;
-                match statuses.insert(volume, status) {
-                    Some(prior) if prior != status => Err(Unlisted),
+                    .and_then(|info| info.text_of("status"))
+                    .ok_or(Unlisted)?;
+                let status = volume_status(word).ok_or(Unlisted)?;
+                match statuses.insert(volume, (word.to_owned(), status)) {
+                    Some((prior, _)) if prior != word => Err(Unlisted),
                     _ => Ok(()),
                 }
             })?;
@@ -287,7 +291,7 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
         Ok(listed
             .into_iter()
             .map(|(volume, row)| {
-                let status = statuses.get(&volume).copied();
+                let status = statuses.get(&volume).map(|(_, status)| *status);
                 ListedVolume {
                     volume,
                     condition: VolumeCondition {
@@ -465,15 +469,16 @@ fn volume_state(text: &str) -> Option<ListedVolumeState> {
     })
 }
 
-/// The status `text` states, `None` for a blank text. `insufficient-data`
-/// and every text outside the other documented words read as no value.
+/// The status `text` states, `None` for a blank text. Every text outside
+/// the documented words reads as `UnknownWord`.
 fn volume_status(text: &str) -> Option<VolumeStatus> {
     Some(match text {
         "ok" => VolumeStatus::Ok,
         "warning" => VolumeStatus::Warning,
         "impaired" => VolumeStatus::Impaired,
+        "insufficient-data" => VolumeStatus::InsufficientData,
         blank if blank.trim().is_empty() => return None,
-        _ => VolumeStatus::InsufficientData,
+        _ => VolumeStatus::UnknownWord,
     })
 }
 

@@ -11,7 +11,9 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::DiskEntry;
 use crate::failover::zone_loop::disks::NoDisk;
-use crate::failover::zone_loop::evidence::{HostEvidence, Instance, InstanceState, StatusCheck};
+use crate::failover::zone_loop::evidence::{
+    HostEvidence, Instance, InstanceState, ListedVolumeState, StatusCheck, VolumeStatus,
+};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{Moves, Step, Survey};
 use crate::failover::zone_loop::replace::Replaced;
@@ -26,7 +28,9 @@ use super::actuate::{Cell, Site, stored};
 use super::config::config_of;
 use super::directory::instance;
 use super::disks::{NEEDED, list, named};
-use super::observe::{S, entry, error, id, in_use, owner_of, reconciler, volume};
+use super::observe::{
+    S, condition, entry, error, id, in_use, owner_of, reconciler, unknown_word, unvalued, volume,
+};
 use super::replace::receipt;
 use super::world::Event;
 
@@ -1923,6 +1927,97 @@ fn an_attached_disk_that_lists_error_takes_no_write_and_a_free_one_is_passed_ove
 }
 
 #[test]
+fn an_unknown_status_word_stops_an_attached_disk_at_each_step_and_insufficient_data_at_none() {
+    let free: Made = |reach| {
+        let (mut cell, [own, first]) = attached_loss();
+        offer(&mut cell, &[own, first]);
+        (cell, [own, first, disk(5, "vol-0b2", NEEDED, reach)])
+    };
+    for (stage, made) in [("ahead of the pick", free), STAGES[0], STAGES[1]] {
+        for (listed, moves) in [(unvalued(), true), (unknown_word(), false)] {
+            let what = format!("{:?}, {stage}", listed.status);
+            let (mut cell, [_, first, _]) = made(Reach::Attached);
+            cell.fixture.world.volume(first.volume, listed);
+            let written = single_commits(&cell, 1);
+            let record = record_of(&cell, first.volume);
+            ticks(&mut cell, 6);
+            if moves {
+                moved_to(&cell, 1, &first, FIRST + 1);
+            } else {
+                assert_eq!(single_commits(&cell, 1), written, "{what}");
+                assert_eq!(record_of(&cell, first.volume), record, "{what}");
+            }
+            cell.clean();
+        }
+    }
+}
+
+#[test]
+fn a_volume_in_state_error_under_an_unknown_status_word_counts_as_lost_and_is_no_disk_to_take() {
+    let (reach, failed) = (
+        Reach::Attached,
+        condition(ListedVolumeState::Error, VolumeStatus::UnknownWord),
+    );
+    let first = named("vol-0b1");
+    for (stage, made) in STAGES {
+        waits_then_moves(made(reach), (stage, NoDisk::Failed(first)), |cell, on| {
+            let listed = if on { failed } else { in_use() };
+            cell.fixture.world.volume(first, listed);
+        });
+    }
+    let mut cell = cell_of(&[reach, Reach::Shared]);
+    let (own, free) = (own_disk(1, reach), disk(4, "vol-0b1", NEEDED, reach));
+    offer(&mut cell, &[own, free]);
+    ticks(&mut cell, 4);
+    cell.lose(owner_of(1, HOSTS).get());
+    cell.fixture.world.volume(own.volume, failed);
+    ticks(&mut cell, 12);
+    moved_to(&cell, 1, &free, FIRST + 1);
+    cell.fixture.world.volume(volume(2), failed);
+    cell.run_until(12, |cell| cell.fixture.world.provider.calls > 0);
+    assert!(cell.fixture.world.provider.calls > 0, "the Shared shard's");
+    cell.clean();
+}
+
+#[test]
+fn an_unknown_status_word_that_stays_on_a_created_disk_leaves_the_unit_to_another_shard() {
+    let (one, two) = (Reach::Attached, Reach::Instance);
+    let mut cell = cell_of(&[one, two]);
+    let disks = [
+        own_disk(1, one),
+        own_disk(2, two),
+        disk(4, "vol-0b1", NEEDED, one),
+        disk(5, "vol-0b2", NEEDED, two),
+    ];
+    let [_, _, first, second] = disks;
+    offer(&mut cell, &disks);
+    ticks(&mut cell, 4);
+    end_owner(&mut cell, 1);
+    cell.run_until(8, |cell| record_of(cell, first.volume).is_some());
+    cell.fixture.world.volume(first.volume, unknown_word());
+    end_owner(&mut cell, 2);
+    cell.run_until(12, |cell| in_flight(cell, 2));
+    assert!(in_flight(&cell, 1), "premise: both stand past Open");
+    let held = |cell: &Cell| (single_commits(cell, 1), record_of(cell, first.volume));
+    let before = held(&cell);
+    cell.fixture.world.volume(first.volume, in_use());
+    let mut waited = 0;
+    while in_flight(&cell, 2) {
+        let (_, outcomes) = cell.tick();
+        let waits = [(Verdict::Wait(Reason::NoDisk(NoDisk::Unit)), None)];
+        assert_eq!(steps_of(&outcomes, 1), waits, "tick {waited}");
+        assert_eq!(held(&cell), before, "tick {waited}: one unit, one writer");
+        waited += 1;
+        assert!(waited < 40, "shard 2 ends its replacement");
+    }
+    assert!(waited > 0, "premise: shard 2 held the unit");
+    moved_to(&cell, 2, &second, FIRST + 1);
+    ticks(&mut cell, 6);
+    moved_to(&cell, 1, &first, FIRST + 1);
+    cell.clean();
+}
+
+#[test]
 fn a_disk_picked_with_no_unit_leaves_its_host_s_last_slot_to_the_shard_that_holds_the_unit() {
     use crate::failover::report::Gauge;
     for scarce in ["attachments", "roles"] {
@@ -2359,11 +2454,15 @@ const UNREAD: [(&str, Listing); 2] = [
     ("late", |cell, on| cell.fixture.world.faults.late.1 = on),
 ];
 
-fn faults_of(first: VolumeId) -> [(&'static str, NoDisk, Listing); 3] {
+fn faults_of(first: VolumeId) -> [(&'static str, NoDisk, Listing); 4] {
     assert_eq!(first, named("vol-0b1"));
     [
         ("error", NoDisk::Failed(first), |cell, on| {
             let condition = if on { error() } else { in_use() };
+            cell.fixture.world.volume(named("vol-0b1"), condition);
+        }),
+        ("an unknown word", NoDisk::Failed(first), |cell, on| {
+            let condition = if on { unknown_word() } else { in_use() };
             cell.fixture.world.volume(named("vol-0b1"), condition);
         }),
         ("detached", NoDisk::Elsewhere(first), |cell, on| {

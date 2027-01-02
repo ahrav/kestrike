@@ -561,9 +561,9 @@
   command. The shard's row of the unit's `status.json` shows the plan the loop made, which can stand ahead of
   a loss: read it as [RB-route-device](RB-route-device.md#decision-table) reads it, beside that guide's joined
   volume listings and the shard's record.
-  Second, `InsufficientData` covers three cases, a status the provider reports so, a listed volume its status
-  listing left out and a listed volume whose status is a word the listing does not know, and the verdict is the
-  same for all three: `none` in every state but `Error`. The command reads no instance, no host report and no
+  Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
+  listing left out, and the verdict is the same for both: `none` in every state but `Error`. It is the same for
+  `UnknownWord`, a status word that the listing does not know; the line does not show the word. The command reads no instance, no host report and no
   store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
