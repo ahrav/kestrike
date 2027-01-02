@@ -166,9 +166,11 @@ target's build or a later one, by step 1 of RB-wave: the gate of a reconciler th
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
 
 const LABEL_STEP_WORK: &str = "\
-format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so where \
-a release lists each build's own rows the gate admits no restart between the two builds, and how such a build \
-rolls out is the open question of step 10 of RB-activation";
+format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
+gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
+RB-activation; NOT KEPT for a build that no fresh report names: a Start or a Rollback is not turned down for \
+this alone, since its format check reads the builds that fresh reports name and passes over a host with none \
+(Gate::start), so such a release can be installed, and an Accepted shows no way across the two builds' rows";
 
 const MAPPINGS_WRITER: Versions = Versions {
     reads: (4, 5),

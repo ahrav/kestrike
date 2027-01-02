@@ -342,12 +342,7 @@ for more misses at each owner behind a roll of a zone.
 
 An object that was put while the clock read untrusted is served as any other until the
 tenure ends, and the next start leaves it out. On a host that never ran a clock daemon
-that is every object, so each start there begins with none. So it is on an AArch64 host
-whose clock daemon is another executable than the one that
-[the clock daemon's page](../crates/kestrike/clock-daemon/README.md) builds, the vendor's
-own among them, or whose running daemon no record names: the reader there trusts a
-reading only behind a record of a living process of that executable, and the reader on
-x86-64 reads no record. A start with no trusted
+that is every object, so each start there begins with none. A start with no trusted
 clock over a volume that holds one object put under a trusted one is held until the
 clock reads trusted, and then keeps the objects that were put under a trusted one. The
 owner counts the puts under an untrusted clock in `entries.absent_pairs` of its report,
