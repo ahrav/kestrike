@@ -17,12 +17,9 @@
 //! list leaves out, so [`scan`] is not turned on them. [`adapter_present`] holds the directory and the list
 //! to a floor: the root of the end-to-end program, which [`MANIFEST`] names, is a regular file of the
 //! directory and has a row. The checkout's case takes the refusals of both from [`adapter_refusals`], which
-//! walks the directory once for the two, and calls neither of the two itself. It takes them through
-//! [`checkout_refusals`], which first looks at the tools crate's own directory, through no link, and
-//! refuses a checkout in which that directory is a link or no directory, or cannot be looked at, by its
-//! own name: the cases are built from that directory's files, and below a link those are another tree's.
-//! The checkout's case reads its list ahead of that look and of the walk: a workload file that does not
-//! read, or that the workload reader does not take, ends the case in a panic, ahead of the line on a link.
+//! walks the directory once for the two, and calls neither of the two itself. The checkout's case reads
+//! its list ahead of the walk: a workload file that does not read, or that the workload reader does not
+//! take, ends the case in a panic, ahead of the line on a link.
 //!
 //! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
 //! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
@@ -36,16 +33,19 @@
 //! reads the words alone.
 //!
 //! The cases pass only where the tools, the adapter's directory, the workload list and the manifest below
-//! one top agree. They take each by its name below that top, which [`top_of`] takes from the text of the
-//! tools crate's path. Three things are assumed and not looked at. The workload file and the manifest are
-//! regular files of that tree. The directories that hold the workload file are that tree's own. The tree
-//! stands still while a case runs. Where the name of one of the two files, or of a directory above the
-//! workload file, is a link, or an entry is replaced under a case, the cases read through it with nothing
-//! to tell of it. An entry of the adapter's directory has a name in UTF-8, and another name ends the case
-//! in a panic. The cases read no record of a build and hold no row's digest against its file. No case
-//! counts the walks of [`adapter_refusals`]: the case whose reader moves a directory aside shows that the
-//! function answers with the directory gone. The cases on a place that cannot be looked at hold one error
-//! of the system, that of a path that does not stand, in the English words of the C library.
+//! one top agree. They take each by its name below that top, [`top`], which the system resolves from the
+//! tools crate's path and `../..`. Where a name of that path is a link into another checkout, every case
+//! reads that checkout whole, its list, its manifest and its sources together, and judges it; no case
+//! refuses the link by its name. Three things are assumed and not looked at. The workload file and the
+//! manifest are regular files of that tree. The directories that hold the workload file are that tree's
+//! own. The tree stands still while a case runs. Where the name of one of the two files, or of a directory
+//! above the workload file, is a link, or an entry is replaced under a case, the cases read through it
+//! with nothing to tell of it. An entry of the adapter's directory has a name in UTF-8, and another name
+//! ends the case in a panic. The cases read no record of a build and hold no row's digest against its
+//! file. No case counts the walks of [`adapter_refusals`]: the case whose reader moves a directory aside
+//! shows that the function answers with the directory gone. The case on a place that cannot be looked at
+//! holds one error of the system, that of a path that does not stand, in the English words of the C
+//! library.
 //!
 //! One name of another crate is admitted, in one file: [`ADMITTED`]. The scan takes the name and reads nothing
 //! behind it. The lock of the commit that the tools are built at selects the crate, and the order of a counted
@@ -116,18 +116,8 @@ const LOADERS: [&str; 3] = ["include", "include_str", "include_bytes"];
 const NAMES_MAX: usize = 16;
 const NAME_MAX_BYTES: usize = 64;
 
-/// The top of the checkout whose tools crate stands at `manifest_dir`: that path without its last two
-/// names, the crate's own and `crates`. The names are taken off the path as text and the disk is not looked
-/// at: a top that the system resolves from `manifest_dir/../..` is the top of another tree where a name of
-/// the path is a link into it.
-fn top_of(manifest_dir: &Path) -> PathBuf {
-    let top = manifest_dir.parent().and_then(Path::parent);
-    top.expect("the tools crate's path ends in two names")
-        .to_owned()
-}
-
 fn top() -> PathBuf {
-    top_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// The paths under `inputs` of the workload file of the checkout at `top`.
@@ -1262,7 +1252,7 @@ fn adapter_present(
 /// below two of those paths.
 ///
 /// This is the joined function of the cases below. The checkout's case takes its lines on the adapter's
-/// directory from it alone, through [`checkout_refusals`]. A planted tree of test files alone is held
+/// directory from it alone. A planted tree of test files alone is held
 /// to the floor's two lines through it, so a function that loses the floor fails that case. A planted tree
 /// with a list that is not empty is held through it to the comparison's line and, behind it, the floor's
 /// two, so a function that loses the comparison, asks the floor under an empty list alone or joins the two
@@ -1291,26 +1281,6 @@ fn adapter_refusals(
     let mut refusals = adapter_held(top, &standing, listed, read);
     refusals.extend(adapter_present(top, &standing, listed));
     refusals
-}
-
-/// The refusals of the checkout whose tools crate stands at `manifest_dir`, against the list `listed`: those
-/// of [`adapter_refusals`] for the top that [`top_of`] takes from that path. Ahead of them the crate's own
-/// directory is looked at through no link, by [`looked_at`]. Where that look does not find a directory,
-/// its line is the only one, in the words of a place on the way down, and nothing of the tree is read. The
-/// cases of this file are built from the files of that directory: where it is a link into a second tree,
-/// the top by the path's text is the first tree's, and a pass of the first says nothing of the tree that
-/// the tools are built from, which a top that the system resolves from the path reads.
-fn checkout_refusals(
-    manifest_dir: &Path,
-    listed: &BTreeSet<String>,
-    read: impl FnMut(&Path) -> Vec<u8>,
-) -> Vec<String> {
-    let top = top_of(manifest_dir);
-    let own = manifest_dir.strip_prefix(&top);
-    if let Err(refusal) = looked_at(&top, own.expect("the top opens the crate's path")) {
-        return vec![refusal];
-    }
-    adapter_refusals(&top, listed, read)
 }
 
 /// Writes `text` to `file`, a path from the top of `tree`, and makes the directories above it.
@@ -1378,18 +1348,17 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
 /// regular file that stands there and is no test file; and no line of a file with such a row holds the text
 /// `fixture`, or the text `_tests` directly behind no gate line. No entry under the directory is of another
 /// kind than a regular file or a directory, each directory on the way from the checkout's top down to the
-/// adapter's directory is a directory and no link, and so is the tools crate's own directory, which the
-/// top is taken from. The root of the end-to-end program, which the cache crate's manifest names, is a
-/// regular file of the directory with a row. The list is read ahead of each look at a directory. A case
-/// that walks the three tool directories alone passes a measuring file that is added here with no row, a
-/// case that compares the count of the directory's files with the count of its rows passes a file that
-/// takes the place of another, and a case that holds the directory and the list to each other alone passes
-/// a tree that has lost both.
+/// adapter's directory is a directory and no link, and the root of the end-to-end program, which the cache
+/// crate's manifest names, is a regular file of the directory with a row. The list is read ahead of each
+/// look at a directory. A case that walks the three tool directories alone passes a measuring file that is
+/// added here with no row, a case that compares the count of the directory's files with the count of its
+/// rows passes a file that takes the place of another, and a case that holds the directory and the list to
+/// each other alone passes a tree that has lost both.
 #[test]
 fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let listed = listed(&top_of(manifest_dir));
-    let refusals = checkout_refusals(manifest_dir, &listed, plain);
+    let top = top();
+    let listed = listed(&top);
+    let refusals = adapter_refusals(&top, &listed, plain);
     assert!(
         refusals.is_empty(),
         "the list of {WORKLOAD} and the adapter's directory do not hold each other:\n{}",
@@ -1766,78 +1735,6 @@ fn a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_
         let second = asked_of_the_joined_function();
         assert_eq!(second, refused, "{place}: the manifest does not parse");
     }
-}
-
-/// The top of a checkout is the text of the tools crate's directory without its last two names, and no
-/// link on that path moves it. Two trees are planted. The second holds the root with its row, the manifest
-/// that names it and a directory of the tools crate, and passes. In the first, `crates` is a link onto the
-/// second's `crates` and nothing else stands. For the tools crate's directory below that link the
-/// derivation gives the first tree's top, where a top that the system resolves from the directory's
-/// `../..` is the second tree's. At that top the joined function gives the one line on `crates`, where the
-/// resolved top passes the second tree's files as the first's.
-#[test]
-fn the_top_is_the_text_of_the_tools_crate_s_path_where_crates_is_a_link_into_a_second_tree() {
-    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
-                    path = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
-    let second = planted(&[("kestrike-end-to-end.rs", "")]);
-    written(&second, "crates/kestrike/Cargo.toml", manifest);
-    fs::create_dir(second.0.join("crates/kestrike-tools")).expect("the directory is made");
-    let listed = rows(&["kestrike-end-to-end.rs"]);
-    assert_eq!(adapter_refusals(&second.0, &listed, plain), [""; 0]);
-
-    let first = planted(&[]);
-    let link = first.0.join("crates");
-    std::os::unix::fs::symlink(second.0.join("crates"), link).expect("the link is made");
-    let top = top_of(&first.0.join("crates/kestrike-tools"));
-    assert_eq!(top, first.0);
-    assert_eq!(
-        adapter_refusals(&top, &listed, plain),
-        ["crates: a link or no directory on the way down to the adapter's files"]
-    );
-}
-
-/// The checkout's case holds the files of one tree: the tools crate's own directory, which the top is
-/// taken from, is looked at through no link. Two trees are planted. The second holds the root with its
-/// row, the manifest that names it, a directory of the tools crate and a measuring file with no row. Read
-/// by itself it is refused for that file, and the function that the checkout's case calls gives the same
-/// line from the second's own crate directory, where a function that gives the line on the crate's
-/// directory for every tree gives that line. The first tree holds the root with its row and the manifest,
-/// and agrees with itself; its `crates/kestrike-tools` is a link onto the second's. From the crate
-/// directory of the first, the function gives the one line on that directory, in the words of a place on
-/// the way down. A function that takes the top from the path's text and looks at no more passes the first
-/// tree, whose tools are the second's, where a top that the system resolves from the directory's `../..`
-/// reads the second tree and refuses it for its file. The link is then taken away, and the function gives
-/// the line of a place that cannot be looked at, where a function that takes a look that fails for a
-/// directory passes the first tree.
-#[test]
-fn the_tools_crate_s_own_directory_as_a_link_into_a_second_tree_is_refused_by_its_own_name() {
-    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
-                    path = \"benches/end_to_end/kestrike-end-to-end.rs\"\n";
-    let listed = rows(&["kestrike-end-to-end.rs"]);
-    let second = planted(&[("kestrike-end-to-end.rs", ""), ("page.rs", "")]);
-    written(&second, "crates/kestrike/Cargo.toml", manifest);
-    let tools = second.0.join("crates/kestrike-tools");
-    fs::create_dir(&tools).expect("the directory is made");
-    let lacked = ["crates/kestrike/benches/end_to_end/page.rs: the list lacks the file"];
-    assert_eq!(adapter_refusals(&second.0, &listed, plain), lacked);
-    assert_eq!(checkout_refusals(&tools, &listed, plain), lacked);
-
-    let first = planted(&[("kestrike-end-to-end.rs", "")]);
-    written(&first, "crates/kestrike/Cargo.toml", manifest);
-    let link = first.0.join("crates/kestrike-tools");
-    std::os::unix::fs::symlink(&tools, &link).expect("the link is made");
-    assert_eq!(adapter_refusals(&first.0, &listed, plain), [""; 0]);
-    assert_eq!(
-        checkout_refusals(&link, &listed, plain),
-        ["crates/kestrike-tools: a link or no directory on the way down to the adapter's files"]
-    );
-    fs::remove_file(&link).expect("the link is taken away");
-    assert_eq!(
-        checkout_refusals(&link, &listed, plain),
-        [
-            "crates/kestrike-tools: No such file or directory (os error 2): the path cannot be looked at on the way down to the adapter's files"
-        ]
-    );
 }
 
 /// The joined function hands the floor the entries that the comparison had. The tree holds one measuring

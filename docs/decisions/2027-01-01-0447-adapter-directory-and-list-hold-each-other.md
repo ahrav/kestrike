@@ -3,14 +3,13 @@
 The case `the_adapter_s_directory_and_the_list_name_the_same_measuring_files` of
 `crates/kestrike-tools/tests/listed_inputs.rs` holds the directory of the hosted adapter,
 `crates/kestrike/benches/end_to_end/`, and the rows below that directory under `inputs` of
-`verification/measurement/targets/workload-io2-served.json` to each other, below one top: that of
-the checkout it runs in, by the text of the tools crate's path. It passes only where the directory,
+`verification/measurement/targets/workload-io2-served.json` to each other, below one top: the one
+that the system resolves from the tools crate's path. It passes only where the directory,
 the list and the manifest below that top agree. It reads the list through the workload reader and
 compares paths. It reads no record of a build and holds no row's digest against its file; the tool
-`workload-inputs` does the second. The case takes its lines from one function, `checkout_refusals`.
-That function looks at the tools crate's own directory, through no link, and then takes the lines
-of `adapter_refusals`, the joined function, which walks the adapter's directory once and gives the
-lines of the comparison and, behind them, those of the floor.
+`workload-inputs` does the second. The case takes its lines from one function, `adapter_refusals`,
+the joined function, which walks the adapter's directory once and gives the lines of the
+comparison and, behind them, those of the floor.
 
 ## What the case holds
 
@@ -59,22 +58,24 @@ lines of the comparison and, behind them, those of the floor.
   and no manifest, which stands below two of those paths. The line tells the two causes apart.
   A path that is a link or no directory, a plain file among them, gets one sentence. A path
   that the system does not let the case look at, one that does not stand among them, gets
-  another, with the system's error behind the path's name. The top of the tree is the text of
-  the tools crate's path without its last two names: no name of it is resolved, and the top
-  itself is not looked at. The checkout's case looks at one place more in the same way, ahead
-  of the others: the tools crate's own directory, `crates/kestrike-tools`, the path that the top
-  is taken from. Where it is a link or no directory, or cannot be looked at, the case gets that
-  place's one line, in the same words, and nothing of the tree is read. The case reads the
+  another, with the system's error behind the path's name. The top of the tree is the caller's
+  and is not looked at. The case reads the
   workload list ahead of each of these looks: a list that does not read, or that the workload
   reader does not take, ends the case in a panic, ahead of the line on a link. Reason: a walk
   that opens the directory by its name follows a link
   at that place or above it, and holds the list to the files of another directory with nothing
-  to tell of it; a top that the system resolves from the crate's directory and `../..` is the
-  top of a second checkout where `crates` is a link into it; the cases are built from the files
-  of the tools crate's directory, so where that directory is a link into a second checkout the
-  top by the path's text is the first checkout's, and a pass of the first says nothing of the
-  tree that the tools are built from, which a top that the system resolves reads and holds; and
+  to tell of it; and
   a look that fails tells nothing of the tree, so it is no pass.
+- The top of the checkout is the one that the system resolves from the tools crate's path and
+  `../..`, for every case of the file. Where a name of that path, `crates` or
+  `crates/kestrike-tools` among them, is a link into another checkout, every case reads that
+  checkout whole, its list, its manifest and its sources together, and judges it. No case
+  refuses the link by its name. Two things that a case of an earlier head held are therefore
+  not held: that the top stays with the first checkout where `crates` is such a link, and that
+  a `crates/kestrike-tools` that is a link is refused by its own name. Reason: every case of
+  the file reads below one top. A top that stays with the first checkout under such a link
+  gives the cases of the three tool directories the first checkout's list over the second's
+  sources, and they pass a tree whose own list lacks a file of its tools.
 - The floor: the file that `crates/kestrike/Cargo.toml` names as the root of the end-to-end
   program, by the `path` of its `bin` table named `kestrike-end-to-end`, is a regular file under
   the directory and has a row. The table is taken by its name, ahead of another `bin` table or
@@ -88,7 +89,7 @@ lines of the comparison and, behind them, those of the floor.
   because the build takes it from there; a name written into the case could differ from it. A
   read that takes the first table of the name chooses between two roots where the manifest does
   not.
-- The checkout's case calls `checkout_refusals`, which calls the joined function, and neither
+- The checkout's case calls the joined function, `adapter_refusals`, and neither
   the comparison nor the floor by itself. The joined function walks the directory once and hands
   the entries of the walk to both;
   neither of the two walks. A planted tree of test files alone is held to the floor's two lines
@@ -174,8 +175,8 @@ The case passes only where the adapter's directory, the workload list and the ma
 top agree, and it takes each by its name below that top. Three things are assumed and not looked
 at. The workload file and the manifest are regular files of that tree: where the name of one of
 them is a link, the case reads through it with nothing to tell of it. The directories that hold
-the workload file are that tree's own: the case looks at the way down to the adapter's directory
-and at the tools crate's own directory, and at no directory above the list. The tree stands still
+the workload file are that tree's own: the case looks at the way down to the adapter's directory,
+and at no directory above the list. The tree stands still
 while the case runs: an entry that is
 replaced between the look at it and the read of it is not covered. An entry of the directory has a
 name in UTF-8, and another name ends the case in a panic. The case reads no record of a build and
@@ -218,9 +219,9 @@ case whose reader moves a directory aside shows that the joined function gives t
 with the directory gone. It counts no walks: a function that walks twice ahead of its first
 request to the reader passes it. The same case holds one error of the system, that of a path
 that does not stand, in the English words that the C library gives it, `No such file or
-directory (os error 2)`, and the case of the tools crate's directory holds the same one: no case
+directory (os error 2)`: no case
 plants another error, a refused permission among them, and a C library with other words fails
-both.
+it.
 
 The cases of that file that plant a tree hold each rule to a wrong form:
 
@@ -238,12 +239,6 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   there or above it, the helper that gives the link's line and reads on below it, and the walk
   that turns links alone away, over a plain file on the way down; at its second call the
   function that reads and parses the manifest ahead of the walk's answer;
-- `the_top_is_the_text_of_the_tools_crate_s_path_where_crates_is_a_link_into_a_second_tree`
-  the top that the system resolves from the tools crate's directory and `../..`;
-- `the_tools_crate_s_own_directory_as_a_link_into_a_second_tree_is_refused_by_its_own_name`
-  the function that takes the top from the path's text and looks at no more, the function that
-  gives the line on the crate's directory for every tree, and the function that takes a look
-  that fails for a directory;
 - `the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error`
   the floor that walks again and takes a look that fails for a floor that passed, the walk
   that gives a place that does not stand the words of a link, and the function that reads and
