@@ -322,7 +322,11 @@ impl Owner for Worded {
 
     fn read_names(&self) -> Vec<String> {
         let mut names = self.0.read_names();
-        let clock = [super::clocked::VARIABLE, super::hosted::LIFETIME];
+        let clock = [
+            super::clocked::VARIABLE,
+            super::hosted::LIFETIME,
+            super::hosted::RESTART,
+        ];
         for name in [ARM, INSTANT, commands::EXERCISE]
             .into_iter()
             .chain(clock)

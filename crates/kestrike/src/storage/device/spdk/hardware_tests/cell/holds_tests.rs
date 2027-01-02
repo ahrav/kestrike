@@ -1194,6 +1194,7 @@ fn a_fixture_start_hands_its_unit_the_words_it_admits_and_has_it_unset_each_name
         "KESTRIKE_CELL_EXERCISE".to_owned(),
         "KESTRIKE_CELL_CLOCK".to_owned(),
         "KESTRIKE_CELL_LIFETIME".to_owned(),
+        "KESTRIKE_CELL_RESTART".to_owned(),
     ];
     assert_eq!(made(&[]), Ok((Vec::new(), names.clone())));
     // The clock's word reaches the unit as segment alone, with the lifetime it names; the made clock hands none.
@@ -1211,7 +1212,19 @@ fn a_fixture_start_hands_its_unit_the_words_it_admits_and_has_it_unset_each_name
         made(&[("CLOCK", "segment"), ("LIFETIME", "3:60")]),
         Ok((lived, names.clone()))
     );
-    for (name, word) in [("CLOCK", ""), ("CLOCK", "host"), ("LIFETIME", "3:60")] {
+    // The restart's word is check's to act on; a start holds it to its form and hands its unit none.
+    assert_eq!(
+        made(&[("RESTART", "host-clock")]),
+        Ok((Vec::new(), names.clone()))
+    );
+    let unfit = [
+        ("CLOCK", ""),
+        ("CLOCK", "host"),
+        ("LIFETIME", "3:60"),
+        ("RESTART", ""),
+        ("RESTART", "host"),
+    ];
+    for (name, word) in unfit {
         let refused = made(&[(name, word)]).unwrap_err();
         let named = format!("KESTRIKE_CELL_{name}: ");
         assert!(refused.starts_with(&named), "{word:?}: {refused}");

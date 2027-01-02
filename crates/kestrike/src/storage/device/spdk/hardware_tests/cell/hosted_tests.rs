@@ -85,7 +85,8 @@ fn scripted() -> Value {
 
 /// The wrong form this case turns down: a reader that takes an unknown word as the made clock, which would let a
 /// misspelt `segment` run under a made clock, and one that takes a lifetime beside the made clock, of a key the
-/// pattern does not hold, of no seconds or of a life past the count's range.
+/// pattern does not hold, of no seconds or of a life past the count's range; and a start, an owner or a fill that
+/// takes a misspelt word of the restart, which its check would then meet alone.
 #[test]
 fn a_word_outside_the_two_is_a_usage_fault() {
     let named = |word: Option<&str>| {
@@ -150,6 +151,14 @@ fn a_word_outside_the_two_is_a_usage_fault() {
         (Some("segment"), "3:6:0"),
     ] {
         refused_by(&lived(clock, word).expect_err(word), LIFETIME);
+    }
+    let restarted = |word: &'static str| hosted::words(&words(&[(RESTART, word)]), KEYS);
+    assert_eq!(
+        restarted("host-clock").map(|words| words.provider),
+        Ok(Provider::Scripted)
+    );
+    for word in ["", "host", "Host-clock", "host-clock ", "segment"] {
+        refused_by(&restarted(word).expect_err(word), RESTART);
     }
     assert_eq!(
         hosted::words(&words(&[]), KEYS),

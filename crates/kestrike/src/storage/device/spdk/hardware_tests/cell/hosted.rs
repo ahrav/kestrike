@@ -78,8 +78,8 @@ The fixture owner's start, its owner, and fill and check behind a fixture owner'
                              the made clock exit 2. start hands its unit the word
   KESTRIKE_CELL_RESTART      unset, or host-clock: check judges the cycle as a restart under the host's own
                              clock, behind a fixture owner's and a gated owner's open record alike, with no
-                             event and no instant. Another word exits 2, and so does a cycle that holds a
-                             hold record where the check connects
+                             event and no instant. start, the owner, fill and check exit 2 on another
+                             word, and check on a cycle that holds a hold record where it connects
 Under either word of the clock the owner's open record holds four members more. clock and load have the form
 of the gated owner's record: clock is an object of provider, reading and reason, and load is null or, beside a
 warm open under segment, an object of installed and omitted, the counts of the warm load's report, and cause
@@ -212,13 +212,31 @@ pub(crate) fn provider(var: Var<'_>) -> Result<Provider, String> {
     }
 }
 
-/// `words` reads the clock's word and the lifetime's for a pattern of `keys` keys.
+/// `restart` reads [`RESTART`]: whether the word names the restart under the host's own clock.
+///
+/// # Errors
+///
+/// `restart` returns the variable's name with [`WORDS`] for a word other than [`HOST_CLOCK`].
+fn restart(var: Var<'_>) -> Result<bool, String> {
+    let rule = "unset, or host-clock";
+    match Reader(var)
+        .set(RESTART)
+        .map_err(|_| refused(RESTART, rule))?
+    {
+        None => Ok(false),
+        Some(word) if word == HOST_CLOCK => Ok(true),
+        Some(_) => Err(refused(RESTART, rule)),
+    }
+}
+
+/// `words` reads the clock's word and the lifetime's for a pattern of `keys` keys, and holds the restart's word
+/// to its form, so each command that reads the clock turns an unfit word of the three away by its name.
 ///
 /// # Errors
 ///
 /// `words` returns the errors of [`provider`], and the lifetime's name with [`WORDS`] for a lifetime of another
 /// form than `<key>:<seconds>`, of a key at or above `keys` or of a count of seconds outside its range, and for
-/// a lifetime beside the made clock.
+/// a lifetime beside the made clock; and the errors of [`restart`].
 pub(crate) fn words(var: Var<'_>, keys: u64) -> Result<Words, String> {
     let provider = provider(var)?;
     let rule = "unset, or <key>:<seconds> of a key below the pattern's count and 1 to 315360000 seconds, \
@@ -232,6 +250,7 @@ pub(crate) fn words(var: Var<'_>, keys: u64) -> Result<Words, String> {
             Some(held.ok_or_else(|| refused(LIFETIME, rule))?)
         }
     };
+    restart(var)?;
     Ok(Words { provider, lifetime })
 }
 
@@ -906,20 +925,12 @@ impl Checking {
 ///
 /// # Errors
 ///
-/// `checking` returns the errors of [`words`], the variable's name for a word of [`RESTART`] other than
-/// [`HOST_CLOCK`] and for an exercise's word other than `volume-in-service`, and [`RESTART`]'s name where one of
-/// the three words stands beside an event or a hold.
+/// `checking` returns the errors of [`words`] and of [`restart`], the variable's name for an exercise's word
+/// other than `volume-in-service`, and [`RESTART`]'s name where one of the three words stands beside an event
+/// or a hold.
 pub(crate) fn checking(var: Var<'_>, exercise: &Exercise, held: bool) -> Result<Checking, String> {
     let words = words(var, exercise.keys)?;
-    let rule = "unset, or host-clock";
-    let restart = match Reader(var)
-        .set(RESTART)
-        .map_err(|_| refused(RESTART, rule))?
-    {
-        None => false,
-        Some(word) if word == HOST_CLOCK => true,
-        Some(_) => return Err(refused(RESTART, rule)),
-    };
+    let restart = restart(var)?;
     let in_service = match Reader(var).set(commands::EXERCISE)? {
         None => false,
         Some(word) if word == commands::IN_SERVICE => true,
