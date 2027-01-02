@@ -10,7 +10,7 @@ use super::super::owner_fixture::{
     publish_sequence, sequence_storage, set_state, storage, storage_sharing_tails, with_pool_held,
 };
 use super::super::publish_tests::key;
-use super::super::tail_page::TailPlace;
+use super::super::tail_page::{TailPlace, settle_tail_unit};
 use super::super::test_platform::TestPlatform;
 use super::super::word::{ABANDONED, REF, RESERVED, STATE};
 use super::super::writable::WritableFill;
@@ -594,6 +594,29 @@ fn a_member_of_a_shared_tail_page_is_charged_what_its_own_unit_holds() {
     let raw = edit_tables(&storage, |tables| tables.extents().ledger());
     assert_eq!((raw.reserved, raw.waste), (4096, 4096));
     assert_eq!(rule(&storage), Ok(()));
+}
+
+/// The copy of a live storage counts a tail unit's holds less the slots that name it. A page opened for one row
+/// counts that row's hold and its own, so it passes with one member, with a hold to spare, and with two. Once its
+/// own hold ends, two members name what one hold counts, and the rule fails at the page's unit.
+#[test]
+fn a_tail_unit_that_more_slots_name_than_it_counts_holds_fails_a_live_storage() {
+    let storage = storage_sharing_tails(8);
+    let members = [member(&storage, 1), member(&storage, 2)];
+    let page = tail_page(&storage);
+    let pool = storage.pool();
+    for (joined, member) in members.iter().enumerate() {
+        pool.tail_places().join(member.id(), page);
+        assert_eq!(rule(&storage), Ok(()), "{} joined", joined + 1);
+    }
+    edit_tables(&storage, |tables| {
+        settle_tail_unit(tables, pool, page, 0, false)
+    });
+    let found = rule(&storage);
+    // The hold goes back ahead of the judgment, since each member's drop takes one.
+    assert!(pool.tail_units().adopt(page));
+    assert_eq!(found, Err(Fault::TailHolds { unit: page.unit() }));
+    assert_eq!(rule(&storage), Ok(()), "the hold restored");
 }
 
 /// A filling slot of `n`'s key, whose record of 88 header and 4,097 payload bytes takes one unit and ends apart.
