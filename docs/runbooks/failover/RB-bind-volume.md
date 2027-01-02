@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 193 |
+| Revision | 194 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2182,7 +2182,8 @@ What the read does not see:
     release behind a refused attach, under each of its conditions, with this line in the place of
     `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still runs, bars it, as
     step 4's Deviation states, the owner's operator's confirmation and account, and the vouch for the
-    directory, come as step 4 asks them, inside its clock's bound, and every result of the release goes
+    directory, come as step 4 asks them, each inside the bound that step 4's Timeout gives it, and every
+    result of the release goes
     where that step sends it, by the confirmed time of its return first. Where the release
     prints `RecordChanged`, run no release again from this item and escalate to `{escalation_owner}` with its
     output, since another bind's record may stand in the directory by then. Only behind a release that
@@ -2825,11 +2826,11 @@ What the read does not see:
   be handed the same refusal behind a rollback that failed, with no notice, and can then exit. So an
   invocation outside the wrapper, one whose path is not known, an end by a panic or a kill, and a detach that
   is not known are each a veto on the release, whatever the process's exit looks like.
-  Third, the owner's operator's confirmation of both:
-  that the refused attach returned to its caller through that wrapper, by a path that detached the controller
-  or ahead of any
-  connect, and that the owner's process then ended by its own exit, with no owner process of the shard running
-  on `{bind_host}`. Fourth, the owner's operator's account of this binding since the bind: every invocation
+  Third, the owner's operator's confirmation of both, in hand by one `{bind_wait}` behind the refusal's print:
+  that the refused attach returned through a path that detached the controller, as that wrapper's return of
+  the refusal to its caller shows, and that the owner's process then ended normally, by its own exit, with no
+  owner process of the shard running on `{bind_host}`. A confirmation that comes later than that makes no
+  release. Fourth, the owner's operator's account of this binding since the bind: every invocation
   of the owner on it, each with its start, its end and the evidence that its custody ended: for each attach
   it made, that the attach took no
   controller, since it refused ahead of any connect or returned its refusal through the wrapper, or
@@ -2862,7 +2863,12 @@ What the read does not see:
   exception of that field holds for no release of this step, whose read of the record shows each device on
   `vfio-pci`. The read of the record that this release rests on is step 3's read of the record and its
   devices, and from it through the release's return step 3's Rollback allows no other write of the directory
-  or of its mappings file, an entry of an owner or of a soak run among them. Whoever can restore or maintain
+  or of its mappings file, an entry of an owner or of a soak run among them. As the code stands, one start
+  alone can have a release here, the soak's device acceptance mode on a host with a guest IOMMU; a refused
+  attach of an owner, of a process of several owners, of a `kestrike-soak` run and of a case of the hardware
+  lane has none, since each of those starts writes in the state directory behind step 3's read or attaches
+  outside the wrapper, so nobody waits there for a vouch that cannot be given, and the escalation is the
+  road. Whoever can restore or maintain
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
   returned or the step ended with none. Where it is not given inside that bound, the Deviation's clause on
@@ -2884,7 +2890,8 @@ What the read does not see:
   it names, where step
   3's verified result stands and the vouch for the directory is given, where each read counted, where neither
   read of the owner's lines holds a custody notice, where the second read prints the heading alone and no line
-  of a lock's holder, each at status 1, and where the confirmation and the account came inside the clock's
+  of a lock's holder, each at status 1, and where the confirmation came inside one `{bind_wait}` behind the
+  refusal's print and the account inside the clock's
   bound,
   each whole and
   with no veto: apply the Entry
@@ -2895,9 +2902,10 @@ What the read does not see:
 - **Expected invariant:** step 3's verified result stands for this binding, each read counts, neither read of
   the owner's lines
   holds a custody notice, the second read shows no
-  owner process of the shard, the owner's operator's confirmation and account come inside the clock's bound
+  owner process of the shard, the owner's operator's confirmation comes inside one `{bind_wait}` behind the
+  refusal's print and the account inside the clock's bound, each
   with
-  no veto, the vouch for the directory comes inside that bound, and the release prints
+  no veto, the vouch for the directory comes inside the clock's bound, and the release prints
   `released` and exits 0 within `{bind_wait}`.
 - **Timeout:** one clock, the operator's, anchored at the time of the refusal's print, with `{bind_wait}` as
   its unit. At entry: the first read of the lines, the requests for the confirmation and the account,
@@ -2905,10 +2913,12 @@ What the read does not see:
   step can make a release for; for every refusal that it can make no release for, the vouch and the
   directory's hold are recorded as `not applicable`, and a vouch that was not asked is no word that did not
   come.
+  By one `{bind_wait}` behind the print: the owner's operator's confirmation of both given, whole, and one
+  that comes later makes no release.
   At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
   processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
   behind the print: the first read, the second read and the read of the processes complete, and the
-  confirmation and the account given, and the vouch where it was asked. A bound that is missed, a read
+  account given, and the vouch where it was asked. A bound that is missed, a read
   started ahead of its due time
   and a
   print whose time is not known end in no release, by the Deviation's clauses on a read that shows nothing
@@ -2982,12 +2992,14 @@ What the read does not see:
     the bind and every process and every file of its device memory as they are, and escalate to `{escalation_owner}` with what is in hand: the
     owner's lines, the reads of this step and what step 3 recorded.
   - No custody notice and no owner process, a refusal this step makes a release for, step 3's verified result,
-    and a veto, or a confirmation or an account that did not come whole
+    and a veto, or a confirmation that did not come whole inside one `{bind_wait}` behind the refusal's print,
+    or an account that did not come whole
     inside the clock's bound: the owner attaches outside the wrapper that holds custody (`attach_or_hold`),
     as a case of the hardware lane does, or its path is not known; the owner's process ended by a panic or was
     killed; the owner recorded a stop as unproven; the detach is not known; an earlier invocation's custody is
     not shown ended, whatever its exit, or an escalation of its custody stands open; a launcher is not
-    accounted for; the hold on new starts cannot be kept; or the word did not
+    accounted for; the hold on new starts cannot be kept; the two are not confirmed within `{bind_wait}` of
+    the refusal's print; or the word did not
     come. An exit
     of the process, at whatever status, lifts none of them. Run no release, start no new
     bind, leave the bind and every process and every file of its device memory as they are, and escalate to `{escalation_owner}` with the owner's

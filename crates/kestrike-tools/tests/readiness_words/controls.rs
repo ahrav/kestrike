@@ -1714,6 +1714,30 @@ fn a_bind_runbook_that_orders_the_release_on_the_owner_s_end_alone_fails_the_wor
     );
 }
 
+/// Control of the walk over the volume requirement's rows. A copy whose bind runbook gives the owner's
+/// operator's two confirmations twice `{bind_wait}` behind the refusal's print fails: step 4's Timeout of the
+/// copy names the confirmation beside the account and the vouch, which are due by twice `{bind_wait}`, in the
+/// place of the sentence that gives it one `{bind_wait}`. Each failure is of a row of the bind runbook whose
+/// mark holds that sentence.
+#[test]
+fn a_bind_runbook_whose_timeout_gives_the_two_confirmations_twice_the_wait_fails_the_word_row_of_the_timeout()
+ {
+    let one_wait =
+        "By one `{bind_wait}` behind the print: the owner's operator's confirmation of both";
+    let twice = "At one `{bind_wait}` behind the print, and not before: the second read of the lines and the read of the
+  processes, which are made only behind a first read that holds no custody notice. By twice `{bind_wait}`
+  behind the print: the first read, the second read and the read of the processes complete, and the
+  confirmation and the account given, and the vouch where it was asked.";
+    let asked = "account given, and the vouch where it was asked.";
+    let failures = bind_runbook_walked(&|text| replaced(&text, one_wait, asked, twice));
+    let row = "document docs/runbooks/failover/RB-bind-volume.md: key ";
+    let failed = |line: &String| line.contains(row) && line.contains(one_wait);
+    assert!(
+        !failures.is_empty() && failures.iter().all(failed),
+        "{failures:#?}"
+    );
+}
+
 /// Control of the walk over the volume requirement's rows. A copy whose bind runbook holds its entry
 /// conditions without the sentence that the volume it binds under kind `ebs` is a Multi-Attach io2 volume
 /// fails the two rows of that item once each and no other row. The section's row fails by the key `in`:
