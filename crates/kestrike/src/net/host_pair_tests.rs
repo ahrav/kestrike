@@ -94,7 +94,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) use self::lent::lent;
+pub(crate) use self::lent::{Place, Undetached, lent};
 pub(crate) use self::raw_wire::{TAPE_LINES_BYTES, TAPE_ROW_BYTES, tape_bytes};
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
@@ -470,7 +470,10 @@ fn the_owner_serves_the_volume() {
         "one or two clients"
     );
     let addressed: Vec<_> = clients.iter().map(|&ip| (ip, CLIENT_PORT)).collect();
-    let mut controller = Controller { lock, disk: None };
+    let mut controller = Controller {
+        lock,
+        disk: Place::empty(),
+    };
     let supervisor = Arc::new(Unexpected);
     served(
         &mappings,
@@ -492,23 +495,25 @@ fn the_owner_serves_the_volume() {
 
 /// The owner's stage: the volume's controller beside the port on the one
 /// registration, attached with no authority record. The body lends the
-/// driver to its volume ([`lent()`]), and the driver is the stage's again
-/// wherever the body leaves: once the owner shut down, and where a check of
-/// the body unwinds.
+/// driver to its volume ([`lent()`]), and the driver is in the stage's
+/// place again wherever the body leaves: once the owner shut down, and
+/// where a check of the body unwinds. The place lends it to nobody again:
+/// it gives it to the stage's stop and, behind that stop, to the detach.
 struct Controller<'l> {
     lock: &'l OwnerLock,
-    disk: Option<SpdkDisk<'l, Spdk>>,
+    disk: Place<SpdkDisk<'l, Spdk>>,
 }
 
-/// Polls `disk`'s quiesce until the controller is disabled, and gives up
+/// Polls `quiesce` until it reads the controller disabled, and gives up
 /// once a quiesce that is still pending has outlasted the patience: the
 /// patience bounds the polling, not one quiesce call. A quiesce that found
 /// nothing outstanding leaves the controller enabled; its stop proof needs
-/// the disable.
-fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
+/// the disable. A `quiesce` that has no driver to ask ends the polling with
+/// its own words.
+fn disabled(mut quiesce: impl FnMut() -> Result<QuiesceStatus, String>) -> Result<(), String> {
     let stopping = Instant::now();
     loop {
-        match disk.quiesce() {
+        match quiesce()? {
             QuiesceStatus::Stopped => return Ok(()),
             QuiesceStatus::Failed(error) => {
                 return Err(format!("the controller's disable failed: {error:?}"));
@@ -519,23 +524,31 @@ fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
     }
 }
 
-/// The stop of a stage that bears a controller, over `disk`, the driver in
-/// the stage's hands: its disable, within the patience, and then its stop
-/// proof. The owner's stage gives this stop, to a release and to a runner
-/// that asks behind an unwind alike.
+/// [`disabled`] over `disk`'s own quiesce.
+fn disable<D: Disk>(disk: &mut D) -> Result<(), String> {
+    disabled(|| Ok(disk.quiesce()))
+}
+
+/// The stop of a stage that bears a controller, over `place`, the stage's
+/// place for its driver: the driver's disable through the place, within
+/// the patience, and then its stop proof. The owner's stage gives this
+/// stop, to a release and to a runner that asks behind an unwind alike.
 ///
 /// # Errors
 ///
-/// Where the stage holds no driver, where the disable fails or outlasts
+/// Where the place holds no driver, where the disable fails or outlasts
 /// the patience, and where the disabled driver gives no proof, which an
 /// earlier stop took.
 pub(crate) fn stage_stop<N: Native>(
-    disk: Option<&mut SpdkDisk<'_, N>>,
+    place: &mut Place<SpdkDisk<'_, N>>,
 ) -> Result<Option<DeviceStopped>, String> {
-    let disk = disk.ok_or("no controller is in its stage's hands")?;
-    disable(disk)?;
-    let proof = disk
-        .stop_proof()
+    disabled(|| {
+        let status = place.quiesce();
+        status.ok_or_else(|| "no controller is in its stage's hands".to_owned())
+    })?;
+    let proof = place
+        .stopped()
+        .and_then(SpdkDisk::stop_proof)
         .ok_or("the controller's stop is unproven")?;
     Ok(Some(proof))
 }
@@ -562,7 +575,7 @@ impl CallerStage<TestPlatform> for Controller<'_> {
         let disk =
             SpdkDisk::attach_without_authority(&host, self.lock, registration, SPDK, own, limits)
                 .map_err(|error| format!("{error:?}"))?;
-        self.disk = Some(disk);
+        self.disk.store(disk);
         Ok(())
     }
 
@@ -572,7 +585,7 @@ impl CallerStage<TestPlatform> for Controller<'_> {
         registration: &ArenaRegistration<'_>,
         arena: &BufferArena<TestPlatform>,
     ) -> Result<(), String> {
-        let disk = self.disk.as_mut().ok_or("no controller is attached")?;
+        let disk = self.disk.fresh().ok_or("no controller is attached")?;
         let canary = arena
             .acquire(PoolKind::ReadResponse)
             .map_err(|error| format!("{error:?}"))?;
@@ -585,16 +598,17 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
-        stage_stop(self.disk.as_mut())
+        stage_stop(&mut self.disk)
     }
 
-    /// A refused detach hands the driver back, and the stage keeps it:
-    /// still stopped, still attached and holding its device lock.
+    /// A refused detach hands the driver back, and the stage's place keeps
+    /// it as it was: still stopped, still attached and holding its device
+    /// lock.
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), String> {
-        let disk = self.disk.take().ok_or("no controller is attached")?;
-        disk.detach(undone).map_err(|disk| {
-            self.disk = Some(disk);
-            "the controller stayed attached after the undo".to_owned()
+        let detached = self.disk.detach(|disk| disk.detach(undone).err());
+        detached.map_err(|kept| match kept {
+            Undetached::Absent => "no controller is attached".to_owned(),
+            Undetached::Kept => "the controller stayed attached after the undo".to_owned(),
         })
     }
 }
@@ -604,8 +618,8 @@ impl CallerStage<TestPlatform> for Controller<'_> {
 /// clients for `seconds`, closes, drains, shuts down and disables the
 /// controller, gives the driver back to `controller` and returns the port.
 /// The volume holds the driver as a lent one, so an exit ahead of the
-/// owner's shutdown, an unwind among them, gives the driver back as well,
-/// enabled as that exit left it.
+/// owner's shutdown, an unwind among them, gives the driver back to its
+/// place as well, enabled as that exit left it.
 fn serve_the_volume<'e>(
     dataplane: Dataplane<'_, 'e, TestPlatform>,
     controller: &mut Controller<'_>,
