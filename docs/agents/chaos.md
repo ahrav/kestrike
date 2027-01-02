@@ -634,6 +634,10 @@ see a run whose evidence and receipts were removed together. So a retirement res
    change and each run id whose receipts the change makes stale. The answer, under
    "Answer" in the note, names the pairs it lets the session retire. The lead gives it, or
    a sitting of three judges where the lead wrote the note, as where no campaign runs.
+   No such answer takes a run or a receipt out of the tree yet: `docs/DECISIONS.md`,
+   "Guidance", keeps another approver for stored evidence. Until an entry of that section
+   names the lead and the three judges for it, every pair stays, and the session goes on by
+   the last paragraph of this section.
 
    A step that meets a commit that retires a run and receipt pair, or that makes a
    receipt stale, pushes the stop note first and waits for that answer, and a retirement
@@ -683,14 +687,17 @@ tree only behind a record in the stop note that holds all of this:
   commit: each is in a commit that is an ancestor of it and that removes no run and no
   receipt.
 
-The driver of the campaign is the third session and merges the retirement itself. Where the
-driver asked, answered or wrote a line of the change, another session is the third one and
-merges. So the merge rests on a reply that the merging session got itself and on no line of
-the note that another session could have written. Ahead of the merge it compares the pairs
-that leave the tree with the pairs of that reply and of the note, and it merges where the
-three are equal. One pair more, or a session that gives back no word or other pairs, retires
-nothing: the runs and their receipts stay. This rule binds beside
-`chaos/approval-policy.md`, "What a stop contains": an answer that is enough there to lift
+**The word on the commit that lands.** Ahead of the landing the third session reads the exact
+commit that is to land and compares three lists: the pairs that leave the tree in it, the
+pairs of the reply that it got itself, and the pairs of the note. Where the three are equal
+it gives its word on that commit, by the full digest. It checks and lands nothing. Who lands a
+change stays as `docs/DECISIONS.md` states it, under "Landing", or for a frozen path in the
+entry of 2026-12-10. That party asks the third session for its word itself, in that session's
+own input, and lands the commit that the word names and no other. A line of the note that
+claims the word is not enough, since any session could have written it. One pair more, a
+session that gives back no word or other pairs, a later commit on that head, or no session
+that can be the third one retires nothing, and the runs and their receipts stay. This rule
+binds beside `chaos/approval-policy.md`, "What a stop contains": an answer that is enough there to lift
 another stop is not enough to retire a pair.
 
 What the record does not reach: one Unix user runs the sessions of a host ("What the driver
