@@ -266,7 +266,7 @@ pub(crate) fn child_ended(seen: usize) -> (i32, i32) {
     )
 }
 
-const PARENTS: [&str; 20] = [
+const PARENTS: [&str; 21] = [
     "fis_controller::aws::a_call_gives_the_stand_in_its_words_and_the_caller_s_environment",
     "fis_controller::aws::an_ignored_sigchld_gives_no_reply_before_the_stand_in_runs",
     "fis_controller::aws::a_sigchld_action_with_sa_nocldwait_gives_no_reply_before_the_stand_in_runs",
@@ -286,6 +286,7 @@ const PARENTS: [&str; 20] = [
     "fis_controller::tool::a_file_placed_at_a_standard_descriptor_is_put_back_when_the_case_unwinds",
     "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_2_takes_no_write",
     "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_1_takes_no_write",
+    "fis_controller::run::the_refusal_of_an_absent_mappings_file_holds_under_a_directory_named_with_an_apostrophe",
     OWN,
 ];
 

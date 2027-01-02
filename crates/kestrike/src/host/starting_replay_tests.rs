@@ -10,9 +10,9 @@
 //! answer to be the model's: the incarnation and the exit label of a start, the incarnation of a publish
 //! try and the time of a wake.
 //!
-//! A refused publish try is an injected refusal: [`World::hand_over`] holds the cell's lock across the try,
-//! as a take in progress would, and takes nothing. The model refuses a try wherever its scheduler chooses
-//! to, so a refusal stands in a trace where no take of the agent could hold the cell: in
+//! A refused publish try is an injected refusal: [`World::hand_over`] holds the cell's slots across the try,
+//! as a take in progress can hold the status's, and takes nothing. The model refuses a try wherever its
+//! scheduler chooses to, so a refusal stands in a trace where no take of the agent could hold the cell: in
 //! `abandoned_hand_over` both tries are refused while the predecessor's `Starting` status stays untaken,
 //! and a real take that held the cell there would have taken that status.
 //!
@@ -490,7 +490,7 @@ impl World {
             }
             published
         } else {
-            // An injected refusal: the replay holds the cell's lock across the try and takes nothing.
+            // An injected refusal: the replay holds the cell's slots across the try and takes nothing.
             let _held = self.cell.hold();
             self.cell.publish(status)
         };

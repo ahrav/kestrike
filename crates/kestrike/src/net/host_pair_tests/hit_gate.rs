@@ -317,12 +317,15 @@ fn turn<'m, D: Datagrams<'m>>(
 /// not yet admitted are reserved for the whole plan before the first intended send. The
 /// expected records are generated before the first intended send, and each fragment is compared
 /// in place with its record's bytes, so no GET's latency includes a record's generation or copy.
-/// The final sort reorders in place.
+/// The final sort reorders in place. A decided GET whose retire waits on its CANCEL is turned
+/// until the CANCEL left, for the module's patience at the most, read from the first retire
+/// that waited; a GET that retires when first asked reads no clock and takes no further turn.
 ///
 /// # Panics
 ///
 /// When the client refuses a GET for a cause other than pressure, a complete GET delivers
-/// bytes other than its record, or a terminal observation loses the intended time.
+/// bytes other than its record, a terminal observation loses the intended time, or a decided
+/// GET's CANCEL has not left inside the module's patience.
 pub(super) fn open_loop<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -389,8 +392,18 @@ pub(super) fn open_loop<'m, D: Datagrams<'m>>(
                     "a hit's bytes are its record"
                 );
             }
-            while !client.retire(flight.id) {
-                turn(client, pump, &mut flights);
+            if !client.retire(flight.id) {
+                let retiring = pump.now_us();
+                loop {
+                    assert!(
+                        pump.now_us() - retiring < PATIENCE_US,
+                        "the client's CANCEL left"
+                    );
+                    turn(client, pump, &mut flights);
+                    if client.retire(flight.id) {
+                        break;
+                    }
+                }
             }
             samples.push(Sample {
                 intended_us: flight.intended_us,
@@ -561,7 +574,8 @@ fn every_outcome_maps_to_the_judges_stratum_name() {
 /// A directory another user can write is refused before the file is created.
 #[test]
 fn the_samples_file_is_created_new_and_never_through_a_link() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "hit-gate-samples", 0o777);
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "hit-gate-samples", 0o700);
     let path = dir.join("run.samples");
     drop(create_samples(&path).expect("a new path is created"));
     assert!(
@@ -638,6 +652,30 @@ fn simulated_run(
     requests: u64,
     rate: u64,
 ) -> (u64, Plan, Vec<Sample>) {
+    simulated_run_with(
+        published,
+        workload,
+        requests,
+        rate,
+        |client, pump, plan, samples| open_loop(client, pump, plan, SIM_WAIT_US, samples),
+    )
+}
+
+/// [`simulated_run`] with the plan's run passed in: `run` is handed the client behind its open
+/// session, the pump that turns client and owner, the plan and the run's samples, so a case can
+/// run the open loop under a pump and a wait of its own.
+fn simulated_run_with(
+    published: &[(usize, Vec<u8>)],
+    workload: &'static Workload,
+    requests: u64,
+    rate: u64,
+    run: impl for<'m> FnOnce(
+        &mut Client<'m, LinkEnd<'m>>,
+        &mut Simulated<'_, '_, '_, '_, '_>,
+        &Plan,
+        &mut Vec<Sample>,
+    ),
+) -> (u64, Plan, Vec<Sample>) {
     let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let (receive, client_pool) = (pool(), pool());
@@ -670,8 +708,42 @@ fn simulated_run(
     let plan = Plan::checked(workload.name, rate, requests, 3, "none".into()).unwrap();
     let start_us = Pump::<LinkEnd<'_>>::now_us(&pump);
     let mut samples = Vec::new();
-    open_loop(&mut client, &mut pump, &plan, SIM_WAIT_US, &mut samples);
+    run(&mut client, &mut pump, &plan, &mut samples);
     (start_us, plan, samples)
+}
+
+/// A GET whose CANCEL never leaves fails the open loop inside the module's patience. The link
+/// refuses each send of the client from the loop's start, so the plan's one GET never leaves,
+/// ends at its deadline and owes a CANCEL that no turn sends: its retire stays false. The
+/// pump's clock leaps from twice the GET's wait on, behind its deadline, so the GET's intended
+/// send and its deadline are read on one clock, and the loop's patience then runs out inside
+/// some sixty turns.
+#[test]
+#[should_panic(expected = "the client's CANCEL left")]
+fn a_get_whose_cancel_never_leaves_fails_the_open_loop_inside_the_patience() {
+    /// The GET's wait: ten milliseconds, a hundred turns of the simulated pump.
+    const SHORT_WAIT_US: u64 = 10_000;
+    let published: Vec<_> = (0..RECORDS.len()).map(|n| (n, record(n))).collect();
+    simulated_run_with(
+        &published,
+        &WORKLOADS[0],
+        1,
+        1_000_000,
+        |client, pump, plan, samples| {
+            let blocked = Faults {
+                would_block: 100,
+                ..Faults::default()
+            };
+            pump.net.borrow_mut().set_faults(1, blocked);
+            let from_us = Pump::<LinkEnd<'_>>::now_us(&*pump) + 2 * SHORT_WAIT_US;
+            let mut leaping = Leaping {
+                inner: pump,
+                from_us,
+                added_us: 0,
+            };
+            open_loop(client, &mut leaping, plan, SHORT_WAIT_US, samples);
+        },
+    );
 }
 
 /// Over the simulated owner, 24 GETs intended at once queue behind the client's two request

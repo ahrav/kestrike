@@ -452,10 +452,11 @@ configuration, and no command ends by that signal.
   shard of single reach leaves that shard with no owner that can act: its
   row of the status document takes the blocker `OwnerRetired`, unless an
   earlier rule names another. No alarm fires for it while that host goes on
-  reporting that its owner serves, and `shard-unserved` pages once its default
-  bound of 1,083 s has passed behind the end of those reports, which is the
-  109th status at a `tick_us` of 10 s. So read the shard
-  records that name the host owner ahead of the retirement, as
+  reporting that its owner serves. `shard-unserved` pages once its clock has
+  passed the default bound of 1,083 s. The clock starts with the first status
+  that reads the shard down. At a `tick_us` of 10 s the last of those reports still reads fresh at 30 s, so that status is the fourth behind it, at 40 s, and the 113th
+  is the first past the bound: an example, for a shard with no clock from before that each of those ticks judges down on fresh evidence, another host's fresh report or the owner's host read lost and down. A tick without it, as one whose survey does not read, starts no clock and pauses one that runs, and one kept from an earlier outage pages sooner (`Clocks` in `crates/kestrike/src/failover/zone_loop/unserved.rs`). So read
+  the shard records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
 
@@ -2383,9 +2384,10 @@ object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
 A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
-and the reserved end, where the head came
-within the margin of it or the step certifies because 1,024 blocks stand
-uncertified (`suffix_step` in
+and the reserved end with a raise of the certified end where four steps and four
+margins lie between the sampled head and the journal's capacity, and in any
+step where the head came within the margin of it, 1,024 blocks stand uncertified
+or a PUT asks for room past it (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
 checkpoint the owner publishes as well, and writes only where it finds blocks
 to certify or room to reserve. A handoff or a publication that comes due makes
@@ -4148,7 +4150,9 @@ back over the file of a stopped unit alone. A running service does not
 notice that another writer wrote over its file at the file's own length, as
 `cp`, `dd conv=notrunc` and `rsync --inplace` write a copy there: a raise in
 place looks at the link count of its file, at the file that the name holds
-and at the length, and reads none of the file's bytes. The run prints no
+and at the length, and holds none of the file's bytes against its marks.
+Within one block's write span, unchanged slots are written back as read. The
+run prints no
 line on the write and its status shows nothing of it, so no alarm row fires
 for it, and a later start that loads the file takes its floor from it with
 no line. The running process still holds every mark in memory and checks
@@ -4269,7 +4273,13 @@ which takes that exit.
 That outcome rests on a replay of the service's system calls into the trees
 a cut can leave and on kills of the process, with no power cut, and it
 assumes that the file size limit of the running process is not lowered
-below the file's length during the run. Outside the premises two outcomes
+below the file's length during the run. A raise in place changes each
+4,096-byte block of the file by one write call, so the outcome assumes as
+well that the file system writes back in units of at most 4,096 bytes, that
+one write call's change of a cached block lands whole, and that no writeback
+reads a block while the raise changes it. With a larger unit, a crash can
+leave a slot half changed, and the next start then refuses the file. Outside
+the premises two outcomes
 stand. A sector
 written in part, or a renamed file whose bytes the mount lost, leaves a
 file that fails the load's checks: the next start exits 4 with the line
