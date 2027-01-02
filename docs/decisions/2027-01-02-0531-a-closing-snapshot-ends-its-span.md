@@ -14,10 +14,8 @@ ends the span of turns that the caller's opening snapshot began.
 2. Its `poll_longest_us` is the longest among the turns counted above
    the opening snapshot's count and up to that count. It is absent where
    none is counted there and while the turn of that count has not
-   published its length in the report. At the largest count the count
-   stands, and an end of the span at it would tell no turn from the next
-   one: a call that finds the span open there ends nothing and states
-   what `counters()` states.
+   published its length in the report. At the largest count a closing
+   snapshot states what `counters()` states.
 3. A later closing call, with no opening snapshot between, states the
    same count. It can state a longest turn where the first stated none.
 4. Where no snapshot has opened a span, the call states what

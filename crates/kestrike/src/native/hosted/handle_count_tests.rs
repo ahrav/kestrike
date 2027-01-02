@@ -28,9 +28,9 @@ fn closing_and_plain(handle: &Handle) -> [(u64, Option<u64>); 2] {
     [handle.counters_closing(), handle.counters()].map(|counters| stated(&counters))
 }
 
-/// AT THE LARGEST COUNT A CLOSING SNAPSHOT ENDS NOTHING: the count stands there, so an end of the span at it would tell no turn from the next one, and the call states what a plain snapshot states at the same instant. The report's count stands one below the largest; the turn that reaches the largest count is counted and has not returned, and a span opens there. A closing snapshot states no longest turn, as the plain one does. The turn returns with 37 microseconds, and a closing snapshot states 37, as does a second one with no report between. One more turn, of 50 microseconds, leaves the count where it stands, and a closing snapshot states 50, so the closing calls ahead of it ended nothing. A closing call that states no longest turn at this count differs from the plain snapshot behind the first return.
+/// AT THE LARGEST COUNT A CLOSING SNAPSHOT STATES WHAT A PLAIN SNAPSHOT STATES at the same instant. The report's count stands one below the largest; the turn that reaches the largest count is counted and has not returned, and a span opens there. A closing snapshot states no longest turn, as the plain one does. The turn returns with 37 microseconds, and a closing snapshot states 37, as does a second one with no report between. One more turn, of 50 microseconds, leaves the count where it stands, and a closing snapshot states 50. At each place the plain snapshot states the same pair. A closing call that states no longest turn at this count differs from the plain snapshot behind the first return.
 #[test]
-fn a_closing_snapshot_at_the_largest_count_ends_nothing_and_states_what_a_plain_snapshot_states() {
+fn a_closing_snapshot_at_the_largest_count_states_what_a_plain_snapshot_states() {
     let (shell, handle) = counted(u64::MAX - 1);
     shell.report(quiet(), None, 0);
     assert_eq!(stated(&handle.counters_opening()), (u64::MAX, None));
@@ -59,7 +59,7 @@ fn a_closing_snapshot_at_the_largest_count_ends_nothing_and_states_what_a_plain_
     );
 }
 
-/// A SPAN ENDED BELOW THE LARGEST COUNT KEEPS ITS END where the count reaches the largest: the count at which the span stands ended tells its last turn from the next one, so a closing snapshot states that count and the span's own longest turn. A span opens two below the largest count. A turn of 20 microseconds is counted and returns, and a closing snapshot ends the span one below the largest count and states 20. A turn of 90 microseconds reaches the largest count, which the plain snapshot states with 90, and a closing snapshot states the span's count and 20 again. A closing call that asks whether the count of turns is the largest, in the place of the count at which the span ends, states the largest count and 90 there.
+/// A SPAN ENDED BELOW THE LARGEST COUNT KEEPS ITS END where the count reaches the largest: the count at which the span stands ended tells its last turn from the next one, so a closing snapshot states that count and the span's own longest turn. A span opens two below the largest count. A turn of 20 microseconds is counted and returns, and a closing snapshot ends the span one below the largest count and states 20. A turn of 90 microseconds reaches the largest count, which the plain snapshot states with 90, and a closing snapshot states the span's count and 20 again. A closing call that states the count of turns, in the place of the smaller of that count and the span's last turn, states the largest count there.
 #[test]
 fn a_span_ended_below_the_largest_count_keeps_its_count_and_its_longest_turn_at_it() {
     let (shell, handle) = counted(u64::MAX - 2);
