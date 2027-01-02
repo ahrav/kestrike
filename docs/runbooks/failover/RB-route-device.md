@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
-| Entry conditions | A device alarm fired, or an owner's record holds a line `standby-lacks`, which is recorded and read against the two configurations as below. |
+| Entry conditions | A device alarm fired, or an owner's record holds a line `standby-lacks`, which is recorded and read against the two configurations as below. On that line alone no row of the decision table, no step of this guide and no procedure that it names opens: each waits for a device alarm that fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. For step R1, read access to `{owner_config}` on the owner's host. For the line `standby-lacks`, read access to the decoded standby pair and to `{owner_config}` on both hosts: compare `volume_bytes` for `payload_units`, `keys_max` for `slots` and `object_bytes` for `largest_units`. `admitted` has no key: record `states false wants true`, and read the standby's start refusal, if it is available, for the reason. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |

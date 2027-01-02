@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 139 |
+| Revision | 140 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -97,7 +97,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   `entries.suffix.blocks`, `entries.recovery_io.peak`, `entries.holdings.free_units` and every gauge in
   `entries.pressure` and `entries.coverage`. The remaining optional values must be `null`, including
   `entries.clock_class`. A field such as `entries.checkpoint` is null as a whole; in `entries.times`, `entries.store`,
-  `entries.put_refusals` and `entries.get_refusals`, check each member for `null`. For every other host the planner
+  `entries.put_refusals` and `entries.get_refusals`, check each member for `null`.
+  Compare `entries.recovery.kind`, `entries.recovery.attempts` and `entries.recovery.age_us` with an unobserved entry
+  all the same: the match does not test them, and a difference in one takes no match away. Record each that differs,
+  and send such an entry with the three values to `{escalation_owner}` beside the route that this step gives it.
+  For every other host the planner
   reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
   `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
@@ -227,6 +231,13 @@ the device acceptance record, so no hold stands on that record's refusal.
   it [held, silent or unreported](RB-blocker.md#the-health-bit-of-a-host), by the status it kept for the role, as the
   next incarnation's `Starting` status labelled held, or, with none kept, by a wait past the restart grace. The final
   held-load form in the Target proof replaces no kept status.
+  Where the record names a standby on another host, `health` reads `unhealthy` from the next incarnation's `Starting`
+  status or once the ended process is silent past the restart grace, and can read healthy ahead of both, except where
+  the owner's entry matches the final held-load form in the Target proof. Not kept today for every role: one with
+  the takeover mark, one that the agent's last accepted sync does not name so and a `Starting` status without the label
+  `held` turn no bit false, as `Agent::healthy` shows
+  ([the health bit of a host](RB-blocker.md#the-health-bit-of-a-host)). So a `health` of `healthy` beside this held
+  entry shows no recovery: read the shard by [the serving check](README.md#the-serving-check).
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.

@@ -961,6 +961,9 @@
   that start's `status_schema=` or first status line. A matching reply without the corresponding start does not
   discharge the skip. Neither does a start whose run is not shown to have opened the recorded `TableId` by its own
   line `store table "<table>" at <endpoint>: opened, TableId <id>`.
+  A checked start that stands in the R1 Rollback's evidence alone spares this step no look at the table: until this
+  step's own evidence holds the matching reply, the start and its line for that run, read the table for that run once
+  more ahead of this step's next start, by the read below.
   If the records cannot show whether a start followed such a line or, if it did, whether it was
   checked for that run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record
   what
@@ -995,7 +998,10 @@
   the final lock. If either is unreadable or differs from the value used in that request, withhold enable and start,
   record the difference or failed read, and escalate to `{escalation_owner}`.
   Do not add a check and start on the earlier reading: a later attempt checks the
-  newly identified run from the beginning of the Action and repeats the locked read. Take the lock and read the file
+  newly identified run from the beginning of the Action and repeats the locked read.
+  A refusal by this check spares no look at the holds: behind it take the lock and read the file once more, as ahead of
+  a start, and record the time and the content, or why that read was not made. A hold that arrived behind the earlier
+  read is then in the record. That read clears no start. Take the lock and read the file
   again immediately ahead of each repair, among
   which this rule counts each removal of a second name of the watermark file, and of each start
   that a responder
@@ -1036,7 +1042,10 @@
   read or does not name this unit among the zone's, because a host it names cannot be reached, because a unit
   reads another `LoadState` than `loaded`, as a unit its host does not know does, or because a unit reads an
   `ActiveState` outside those six, start nothing and escalate to
-  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. A
+  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler.
+  Make this read of the zone's other units twice: ahead of the locked read of the holds for that start, and once more
+  behind it, with the lock kept, ahead of the read of this unit that the start rule asks. The unit's lock keeps no other
+  unit from starting between the two. Each of the two decides as above, and a start goes only behind both. A
   restart that the service manager makes by itself takes no such read, and this step issues none. Two
   reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
   under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
@@ -2128,6 +2137,9 @@
   time the Action took the unit's lock
   immediately ahead of it and the content of `{hold_file}` read under it; where a hold stood or the lock was
   not taken, each repair that this step made earlier and the words that neither a repair nor a start followed;
+  for each intended start that the table check refused, the time and the content of the locked read behind the refusal,
+  or why it was not made; for each start, both reads of the zone's other units, ahead of and behind the locked read of
+  the holds, each with its time;
   where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
   status and the escalation; for a unit that still runs at that read, the words that it still runs in the place of an
   exit status; for each intended start subject to the table check, each run to be checked and
