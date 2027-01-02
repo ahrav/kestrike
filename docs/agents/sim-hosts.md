@@ -237,8 +237,9 @@ step wrote only where the step failed. A worker that another compiler
 built is published as any other. So take the steps below once a merge that
 touched either path has reached `verified`, and where a head is refused for
 either. `BUILT` stands for the commit that step 3 wrote down. Look at the
-end of each command. The first one that fails ends the procedure, and the
-unit's old drop-in stays as it is.
+end of each command. Ahead of the switch in step 5 the first one that fails
+ends the procedure, and the unit's old drop-in stays as it is. Step 6 says
+what to do where one fails behind it.
 
 1. Stop the unit, as root: `systemctl stop sim-host-publish.service`.
 2. As `sim` in the second checkout of step 3, fetch the branch and take its
@@ -250,23 +251,24 @@ unit's old drop-in stays as it is.
      TARGET=$(git rev-parse --verify 'FETCH_HEAD^{commit}') && echo "$TARGET"
    ```
 
-3. Compare, in the same shell:
+3. Compare, in the same shell. Where nobody knows the commit of the install,
+   leave the two lines on the patches out and build a new one in step 5:
 
    ```sh
    git diff --quiet BUILT "$TARGET" -- crates/spdk-sys/native/patches
    echo "patches: exit $?"
-   git show "$TARGET:.github/workflows/agent-checks.yml" > ../agent-checks.yml
+   WORK=$(mktemp -d) &&
+     git show "$TARGET:.github/workflows/agent-checks.yml" > "$WORK/workflow.yml"
    echo "workflow: exit $?"
-   sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' ../agent-checks.yml
+   sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' "$WORK/workflow.yml"
    (cd /data/sim-publish/checkout &&
      env -u RUSTUP_TOOLCHAIN /home/sim/.cargo/bin/rustc --version)
    echo "compiler: exit $?"
    ```
 
-   The patches agree at `patches: exit 0` and differ at `patches: exit 1`.
-   An install whose commit nobody wrote down counts as one that differs. Any
-   other exit there, and one of the two other lines that is not 0, is a
-   command that failed. The line
+   The patches are equal at `patches: exit 0` and different at
+   `patches: exit 1`. Any other exit there, and one of the two other lines
+   that is not 0, is a command that failed. The line
    behind `workflow: exit 0` is the version that the head asks for: none, or
    two, ends the procedure as well. The compilers agree where `rustc` names
    that version. Where both agree, go on at step 6.
@@ -274,26 +276,37 @@ unit's old drop-in stays as it is.
    --profile minimal` and `rustup default VERSION` as `sim`, with the
    version of the workflow. This comes ahead of step 5, whose command
    builds a tool with the toolchain that its own checkout pins.
-5. Where the patches differ, build the install again as `sim`, from a
-   checkout that holds that commit and nothing else, into a `PREFIX` that
-   does not exist yet:
+5. Where the patches differ, or the install's commit is not known, build the
+   install again as `sim`, from a checkout that holds the head's commit and
+   nothing else. `PREFIX` is a new absolute name, and the first line looks
+   that nothing stands there:
 
    ```sh
-   git worktree add --detach "../native-$TARGET" "$TARGET" &&
+   [ ! -e PREFIX ] && [ ! -L PREFIX ] &&
+     git worktree add --detach "../native-$TARGET" "$TARGET" &&
      cd "../native-$TARGET" && crates/spdk-sys/native/install.sh build PREFIX
    echo "install: exit $?"
    ```
 
    The checkout is a new one because the command applies each patch file
-   that it finds, also one that no commit holds. A directory that an earlier
-   try left at either name fails the command, so take another name for it.
-   Only behind `install: exit 0`, as root, name the new
-   `PREFIX/lib/pkgconfig` in the unit's drop-in and run
+   that it finds, also one that no commit holds.
+   Only behind `install: exit 0`, as root, keep a copy of the unit's
+   drop-in, name the new `PREFIX/lib/pkgconfig` in it and run
    `systemctl daemon-reload`: until then the unit builds with the old
-   install. Where the reload fails, put the old name back.
-6. Start the unit. Once a head has been published behind the start, and
-   where step 5 built an install, write its commit and its `PREFIX` down in
-   place of the old ones.
+   install.
+6. Start the unit. Where the reload of step 5 or this start fails, put the
+   old drop-in back, reload, start the unit again, and read the settings that
+   are in force with
+   `systemctl show --property=Environment sim-host-publish.service`. Where
+   that fails as well, leave the unit stopped and report it. A unit
+   that starts over a head that is stored already gives `current` in
+   `publisher.json`. That shows that the unit runs, and nothing of the new
+   install or compiler. The proof is the first archive of a later head: its
+   report in the journal, with `"published":true` and the `build`, and the
+   compiler in the build's own record, `.record.provenance.toolchain` of the
+   file `archive/build` in `builds/<build>/archive.tar`. Write the new commit
+   and the new `PREFIX` down in place of the old ones, and until that archive
+   has come, that the renewal is not verified.
 
 **What these steps do not hold.** The comparison of step 3 is one of two
 trees of patches and not of the install: a drop-in that names another
@@ -301,11 +314,8 @@ trees of patches and not of the install: a drop-in that names another
 equal. The default of step 4 is not always what the unit builds with: a
 toolchain that is set for `/data/sim-publish/checkout`, as by
 `rustup override`, or in the unit's environment wins over it. And `verified`
-can move between the comparison and the start. So read behind the start what
-was built: the `head` of the first `publisher.json` that reads `published`,
-and for the build that `commits/<head>.json` names the compiler, which is
-`.record.provenance.toolchain` of the file `archive/build` in its
-`archive.tar`.
+can move between the comparison and the start, so the first head that the
+unit builds can ask for other patches or another compiler than `$TARGET`.
 
 Builds that were published in between keep their commit records: the new
 install and the new compiler show in the next head alone.
@@ -399,7 +409,11 @@ script's own words can stand in both, and the record is read by everyone
 who reads the bucket. So of a URL both hold the scheme and the host, with
 `/...` for everything behind it, or the scheme alone where the host cannot
 be told. A word that holds an `@` and a `:` ahead of its end, as
-`user@host:path` does, is `...`. That holds for what Git says too. Nothing
+`user@host:path` does, is `...`. That holds for what Git says too. A place
+in a source or a file's path that has an `@` ahead of a `:` reads as `...`
+as well, and a path that holds `:/` is cut there: what was cut stands in the
+worker's own build, run again. Words end at white space and are judged one by
+one, so a piece that white space has cut off a URL may stay exposed. Nothing
 else is left out: a token that a build script
 prints on its own stands in both. Of a step that wrote more than 16 MiB to
 one stream the `reason` names the command, the stream and that bound, and
@@ -827,8 +841,10 @@ recorder's rule counts the digits of a run's root, which
 differ from one campaign to the next. The probe asks for the root
 18446744073709551615, the longest and the greatest that a campaign can draw,
 so it can refuse counts within one chunk of the limit that one root would
-have passed. Then raise the smaller of `records` and of `bytes` divided by
-48, within the listing's own bounds. A listing whose roots end below that
+have passed. The refusal names no count. Then raise each of `records` and of
+`bytes` divided by 48 that is below the count that the manifest needs, and
+both where you do not know which, within the listing's own bounds. A
+listing whose roots end below that
 one is refused as `root fails its listed form`, since some campaign's root
 would be. A sweep can still end for what no listing
 holds, as its cgroup, its root directory or the progress stored there.

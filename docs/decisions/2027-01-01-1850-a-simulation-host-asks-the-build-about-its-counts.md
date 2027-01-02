@@ -46,5 +46,5 @@ counts.** It answers the counts with its usage text, which a warning can stand
 ahead of, and one that takes `--profile` must not lose its profile rule by it.
 The counts stay unjudged and no warning names them: this is how every build
 stood until now, and a note would put each host that sets a count into a warning
-until the next build. An answer that states a reason is a refusal, whatever text
-stands beside it.
+until the next build. On exit 2, with the protocol's single JSON object on
+standard output, a stated reason is a refusal, whatever text stands beside it.

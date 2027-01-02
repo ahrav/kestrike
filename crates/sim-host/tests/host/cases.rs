@@ -3027,11 +3027,11 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
 /// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
 /// The first confirm here reports the backlog, the second holds for another cause, and each later one
 /// reports the backlog again, as while nobody disposes a finding: none of them exits 0. The third confirm
-/// waits until the record has said for three stint lengths that the root is held, in which a runner that
-/// passes the hold over starts a stint. The runner writes the first such record behind the end of each
-/// earlier sweep, so a stint that starts between it and the third confirm's exit starts during the hold.
-/// The fourth confirm waits until a stint has started, so the third one's report ends the hold. Each
-/// retry waits a stint length.
+/// waits until the record has said for three stint lengths of its clock that the root is held. The runner
+/// writes the first such record behind the end of each earlier sweep, so a stint that starts between the
+/// case's first look at it and the third confirm's exit starts during the hold. The fourth confirm waits
+/// until a stint has started, so no exit 0 and no end of a later confirm is what the sweep waited for.
+/// Each retry waits a stint length.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     let case = Case::new("held-backlog");
     let build = case.build("one");

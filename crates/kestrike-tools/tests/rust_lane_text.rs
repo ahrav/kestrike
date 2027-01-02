@@ -524,8 +524,9 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
 /// compiler that its user has as the default. Its section of the guide names the native SPDK ahead of
 /// the unit's start, and holds a comparison for each thing that a later head can ask for anew: the
 /// patches of the install, in the directory that the install script lists, and the compiler's pin. The
-/// section writes the workflow to a file, looks at the end of that command, and its own `sed` has to
-/// read the pin from the file.
+/// section writes the workflow to a file in a directory of its own, looks at the end of that command, and
+/// its own `sed` has to read the pin from that file. The case gives it a workflow with another pin than
+/// the checkout's.
 #[test]
 fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -558,27 +559,31 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
         "\n   git diff --quiet BUILT \"$TARGET\" -- crates/spdk-sys/{root}/patches\n"
     ));
     let shown = format!(
-        "\n   git show \"$TARGET:{pin}\" > ../agent-checks.yml\n   echo \"workflow: exit $?\"\n"
+        "\n   WORK=$(mktemp -d) &&\n     git show \"$TARGET:{pin}\" > \"$WORK/workflow.yml\"\n   \
+         echo \"workflow: exit $?\"\n"
     );
     let (_, filter) = section
         .split_once(&shown)
         .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
     let filter = filter.lines().next().expect("a filter").trim_start();
-    let filter = filter
-        .strip_suffix(" ../agent-checks.yml")
-        .unwrap_or_else(|| panic!("`{filter}` reads another file than the one written"));
+    let workflow = read(pin);
+    let pinned = &matched(r#"(?m)^  STABLE: "([^"]+)"$"#, &workflow)[1];
+    let other = "0.0.1-other";
+    let work = crate::scratch_support::scratch_root().join("publisher-pin");
+    std::fs::create_dir_all(&work).expect("a directory");
+    std::fs::write(work.join("workflow.yml"), workflow.replace(pinned, other))
+        .expect("the workflow");
     let ran = std::process::Command::new("sh")
-        .args(["-c", &format!("{filter} {pin}")])
+        .args(["-c", filter])
+        .env("WORK", &work)
         .current_dir(top())
         .output()
         .expect("a shell");
-    let workflow = read(pin);
-    let pinned = &matched(r#"(?m)^  STABLE: "([^"]+)"$"#, &workflow)[1];
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         String::from_utf8_lossy(&ran.stdout),
-        format!("{pinned}\n"),
-        "`{filter}` reads another pin than the one of {pin}"
+        format!("{other}\n"),
+        "`{filter}` reads another pin than the one of the file that it is given"
     );
     place("/home/sim/.cargo/bin/rustc --version)\n");
 }
