@@ -2075,12 +2075,24 @@ fn claim_state(
     claims: [super::place_claim::Claimed; 2],
 ) -> ([bool; 2], usize) {
     use crate::index::{BucketView, is_pending};
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     // SAFETY: the index mapping is live and no gate is held.
     let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
     let pending = claims.map(|claimed| is_pending(buckets[claimed.bucket].control(), claimed.pair));
     let reserved = shard_control(storage).reserved.load(Ordering::Relaxed);
     (pending, reserved)
+}
+
+/// `claim_state` refuses a drained storage by the index's checked accessor, ahead of any reference into the index
+/// mapping the finalization released.
+#[test]
+fn the_claim_state_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let claims = [super::place_claim::Claimed { bucket: 0, pair: 0 }; 2];
+    let refusals = [("claim_state", refusal(|| claim_state(&storage, claims)))];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["claim_state"].map(checked));
 }
 
 #[test]
