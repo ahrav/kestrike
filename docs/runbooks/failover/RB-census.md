@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -416,7 +416,10 @@
   put-back, its releases and its escalation. For
   `active` under another `InvocationID`, give no restart and escalate to `{escalation_owner}`. A start after a rename
   may have loaded the edit; in the no-proposal form a start may already have taken the directory's current shard count
-  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. Where
+  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. The
+  restart of this step, and each start and each restart of its put-back, is a start that a responder issues: it takes
+  the word that gives its responder the zone's start, and the read of the zone's other units under that word, as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start. Where
   that reply reads `inactive` or `failed`, with or without a rename, give no restart and no start here: take the
   Deviation's case that opens "The unit is inactive or failed before the restart", which holds the put-back, the
   releases, the record and the referral. Only behind the matching `active` reply, and a count that reads 0 with

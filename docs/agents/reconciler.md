@@ -8,6 +8,13 @@ call.
 
 ## Commands
 
+Of the commands below, `run` alone starts a loop. A `run` by hand over a
+zone's configuration is a start of that zone's reconciler: it takes the
+word that gives its responder the zone's start, and the read of the
+zone's other units under that word, as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start.
+
 `format-set` takes no argument. `running-file` takes the absolute path of
 each kept executable it is given. `marks` takes the absolute path of one
 watermark file. Each other command
@@ -6202,6 +6209,12 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
+The enable below also starts the unit, so it is a start that a responder
+issues: it takes the word that gives its responder the zone's start, and
+the read of the zone's other units under that word, as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start.
+
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
 
@@ -6247,6 +6260,8 @@ is no failed start while the unit reads `active`:
 [A tick that runs over](#a-tick-that-runs-over) gives its time, from the
 two listings and the count of its store calls.
 
+A takeover's enable on the new host is a start that a responder issues as
+well, and takes that word and that read ahead of the last read below.
 A takeover makes one last read ahead of those two commands, and enables
 nothing where a part of it does not read as stated. Its run takes the
 former host's unit lock again and keeps it through the new host's enable
@@ -6357,7 +6372,11 @@ new file with
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
 with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). Ahead of the restart make the two
+(`systemctl daemon-reload`). The restart below is a start that a
+responder issues: it takes the word that gives its responder the zone's
+start, and the read of the zone's other units under that word, as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start. Ahead of the restart make the two
 reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
@@ -6476,6 +6495,13 @@ the store does not answer, where the loop that runs goes on. Where no loop
 runs, this condition holds nothing back. A run that
 prints no `verdict` line ended at an earlier command, whose own line says
 why; the first test prints none.
+
+The start that ends the second block, and a start behind a cut of it, is
+one that a responder issues: ahead of the block, take the word that gives
+its responder the zone's start and make the read of the zone's other
+units under that word, as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
@@ -6596,7 +6622,10 @@ those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
+read of the new run. The start that ends the way back's second block,
+and a start behind a cut of it, is one that a responder issues as well:
+ahead of that block, take the same word and make the same read. The
+second block is the upgrade's with
 the kept files in the new ones' places, under the same lock and behind
 the same answer:
 

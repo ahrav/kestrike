@@ -2239,7 +2239,12 @@ that install. In every other case escalate.
 3. Go by [the first file's rule](#the-zones-first-file) with the right file, whose `version` is one above the wrong
    file's. Its condition on `status.json` is unmet here, since the first run wrote one, and this section stands in its
    place. Run no `init`: the state directory keeps its watermark.
-4. Start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
+4. This start is one that a responder issues: it takes the word that gives its responder the zone's start, and the
+   read of the zone's other units under that word, as
+   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start. The
+   deployment's record names this unit as the zone's first, and where that record holds no earlier word for the zone,
+   this word is its first, with the census that step 3 puts ahead of a record's first word.
+   Start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
    ``directory file <path>: admitted version <n> as this run's first directory`` under the start's `InvocationID` and
    at a document whose `run.invocation` is that ID. Until the new run publishes, `status.json` is the first run's.
 
