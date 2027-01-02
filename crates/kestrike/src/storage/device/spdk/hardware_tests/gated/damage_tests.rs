@@ -823,11 +823,15 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 
 /// The step runs over a driver that states the reservation limits of the cell's rig, as each driver of that rig does,
 /// for the word `none` and for a word of a damage, and leaves the arena's reservation pool as it found it. The
-/// driver's queue grants one command beside those of the limits.
+/// driver's queue grants one command beside those of the limits. While each step runs, no buffer of that pool is
+/// free: the step's own table keeps one for each command of the limits that its own driver states, and the pool
+/// holds as many.
 ///
 /// Rejects a step whose table has a depth that the commands of the limits reach, which the table's own check refuses
 /// as `ReservationReserve`, one with a wider depth of its own, which the queue refuses, and one that ends with a
-/// buffer of the pool still out, behind which the cell's rig cannot release its arena.
+/// buffer of the pool still out, behind which the cell's rig cannot release its arena. Rejects a rig that states
+/// the limits to a first driver alone: each step then runs at the depth of a driver with no limits, and its table
+/// keeps no buffer of the pool.
 #[test]
 fn the_step_runs_under_the_reservation_limits_that_the_cell_s_rig_states() {
     let _memory = crate::host::plan::tests::holding_mib(340);
@@ -840,11 +844,45 @@ fn the_step_runs_under_the_reservation_limits_that_the_cell_s_rig_states() {
     cell.rig.stop_driver(disk).unwrap();
     let reserve = || arena.report(PoolKind::Reservation).free;
     let whole = reserve();
+    let mut kept = Vec::new();
     let struck = [Word::None, Word::CheckpointUnit].map(|word| {
+        cell.rig.reserve_low = None;
         let found = cell.struck(word).map(|found| found.damage.is_some());
+        kept.push(cell.rig.reserve_low);
         (found.map_err(|why| format!("{why:?}")), reserve())
     });
     assert_eq!(struck, [(Ok(false), whole), (Ok(true), whole)]);
+    assert_eq!(kept, [Some(0); 2], "free under each step's own table");
+}
+
+/// A read of the step that has no terminal inside the rig's patience leaves one command out, and the step's end takes
+/// that command's terminal in once the driver proves its stop, in the simulated disk's own form: a reset that drops
+/// every command and answers `Stopped`. The step then tells the read's failure and no unproven stop, no table is
+/// contained, the reservation pool and the read pool of the arena are whole, and a next step runs over the same arena.
+/// The driver states the limits of the cell's rig, under which a contained table keeps both buffers of the
+/// reservation pool and so refuses each later table of the arena.
+///
+/// Rejects an end that gives the table's quiesce a list with no room: the table then makes no pick and delivers no
+/// record of the stopped driver, so it never comes to rest, and the step contains it with the driver and tells an
+/// unproven stop where the stop was proven.
+#[test]
+fn a_read_with_no_terminal_ends_the_step_behind_the_driver_s_proven_stop_with_the_arena_whole() {
+    let _memory = crate::host::plan::tests::holding_mib(340);
+    let arena = Left::Slot.arena();
+    let mut cell = Cell::filled(&arena, Left::Slot);
+    cell.rig.limits = Some(super::super::cell::device::limits().unwrap());
+    let pools = [PoolKind::Reservation, PoolKind::ReadResponse];
+    let free = || pools.map(|pool| arena.report(pool).free);
+    let whole = free();
+    (cell.rig.halted, cell.rig.quiesce) = (true, Some(QuiesceMode::Reset));
+    let unread = cell.struck(Word::None).map(|found| found.damage.is_some());
+    (cell.rig.halted, cell.rig.quiesce) = (false, None);
+    // The step's first read is of root slot A, one block of 4,096 bytes at byte 0.
+    let told = Unstruck::Failed("the device: the read of 0+4096: unfinished".to_owned());
+    assert_eq!((unread, free(), cell.rig.contained), (Err(told), whole, 0));
+    let next = cell.struck(Word::CheckpointUnit);
+    let next = next.map(|found| found.damage.is_some());
+    assert_eq!((next, free()), (Ok(true), whole), "a next table");
 }
 
 /// The step reads what each record of the journal does to the pattern. What fills a key of a damaged unit again

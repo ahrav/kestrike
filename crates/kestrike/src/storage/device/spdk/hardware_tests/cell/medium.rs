@@ -168,7 +168,9 @@ impl<'r, 'a, R: CellRig<'a>> Medium<'r, 'a, R> {
             Ok(disk) => return rig.stop_driver(disk),
             Err(table) => table,
         };
-        let mut out = Vec::new();
+        // Room for the terminal of the one command that can be out: with none the table makes no pick and delivers no
+        // record of a stopped driver, so it never comes to rest.
+        let mut out = Vec::with_capacity(1);
         waited::<R, _>(|| {
             rig.service();
             out.clear();
