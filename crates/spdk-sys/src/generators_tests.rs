@@ -149,11 +149,21 @@ fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
 }
 
 /// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
-/// process of real user `user`: one that neither `user` nor root owns, or whose mode gives its
-/// group or others write access. It reads no sticky bit.
+/// process of real user `user`: one that neither `user` nor root owns, whose owner reads as
+/// `overflow`, or whose mode gives its group or others write access. It reads no sticky bit.
+/// `overflow` is the id as which the kernel reports an owner with no mapping, where one was read.
 fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
-    let _ = overflow;
-    ![user, 0].contains(&owner) || mode & 0o022 != 0
+    ![user, 0].contains(&owner) || overflow == Some(owner) || mode & 0o022 != 0
+}
+
+/// `overflow_id` reads the id as which the kernel reports an owner with no mapping in the
+/// process's user namespace: one decimal number with no sign and no leading zero, at most the
+/// largest id, and one line feed. It is `None` where `/proc/sys/kernel/overflowuid` cannot be read
+/// or holds another text.
+fn overflow_id() -> Option<u32> {
+    let text = fs::read_to_string("/proc/sys/kernel/overflowuid").ok()?;
+    let id: u32 = text.strip_suffix('\n')?.parse().ok()?;
+    (id < u32::MAX && text == format!("{id}\n")).then_some(id)
 }
 
 /// `judgment` resolves `root` with every link followed and judges each directory of the resolved
@@ -179,7 +189,10 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 ///   neither the real user id nor 0.
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another
 ///   host serves, can report this user's id or root's over a directory of another account, and
-///   the id 0 is the root of the process's user namespace, which need not be the host's.
+///   the id 0 is the root of the process's user namespace, which need not be the host's. An owner
+///   with no mapping in that namespace reads as the kernel's overflow id, and the walk refuses
+///   each owner that reads as it, the user's own and root's among them; where [`overflow_id`]
+///   reads none, as on a host with no `/proc`, it refuses none for it.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the walk reads. A list kept in another model passes where the
 ///   mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -193,7 +206,8 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 /// holds where the umask governs the directory's mode: a default access list of its parent sets
 /// the group's bits in the umask's place, and a refusal behind a fresh build names the directory
 /// whose mode and whose parent's list to read. The other texts name a root that does not
-/// resolve, a directory whose status cannot be read, and a resolved root that resolves to
+/// resolve, a directory whose status cannot be read, a resolved root that is gone behind the
+/// walk, by its resolved path, and a resolved root that resolves to
 /// another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, real_user(), &mut |_| {})
@@ -217,13 +231,16 @@ fn judgment_between(
     user: u32,
     between: &mut dyn FnMut(&Path),
 ) -> Result<PathBuf, String> {
-    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
-    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let unresolved = |path: &Path, error: io::Error| -> String {
+        format!("the scratch root {}: {error}", path.display())
+    };
+    let resolved = fs::canonicalize(root).map_err(|error| unresolved(root, error))?;
+    let overflow = overflow_id();
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         let status =
             fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
-        if shared(status.uid(), status.mode(), user, None) {
+        if shared(status.uid(), status.mode(), user, overflow) {
             return Err(format!(
                 "another user owns or can write {:?}; build under a target directory of your own \
                  and a umask that clears 022",
@@ -232,7 +249,7 @@ fn judgment_between(
         }
         between(member);
     }
-    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    let again = fs::canonicalize(&resolved).map_err(|error| unresolved(&resolved, error))?;
     if again != resolved {
         return Err(format!(
             "the scratch root {} resolves to {} behind its judgment",

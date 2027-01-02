@@ -87,13 +87,22 @@ fn prepare(root: &Path) -> Result<(), String> {
 }
 
 /// `private` refuses `member` with the text of [`judgment`]'s refusal where the library names a
-/// shared directory of its lineage.
+/// shared directory of its lineage, and where `member` itself has an owner that is [`unmapped`].
+/// The library compares an owner with this user's id and with 0 alone. Its call ahead returns the
+/// error of a status that cannot be read and passes over an absent member, so the second read
+/// passes over both.
 ///
 /// # Errors
 ///
 /// A member of the lineage is shared, or its status cannot be read.
 fn private(member: &Path) -> Result<(), String> {
-    let shared = shared_directories(member).map_err(|error| error.to_string())?;
+    let mut shared = shared_directories(member).map_err(|error| error.to_string())?;
+    let overflow = overflow_id();
+    if shared.is_empty()
+        && fs::metadata(member).is_ok_and(|status| unmapped(status.uid(), overflow))
+    {
+        shared.push(member.to_path_buf());
+    }
     if shared.is_empty() {
         return Ok(());
     }
@@ -102,10 +111,21 @@ fn private(member: &Path) -> Result<(), String> {
     ))
 }
 
-/// `unmapped` holds for a directory whose owner `owner` reads as `overflow`.
+/// `unmapped` holds for a directory whose owner `owner` reads as `overflow`, the id as which the
+/// kernel reports an owner with no mapping, where one was read: this user's id and root's are no
+/// exception.
 fn unmapped(owner: u32, overflow: Option<u32>) -> bool {
-    let _ = (owner, overflow);
-    false
+    overflow == Some(owner)
+}
+
+/// `overflow_id` reads the id as which the kernel reports an owner with no mapping in the
+/// process's user namespace: one decimal number with no sign and no leading zero, at most the
+/// largest id, and one line feed. It is `None` where `/proc/sys/kernel/overflowuid` cannot be read
+/// or holds another text.
+fn overflow_id() -> Option<u32> {
+    let text = fs::read_to_string("/proc/sys/kernel/overflowuid").ok()?;
+    let id: u32 = text.strip_suffix('\n')?.parse().ok()?;
+    (id < u32::MAX && text == format!("{id}\n")).then_some(id)
 }
 
 /// `private_as_spelled` judges each directory in which resolving the absolute `path` as it is
@@ -151,7 +171,9 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// - An owner id is read as this process sees it. A mount with mapped ids, or one that another host
 ///   serves, can report this user's id or root's over a directory of another account, and the id 0
 ///   is the root of the process's user namespace, which need not be the host's. The judgment rests
-///   on that read.
+///   on that read. An owner with no mapping in that namespace reads as the kernel's overflow id,
+///   and the judgment refuses each owner that reads as it, this user's own and root's among them;
+///   where [`overflow_id`] reads none, as on a host with no `/proc`, it refuses none for it.
 /// - The mode bits are read, and no access control list. A POSIX access list on Linux shows its
 ///   mask in the group bits, which the judgment reads. A list kept in another model passes where
 ///   the mode bits pass: an allow entry on macOS, and a list that an NFSv4 server keeps.
@@ -168,7 +190,8 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 /// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
 /// of the shared members the library named for the first directory, from `/` down, that did not
 /// pass. The other texts name a root that does not resolve, a member whose status cannot be read,
-/// and a resolved root that resolves to another path behind the walk.
+/// a resolved root that is gone behind the walk, by its resolved path, and a resolved root that
+/// resolves to another path behind the walk.
 pub fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, &mut |_| {})
 }
@@ -176,14 +199,16 @@ pub fn judgment(root: &Path) -> Result<PathBuf, String> {
 /// `judgment_between` is [`judgment`] with `between` called behind the judgment of each member,
 /// ahead of the read of the member below it.
 fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathBuf, String> {
-    let unresolved = |error: io::Error| format!("the scratch root {}: {error}", root.display());
-    let resolved = fs::canonicalize(root).map_err(unresolved)?;
+    let unresolved = |path: &Path, error: io::Error| -> String {
+        format!("the scratch root {}: {error}", path.display())
+    };
+    let resolved = fs::canonicalize(root).map_err(|error| unresolved(root, error))?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         private(member)?;
         between(member);
     }
-    let again = fs::canonicalize(&resolved).map_err(unresolved)?;
+    let again = fs::canonicalize(&resolved).map_err(|error| unresolved(&resolved, error))?;
     if again != resolved {
         return Err(format!(
             "the scratch root {} resolves to {} behind its judgment",
