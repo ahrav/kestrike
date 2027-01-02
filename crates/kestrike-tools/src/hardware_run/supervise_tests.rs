@@ -3043,8 +3043,15 @@ fn a_full_descriptor_table_alone() {
 /// A search over the two streams of `place` and a readiness file in a directory of its own,
 /// which the function returns beside it. A case takes that directory's search bit away to make
 /// a look fail by another error than a missing entry, and gives it back for the look behind.
-/// The cases that call it reach the module's private `Search`.
-fn searched_within(place: &Place) -> (PathBuf, super::Search) {
+/// The superuser searches a directory of any mode, so no look fails that way in a process of
+/// the superuser's: the function gives nothing there, and the case that calls it returns at
+/// once. The cases that call it reach the module's private `Search`.
+fn searched_within(place: &Place) -> Option<(PathBuf, super::Search)> {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the superuser searches a directory of any mode");
+        return None;
+    }
     let within = place.scratch.0.join("within");
     fs::create_dir(&within).expect("the directory is made");
     let environ = Environ::new();
@@ -3057,7 +3064,7 @@ fn searched_within(place: &Place) -> (PathBuf, super::Search) {
         ready: &within.join("ready"),
     };
     let search = super::Search::of(&start);
-    (within, search)
+    Some((within, search))
 }
 
 /// Sets whether `directory` can be searched by its owner.
@@ -3077,7 +3084,9 @@ fn searchable(directory: &Path, open: bool) {
 #[test]
 fn a_first_look_that_fails_reads_no_stream_and_the_next_turn_notes_the_stream_s_line() {
     let place = Place::new("run-ready-first-look");
-    let (within, mut search) = searched_within(&place);
+    let Some((within, mut search)) = searched_within(&place) else {
+        return;
+    };
     let ready = Text::from("READY");
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
     searchable(&within, false);
@@ -3106,7 +3115,9 @@ fn a_first_look_that_fails_reads_no_stream_and_the_next_turn_notes_the_stream_s_
 #[test]
 fn a_second_look_that_fails_keeps_the_stream_s_line_for_the_next_turn_s_look() {
     let place = Place::new("run-ready-second-look");
-    let (within, mut search) = searched_within(&place);
+    let Some((within, mut search)) = searched_within(&place) else {
+        return;
+    };
     let ready = Text::from("READY");
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
     assert!(
@@ -3132,7 +3143,9 @@ fn a_second_look_that_fails_keeps_the_stream_s_line_for_the_next_turn_s_look() {
 #[test]
 fn a_file_found_behind_a_failed_second_look_drops_the_stream_s_line() {
     let place = Place::new("run-ready-pending-dropped");
-    let (within, mut search) = searched_within(&place);
+    let Some((within, mut search)) = searched_within(&place) else {
+        return;
+    };
     let ready = Text::from("READY");
     fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
     let unseen = || {
