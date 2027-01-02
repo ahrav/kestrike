@@ -1289,8 +1289,7 @@ fn a_link_above_a_patched_file_refuses_the_lay_ahead_of_its_first_write() {
 /// the tool names for it; and one below a directory that others can write, where another user
 /// could put a Cargo or rustup configuration above the start tree. The sticky bit, under which
 /// the scratch rule admits such a directory, does not admit it here, and a scratch directory
-/// that its own group can write gets the same line and not the scratch rule's advice of a sticky
-/// bit.
+/// that its own group can write gets the same line and not the scratch rule's.
 #[test]
 fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
     let Some(fixture) = Fixture::admitted() else {
@@ -1329,9 +1328,8 @@ fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
         )
     };
     refused(&below, &fence(&open));
-    // A scratch directory that its group can write, with no sticky bit: the scratch rule's own
-    // advice for it names the sticky bit, which the fence does not admit, so the fence's line
-    // is the one the run prints.
+    // A scratch directory that its group can write, with no sticky bit: the scratch rule has a
+    // line of its own for it, and the fence's line is the one the run prints.
     let shared = made("shared", 0o775);
     refused(&shared, &fence(&shared));
     for scratch in [&braced, &below, &shared] {

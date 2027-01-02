@@ -3260,8 +3260,8 @@ impl Unusable {
                                            and only you can write"
                         .to_owned(),
                     Exposure::Writable if parent != entry => format!(
-                        "clear those write bits of {entry} or give it the sticky bit, or set \
-                         TMPDIR to a private directory that is not reached through it"
+                        "clear those write bits of {entry}, or set TMPDIR to a private directory \
+                         that is not reached through it"
                     ),
                     Exposure::Linked => "set TMPDIR to a directory that you own and only you can \
                                          write, by a path that passes through no such link"

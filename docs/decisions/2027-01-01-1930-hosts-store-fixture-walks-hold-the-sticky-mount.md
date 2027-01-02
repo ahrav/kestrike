@@ -44,9 +44,11 @@ Choices:
   answer about the path and not as a fault of the host.
 - **An ID is read at such an edge alone** in the hosts' and the store's
   walks.
-- **Each crate keeps its compare.** None of the three depends on the tools
-  crate or on the cache crate. The list "Rules held twice" of the
-  [tools guide](../agents/tools.md#rules-held-twice) holds each pair.
+- **Each crate keeps its compare.** The walks that run in the product's
+  programs take no new dependency. `campaign-supervisor` has the tools crate
+  as a dev-dependency, and a test's dependency shares no code with them. The
+  list "Rules held twice" of the [tools guide](../agents/tools.md#rules-held-twice)
+  holds each pair.
 
 What is refused now and passed before: a state directory, a private
 directory, an artifact or output path and a custody path that lead through

@@ -1241,7 +1241,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/build.rs` | The digest of a patch set: `patch_set` of the Rust module, which the word `patches` prints and `crates/spdk-sys/native/install.sh` writes into an install's build record as its `Patches` line, and `commit_patches` of the build script, which takes the digest of the crate's `native/patches` and hands it to the library as `COMMIT_PATCHES`. Both take the SHA-256 of one line for each entry of the directory `patches` whose name ends in `.patch` and opens with no dot, in the byte order of the names, each line the SHA-256 of the file, two spaces, `patches/` with the name and a line feed, and a name that holds a backslash or a line feed behind a backslash with both escaped. Both refuse a selected name that is no UTF-8 or holds a carriage return and a selected entry that is no regular file: the word ends at status 1 and the build fails. The module hashes with the crate `sha2` and the build script with `crates/kestrike-tools/src/measure/sha256.rs`, which it includes by path. `the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set` in `crates/spdk-sys/src/select_tests.rs` starts the word through the launcher for the crate's `native` directory and compares its line with the library's constant, and `the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name` runs the compiled build script and the word over one scratch tree, with each of those names and each refusal. |
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the five of `UNIT_TEST_PROCESSES`, which `peak_bound` passes to `own`, and `cargo`, which `compiler_bound` passes to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
-| `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `crates/kestrike-tools/tests/paths/scratch.rs` | The mount rule below a sticky directory. Both walks admit a sticky directory of root's or of the running user's that its group or others can write, and both refuse a directory looked up in it unless the kernel reports one mount id for the two: `other_mount` in both, which takes an id that is not reported as no common mount, called in `Walker::stepped` of the tool's module and in `exposed_by` of the helper's text. Both refuse such a directory off Linux, where neither reads an id. `takes_a_worktree` of `crates/kestrike-tools/tests/pre_push_checks/exits.rs`, which predicts the tool's answer, calls the helper's. The `tools` test executable reaches public items of the library alone, and the compare is none, so it stands in both. `a_directory_on_another_mount_below_a_sticky_directory_is_refused` of the module's cases and `a_member_on_another_mount_below_a_sticky_directory_is_refused` of `crates/kestrike-tools/src/paths_tests.rs` plant the same five pairs of ids. No case compares the two functions. |
+| `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `crates/kestrike-tools/tests/paths/scratch.rs` | The mount rule below a sticky directory. Both walks admit a sticky directory of root's or of the running user's that its group or others can write, and both refuse a directory looked up in it unless the kernel reports one mount id for the two: `other_mount` in both, which takes an id that is not reported as no common mount, called in `Walker::stepped` of the tool's module and in `exposed_by` of the helper's text. Both refuse such a directory off Linux, where neither reads an id. The premise `takes_a_worktree` of `crates/kestrike-tools/tests/pre_push_checks/exits.rs` calls the helper's on the directories of the resolved path, and does not predict the tool's whole answer. The `tools` test executable reaches public items of the library alone, and the compare is none, so it stands in both. `a_directory_on_another_mount_below_a_sticky_directory_is_refused` of the module's cases and `a_member_on_another_mount_below_a_sticky_directory_is_refused` of `crates/kestrike-tools/src/paths_tests.rs` plant the same five pairs of ids. No case compares the two functions. |
 | `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `crates/campaign-supervisor/src/store/view.rs` | The mount rule below a sticky directory: where a walk admits a sticky directory of root's or of the running user's that its group or others can write, the entry below it must read one mount ID with it, and the walk refuses the entry where the two differ or one is unread; a `..` is no such entry. `other_mount` of the tool's module, called in `Walker::stepped`, and `one_mount` of the store's file, called for each such level of `ancestors` and `given_ancestors`, with `exposes` as the test of the level. The store's walks read each level by its path and take an absent path for no entry. `an_entry_on_another_mount_beneath_a_sticky_directory_is_refused` of the store's file holds its side. No case compares the two. |
 | `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `crates/kept-threads/src/descriptor_tests.rs` | The same mount rule: `other_mount` of the tool's module, and `fit_chain` of the descriptor cases' scratch fixture, whose reader `standing` refuses an unread ID at every level. `the_scratch_premise_fails_on_another_mount_below_a_sticky_directory` of that file holds its side. No case compares the two. |
 | `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs` | `crates/kestrike/src/scratch.rs` | The same mount rule: `other_mount` of the tool's module and `crossed` of the scratch selection. The selection admits a sticky directory of root's alone, where the tool also admits one of the running user's. No case compares the two. |
@@ -5041,18 +5041,17 @@ What the tool asks of the host:
 - A private scratch directory, named by `TMPDIR` as an absolute path with no brace in it. A plain
   `/tmp` is refused, and with it a `TMPDIR` that is unset or empty, which names `/tmp`. The tool
   holds the directory to two rules ahead of
-  every row. `scratch_refusal` of the pre-push checks admits a directory in which no other account can
-  rename or replace the directory the tool makes. `foreign_toolchain_paths` of
+  every row. `scratch_refusal` of the pre-push checks reads each directory's reported owner and mode and
+  the two reported mount ids below a sticky directory that others can write. It does not show that no
+  other account can rename or replace a directory made later. `foreign_toolchain_paths` of
   `crates/kestrike-tools/src/ownership.rs`, the rule of the crate's other worktree runners, refuses a
   directory, among the scratch directory and those above it, that an account other than the
   operator's and root owns or that its group or others can write, a sticky one included, and a Cargo
   or rustup configuration entry there that another account owns or can write, root's among them:
   Cargo and rustup read their configuration from each directory above the start tree, so such an
-  account could name the program the build starts. The tool reads that rule first and prints its line,
-  which asks for a private `TMPDIR`: the scratch rule's own advice for a directory that others can
-  write names the sticky bit, which this tool does not admit, and a directory that the first rule
-  admits gives the scratch rule no such directory to advise on. The rules say what stood when they
-  read.
+  account could name the program the build starts. The tool reads that rule first. On the resolved
+  path it leaves the scratch rule no directory that others can write, but the scratch rule can still
+  refuse one that a link or a `..` leads through. Both say what stood when they read.
 - Memory for one compile of the kernel crate's library test target at a time, and the disk of one
   row's two passes, which share one build directory: the tool builds its rows in turn, and each row's build directory goes with its tree.
 
@@ -7241,16 +7240,15 @@ the directory
 `mktemp -d` uses: the value of `TMPDIR` in the tool's environment where it is set and not empty,
 and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent of its worktrees,
 `scratch_refusal` of `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs`, whose module
-text states it whole: the real user or root owns the directory and each directory in which its
-path looks a name up, from `/` down and through the links on the way, and none of them gives its
-group or others write access without the sticky bit. A directory looked up in a sticky directory
-that its group or others can write must read one mount id with it, and is refused where the two
-differ or the kernel reports none for one of them. What the walk shows is each owner, each mode
-and the equal mount ids at the time it read them. The
-word, the command `row` of the receipt verifier, which holds the one temporary directory of
-a run to the rule ahead of the admission's census, and the tool `start-form-overlays`, which holds
-its scratch directory to it ahead of every row, are the reader's three callers outside the
-pre-push checks. A
+text states it whole. At its run it reads each directory's reported owner and mode, from `/` down
+and through the links on the way, and the two reported mount ids below a sticky directory that its
+group or others can write. It refuses an owner other than the real user and root, two ids that are
+not read as one, and a group or other write bit without the sticky bit, but for a directory in which
+the path looks up only `..`. It does not show that no other account can rename or replace a
+directory made later. The word, the command `row` of the receipt verifier, which holds the one
+temporary directory of a run to the rule ahead of the admission's census, and the tool
+`start-form-overlays`, which holds its scratch directory to it ahead of every row, are the reader's
+three callers outside the pre-push checks. A
 root-owned `/tmp` of mode 1777 is admitted. A `TMPDIR` of mode 0775 is refused with
 `native-install: the scratch directory PATH is writable by its group or by other users and has no sticky bit; set TMPDIR to a directory that you own and only you can write`,
 a private directory below such a one with a line that names both, and a path that names no

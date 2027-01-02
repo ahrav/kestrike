@@ -1408,9 +1408,8 @@ fn a_private_scratch_parent_under_a_directory_others_can_write_is_refused() {
         run.stderr,
         format!(
             "pre-push: the scratch directory {} is reached through {above}, which is writable by its \
-             group or by other users and has no sticky bit; clear those write bits of {above} or \
-             give it the sticky bit, or set TMPDIR to a private directory that is not reached \
-             through it\n",
+             group or by other users and has no sticky bit; clear those write bits of {above}, or \
+             set TMPDIR to a private directory that is not reached through it\n",
             parent.display(),
             above = walked.display()
         )

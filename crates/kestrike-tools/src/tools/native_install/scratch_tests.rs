@@ -59,8 +59,8 @@ fn a_scratch_parent_is_admitted_where_no_other_account_can_rename_an_entry_on_it
         made(&below, 0o700);
         let refusal = format!(
             "the scratch directory {} is reached through {shown}, which {OPEN}; clear those \
-             write bits of {shown} or give it the sticky bit, or set TMPDIR to a private \
-             directory that is not reached through it",
+             write bits of {shown}, or set TMPDIR to a private directory that is not reached \
+             through it",
             below.display()
         );
         let expected = if admitted {

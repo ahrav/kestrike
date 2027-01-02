@@ -3051,9 +3051,9 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         (
             "pre-push: the scratch directory /tmp/build/tmp is reached through /tmp/build, which \
              is writable by its group or by other users and has no sticky bit; clear those write \
-             bits of /tmp/build or give it the sticky bit, or set TMPDIR to a private directory \
-             that is not reached through it"
-                .to_owned(),
+             bits of /tmp/build, or set TMPDIR to a private directory that is not reached through \
+             it"
+            .to_owned(),
             2
         )
     );

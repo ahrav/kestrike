@@ -3,12 +3,10 @@
 //! `/tmp` otherwise. It prints nothing for a directory the rule admits.
 //!
 //! The rule is the one the pre-push checks hold for the parent of their worktrees,
-//! [`scratch_refusal`]. It reads the directory and each directory its path looks a name up in,
-//! from `/` down and through the links on the way. The real user or root owns each, and none
-//! gives its group or others write access without the sticky bit. One looked up in a sticky
-//! directory that its group or others can write stands on that directory's mount. What the walk
-//! shows is each owner, each mode and the equal mount ids at the time it read them. A path that
-//! names no directory is refused too.
+//! [`scratch_refusal`]. At its run it reads each directory's reported owner and mode, from `/`
+//! down and through the links on the way, and the two reported mount ids below a sticky directory
+//! that its group or others can write. It does not show that no other account can rename or
+//! replace a directory made later. A path that names no directory is refused too.
 
 use std::env;
 use std::ffi::OsString;

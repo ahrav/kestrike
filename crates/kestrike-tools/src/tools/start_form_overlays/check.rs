@@ -52,10 +52,10 @@
 //! name places inside the row's start tree, so no configuration moves the build's files out of the
 //! directory that is removed or hands Cargo another lock than the one the tool compared. What
 //! another user could configure is refused ahead of every row: Cargo and rustup read their
-//! configuration from each directory above the start tree, so the scratch directory is held to
-//! `ownership::foreign_toolchain_paths`, the rule the crate's other worktree runners hold their
-//! roots to. The rule says what stood when it read; it holds out no later change of a mode, and
-//! it admits a directory of root's that no group and no other user can write.
+//! configuration from each directory above the start tree, so the scratch directory is held, on
+//! its resolved path, to `ownership::foreign_toolchain_paths`, the rule the crate's other worktree
+//! runners hold their roots to. The rule says what stood when it read; it holds out no later change
+//! of a mode, and it admits a directory of root's that no group and no other user can write.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -230,9 +230,9 @@ impl RowTree {
 /// directories that only you can write`, which holds for a plain `/tmp`; the sentence of
 /// `scratch_refusal` for a scratch directory that it refuses; the path and the error's kind for
 /// one that does not resolve; and `the scratch directory PATH holds a brace, which Cargo reads as
-/// a template`. The fence's refusal stands ahead of the scratch rule's, whose advice for a
-/// directory that others can write names the sticky bit, which the fence does not admit: a
-/// directory the fence admits gives the scratch rule no such directory to advise on.
+/// a template`. The fence's refusal stands ahead of the scratch rule's. On the resolved path the
+/// fence leaves the scratch rule no directory that others can write, but the scratch rule can
+/// still refuse one that a link or a `..` of `TMPDIR` leads through.
 fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String> {
     refused(run.caller, children)?;
     supported(children)?;

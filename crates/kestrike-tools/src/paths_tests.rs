@@ -123,6 +123,8 @@ impl Scratch {
     }
 
     /// `secluded` is [`Scratch::among`] over the temporary directory and the test executable's own.
+    /// On a host that reports no mount id the check admits a directory inside a scratch made here
+    /// and refuses one inside a scratch made in `/tmp`.
     pub(crate) fn secluded(label: &str) -> Self {
         let exe = std::env::current_exe().expect("the test executable has a path");
         let beside = exe.parent().expect("the test executable has a directory");
@@ -1102,7 +1104,7 @@ fn a_temporary_directory_that_group_or_others_can_write_is_refused_unless_it_is_
         (0o1777, false),
         (0o700, false),
     ] {
-        let scratch = Scratch::new("paths-parent");
+        let scratch = Scratch::secluded("paths-parent");
         let parent = scratch.0.join("tmp");
         DirBuilder::new()
             .mode(0o700)
@@ -1193,7 +1195,7 @@ fn a_temporary_directory_whose_path_holds_the_path_separator_is_refused_before_m
 /// that claims no change of the lineage.
 #[test]
 fn a_parent_the_caller_names_is_checked_as_the_temporary_directory_is() {
-    let scratch = Scratch::new("paths-named");
+    let scratch = Scratch::secluded("paths-named");
     let private = scratch.0.join("private");
     DirBuilder::new()
         .mode(0o700)
@@ -1301,7 +1303,7 @@ fn a_relative_parent_is_refused_by_the_entries_that_check_no_lineage() {
 /// walk from the parent up panics.
 #[test]
 fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
-    let scratch = Scratch::new("paths-member");
+    let scratch = Scratch::secluded("paths-member");
     let (uid, root) = (real_uid(), root_id());
     let inner = scratch.0.join("private/inner");
     private(&scratch.0.join("private"));
