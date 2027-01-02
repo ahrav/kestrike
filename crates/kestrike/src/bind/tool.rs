@@ -972,23 +972,51 @@ fn rest(brief: Duration) {
     }
 }
 
-/// Waits out `interval` on the monotonic clock in `poll(2)` with no
-/// descriptor, repeated until the interval has passed: a signal ends one
-/// `poll` early, and the next follows it. The wait takes no path through
-/// the standard library's sleep, which panics on an error answer of its
-/// system call, as a host's system call policy can give one.
+/// One reading of `CLOCK_MONOTONIC`, as the time since the clock's origin.
 ///
 /// # Errors
 ///
-/// The `poll` error, with which the wait ends ahead of its interval: a
-/// `poll` that fails is not repeated. `InvalidInput` for an interval that
-/// ends past what the clock holds.
+/// The error of `clock_gettime`, which carries the system's number and
+/// takes no memory. `InvalidData`, which takes none either, for a call
+/// that answered 0 and left a negative time or a nanosecond count of a
+/// second or more.
+fn monotonic() -> io::Result<Duration> {
+    // An unwritten `tv_sec` or `tv_nsec` retains the sentinel `-1`.
+    let mut time = libc::timespec {
+        tv_sec: -1,
+        tv_nsec: -1,
+    };
+    // SAFETY: `time` provides writable storage for one `timespec`
+    // throughout the `clock_gettime` call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match (u64::try_from(time.tv_sec), u32::try_from(time.tv_nsec)) {
+        (Ok(seconds), Ok(nanos)) if nanos < 1_000_000_000 => Ok(Duration::new(seconds, nanos)),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+/// Waits out `interval` on the monotonic clock in `poll(2)` with no
+/// descriptor, repeated until the interval has passed: a signal ends one
+/// `poll` early, and the next follows it. The wait takes no path through
+/// the standard library's sleep or its clock, each of which panics on an
+/// error answer of its system call, as a host's system call policy can
+/// give one.
+///
+/// # Errors
+///
+/// The error of a read of the clock ([`monotonic`]) or of a `poll`, with
+/// which the wait ends ahead of its interval: neither call is repeated
+/// behind its failure, and a wait that ends so has shown no time to have
+/// passed. `InvalidInput` for an interval that ends past what the clock
+/// holds.
 pub(crate) fn idle(interval: Duration) -> io::Result<()> {
-    let until = Instant::now()
+    let until = monotonic()?
         .checked_add(interval)
         .ok_or(io::ErrorKind::InvalidInput)?;
     loop {
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_sub(monotonic()?);
         if left.is_zero() {
             return Ok(());
         }
