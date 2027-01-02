@@ -365,6 +365,15 @@ fn based(bytes: &[u8]) -> Vec<u8> {
     text
 }
 
+/// `wrapped` cuts `flat` into lines of `widths`, which hold the whole text, with a line feed between two lines.
+fn wrapped(flat: &[u8], widths: &[usize]) -> Vec<u8> {
+    let mut rest = flat;
+    let cut = widths.iter().map(|&width| rest.split_off(..width).unwrap());
+    let text = cut.collect::<Vec<_>>().join(&b'\n');
+    assert!(rest.is_empty(), "premise: the lines hold the whole text");
+    text
+}
+
 #[test]
 fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     let record = shard_record().encode();
@@ -410,14 +419,7 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
 #[test]
 fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     let record = shard_record().encode();
-    let lines = |bytes: &[u8], widths: &[usize]| {
-        let flat = based(bytes);
-        let mut rest = flat.as_slice();
-        let cut = widths.iter().map(|&width| rest.split_off(..width).unwrap());
-        let text = cut.collect::<Vec<_>>().join(&b'\n');
-        assert!(rest.is_empty(), "premise: the lines hold the whole text");
-        text
-    };
+    let lines = |bytes: &[u8], widths: &[usize]| wrapped(&based(bytes), widths);
     let written = lines(&record, &[76, 76, 76, 76, 44]);
     let ended = [&written[..], b"\n"].concat();
     let emptied = [&ended[..], b"\n"].concat();
@@ -455,48 +457,100 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     }
 }
 
+fn hexed(bytes: &[u8], upper: bool) -> Vec<u8> {
+    bytes
+        .iter()
+        .flat_map(|byte| match upper {
+            true => format!("{byte:02X}").into_bytes(),
+            false => format!("{byte:02x}").into_bytes(),
+        })
+        .collect()
+}
+
+/// The cause and the remedy behind the refusal of hexadecimal text whose bytes open with the magic of `spelled`.
+fn undump(spelled: &str) -> String {
+    format!(
+        "kestrike-record: cause: standard input holds hexadecimal text, whose bytes open with the magic of \
+         {spelled}\nkestrike-record: remedy: give standard input the bytes that base64 -d writes from the item's \
+         val, with no hexadecimal dump between them and the command, as the example of kestrike-record --help \
+         does\n"
+    )
+}
+
 #[test]
 fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     let record = shard_record().encode();
     let volume = volume_record().encode();
-    let hex = |bytes: &[u8], upper: bool| -> Vec<u8> {
-        bytes
-            .iter()
-            .flat_map(|byte| match upper {
-                true => format!("{byte:02X}").into_bytes(),
-                false => format!("{byte:02x}").into_bytes(),
-            })
-            .collect()
-    };
     let length = |len: usize| {
         format!("kestrike-record: the {len} bytes do not decode as the record of shard#7: Length\n")
     };
-    let remedy = "kestrike-record: remedy: give standard input the bytes that base64 -d writes from the item's val, \
-                  with no hexadecimal dump between them and the command, as the example of kestrike-record --help \
-                  does\n";
-    let mut upper_line = hex(&record, true);
+    let mut upper_line = hexed(&record, true);
     upper_line.push(b'\n');
     let cases = [
-        (hex(&record, false), "a shard record"),
+        (hexed(&record, false), "a shard record"),
         (upper_line, "a shard record"),
-        (hex(&volume, false), "a volume record"),
+        (hexed(&volume, false), "a volume record"),
     ];
     for (value, spelled) in cases {
-        let expected = format!(
-            "{}kestrike-record: cause: standard input holds hexadecimal text, whose bytes open with the magic of \
-             {spelled}\n{remedy}",
-            length(value.len())
-        );
+        let expected = format!("{}{}", length(value.len()), undump(spelled));
         assert_refused("shard#7", &decode(&["shard#7"], &value), &expected);
     }
-    let plain = hex(&[0; 30], false);
-    let odd = &hex(&record, false)[..9];
+    let plain = hexed(&[0; 30], false);
+    let odd = &hexed(&record, false)[..9];
     for value in [plain.as_slice(), odd] {
         assert_refused(
             "shard#7",
             &decode(&["shard#7"], value),
             &length(value.len()),
         );
+    }
+}
+
+/// The remedy of hexadecimal text stands for the lines that `xxd -p` writes by itself: 60 digits in each but the
+/// last, and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other
+/// widths.
+#[test]
+fn a_record_in_hexadecimal_lines_of_60_columns_keeps_the_remedy_of_one_line() {
+    let record = shard_record().encode();
+    let lines = |bytes: &[u8], widths: &[usize]| wrapped(&hexed(bytes, false), widths);
+    let written = lines(&record, &[60, 60, 60, 60, 60, 60, 60, 60, 38]);
+    let ended = [&written[..], b"\n"].concat();
+    let emptied = [&ended[..], b"\n"].concat();
+    let mut broken = written.clone();
+    broken[61] = b'g';
+    let remedy = undump("a shard record");
+    let cases = [
+        ("lines of 60", written, &remedy[..]),
+        ("a last line feed", ended, &remedy),
+        (
+            "a last line of 60",
+            lines(&record[..240], &[60; 8]),
+            &remedy,
+        ),
+        ("an empty line behind the text", emptied, ""),
+        (
+            "a last line of 98",
+            lines(&record, &[60, 60, 60, 60, 60, 60, 60, 98]),
+            "",
+        ),
+        (
+            "lines of 76",
+            lines(&record, &[76, 76, 76, 76, 76, 76, 62]),
+            "",
+        ),
+        (
+            "lines of 58 behind the first",
+            lines(&record, &[60, 58, 58, 58, 58, 58, 58, 58, 52]),
+            "",
+        ),
+        ("a symbol outside the digits in the second line", broken, ""),
+    ];
+    for (case, value, hint) in cases {
+        let refusal = format!(
+            "kestrike-record: the {} bytes do not decode as the record of shard#7: Length\n{hint}",
+            value.len()
+        );
+        assert_refused(case, &decode(&["shard#7"], &value), &refusal);
     }
 }
 
