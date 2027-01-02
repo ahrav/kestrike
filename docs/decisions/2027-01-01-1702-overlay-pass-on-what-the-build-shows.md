@@ -88,7 +88,8 @@ the pass's own command again, word for word, in the same environment and
 directory, under the same supervisor and limit, and reads its messages by
 the same reader. The pass counts only where that build fails and its
 messages hold the marker's text of the mode that the pass asked for, as an
-error whose place is the exchanged file at that item's line, do not
+error of the row's own unit, by the library root that the message states
+as its target's, whose place is the exchanged file at that item's line, do not
 hold the other text, and end as the messages of one build that failed
 end, with its one closing line as the last message: messages that are cut
 behind the marker's error count for nothing. Then the exchanged file takes the bytes back that the
@@ -201,7 +202,8 @@ that give `no
 verdict`. One holds a record that is a pipe, in a second process of the
 test executable, and a record above the bound; one a name of the record
 whose `..` stands behind a link; one a signal that is recorded while a
-control build runs; and one the listing, which a signal ends
+control build runs; one the marker's error under another unit's library
+root; and one the listing, which a signal ends
 while its Git waits. Four cases build a package
 of their own with a real Cargo: the directory of the program that the
 variable `CARGO` names, or of the Cargo that built the cases where the run
@@ -242,13 +244,14 @@ The control build shows the compile at the marker's place, the end of the
 exchanged file, in the mode that `cfg(debug_assertions)` reads, and for
 the exchanged file alone. It does not show that each line of that file is
 compiled: an item of it that stands under a condition of its own is
-compiled or left out as that condition reads. It reads the errors of a
-build and not the unit that gave each: where the row's own unit took the
-exchanged file in as text and another unit of the same build compiled it,
-the control build would fail by the marker and the pass would count. In
-the build that the tool starts, no
-unit but the kernel crate's library test target compiles a file of either
-row's directory. A Cargo that takes the
+compiled or left out as that condition reads. It takes the marker's error
+from the row's own unit alone, by the library root that a message states
+as its target's: a message names a target by name, kind and root and by
+no profile, so the tool tells the row's library from every other
+package's unit and not the library from its test form, and the build that
+it starts compiles the library in its test form alone. A writer that puts
+the laid bytes back into the exchanged file ahead of the tool's
+comparison is not told: the tool reads the file at its own steps. A Cargo that takes the
 marked file for fresh starts no compiler, ends well and gives the row no
 verdict.
 
@@ -267,10 +270,15 @@ answer holds the first direction of the list for a laid source file other
 than the exchanged one: a record that leaves that one file out gets no
 verdict by the file's name, and a tool that counts such a file as read,
 off the list and not named by the record, fails the case of the answers.
-Seven wrong forms were each run once against the case that turns it away,
+Wrong forms were each run once against the case that turns it away,
 and each fails it: a listing that waits for its Git with no look at the
 record of signals, the tool with no control build under the two cases of
 a flag and of a file read as text, a read of the record as it stands, a
 compare of a record's name by its text, a reader that takes the first
 closing line, a control build over a file that the pass's build wrote,
-and a control build that counts on messages that are cut.
+a control build that counts on messages that are cut, one that counts the
+marker's error of another unit, and six more forms of the control build:
+one that leaves the marker in the file, one that passes over a failed
+write back, one that takes the marker's text at any place, one that does
+not look for the other mode's text, and two that go on behind the limit
+and behind a stop that is not confirmed.

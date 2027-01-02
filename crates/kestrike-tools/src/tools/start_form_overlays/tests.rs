@@ -84,7 +84,9 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 /// `control` where one stands, and else by the function `refused`, as a compiler answers that
 /// file: the error of the `compile_error!` item that stands under the attribute of the debug
 /// assertions the start asked for, with the item's own text as its message and its own line in
-/// the exchanged form as its primary place, then the closing line of a build that failed, and
+/// the exchanged form as its primary place, under the library root `src/lib.rs` of the working
+/// directory as its target's root, or under the path of the variable `root` where a plan sets
+/// one, then the closing line of a build that failed, and
 /// exit 101. `refused` with a word, `true` or `false`, answers for that mode in the place of the
 /// one that was asked. The stand-in reads both from the file and holds no text of the tool's.
 const CARGO: &str = "#!/bin/sh\n\
@@ -135,9 +137,11 @@ const CARGO: &str = "#!/bin/sh\n\
     found=$(awk -v attribute=\"$attribute\" \
     'held && /^compile_error!/ { print NR \":\" $0 } { held = ($0 == attribute) }' \"$form\")\n\
     text=$(printf '%s' \"$found\" | sed 's/^[0-9]*:compile_error!(\"\\(.*\\)\");$/\\1/')\n\
-    printf '{\"reason\":\"compiler-message\",\"message\":{\"message\":\"%s\",\"code\":null,\
+    printf '{\"reason\":\"compiler-message\",\"target\":{\"src_path\":\"%s\"},\
+    \"message\":{\"message\":\"%s\",\"code\":null,\
     \"level\":\"error\",\"spans\":[{\"file_name\":\"%s\",\"line_start\":%s,\"is_primary\":true,\
-    \"expansion\":null}]}}\\n' \"$text\" \"$form\" \"${found%%:*}\"\n\
+    \"expansion\":null}]}}\\n' \"$(string \"${root:-$(pwd)/src/lib.rs}\")\" \"$text\" \"$form\" \
+    \"${found%%:*}\"\n\
     printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":false}'\n\
     exit 101\n\
     }\n\
@@ -1540,6 +1544,31 @@ fn a_pass_counts_only_behind_a_control_build_that_fails_by_the_marker_of_its_mod
         control("on")
     );
     turned_down("good\n", "(refused) | head -n 1\nexit 101\n", &cut, "", 2);
+}
+
+/// The marker's error counts only as an error of the row's own unit. The control build's
+/// messages hold the marker's error of the mode that was asked for, at the marker's line in the
+/// exchanged form, under the library root of another unit, as a build prints it whose own unit
+/// takes the exchanged form in as text while another unit compiles it. The row gets `no
+/// verdict` with the pass named, and no further build starts, where a check that reads an
+/// error and not the unit that gave it prints `compiles over`.
+#[test]
+fn the_marker_s_error_of_another_unit_than_the_row_s_own_gets_no_verdict() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    fixture.plan("control", "root=$(pwd)/other/src/lib.rs\nrefused\n");
+    let foreign = "one: no verdict: the control build of the pass with debug assertions on \
+                   failed by the marker's error of another unit than the library test target \
+                   at src/lib.rs\n";
+    assert_eq!(fixture.run(&rows), (3, foreign.to_owned(), String::new()));
+    assert_eq!(
+        fixture.recorded("cargo.args").lines().count(),
+        2,
+        "the first pass and its control build"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
 /// A signal recorded while a control build runs ends the row as it ends a pass. The stand-in

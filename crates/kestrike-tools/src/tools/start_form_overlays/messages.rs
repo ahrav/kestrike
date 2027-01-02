@@ -48,6 +48,12 @@ pub(super) struct Fault {
     /// character that is no printing one escaped, so the text is one line.
     pub(super) text: String,
     pub(super) place: Place,
+    /// Whether the message states the row's library root as its target's ([`rooted`]). Cargo's
+    /// message names the target of the unit that gave it, by name, kind and root, and no
+    /// profile, so it tells the row's library from every other package's unit and not the
+    /// library from its test form; the build that the tool starts compiles the library in its
+    /// test form alone.
+    pub(super) own: bool,
 }
 
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -141,7 +147,8 @@ fn placed(row: &Row<'_>, tree: &Path, message: &Value) -> Place {
 /// `faults` returns the errors that the build's `messages` hold, in Cargo's order, each once: a
 /// line that opens with `{` and reads as a JSON object whose `reason` is `compiler-message` and
 /// whose message's `level` is `error`. Every other line is passed over. `tree` is the start tree
-/// the build ran in, whose path [`formed`] takes from the front of a file's path.
+/// the build ran in, whose path [`formed`] takes from the front of a file's path. An error that
+/// two units give, one of them the row's own, stands once for each.
 pub(super) fn faults(row: &Row<'_>, tree: &Path, messages: &str) -> Vec<Fault> {
     let mut found: Vec<Fault> = Vec::new();
     for line in messages.lines().filter(|line| line.starts_with('{')) {
@@ -165,6 +172,7 @@ pub(super) fn faults(row: &Row<'_>, tree: &Path, messages: &str) -> Vec<Fault> {
         let fault = Fault {
             text: escaped(&text),
             place: placed(row, tree, message),
+            own: rooted(row, tree, &read),
         };
         if !found.contains(&fault) {
             found.push(fault);
@@ -203,6 +211,14 @@ pub(super) struct Unit {
     pub(super) assertions: Option<bool>,
     /// The `.rmeta` file the unit's artifact line names.
     pub(super) named: Named,
+}
+
+/// Whether `line`, a message of Cargo's, states the row's library root inside the start tree at
+/// `tree` as its `target.src_path` ([`formed`]): the root tells the row's library from every
+/// other package's unit.
+fn rooted(row: &Row<'_>, tree: &Path, line: &Value) -> bool {
+    let root = member(line, "target").and_then(|target| string(target, "src_path"));
+    root.and_then(|root| formed(tree, root)).as_deref() == Some(row.root)
 }
 
 /// The lines of a build's `messages` that open with `{` and read as JSON, in Cargo's order.
@@ -282,9 +298,8 @@ pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, S
     let units: Vec<&Value> = read
         .iter()
         .filter(|line| {
-            let root = member(line, "target").and_then(|target| string(target, "src_path"));
             string(line, "reason") == Some("compiler-artifact")
-                && root.and_then(|root| formed(tree, root)).as_deref() == Some(row.root)
+                && rooted(row, tree, line)
                 && profile(line, "test") == Some(true)
         })
         .collect();

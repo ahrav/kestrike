@@ -5010,7 +5010,8 @@ assertions on`, and one under `cfg(not(debug_assertions))` with the text `start-
 control: debug assertions off`. It starts the pass's own command once more, word for word, in the
 same environment and directory and under the same supervisor and limit, with message files of its
 own, and reads the messages as it reads a pass's. The pass counts only where that build fails and
-its messages hold the text of the mode that the pass asked for, as an error whose place is the
+its messages hold the text of the mode that the pass asked for, as an error of the row's own unit,
+by the library root that the message states as its target's, whose place is the
 exchanged file at that item's line, and do not hold the other text, and where those messages end as
 the messages of one build that failed end: with one closing line, `"reason":"build-finished"` with
 `"success":false`, as the last message, so messages that are cut behind the marker's error count
@@ -5063,6 +5064,7 @@ One line a row goes to standard output, in the table's order, and each notice to
 | The control build of a pass ended well | `ROW: no verdict: the control build of the pass with debug assertions ASKED ended well, so the build read the exchanged form FILE and did not compile it`, with `ASKED` as `on` or `off` and `FILE` the exchanged file by its path inside the start tree | 3 |
 | The exchanged file does not hold the lay's bytes behind a pass's build | `ROW: no verdict: the exchanged form FILE does not hold the bytes that the lay wrote, behind the build of the pass with debug assertions ASKED` | 3 |
 | The control build's messages hold the marker's error and do not end as one build that failed | `ROW: no verdict: the control build of the pass with debug assertions ASKED: WORDS`, with `WORDS` one of `Cargo's messages hold no closing line of a build that failed`, `Cargo's messages hold N closing lines, and one build prints one` and `Cargo's closing line is not the last of its messages` | 3 |
+| The marker's error stands at its place under another unit's library root than the row's own | `ROW: no verdict: the control build of the pass with debug assertions ASKED failed by the marker's error of another unit than the library test target at crates/kestrike/src/lib.rs` | 3 |
 | Its messages hold the marker's text of the other mode | `ROW: no verdict: the pass asked for debug assertions ASKED, and the compiler of its control build ran with them OTHER` | 3 |
 | It failed without either text | `ROW: no verdict: the control build of the pass with debug assertions ASKED failed without the marker's error: ERROR`, with `ERROR` the first error as a row's line words it, by its file and line, or `ROW: no verdict: the control build of the pass with debug assertions ASKED failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
 | It passed its limit, or its stop is not confirmed | The limit's line, or `ROW: no verdict: the stop of the control build of the pass with debug assertions ASKED is not confirmed: WORDS`, beside the notice of that stop on standard error | 3 |
@@ -5211,7 +5213,10 @@ What a pass does not show:
   no code: an error that only the release build's optimisation, its link or another `cfg` gives
   passes both.
 - It judges `HEAD`, and only where someone runs it.
-- Its control build shows the compile of the exchanged file alone. Of each other laid source file
+- Its control build shows the compile of the exchanged file alone. A compiler message names the
+  target of its unit by name, kind and root and by no profile, so the tool tells the row's
+  library from every other package's unit and not the library from its test form; the build
+  that it starts compiles the library in its test form alone. Of each other laid source file
   the record says that the compiler read it, by a `mod` line or as text: a source that takes a
   file in by `include_str!` names it in the record as a module's file is named. Three laid files
   are known to be named that way alone: the cell's `binding_start.rs` under its
@@ -5277,7 +5282,7 @@ file other than the exchanged one, a record that names each laid source
 file behind `./` or by its whole path, but for one that stands plain, and two lines of no unit of
 the row beside the row's own, which both pass, each answer with its count of Cargo starts, the
 control build of a pass, with the marker it appends, each answer to it that gives no verdict and
-a signal recorded while it runs,
+a signal recorded while it runs, the marker's error under another unit's library root,
 a record that is a pipe or passes the bound, a name of the record whose text is a laid file's
 and that reaches another file, a build directory whose name holds a tab, a file on the row's list of unread files that the record names, an entry of that list that names no laid source file and one that stands twice, messages that were not read behind a failed build, behind a good one and at the
 limit, a

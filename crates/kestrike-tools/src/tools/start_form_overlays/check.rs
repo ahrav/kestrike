@@ -991,7 +991,8 @@ fn marker(bytes: &[u8]) -> (String, [u64; 2]) {
 /// the exchanged form, in the start tree alone, and runs the pass's own command again by
 /// [`ran`], with two message files of its own. The pass counts only where that build fails and
 /// its messages (`messages::faults`) hold the marker's text of the mode that the pass asked
-/// for, as an error whose place is the exchanged form at that item's line, do not hold the
+/// for, as an error of the row's own unit whose place is the exchanged form at that item's
+/// line, do not hold the
 /// other text, and end as the messages of one build that failed end (`messages::failed`), so
 /// messages that are cut behind the marker's error count for nothing. Behind the build, on
 /// each way out, the tool writes the bytes that the lay wrote
@@ -1016,7 +1017,9 @@ fn marker(bytes: &[u8]) -> (String, [u64; 2]) {
 /// the build read the exchanged form FORM and did not compile it`; `the pass asked for debug
 /// assertions ASKED, and the compiler of its control build ran with them OTHER`; `CONTROL: WORDS`,
 /// with the words of `messages::failed`, for messages that hold the marker's error and do not
-/// end as one build that failed; and, for a
+/// end as one build that failed; `CONTROL failed by the marker's error of another unit than
+/// the library test target at ROOT`, for the marker's error at its place under another target
+/// than the row's library root; and, for a
 /// build that failed without either text, `CONTROL failed without the marker's error: LINE`,
 /// with the first error as [`worded`] words it, or `CONTROL failed with no compiler error,
 /// Cargo's exit N` behind the last lines of Cargo's standard error.
@@ -1103,9 +1106,21 @@ fn controlled(
     let marked = Fault {
         text: says(asked),
         place: Place::Laid(start_form, lines[asked]),
+        own: true,
     };
     if found.contains(&marked) {
         return failed(&read).map_err(|words| no_verdict(format!("{control}: {words}")));
+    }
+    let foreign = Fault {
+        own: false,
+        ..marked
+    };
+    if found.contains(&foreign) {
+        return Err(no_verdict(format!(
+            "{control} failed by the marker's error of another unit than the library test \
+             target at {}",
+            row.root
+        )));
     }
     Err(no_verdict(match found.first() {
         Some(fault) => format!(
