@@ -889,7 +889,7 @@ fn a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_t
                     };
                     (duties.writing, duties.stepping) = (true, true);
                     let ahead = storage.with_suffix(|log| (log.head(), log.durable(), log.idle()));
-                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
+                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now.into()), None);
                     at = Some(turn);
                     let exit = duties.turn(owner, now);
                     adopted = Some((ahead, Reading::of(&shared, storage, session)));
@@ -996,7 +996,7 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
                         },
                     };
                     (duties.writing, duties.stepping) = (true, true);
-                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
+                    assert_eq!(duties.adopt(owner, stepped, now, &mut || now.into()), None);
                     let ends = stored(&shared, session).expect("the tenure's suffix");
                     let read = (durable, ends, logged(storage), commits(&shared));
                     (at, behind) = (Some(turn), Some(read));

@@ -120,9 +120,26 @@ thread_local! {
     /// The store's outcome of the parked end write once [`Answer::EndedFirst`] committed it.
     static END_OUTCOME: Cell<Option<crate::storage::store::Outcome>> = const { Cell::new(None) };
     static PROBE: std::cell::RefCell<Option<Box<Probe>>> = const { std::cell::RefCell::new(None) };
+    /// Asked ahead of each plain turn of the harness with the duties, the sample of the turn that delivered the
+    /// request and the turn's own sample: the value of the step that the turn clock answers each reading of that
+    /// turn with, as a clock does that gave no reading, or `None` for a turn whose clock reads.
+    static STEPS: std::cell::RefCell<Option<Box<Steps>>> = const { std::cell::RefCell::new(None) };
 }
 
 type Probe = dyn for<'t, 'w> FnMut(Turn<'t, 'w>);
+
+type Steps = dyn for<'w> FnMut(&TestDuties<'w>, Option<u64>, u64) -> Option<u64>;
+
+/// Runs `body` with `steps` asked ahead of each plain turn of the harness.
+fn stepping<T>(
+    steps: impl for<'w> FnMut(&TestDuties<'w>, Option<u64>, u64) -> Option<u64> + 'static,
+    body: impl FnOnce() -> T,
+) -> T {
+    STEPS.with(|cell| *cell.borrow_mut() = Some(Box::new(steps)));
+    let out = body();
+    STEPS.with(|cell| cell.borrow_mut().take());
+    out
+}
 
 struct Turn<'t, 'w> {
     owner: &'t mut crate::host::serve::loop_tests::TestOwner<'w>,
@@ -981,7 +998,20 @@ fn requested_with(
                             .with_suffix(|_| duties.turn(owner, now))
                             .expect("the capture mutex"),
                         (false, true) => storage.with_pool_gate_held(|| duties.turn(owner, now)),
-                        (false, false) => duties.turn(owner, now),
+                        (false, false) => {
+                            let step = STEPS.with(|steps| {
+                                let mut steps = steps.borrow_mut();
+                                let steps = steps.as_mut()?;
+                                steps(duties, received_at.get(), now)
+                            });
+                            match step {
+                                Some(value) => {
+                                    let step = crate::host::turns::TurnTime::Stepped(value);
+                                    duties.turn_reading(owner, now, &mut || step)
+                                }
+                                None => duties.turn(owner, now),
+                            }
+                        }
                     };
                     let asked = duties.roll_seal_asked();
                     BUSY_SEAL.with(|busy| {
@@ -7317,6 +7347,10 @@ fn request_held_to_its_deadline(paused: Paused) -> HeldRequest {
                     skipped.set(pause_us);
                 } else if let Some(reason) = super::roll_tests::resumed_reason() {
                     (held.resumed, held.reads.1) = (Some((now, reason)), reads);
+                } else if paused == Paused::AheadOfTheDeadline {
+                    // A turn that paused ahead of the deadline and resumed nothing: the next one samples the
+                    // clock behind that pause, at or past the deadline.
+                    skipped.set(pause_us);
                 }
                 exit
             },
@@ -7329,8 +7363,9 @@ fn request_held_to_its_deadline(paused: Paused) -> HeldRequest {
 
 /// An accepted request's capped deadline is judged on the clock at the roll's step. The turn here that samples
 /// the clock less than the pause ahead of the waiting request's deadline pauses past it before its steps: the
-/// request resumes `deadline` in that turn. Judging the deadline on the turn's sample would leave the request
-/// accepted into the next turn, behind its deadline. The turn that accepts a request reads the turn clock behind
+/// request resumes `deadline` in that turn, the first one whose step reads the clock at or past the deadline, and
+/// in no turn behind it. Judging the deadline on the turn's sample would leave the request
+/// accepted into a later turn, behind its deadline. The turn that accepts a request reads the turn clock behind
 /// its sample twice, for the receipt and for the roll's step, and each turn of a waiting request once.
 #[test]
 fn a_waiting_request_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
@@ -7339,10 +7374,12 @@ fn a_waiting_request_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() 
     let due = held.received.expect("the request was accepted") + u64::from(HELD_DEADLINE_US);
     let (resumed, reason) = held.resumed.expect("the request resumed");
     assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    let first = due - HELD_PAUSE_US;
     assert!(
-        resumed < due && resumed + HELD_PAUSE_US >= due,
-        "the request resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn \
-         samples the clock ahead of the deadline and steps at or past it"
+        (first..first + round).contains(&resumed),
+        "the request resumed in the turn sampled at {resumed}, and its deadline is {due}: the first turn whose \
+         step reads the clock at or past the deadline is the one sampled at {first} or less than a round behind"
     );
     assert_eq!(
         held.reads,
@@ -7371,6 +7408,468 @@ fn a_request_accepted_behind_a_pause_counts_its_deadline_from_its_receipt() {
         held.reads,
         (2, 1),
         "the readings of the clock behind the sample in the accepting turn and in the resuming turn"
+    );
+}
+
+/// Each step of a turn reads the turn clock at its own place. The clock here moves by the request's whole deadline
+/// at each reading of the accepting turn: the receipt is that turn's first reading, and the roll's step judges the
+/// deadline on the second, which lies the deadline behind the receipt, so the request resumes `deadline` in the
+/// turn that accepted it. A turn that took the receipt and the deadline's judgment from one reading, or the
+/// receipt behind the roll's step, reads the request inside its deadline and leaves it accepted. A case clock that
+/// gives each reading of a turn one value tells none of these apart.
+#[test]
+fn a_request_whose_deadline_passes_between_its_receipt_and_the_roll_s_step_resumes_in_the_accepting_turn()
+ {
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::failover::report::{ExitStatus, Resume};
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::turns::TurnTime;
+
+    super::roll_tests::reset();
+    bindings();
+    let deadline_us = u64::from(HELD_DEADLINE_US);
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    let (accepted_at, answers, left) = staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).requesting(key(), cap);
+        let store = stage.store.clone();
+        let mut left = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if left.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if duties.open() != super::Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let deadline = NonZeroU32::new(HELD_DEADLINE_US).unwrap();
+                duties.deliver(&sealed_by(&record_of(&store), Kind::Restart, 1, deadline));
+                duties.lane.inline_mut().hold();
+                let moving = |n: u32| TurnTime::Read(now + deadline_us * u64::from(n));
+                let (exit, answers) = super::tests::turn_answered(&mut duties, owner, now, moving);
+                let shown = owner.report_entry(now, &duties.observed());
+                let status = shown.and_then(|entry| entry.exit).map(|exit| exit.status);
+                let resumed = super::roll_tests::resumed_reason();
+                left = Some((now, answers, (last_bound(), resumed, status)));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        left.expect("the open reached `Opened`")
+    });
+    assert_eq!(
+        answers,
+        [accepted_at + deadline_us, accepted_at + 2 * deadline_us].map(TurnTime::Read),
+        "the accepting turn's readings behind its sample: the receipt, then the roll's step"
+    );
+    assert_eq!(
+        left,
+        (
+            Some(Binding::Accept),
+            Some(Resume::Deadline),
+            Some(ExitStatus::Resumed(Resume::Deadline))
+        ),
+        "the binding, the reason the request resumed for in its accepting turn, and the status the report shows"
+    );
+}
+
+/// The step of a turn clock that gave no reading, one millisecond.
+const FAILED_STEP_US: u64 = 1_000;
+
+/// How the turn of [`a_waiting_transfer_on_a_step`] whose clock gives no reading stands to the transfer's deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnAStep {
+    /// The turn's sample is a reading at or past the deadline, and the roll's step is answered a step behind it.
+    SampledAtTheDeadline,
+    /// The turn's sample stands ahead of the deadline, as the sample of a turn does whose clock gave none, and the
+    /// roll's step is answered a step whose value has reached the deadline.
+    SampledAheadOfIt,
+}
+
+/// What [`a_waiting_transfer_on_a_step`] read behind the turn whose roll's step got no reading, and behind the turn
+/// after it, whose clock reads.
+#[derive(Debug, PartialEq, Eq)]
+struct SteppedPast {
+    /// The exit the duties returned on the turn with no reading, with the authority's state and the owner's drain
+    /// stage behind it.
+    turn: (
+        Option<Exit>,
+        crate::failover::serving::State,
+        Option<crate::net::DrainStage>,
+    ),
+    /// The reason the transfer resumed for on that turn, and the status the owner's report shows of it behind it.
+    resumed: (
+        Option<crate::failover::report::Resume>,
+        Option<crate::failover::report::ExitStatus>,
+    ),
+    /// The machines the tenure started through that turn.
+    starts: u32,
+    /// The bindings the ledger gave on the next turn: to the same transfer, delivered again, and to a restart of a
+    /// higher sequence.
+    later: Vec<Binding>,
+}
+
+/// A transfer with its own deadline of [`HELD_DEADLINE_US`] whose first view the lane holds, so it waits accepted
+/// with the authority serving. The first turn that stands to its deadline as `stepped` says gets no reading of the
+/// turn clock at the roll's step: the clock answers a step, the last value and one step more. The turn behind it
+/// reads the clock, and is delivered the same transfer again and a restart of a higher sequence.
+fn a_waiting_transfer_on_a_step(stepped: OnAStep) -> SteppedPast {
+    use super::capture::nanos;
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::turns::TurnTime;
+    use crate::storage::owner_fixture::set_clock;
+
+    super::roll_tests::reset();
+    bindings();
+    let deadline = NonZeroU32::new(HELD_DEADLINE_US).unwrap();
+    let target = crate::failover::takeover::tests::c_host();
+    let transfer = |record: &ShardRecord| sealed_by(record, Kind::Transfer { target }, 1, deadline);
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).requesting(key(), cap);
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let (mut received, mut on_step, mut later) = (None::<u64>, None::<SteppedPast>, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if later.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                let record = record_of(&store);
+                if on_step.is_some() {
+                    duties.deliver(&transfer(&record));
+                    duties.deliver(&sealed_by(&record, Kind::Restart, 2, deadline));
+                    let exit = duties.turn(owner, now);
+                    later = Some(bindings());
+                    return exit;
+                }
+                if received.is_none() && duties.open() == super::Open::Opened {
+                    duties.deliver(&transfer(&record));
+                    duties.lane.inline_mut().hold();
+                }
+                let due = received.map(|received| received + u64::from(HELD_DEADLINE_US));
+                let value = due.and_then(|due| match stepped {
+                    OnAStep::SampledAtTheDeadline => (now >= due).then_some(now + FAILED_STEP_US),
+                    OnAStep::SampledAheadOfIt => {
+                        (now + HELD_PAUSE_US >= due).then_some(now + HELD_PAUSE_US)
+                    }
+                });
+                let Some(value) = value else {
+                    let exit = duties.turn(owner, now);
+                    if received.is_none() && last_bound() == Some(Binding::Accept) {
+                        received = Some(now);
+                    }
+                    return exit;
+                };
+                assert_eq!(
+                    due.is_some_and(|due| now < due),
+                    stepped == OnAStep::SampledAheadOfIt,
+                    "the premise: where the turn's sample stands to the deadline"
+                );
+                let exit = duties.turn_reading(owner, now, &mut || TurnTime::Stepped(value));
+                let shown = owner.report_entry(now, &duties.observed());
+                on_step = Some(SteppedPast {
+                    turn: (
+                        exit.clone(),
+                        owner.authority_report().state,
+                        owner.draining(),
+                    ),
+                    resumed: (
+                        super::roll_tests::resumed_reason(),
+                        shown.and_then(|entry| entry.exit).map(|exit| exit.status),
+                    ),
+                    starts: super::roll_tests::starts(),
+                    later: Vec::new(),
+                });
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        SteppedPast {
+            later: later.expect("a turn behind the one with no reading"),
+            ..on_step.expect("the transfer waited to its deadline")
+        }
+    })
+}
+
+/// An answer of the turn clock that is no reading ends a wait (STEP-READING). An accepted transfer waits here with
+/// the authority serving, and the roll's step of one turn is answered a step of a clock that gave no reading, whose
+/// value has reached the transfer's deadline: the transfer resumes `deadline` on that turn, as it does on a
+/// reading, with no machine started, no drain stage and the authority serving, and the owner's report shows it
+/// resumed. That holds where the turn's sample read at the deadline, which alone proves the deadline passed, and
+/// where the sample stands ahead of it and the step's value alone has reached it. The next turn reads the clock:
+/// the ledger binds the ended transfer as a repeat and accepts a restart, so the tenure serves on and takes the
+/// next request. An owner that judged no deadline on a step would leave the transfer received past its deadline
+/// and refuse the restart as busy; one that judged the step's deadline on the turn's sample would resume in the
+/// first history and not in the second.
+#[test]
+fn an_accepted_transfer_resumes_deadline_on_a_turn_whose_step_s_value_has_reached_it_with_no_reading()
+ {
+    use crate::failover::report::{ExitStatus, Resume};
+    use crate::failover::serving::State;
+    for stepped in [OnAStep::SampledAtTheDeadline, OnAStep::SampledAheadOfIt] {
+        assert_eq!(
+            a_waiting_transfer_on_a_step(stepped),
+            SteppedPast {
+                turn: (None, State::Serving, None),
+                resumed: (
+                    Some(Resume::Deadline),
+                    Some(ExitStatus::Resumed(Resume::Deadline))
+                ),
+                starts: 0,
+                later: vec![Binding::Repeat, Binding::Accept],
+            },
+            "{stepped:?}"
+        );
+    }
+}
+
+/// What one turn of [`a_transfer_whose_view_came`] left: the machines the tenure started so far, the reason an exit
+/// resumed for, and the status the owner's report shows of the transfer.
+type LeftByATurn = (
+    u32,
+    Option<crate::failover::report::Resume>,
+    Option<crate::failover::report::ExitStatus>,
+);
+
+/// A transfer whose first view comes back, so its machine starts inside its deadline. Returns what each turn behind
+/// the accepting one left, through the first turn that started the machine. The turn numbered `unread` behind the
+/// accepting one, counted from one, gets no reading of the turn clock: each answer is a step inside the deadline.
+fn a_transfer_whose_view_came(unread: Option<usize>) -> Vec<LeftByATurn> {
+    use super::capture::nanos;
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::turns::TurnTime;
+    use crate::storage::owner_fixture::set_clock;
+
+    super::roll_tests::reset();
+    bindings();
+    let target = crate::failover::takeover::tests::c_host();
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).requesting(key(), cap);
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let (mut accepted, mut left) = (false, Vec::<LeftByATurn>::new());
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if left.last().is_some_and(|left| left.0 > 0) || left.len() > 64 {
+                    return Some(Exit::Stopped);
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                if !accepted {
+                    if duties.open() == super::Open::Opened {
+                        duties.deliver(&sealed(&record_of(&store), Kind::Transfer { target }, 1));
+                    }
+                    let exit = duties.turn(owner, now);
+                    accepted = last_bound() == Some(Binding::Accept);
+                    return exit;
+                }
+                let exit = match unread == Some(left.len() + 1) {
+                    true => {
+                        let step = TurnTime::Stepped(now + FAILED_STEP_US);
+                        duties.turn_reading(owner, now, &mut || step)
+                    }
+                    false => duties.turn(owner, now),
+                };
+                let shown = owner.report_entry(now, &duties.observed());
+                left.push((
+                    super::roll_tests::starts(),
+                    super::roll_tests::resumed_reason(),
+                    shown.and_then(|entry| entry.exit).map(|exit| exit.status),
+                ));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        left
+    })
+}
+
+/// An answer of the turn clock that is no reading starts no act (STEP-READING). The control's transfer starts its
+/// machine on the first turn that holds its view. The same turn, answered a step inside the transfer's deadline,
+/// starts nothing: no machine, no resume, and the owner's report shows the transfer received as it stood. The next
+/// turn reads the clock and leaves what the control's starting turn left. An owner that took the step for a reading
+/// would start the machine on it.
+#[test]
+fn an_accepted_transfer_inside_its_deadline_starts_no_machine_on_a_turn_with_no_reading() {
+    use crate::failover::report::ExitStatus;
+    let control = a_transfer_whose_view_came(None);
+    let started = control.len();
+    let starting = *control.last().expect("the control ran a turn");
+    assert_eq!(starting.0, 1, "the control starts its machine: {control:?}");
+    let unread = a_transfer_whose_view_came(Some(started));
+    assert_eq!(
+        unread[started - 1..],
+        [(0, None, Some(ExitStatus::Received)), starting],
+        "the turn with no reading, and the turn behind it: {unread:?}"
+    );
+    assert_eq!(unread[..started - 1], control[..started - 1]);
+}
+
+/// What the turn behind the one with no reading is given in [`a_restart_with_no_receipt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Behind {
+    /// The first restart of the batch, delivered again.
+    TheSameRequest,
+    /// A restart of a higher sequence that names another operation.
+    AnotherRequest,
+    /// No request, and the tenure's bound roll due.
+    ADueRoll,
+}
+
+/// What [`a_restart_with_no_receipt`] read.
+#[derive(Debug, PartialEq, Eq)]
+struct Unreceived {
+    /// Behind the turn whose clock gave no reading: the bindings the ledger gave, whether a restart stands
+    /// accepted, the status the owner's report shows, and the answers the turn asked of the clock.
+    unread: (
+        Vec<Binding>,
+        bool,
+        Option<crate::failover::report::ExitStatus>,
+        usize,
+    ),
+    /// Behind the next turn, whose clock reads: the bindings, whether a restart stands accepted, and the status.
+    later: (
+        Vec<Binding>,
+        bool,
+        Option<crate::failover::report::ExitStatus>,
+    ),
+    /// The kind of the machine the tenure started by its end.
+    started: Option<crate::failover::planned::ExitKind>,
+}
+
+/// Duties that take requests and roll at the bound, on an opened tenure. One turn is delivered `batch` restarts,
+/// each of its own operation and sequence, and gets no reading of the turn clock. The turn behind it reads the
+/// clock and is given what `behind` says; with a roll due the tenure runs on until that roll's machine starts.
+fn a_restart_with_no_receipt(batch: u8, behind: Behind) -> Unreceived {
+    use super::capture::nanos;
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::host::serve::loop_tests::staged_over;
+    use crate::host::turns::TurnTime;
+    use crate::storage::owner_fixture::set_clock;
+
+    super::roll_tests::reset();
+    bindings();
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER)))
+            .rolling(super::roll_tests::deadline(), 0)
+            .requesting(key(), cap);
+        let (storage, store) = (stage.storage, stage.store.clone());
+        let (mut unread, mut later, mut turns) = (None, None, 0_u32);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let rolls = behind == Behind::ADueRoll && !duties.roll_active() && turns < 400;
+                if later.is_some() && !rolls {
+                    return Some(Exit::Stopped);
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                if duties.open() != super::Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let record = record_of(&store);
+                let status =
+                    |owner: &TestOwner<'_>, duties: &super::capture_tests::CaptureDuties<'_>| {
+                        let shown = owner.report_entry(now, &duties.observed());
+                        shown.and_then(|entry| entry.exit).map(|exit| exit.status)
+                    };
+                if unread.is_none() {
+                    (1..=batch).for_each(|n| duties.deliver(&sealed(&record, Kind::Restart, n)));
+                    let step = |_| TurnTime::Stepped(now + FAILED_STEP_US);
+                    let (exit, answers) =
+                        super::tests::turn_answered(&mut duties, owner, now, step);
+                    let accepted = duties.restart_accepted();
+                    let read = (bindings(), accepted, status(owner, &duties), answers.len());
+                    unread = Some(read);
+                    return exit;
+                }
+                turns += 1;
+                match behind {
+                    Behind::TheSameRequest if turns == 1 => {
+                        duties.deliver(&sealed(&record, Kind::Restart, 1));
+                    }
+                    Behind::AnotherRequest if turns == 1 => {
+                        duties.deliver(&sealed(&record, Kind::Restart, batch + 1));
+                    }
+                    Behind::ADueRoll => duties.roll_due = true,
+                    _ => {}
+                }
+                let exit = duties.turn(owner, now);
+                if turns == 1 {
+                    let accepted = duties.restart_accepted();
+                    later = Some((bindings(), accepted, status(owner, &duties)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        Unreceived {
+            unread: unread.expect("the open reached `Opened`"),
+            later: later.expect("a turn behind the one with no reading"),
+            started: super::roll_tests::started_kind(),
+        }
+    })
+}
+
+/// A request's receipt comes ahead of the ledger (STEP-READING): a restart that the ledger would accept, on a turn
+/// whose clock gives its receipt no reading, is not received and not committed. The ledger binds nothing, no
+/// restart stands accepted, the owner's report shows no exit, and the turn asked the clock once for each restart
+/// of its batch. The next turn reads the clock: the same restart is an acceptance, and so is a restart of another
+/// operation and a higher sequence, each received at that turn. An owner that committed the request to the ledger
+/// ahead of its receipt would hold an operation that nothing resumes: it would bind the same restart as a repeat
+/// and refuse the other one as busy.
+#[test]
+fn a_request_whose_receipt_gets_no_reading_is_not_received_and_leaves_the_ledger_as_it_stood() {
+    use crate::failover::report::ExitStatus;
+    for (batch, behind) in [
+        (1, Behind::TheSameRequest),
+        (1, Behind::AnotherRequest),
+        (2, Behind::TheSameRequest),
+        (2, Behind::AnotherRequest),
+    ] {
+        let read = a_restart_with_no_receipt(batch, behind);
+        assert_eq!(
+            (&read.unread, read.started),
+            (&(Vec::new(), false, None, usize::from(batch)), None),
+            "the turn with no reading, under a batch of {batch} and {behind:?}"
+        );
+        assert_eq!(
+            read.later,
+            (vec![Binding::Accept], true, Some(ExitStatus::Received)),
+            "the turn behind it, under a batch of {batch} and {behind:?}"
+        );
+    }
+}
+
+/// A request that got no receipt leaves the ledger free for the tenure's roll: with that roll due on the turns
+/// behind the one with no reading, its machine starts. An owner that committed the request to the ledger ahead of
+/// its receipt would refuse its own roll for the rest of the tenure.
+#[test]
+fn a_due_roll_starts_behind_a_request_whose_receipt_got_no_reading() {
+    let read = a_restart_with_no_receipt(1, Behind::ADueRoll);
+    assert_eq!(read.unread, (Vec::new(), false, None, 1));
+    assert!(
+        matches!(
+            read.started,
+            Some(crate::failover::planned::ExitKind::Roll { .. })
+        ),
+        "the roll's machine started: {read:?}"
     );
 }
 

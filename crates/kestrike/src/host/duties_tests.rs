@@ -19,6 +19,7 @@ use crate::host::lane::tests::{Locked, SharedLog, bounds, landed, landed_or, loc
 use crate::host::lane::{Job, Lane};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, TestOwner, staged, staged_over};
 use crate::host::serve::tests::{content, warm_volume_certified};
+use crate::host::turns::TurnTime;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId};
 use crate::storage::checkpoint::{SuffixBounds, required_history};
@@ -186,9 +187,27 @@ pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
     let mut reads = 0;
     let exit = duties.turn_reading(owner, now, &mut || {
         reads += 1;
-        now + pause_us
+        (now + pause_us).into()
     });
     (exit, reads)
+}
+
+/// One turn of `duties` at the turn's sample `now` whose clock answers the reading numbered `n` behind the sample,
+/// counted from one, with `answers(n)`: a clock that moves inside the turn, or one that gives a step no reading.
+/// Returns the turn's exit and those answers, in the order the turn asked for them.
+pub(crate) fn turn_answered<'w, S: Store, L: WatermarkLog, D: Disk>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut TestOwner<'w, D>,
+    now: u64,
+    mut answers: impl FnMut(u32) -> TurnTime,
+) -> (Option<Exit>, Vec<TurnTime>) {
+    let mut answered = Vec::new();
+    let exit = duties.turn_reading(owner, now, &mut || {
+        let answer = answers(answered.len() as u32 + 1);
+        answered.push(answer);
+        answer
+    });
+    (exit, answered)
 }
 
 pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {

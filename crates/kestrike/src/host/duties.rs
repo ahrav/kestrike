@@ -212,6 +212,11 @@
 //!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
 //!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
 //!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
+//!   The clock can answer a step with no reading: an incarnation's turn clock answers a failed boot clock with a
+//!   step ([`TurnTime::Stepped`]) and raises the stop that ends the tenure. Such an answer ends a wait and starts
+//!   no act. An accepted request and a running exit that has not withdrawn resume `deadline` where its value has
+//!   reached their deadline, as on a reading. Otherwise a request is not received, a listing is neither sent nor
+//!   adopted, a view goes out without its listing, no bound roll starts and a running exit takes no input.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -243,6 +248,7 @@ use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::inputs;
 use super::lane::{Done, Job, Lane, Listing, Monitors, Plane};
+use super::turns::TurnTime;
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
@@ -817,9 +823,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ///
     /// `now` is the turn's sample, the reading of the turn clock the serving loop took at the turn's start, and
     /// `clock` reads that clock again: nondecreasing and on the timeline of `now`, as [`super::serve::serve`]
-    /// requires of its `now`. A decision that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
+    /// requires of its `now`, each answer a reading or a step of a clock that gave none ([`TurnTime`]). A decision
+    /// that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
     /// stamp a deadline counts from, reads `clock` at its own step (STEP-READING), so a turn with no such step
-    /// reads `clock` not at all. The further stamps that TURN-SAMPLE lists stand outside that rule and read no
+    /// reads `clock` not at all; what a step does with an answer that is no reading, STEP-READING states. The
+    /// further stamps that TURN-SAMPLE lists stand outside that rule and read no
     /// clock. One is the date that a status's sighting gives a command held with no answer: the sighting takes
     /// the date and judges the command's age on the turn's sample, so that the count comes late and never early
     /// (AGE-INSIDE in `duties_unanswered.rs`).
@@ -832,7 +840,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> TurnTime,
     ) -> Option<Exit> {
         if let Some(exit) = self.misbound(owner) {
             self.open = Open::Stopped;
@@ -956,7 +964,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) -> Option<Exit> {
-        self.turn_reading(owner, now, &mut || now)
+        self.turn_reading(owner, now, &mut || TurnTime::Read(now))
     }
 
     fn misbound<'a, D: Disk, T: Datagrams<'a>>(
@@ -1108,14 +1116,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> TurnTime,
     ) {
         if self.viewing.is_some() || self.writing || self.paging || now < self.view_at {
             return;
         }
-        // STEP-READING: the listing's age is judged here, at the view's submission.
+        // STEP-READING: the listing's age is judged here, at the view's submission. An answer of the clock that is
+        // no reading shows no listing inside its period, and the view goes out without one.
         let listed = (self.listed.as_ref())
-            .filter(|(_, at, _)| clock().saturating_sub(*at) <= self.periods.listing_us)
+            .filter(|(_, at, _)| {
+                let read = clock().reading();
+                read.is_some_and(|read| read.saturating_sub(*at) <= self.periods.listing_us)
+            })
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
@@ -1140,18 +1152,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     #[inline(never)]
-    fn list(&mut self, now: u64, serving_sample: u64, clock: &mut dyn FnMut() -> u64) {
+    fn list(&mut self, now: u64, serving_sample: u64, clock: &mut dyn FnMut() -> TurnTime) {
         if self.dropping {
             return;
         }
         let Some(plane) = self.plane.take() else {
             return;
         };
-        // STEP-READING: the listing deadline counts from this reading, taken ahead of the submit.
+        // STEP-READING: the listing deadline counts from this reading, taken ahead of the submit. An answer of the
+        // clock that is no reading stamps no request, and the listing waits for a later turn.
+        let Some(sent_at) = clock().reading() else {
+            self.plane = Some(plane);
+            return;
+        };
         let listing = Listing {
             plane,
             volume: self.records.holder.volume,
-            sent_at: clock(),
+            sent_at,
         };
         match self.lane.list(listing) {
             Ok(()) => {
@@ -1168,7 +1185,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         done: Done,
         now: u64,
-        clock: &mut dyn FnMut() -> u64,
+        clock: &mut dyn FnMut() -> TurnTime,
     ) -> Option<Exit> {
         match done {
             Done::View {
@@ -1293,12 +1310,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.listed_sent_on_serving_clock = self.listing_sent_on_serving_clock;
                 self.stamp += 1;
                 // STEP-READING: the listing's age is judged here, at its adoption, and its age at a later view's
-                // submission counts from this reading.
-                let at = clock();
+                // submission counts from this reading. An answer of the clock that is no reading dates no adoption,
+                // and the listing is not adopted.
+                let at = clock().reading();
                 self.listed = listed
                     .ok()
-                    .filter(|_| at.saturating_sub(sent_at) <= self.periods.listing_deadline_us)
-                    .map(|listed| (listed, at, self.stamp));
+                    .zip(at)
+                    .filter(|(_, at)| {
+                        at.saturating_sub(sent_at) <= self.periods.listing_deadline_us
+                    })
+                    .map(|(listed, at)| (listed, at, self.stamp));
             }
             Done::Transfer { gate, transferred } => {
                 self.standby = Some(gate);

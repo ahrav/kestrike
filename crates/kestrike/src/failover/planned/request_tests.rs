@@ -116,11 +116,21 @@ fn at(request: PlannedRequest, counter: u32) -> PlannedRequest {
 }
 
 /// Admits a request bound to the ledger's tenure and requires the ledger to change only as the request's class
-/// allows: the mark rises to a higher sequence, and an accepted request becomes the running operation.
+/// allows: the mark rises to a higher sequence, and an accepted request becomes the running operation. The class
+/// the ledger gives ahead of the commit ([`Ledger::class`]) leaves the ledger unchanged and is the binding.
 #[track_caller]
 fn classed(ledger: &mut Ledger, request: PlannedRequest, state: State) -> Binding {
     let before = ledger.clone();
+    let class = ledger.class(&authenticated(request), state);
+    assert_eq!(
+        *ledger, before,
+        "{class:?} in {state:?}, ahead of the commit"
+    );
     let binding = ledger.admit(&authenticated(request), state);
+    assert_eq!(
+        class, binding,
+        "the class ahead of the commit, in {state:?}"
+    );
     let mut expected = Ledger {
         seen: before.seen.max(Some(request.sequence)),
         ..before

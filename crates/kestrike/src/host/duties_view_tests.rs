@@ -1292,6 +1292,76 @@ fn a_listing_submitted_behind_a_pause_counts_its_deadline_from_its_submission() 
     });
 }
 
+/// An answer of the turn clock that is no reading starts no act and takes no stamp (STEP-READING). A turn with a
+/// listing due whose clock answers a step sends none, and the next turn, whose clock reads, sends it. A turn with
+/// no reading adopts no listing that came back, and a view submitted on such a turn carries no listing that was
+/// adopted before it. An owner that took the step for a reading would send, adopt and carry on it.
+#[test]
+fn a_turn_whose_clock_gives_no_reading_sends_no_listing_adopts_none_and_views_without_one() {
+    use crate::host::turns::TurnTime;
+    staged(|mut stage| {
+        let listing = Listing::new(&Events::default());
+        let (mut duties, _) = view_duties(&stage, Some(listing));
+        let mut step = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let unread = &mut || TurnTime::Stepped(now + 1_000);
+                let exit = match step {
+                    0 => {
+                        let exit = duties.turn(owner, now);
+                        if duties.open != Open::Opened || duties.plane.is_none() {
+                            return exit;
+                        }
+                        assert!(duties.listed.is_some(), "a prompt listing is read");
+                        (duties.listed, duties.listing_at) = (None, now);
+                        duties.view_at = u64::MAX;
+                        exit
+                    }
+                    1 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        assert!(duties.plane.is_some(), "no reading of the turn clock");
+                        exit
+                    }
+                    2 | 4 => {
+                        duties.listing_at = now;
+                        let exit = duties.turn(owner, now);
+                        assert!(
+                            duties.plane.is_none(),
+                            "the clock reads: the listing goes out"
+                        );
+                        exit
+                    }
+                    3 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        assert!(
+                            duties.plane.is_some() && duties.listed.is_none(),
+                            "the completion came back and is not adopted"
+                        );
+                        exit
+                    }
+                    5 => {
+                        let exit = duties.turn(owner, now);
+                        assert!(duties.listed.is_some(), "a reading adopts the next one");
+                        (duties.listing_at, duties.view_at) = (u64::MAX, now);
+                        exit
+                    }
+                    6 => {
+                        let exit = duties.turn_reading(owner, now, unread);
+                        let carried = duties.viewing.as_ref().map(|view| view.1.is_some());
+                        assert_eq!(carried, Some(false), "the view goes out with no listing");
+                        exit
+                    }
+                    _ => return Some(Exit::Stopped),
+                };
+                step += 1;
+                exit
+            },
+        );
+        assert_eq!((served.exit, step), (Exit::Stopped, 7));
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GoneMark {
     AfterTheRead,
@@ -2913,7 +2983,8 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
                         true => leaves(),
                         false => register(&registry, stranger()),
                     }
-                    let exit = duties.turn_reading(owner, now, &mut || now + history.hold_us);
+                    let exit =
+                        duties.turn_reading(owner, now, &mut || (now + history.hold_us).into());
                     if duties.viewing.is_none() {
                         unmet.push("the duties sent a view on the recovery's turn");
                     }

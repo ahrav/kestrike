@@ -384,6 +384,28 @@ impl Ledger {
     ///
     /// A bound request whose sequence exceeds the high-water mark raises the mark to it, a repeat included.
     pub fn admit(&mut self, request: &AuthenticatedRequest, state: State) -> Binding {
+        let binding = self.class(request, state);
+        let request = request.request();
+        let bound = !matches!(binding, Binding::NotOwner | Binding::Stale);
+        if bound && self.fresh(request) {
+            self.seen = Some(request.sequence);
+        }
+        if binding == Binding::Accept {
+            self.accepted.push(request.operation);
+            self.running = true;
+        }
+        binding
+    }
+
+    /// Whether the sequence of `request` lies above the high-water mark.
+    fn fresh(&self, request: &PlannedRequest) -> bool {
+        self.seen.is_none_or(|seen| request.sequence > seen)
+    }
+
+    /// The class [`Ledger::admit`] gives `request` under `state`, with the ledger unchanged. A caller that must
+    /// hold something of its own ahead of an acceptance, as the owner's duties hold the request's receipt, asks
+    /// here first and commits with [`Ledger::admit`].
+    pub fn class(&self, request: &AuthenticatedRequest, state: State) -> Binding {
         let request = request.request();
         let named = (request.generation, request.attempts);
         let tenure = (self.own.generation, self.own.attempts);
@@ -398,17 +420,13 @@ impl Ledger {
         if named < tenure {
             return Binding::Stale;
         }
-        let fresh = self.seen.is_none_or(|seen| request.sequence > seen);
-        if fresh {
-            self.seen = Some(request.sequence);
-        }
         if self.accepted.last() == Some(&request.operation) {
             return Binding::Repeat;
         }
         if self.accepted.contains(&request.operation) {
             return Binding::Consumed;
         }
-        if !fresh {
+        if !self.fresh(request) {
             return Binding::LowSequence;
         }
         if state != State::Serving {
@@ -420,8 +438,6 @@ impl Ledger {
         if self.accepted.len() == OPERATIONS_MAX {
             return Binding::Full;
         }
-        self.accepted.push(request.operation);
-        self.running = true;
         Binding::Accept
     }
 

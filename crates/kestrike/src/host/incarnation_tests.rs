@@ -64,6 +64,7 @@ use crate::host::serve::{
     Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
+use crate::host::turns::TurnTime;
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
 use crate::net::owner_tests::{Mux, collect, keyed_client};
@@ -404,6 +405,9 @@ struct Drive<'d> {
     /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
     /// the stop flag.
     reading: Reading<'d>,
+    /// What the turn clock answers at a reading: the reading's count from one and the clock's own value in, the
+    /// answer out. The plain drive answers that value as a reading.
+    timed: Box<dyn FnMut(u32, u64) -> TurnTime + 'd>,
     serving: Serving,
     budget: usize,
     log: MemLog,
@@ -548,6 +552,7 @@ impl Drive<'_> {
             request_us: Some(1),
             drain: Box::new(|_, _| {}),
             reading: Box::new(|_, _, _| {}),
+            timed: Box::new(|_, at| TurnTime::Read(at)),
             serving: linked(),
             budget: 1 << 26,
             log: MemLog::default(),
@@ -871,6 +876,7 @@ fn incarnation_over(
         request_us,
         mut drain,
         mut reading,
+        mut timed,
         serving,
         budget,
         log,
@@ -1307,7 +1313,7 @@ fn incarnation_over(
                 net.borrow_mut().advance(at / 100);
                 client.borrow_mut().poll(at);
             }
-            at
+            timed(readings, at)
         };
         if let Some(hands) = range {
             let ended = crate::host::range_tenure::tenure(
@@ -6374,6 +6380,128 @@ fn a_tenure_its_duties_retire_parks_on_the_status_of_its_last_turn() {
         .entry
         .expect("the parked status keeps its last turn's entry");
     assert_eq!((entry.serving, entry.flip), (Some(State::Withdrawn), true));
+}
+
+/// A control plane that lists what [`retiring`]'s lists on every volume and counts its listings.
+struct Listings {
+    listed: Vec<String>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl crate::failover::attachments::ControlPlane for Listings {
+    fn attachments(
+        &mut self,
+        _: &VolumeId,
+    ) -> Result<Vec<String>, crate::failover::attachments::Unlisted> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(self.listed.clone())
+    }
+}
+
+/// [`retiring`] over a control plane that counts its listings in `calls`.
+fn retiring_counted(calls: &Arc<AtomicUsize>) -> Serving {
+    let holder = *inputs().holder();
+    let listed = vec![holder.instance.as_str().to_owned(), "i-0foreign".to_owned()];
+    let calls = Arc::clone(calls);
+    Serving {
+        plane: Some(Plane(Box::new(Listings { listed, calls }))),
+        ..linked()
+    }
+}
+
+/// An incarnation hands its duties no reading where its turn clock answers a step ([`TurnTime::Stepped`]), as an
+/// owner's clock does from the boot clock's first failed reading on. The tenure's one serving turn is sampled on
+/// such a step here, and the duties' listing is due in it: they take no stamp for its request and send none. The
+/// control's clock reads at that turn, and the listing goes out in it. An incarnation that handed the step on as
+/// a reading would send the listing stamped with it.
+#[test]
+fn an_incarnation_whose_turn_clock_answers_a_step_hands_its_duties_no_reading() {
+    for (steps, listings) in [(false, 1), (true, 0)] {
+        let (world, link) = (World::warm(false), Link::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        // 0 ahead of the lane's start, 1 behind it, 2 from the reading the duties are built at on.
+        let phase = Rc::new(Cell::new(0_u8));
+        let lane_started = Rc::clone(&phase);
+        let drive = Drive {
+            started: Box::new(move || lane_started.set(1)),
+            timed: Box::new(|_, at| match phase.get() {
+                0 => TurnTime::Read(at),
+                1 => {
+                    phase.set(2);
+                    TurnTime::Read(at)
+                }
+                _ if steps => TurnTime::Stepped(at),
+                _ => TurnTime::Read(at),
+            }),
+            serving: retiring_counted(&calls),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, Exit::Stopped, "steps: {steps}");
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            listings,
+            "the listings the one serving turn sent, under a turn clock that steps: {steps}"
+        );
+    }
+}
+
+/// An incarnation's duties read the turn clock at their own step, through the clock the incarnation shares with
+/// its serving loop (STEP-READING). The turn clock here jumps two listing deadlines ahead at the duties' second
+/// reading behind a turn's sample, the one that dates the adoption of the tenure's first listing: that listing
+/// lies past its deadline at its adoption and is not adopted, so the foreign attachment it names retires the tenure
+/// only behind a second listing. The control's clock jumps nowhere, and the first listing retires the tenure.
+/// Duties that are called with the turn's sample alone make no reading behind it, so the clock never jumps and
+/// the first listing retires the tenure.
+#[test]
+fn an_incarnation_s_duties_read_the_turn_clock_at_their_own_step() {
+    for (jump_us, listings) in [(0_u64, 1), (2_000, 2)] {
+        let (world, link) = (World::warm(false), Link::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        // 0 ahead of the lane's start, 1 behind it, 2 from the reading the duties are built at on.
+        let phase = Rc::new(Cell::new(0_u8));
+        let lane_started = Rc::clone(&phase);
+        // Whether the next reading is a turn's sample: the turn's hook, which runs behind its duties, sets it.
+        let sample = Rc::new(Cell::new(true));
+        let turned = Rc::clone(&sample);
+        let (mut steps, mut ahead) = (0_u32, 0_u64);
+        let drive = Drive {
+            hooked: Some(Box::new(move |_| {
+                turned.set(true);
+                None
+            })),
+            started: Box::new(move || lane_started.set(1)),
+            timed: Box::new(|_, at| {
+                match phase.get() {
+                    0 => {}
+                    1 => phase.set(2),
+                    _ if sample.replace(false) => {}
+                    _ => {
+                        steps += 1;
+                        if steps == 2 {
+                            ahead += jump_us;
+                        }
+                    }
+                }
+                TurnTime::Read(at + ahead)
+            }),
+            serving: retiring_counted(&calls),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.exit, Exit::Retire(_)),
+            "a jump of {jump_us}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            listings,
+            "the listings the tenure sent ahead of its retirement, behind a jump of {jump_us}"
+        );
+    }
 }
 
 /// The link side's hold of a status cell, which refuses every publication until it drops.

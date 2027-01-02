@@ -213,6 +213,7 @@ use super::serve::{
     ended, progress_until, serve, teardown, wait_seen,
 };
 use super::time_namespace;
+use super::turns::TurnTime;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{ControlPlane, InstanceId};
@@ -1783,7 +1784,10 @@ pub enum Stopped<Z, T> {
 /// park publishes one (ONE-EXIT states which parks do).
 ///
 /// `now_us` is the owner's turn clock, the timeline of every phase: a standby's wait reads its own clock
-/// ([`Composition::witness_us`]), which reads that timeline too. `vet` is the caller's vetting step, which
+/// ([`Composition::witness_us`]), which reads that timeline too. It answers a time or a [`TurnTime`]: every wait
+/// and every turn goes on at the answer's value, and the duties' steps take the whole answer, which tells a
+/// reading from a step of a clock that gave none ([`TurnTime::Stepped`]). `vet` is the caller's
+/// vetting step, which
 /// [`begin`] calls as it states: once, for a restart or fresh role, with the store client and the records of the
 /// role read, ahead of every write of the sequence. A step that [`begin`] did not call, and the step of an
 /// incarnation whose periods were refused ahead of [`begin`], is dropped uncalled inside an unwind boundary.
@@ -1929,10 +1933,10 @@ pub enum Stopped<Z, T> {
 /// If the capture side list holds fewer than `min(n_max, slot_bound)` entries
 /// ([`CaptureConfig::covers_snapshot`]), `incarnate` refuses the open before [`begin`] with fault
 /// `capture SideList` and returns the client and transport as it does for refused periods.
-pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
+pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z, N>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
-    mut now_us: impl FnMut() -> u64,
+    mut now_us: impl FnMut() -> N,
     (vet, lane, opened, intake): (
         impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
@@ -1952,7 +1956,16 @@ where
     L: WatermarkLog,
     R: HoldSource + HoldRecords,
     K: ControlPlane,
+    N: Into<TurnTime>,
 {
+    // The turn clock's last answer. Every wait and every turn takes the answer's value; the duties' clock hands
+    // on the whole answer of each of its calls.
+    let answered = Cell::new(TurnTime::Read(0));
+    let mut now_us = || {
+        let time: TurnTime = now_us().into();
+        answered.set(time);
+        time.value()
+    };
     let Composition {
         announce,
         inputs,
@@ -2412,10 +2425,14 @@ where
             )
         };
         // The serving loop's sample and the duties' readings behind it are readings of the one turn clock. Each
-        // borrows the clock for its one call, and neither reads inside the other.
+        // borrows the clock for its one call, and neither reads inside the other. STEP-READING: an answer of the
+        // clock that is no reading reaches the duties as a step, so none of their steps takes it for a reading.
         let clock = std::cell::RefCell::new(&mut now_us);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
-            let duty = duties.turn_reading(owner, now, &mut || (*clock.borrow_mut())());
+            let duty = duties.turn_reading(owner, now, &mut || {
+                (*clock.borrow_mut())();
+                answered.get()
+            });
             #[cfg(test)]
             if duty.is_some() {
                 at(Point::DutyEnds);

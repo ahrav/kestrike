@@ -56,6 +56,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
+use kestrike::host::turns::TurnTime;
 use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
@@ -2756,7 +2757,7 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_
     let stop = AtomicBool::new(false);
     let turns = Turns::default();
     let read = [Some(100), Some(250), Some(240)].map(|read| turns.turn(read, &stop, unpaused));
-    assert_eq!(read, [100, 250, 250]);
+    assert_eq!(read, [100, 250, 250].map(TurnTime::Read));
 
     let mut clock = Suspended {
         held: true,
@@ -2764,7 +2765,10 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_
     };
     assert_eq!(reading(&mut clock), Some(900), "acknowledged where met");
     assert!(!clock.held);
-    assert_eq!(turns.turn(reading(&mut clock), &stop, unpaused), 900);
+    assert_eq!(
+        turns.turn(reading(&mut clock), &stop, unpaused),
+        TurnTime::Read(900)
+    );
     assert!(!stop.load(Ordering::Acquire));
     let retired = || (Exit::Retired, Some(Exit::Stopped));
     assert_eq!(turns.ended(Exit::Stopped, None), (Exit::Stopped, None));
@@ -2777,16 +2781,24 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_
     assert_eq!(reading(&mut dead), None);
     let paused = Cell::new(0_u128);
     let pauses = |time: Duration| paused.set(paused.get() + time.as_micros());
-    assert_eq!(turns.turn(reading(&mut dead), &stop, pauses), 1_900);
+    assert_eq!(
+        turns.turn(reading(&mut dead), &stop, pauses),
+        TurnTime::Stepped(1_900),
+        "a step holds no reading"
+    );
+    assert_eq!(TurnTime::Stepped(1_900).reading(), None);
     assert!(stop.load(Ordering::Acquire));
     // A clock that reads again stays failed: the stop request is set again and the turn clock steps on.
     stop.store(false, Ordering::Release);
-    assert_eq!(turns.turn(Some(5_000), &stop, pauses), 2_900);
+    assert_eq!(
+        turns.turn(Some(5_000), &stop, pauses),
+        TurnTime::Stepped(2_900)
+    );
     assert!(stop.load(Ordering::Acquire));
     let last = (0..98).map(|_| turns.turn(None, &stop, pauses)).last();
     assert_eq!(
         (last, turns.last(), paused.get()),
-        (Some(100_900), 100_900, 100_000)
+        (Some(TurnTime::Stepped(100_900)), 100_900, 100_000)
     );
     let fault = || Exit::Fault("clock: the boot clock gave no reading".to_owned());
     assert_eq!(turns.ended(Exit::Stopped, None), (fault(), None));
@@ -2800,7 +2812,7 @@ fn the_turn_clock_goes_on_behind_a_suspend_and_a_failed_clock_steps_on_and_owns_
 
     // A stop request that stood ahead of the clock's failure is not the clock's.
     let (stop, turns) = (AtomicBool::new(true), Turns::default());
-    assert_eq!(turns.turn(None, &stop, pauses), 1_000);
+    assert_eq!(turns.turn(None, &stop, pauses), TurnTime::Stepped(1_000));
     assert!(stop.load(Ordering::Acquire));
     assert_eq!(turns.ended(Exit::Stopped, None), (Exit::Stopped, None));
     let (exit, left) = retired();

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{CLOCK, Cycle, PARK_US, Parking, SLICE_US, STEP_US, Turns, park, reading};
+use super::{CLOCK, Cycle, PARK_US, Parking, SLICE_US, STEP_US, TurnTime, Turns, park, reading};
 use crate::host::cycle::CycleEnd;
 use crate::host::{Exit, Rerun};
 use crate::storage::ServingClock;
@@ -39,16 +39,20 @@ fn a_suspend_is_acknowledged_and_a_dead_clock_steps_on_and_owns_the_stop_it_rais
         let (turns, stop) = (Turns::default(), AtomicBool::new(stood));
         let pauses = RefCell::new(Vec::new());
         let pause = |step| pauses.borrow_mut().push(step);
-        assert_eq!(turns.turn(Some(70), &stop, pause), 70);
+        assert_eq!(turns.turn(Some(70), &stop, pause), TurnTime::Read(70));
         assert_eq!(
             turns.turn(Some(60), &stop, pause),
-            70,
+            TurnTime::Read(70),
             "the clock never falls"
         );
-        assert_eq!(turns.turn(None, &stop, pause), 70 + STEP_US);
+        assert_eq!(
+            turns.turn(None, &stop, pause),
+            TurnTime::Stepped(70 + STEP_US),
+            "a clock that gives no reading answers a step, which holds no reading"
+        );
         assert_eq!(
             turns.turn(Some(1 << 40), &stop, pause),
-            70 + 2 * STEP_US,
+            TurnTime::Stepped(70 + 2 * STEP_US),
             "a clock that failed once steps on"
         );
         assert_eq!(pauses.borrow().len(), 2, "each step pauses");

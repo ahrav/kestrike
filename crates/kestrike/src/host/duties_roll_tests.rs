@@ -9,7 +9,7 @@ use super::capture_tests::policy_every;
 use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
-use crate::failover::planned::{Deadline, ExitKind};
+use crate::failover::planned::{Deadline, ExitKind, State as PlannedState};
 use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord, Suffix};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
@@ -403,6 +403,160 @@ fn rolled_tenure(
         );
         served.exit
     })
+}
+
+/// What [`roll_to_its_last_turn`] read of one turn of a bound roll: the turn's count from one, the exit the
+/// duties returned, the authority's state behind it, the machine's state ahead of the turn and behind it, whether
+/// the roll still holds the record of the latest view, which a start takes, the machines started so far, the
+/// reason a roll resumed for, and whether the turn left the exit that the owner's report shows as it stood.
+#[derive(Debug, PartialEq, Eq)]
+struct RollTurn {
+    turn: u32,
+    exit: Option<Exit>,
+    state: State,
+    stage: (Option<PlannedState>, Option<PlannedState>),
+    viewed: bool,
+    starts: u32,
+    resumed: Option<Resume>,
+    shown: bool,
+}
+
+/// The bound roll of [`rolled_tenure`], with the turn that started the roll's machine and what the run's last
+/// turns left. Each turn reads the turn clock at its sample, but the turn that `unread` counts: its clock answers
+/// a step inside the roll's cap, as an incarnation's turn clock does from the boot clock's first failed reading
+/// on. The control's run ends with the turn whose duties returned an exit, which is the turn read. A run with an
+/// unread turn reads that turn and the turn behind it, whose clock reads again.
+fn roll_to_its_last_turn(unread: Option<u32>) -> (Option<u32>, RollTurn, Option<RollTurn>) {
+    use crate::host::turns::TurnTime;
+    reset();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let storage = stage.storage;
+        let (mut turn, mut started) = (0_u32, None);
+        let (mut last, mut behind) = (None::<RollTurn>, None::<RollTurn>);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if behind.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                turn += 1;
+                duties.roll_due |= duties.open() == super::Open::Opened;
+                let shown = |duties: &CaptureDuties<'_>, owner: &TestOwner<'_>| {
+                    let entry = owner.report_entry(now, &duties.observed());
+                    entry.and_then(|entry| entry.exit)
+                };
+                let before = (duties.planned_state(), shown(&duties, owner));
+                let exit = match unread == Some(turn) {
+                    true => {
+                        let step = TurnTime::Stepped(now + 1_000);
+                        duties.turn_reading(owner, now, &mut || step)
+                    }
+                    false => duties.turn(owner, now),
+                };
+                if started.is_none() && duties.roll_active() {
+                    started = Some(turn);
+                }
+                if exit.is_some() || unread == Some(turn) || last.is_some() {
+                    let roll = duties.rolling.as_ref().expect("duties that roll");
+                    let read = RollTurn {
+                        turn,
+                        exit: exit.clone(),
+                        state: owner.authority_report().state,
+                        stage: (before.0, duties.planned_state()),
+                        viewed: roll.viewed.is_some(),
+                        starts: starts(),
+                        resumed: resumed_reason(),
+                        shown: shown(&duties, owner) == before.1,
+                    };
+                    match last.is_some() {
+                        true => behind = Some(read),
+                        false => last = Some(read),
+                    }
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                exit
+            },
+        );
+        let last = last.expect("the run reached the turn that ends it");
+        let ended = behind.as_ref().unwrap_or(&last).exit.clone();
+        assert_eq!(served.exit, ended.unwrap_or(Exit::Stopped));
+        (started, last, behind)
+    })
+}
+
+/// An answer of the turn clock that is no reading starts no act (STEP-READING). The control runs a bound roll to
+/// the turn that withdraws the authority and restarts as planned. The same roll, answered a step inside its cap on
+/// that turn, as behind failed readings of the boot clock, takes no input: the duties return no exit, the
+/// authority still serves, and the machine and the exit that the owner's report shows stand as they stood, with
+/// nothing resumed. The turn behind it reads the clock, and the roll withdraws and restarts as planned there. An
+/// owner that took the step for a reading would withdraw and restart on it, ahead of the stop the failed clock
+/// raised.
+#[test]
+fn a_roll_with_one_turn_left_withdraws_nothing_on_a_turn_with_no_reading_and_withdraws_on_the_next_reading()
+ {
+    let planned = Some(Exit::Rerun(crate::host::Rerun::Planned));
+    let (_, control, _) = roll_to_its_last_turn(None);
+    assert_eq!(
+        (&control.exit, control.state),
+        (&planned, State::Withdrawn),
+        "the control: with a reading on each turn the roll withdraws and restarts as planned"
+    );
+    assert!(
+        control.stage.0.is_some(),
+        "the control's machine ran: {control:?}"
+    );
+    let (_, unread, behind) = roll_to_its_last_turn(Some(control.turn));
+    assert_eq!(
+        (unread.turn, &unread.exit, unread.state, unread.starts),
+        (control.turn, &None, State::Serving, control.starts),
+        "the turn that would withdraw, with no reading of the turn clock: {unread:?}"
+    );
+    assert_eq!(
+        (unread.stage, unread.resumed, unread.shown),
+        ((control.stage.0, control.stage.0), None, true),
+        "the machine and the report's exit stand as they stood ahead of that turn: {unread:?}"
+    );
+    let behind = behind.expect("a turn behind the one with no reading");
+    assert_eq!(
+        (&behind.exit, behind.state, behind.turn),
+        (&planned, State::Withdrawn, control.turn + 1),
+        "the next turn, whose clock reads: {behind:?}"
+    );
+}
+
+/// The bound roll's start is the stamp its cap counts from, so a turn whose clock gives no reading starts no roll:
+/// the control's starting turn, answered a step, leaves no machine, counts no start and keeps the viewed record.
+/// The turn behind it reads the clock and starts the roll, so the turn with no reading left the ledger free and
+/// the record in place. An owner that reserved the ledger or took the record ahead of the reading would start no
+/// roll there.
+#[test]
+fn a_due_roll_starts_on_no_turn_without_a_reading_and_starts_on_the_next_reading() {
+    let (started, _, _) = roll_to_its_last_turn(None);
+    let started = started.expect("the control's roll started");
+    assert_eq!(starts(), 1, "the control starts its one roll");
+    let (_, unread, behind) = roll_to_its_last_turn(Some(started));
+    assert_eq!(
+        unread,
+        RollTurn {
+            turn: started,
+            exit: None,
+            state: State::Serving,
+            stage: (None, None),
+            viewed: true,
+            starts: 0,
+            resumed: None,
+            shown: true,
+        },
+        "the starting turn, with no reading of the turn clock: no machine, and the viewed record not taken"
+    );
+    let behind = behind.expect("a turn behind the one with no reading");
+    assert_eq!(
+        (behind.turn, &behind.exit, behind.starts, behind.stage.0),
+        (started + 1, &None, 1, None),
+        "the next turn, whose clock reads, starts the roll: {behind:?}"
+    );
+    assert!(behind.stage.1.is_some() && !behind.viewed, "{behind:?}");
 }
 
 const SUCCESSOR_LEAST_US: u64 = 400_000;
@@ -2447,7 +2601,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
                     }
                     assert!(!duties.roll_starts(&roll, owner, now), "{case:?}");
                     duties.rolling = Some(roll);
-                    assert_eq!(duties.roll(owner, now, &mut || now), None);
+                    assert_eq!(duties.roll(owner, now, &mut || now.into()), None);
                     assert_eq!(starts(), 0, "{case:?}: the driver started a roll");
                     assert!(!duties.roll_active(), "{case:?}: a roll runs");
                     assert_eq!(owner.draining(), None, "{case:?}: a drain stage began");
@@ -3291,6 +3445,10 @@ fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
                     skipped.set(pause_us);
                 } else if let Some(reason) = resumed_reason() {
                     (roll.resumed, roll.reads.1) = (Some((now, reason)), reads);
+                } else if paused == Paused::AheadOfTheDeadline {
+                    // A turn that paused ahead of the deadline and resumed nothing: the next one samples the
+                    // clock behind that pause, at or past the deadline.
+                    skipped.set(pause_us);
                 }
                 exit
             },
@@ -3303,7 +3461,8 @@ fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
 
 /// A planned exit's deadline is judged on the clock at the roll's step. The turn here that samples the clock
 /// less than the pause ahead of the roll's deadline pauses past it before its steps: the roll resumes `deadline`
-/// in that turn. Judging the deadline on the turn's sample would carry the drain into the next turn, behind the
+/// in that turn, the first one whose step reads the clock at or past the deadline, and in no turn behind it.
+/// Judging the deadline on the turn's sample would carry the drain into a later turn, behind the
 /// deadline. Each turn of a running roll reads the turn clock behind its sample once.
 #[test]
 fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
@@ -3311,10 +3470,12 @@ fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
     let due = roll.started.expect("the roll started") + STAGE_ONE_CAP_US;
     let (resumed, reason) = roll.resumed.expect("the roll resumed");
     assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    let first = due - HELD_PAUSE_US;
     assert!(
-        resumed < due && resumed + HELD_PAUSE_US >= due,
-        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn samples \
-         the clock ahead of the deadline and steps at or past it"
+        (first..first + round).contains(&resumed),
+        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the first turn whose \
+         step reads the clock at or past the deadline is the one sampled at {first} or less than a round behind"
     );
     assert_eq!(
         roll.reads,

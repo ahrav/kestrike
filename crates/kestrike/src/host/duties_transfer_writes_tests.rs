@@ -503,3 +503,124 @@ fn a_transfer_beside_a_quiet_device_withdraws_on_the_turn_a_restart_does() {
     });
     assert_eq!(transfer, restart);
 }
+
+/// The step of a turn clock that gave no reading, one millisecond.
+const FAILED_STEP_US: u64 = 1_000;
+
+/// An answer of the turn clock that is no reading ends a wait (STEP-READING). A transfer drains here with a payload
+/// write open, and the roll's step of one turn is answered a step of a clock that gave no reading, whose value has
+/// reached the transfer's deadline: the transfer resumes `deadline` on that turn, writes no transfer and serves on,
+/// as it does on a reading. That holds where the turn's sample read at the deadline and where the sample stands
+/// ahead of it and the step's value alone has reached it. An owner that handed its machine no step would leave the
+/// transfer draining on that turn, and one that judged the step on the turn's sample would resume in the first
+/// history alone.
+#[test]
+fn a_transfer_with_a_write_open_resumes_deadline_on_a_turn_whose_step_s_value_has_reached_it_with_no_reading()
+ {
+    let deadline = Deadline::new(DEADLINE_US).expect("a nonzero deadline");
+    for ahead_us in [0, DEADLINE_US / 5] {
+        let before = record_of(&warm().0);
+        let stepped = Rc::new(Cell::new(None));
+        let first = stepped.clone();
+        let steps = move |_: &super::TestDuties<'_>, received: Option<u64>, now: u64| {
+            let due = received? + DEADLINE_US;
+            let value = match ahead_us {
+                0 => now + FAILED_STEP_US,
+                ahead_us => now + ahead_us,
+            };
+            if first.get().is_some() || now + ahead_us < due {
+                return None;
+            }
+            first.set(Some((now, due)));
+            Some(value)
+        };
+        let (left, watched) =
+            super::stepping(steps, || exit_beside((1, End::Held), TRANSFER, deadline));
+        let (sampled, due) = stepped.get().expect("a turn got no reading");
+        assert_eq!(sampled < due, ahead_us > 0, "the premise: {sampled} {due}");
+        assert_eq!(watched.withdrawal, None);
+        assert_eq!(
+            (left.resumed, left.resumed_at),
+            (Some(Resume::Deadline), Some(sampled)),
+            "the transfer resumes on the turn whose step's value reached its deadline at {due}"
+        );
+        assert!(left.drained && left.admission_open);
+        assert_eq!(left.filled, Some(true), "the tenure publishes a later FILL");
+        let kept = (before.owner, before.standby, before.attempts + 1);
+        let record = left.record;
+        assert_eq!((record.owner, record.standby, record.attempts), kept);
+    }
+}
+
+/// An answer of the turn clock that is no reading starts no act (STEP-READING). The control's transfer leaves the
+/// stage in which its fills are stopped within a count of turns. The same transfer, answered a step inside its
+/// deadline on more turns than that from the start of that stage, takes no input on them: each of those turns
+/// finds the machine where the one before left it, and a turn whose clock reads finds it there too. The transfer
+/// then goes on as the control's does: its payload write stands open to the deadline, and it resumes `deadline`
+/// and serves on. An owner that took a step for a reading would leave the stage inside those turns.
+#[test]
+fn a_running_transfer_takes_no_input_on_turns_whose_clock_gives_no_reading_inside_its_deadline() {
+    let deadline = Deadline::new(DEADLINE_US).expect("a nonzero deadline");
+    let stopped_for = |unread: u32| {
+        let turns = Rc::new(Cell::new((0_u32, 0_u32)));
+        let seen = turns.clone();
+        let steps = move |duties: &super::TestDuties<'_>, _: Option<u64>, now: u64| {
+            if duties.planned_state() != Some(State::FillsStopped) {
+                return None;
+            }
+            let (began, stepped) = seen.get();
+            let stepping = stepped < unread;
+            seen.set((began + 1, stepped + u32::from(stepping)));
+            stepping.then_some(now + FAILED_STEP_US)
+        };
+        let (left, watched) =
+            super::stepping(steps, || exit_beside((1, End::Held), TRANSFER, deadline));
+        assert_eq!(watched.withdrawal, None);
+        assert_eq!(left.resumed, Some(Resume::Deadline));
+        assert!(left.drained && left.admission_open);
+        turns.get()
+    };
+    let (control, _) = stopped_for(0);
+    assert!(control > 0, "the control's fills stopped");
+    let unread = control + 4;
+    let (began, stepped) = stopped_for(unread);
+    assert_eq!(
+        stepped, unread,
+        "each turn with no reading found the machine with its fills stopped, past the {control} turns of the \
+         control"
+    );
+    assert!(
+        began > unread,
+        "a turn whose clock reads found it there too: {began}"
+    );
+}
+
+/// A running exit whose writes are all acknowledged withdraws on a reading alone (STEP-READING). The control's
+/// transfer, beside a quiet device, withdraws on one turn. The same turn, answered a step inside the transfer's
+/// deadline, withdraws nothing, and the turn behind it, whose clock reads, withdraws and transfers as the control
+/// does. An owner that took the step for a reading would withdraw on it.
+#[test]
+fn a_transfer_whose_writes_ended_withdraws_on_no_turn_without_a_reading_and_on_the_next_reading() {
+    let withdrew = |unread: Option<u64>| {
+        let mut turn = 0;
+        let steps = move |_: &super::TestDuties<'_>, _: Option<u64>, now: u64| {
+            if !READY.get() {
+                return None;
+            }
+            turn += 1;
+            (Some(turn - 1) == unread).then_some(now + FAILED_STEP_US)
+        };
+        let (left, watched) =
+            super::stepping(steps, || exit_beside((0, End::Held), TRANSFER, long()));
+        assert_eq!(left.exit, Exit::Stopped);
+        assert_eq!(left.status, Some(ExitStatus::Exited));
+        watched.withdrawal.expect("the transfer withdrew")
+    };
+    let (control, open) = withdrew(None);
+    assert_eq!(open, 0, "the premise: no write is open");
+    assert_eq!(
+        withdrew(Some(control)),
+        (control + 1, 0),
+        "the turn that withdraws the control, with no reading, and the turn behind it"
+    );
+}

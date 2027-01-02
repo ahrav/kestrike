@@ -18,6 +18,7 @@ use super::gate::HostGate;
 use super::incarnation::{Composition, Ending, Held, Opening, Stopped, incarnate};
 use super::lane::Lane;
 use super::recover::Role;
+use super::turns::TurnTime;
 use crate::failover::attachments::ControlPlane;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -212,10 +213,10 @@ where
     Left { port, proof, stuck }
 }
 
-pub fn tenure<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, X>(
+pub fn tenure<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, X, N>(
     gates: (&HostGate, StandbyGate),
     composition: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
-    now_us: impl FnMut() -> u64,
+    now_us: impl FnMut() -> N,
     (vet, lane, opened): (
         impl FnMut(&mut Client<S, L>, Role, &VolumeRecord, &ShardRecord) -> Result<(), String>,
         impl FnOnce(&mut Option<Client<S, L>>) -> std::io::Result<Lane<'l, S, L, P>>,
@@ -235,6 +236,7 @@ where
     R: HoldSource + HoldRecords,
     K: ControlPlane,
     X: Devices<D, T>,
+    N: Into<TurnTime>,
 {
     let left = Cell::new(None);
     let stopping = |held: Held<'s, 'a, 'm, P, D, T>| {

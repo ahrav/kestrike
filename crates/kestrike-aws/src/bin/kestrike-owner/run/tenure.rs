@@ -147,6 +147,7 @@ use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
+use kestrike::host::turns::TurnTime;
 use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
@@ -318,28 +319,28 @@ pub(crate) struct Turns {
 }
 
 impl Turns {
-    /// The turn clock's value at one reading `read` of its clock, never below the value before it. A clock
-    /// that gave no reading is failed from then on, whatever it reads later: each call then sets `stop`,
-    /// calls `pause` for [`STEP_US`] and answers that step past the value before it, so the value goes on
-    /// with the time the pauses take.
+    /// The turn clock's answer at one reading `read` of its clock: a reading, never below the value before it.
+    /// A clock that gave no reading is failed from then on, whatever it reads later: each call then sets
+    /// `stop`, calls `pause` for [`STEP_US`] and answers that step past the value before it as a step
+    /// ([`TurnTime::Stepped`]), so the value goes on with the time the pauses take.
     pub(crate) fn turn(
         &self,
         read: Option<u64>,
         stop: &AtomicBool,
         pause: impl FnOnce(Duration),
-    ) -> u64 {
+    ) -> TurnTime {
         let now = match read.filter(|_| !self.failed.get()) {
-            Some(now) => now.max(self.last.get()),
+            Some(now) => TurnTime::Read(now.max(self.last.get())),
             None => {
                 let stood = stop.swap(true, Ordering::AcqRel);
                 if !self.failed.replace(true) && !stood {
                     self.own.set(true);
                 }
                 pause(Duration::from_micros(STEP_US));
-                self.last.get().saturating_add(STEP_US)
+                TurnTime::Stepped(self.last.get().saturating_add(STEP_US))
             }
         };
-        self.last.set(now);
+        self.last.set(now.value());
         now
     }
 
