@@ -2677,10 +2677,12 @@ fn a_readiness_line_on_standard_error_is_noted() {
 
 /// `readiness` starts the role in `mode` under a role that declares `READY` and a kill of 0.1
 /// seconds, with a deadline of half a second, on `clocks`, which its caller steps 0.05 seconds a
-/// turn. It returns three readings: the count of the role's `ready`
-/// events, whether a role under `after` starts behind them, which is what [`Lane::wait_after`]
-/// of a second lane over the same log returns, that lane's custody standing in `beside`, and how
-/// the case ended.
+/// turn. It returns three readings: the count of the role's `ready` events, whether a role under
+/// `after` starts behind them, which is what [`Lane::wait_after`] of a second lane over the same
+/// log returns, that lane's custody standing in `beside`, and how the case ended. The second
+/// lane waits 0.3 seconds on a clock stepped as the first lane's, and `readiness` asserts that a
+/// wait which starts nothing took its six turns: on the host's clock the wait could pass with no
+/// turn, and so with no read of the log.
 fn readiness(
     (place, beside): (&Place, &Place),
     mode: &str,
@@ -2695,11 +2697,16 @@ fn readiness(
     let ended = ended(&reaped, Held::Running);
     let waiter = role("standby", r#"{"after": "owner"}"#);
     let unsignalled = Interrupt::new();
-    let mut after = live(beside, &place.observer, waiter, &unsignalled, System);
+    let waits = stepped(place, 50_000_000);
+    let mut after = live(beside, &place.observer, waiter, &unsignalled, waits);
     let starts = match after.wait_after(&case("5"), Duration::from_millis(300)) {
         Ok(acknowledged) => acknowledged.is_some(),
         Err(error) => panic!("the wait under `after` reads the log: {error}"),
     };
+    assert!(
+        starts || after.clocks.slept == 6,
+        "a wait that starts nothing reads the log at each of its six turns"
+    );
     let events = observer_events(place, "ready");
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (place, &run), "T");
     (events, starts, ended)
