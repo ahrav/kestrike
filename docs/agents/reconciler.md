@@ -4819,6 +4819,20 @@ The files:
   loop stays under that hold in a run whose every admitted directory
   listed a host in the zone, as the paragraph on the report source below
   states.
+  Under the operator hold a takeover's fence goes its whole way, since
+  the owner's end, the detach of its instance, its mark and the gone mark
+  ask no hold, and the old owner gets no reservation, no attach record
+  and no attach request again until the hold clears
+  (`a_takeover_under_the_operator_hold_fences_in_the_twin_s_rounds_and_keeps_the_old_owner_out`
+  in `crates/kestrike/src/failover/zone_loop_tests/takeover_hold.rs`).
+  Set the hold behind the standby's naming and ahead of the owner's
+  silence: a hold that stands ahead of the standby's attach request
+  withholds that request, and no standby is enrolled to take over.
+  While the hold stands the loop sends no attach request for a named
+  standby whose instance leaves the volume's listing, so the owner's end
+  waits until the listing shows that instance again or the hold clears
+  (`a_named_standby_that_leaves_the_listing_under_the_hold_is_attached_again_only_behind_its_lift`
+  in the same file).
 
   Two states keep a limit's starts or units with one shard, and the
   rows show each. In the first a shard's record names a lost standby and
