@@ -2765,6 +2765,68 @@ fn a_hold_on_the_fills_ends_in_one_line_at_its_turn_ahead_of_a_get_behind_it_and
     assert_eq!(lines, [opened]);
 }
 
+/// The lines of a tenure that starts to serve under the hold `until-log-opens` and takes no request, with the
+/// turn, as the stage's script counts it, whose duties ended the hold. With `stop_at` the script requests the stop
+/// at the start of that turn, ahead of the turn's duties; with none it requests it at the start of the turn behind
+/// the one that ended the hold. The sink takes every write.
+fn lines_under_a_stop(stop_at: Option<u64>) -> (Vec<String>, u64) {
+    let serve = || {
+        staged(|mut stage| {
+            let mut duties = linked_duties(&stage, leaked());
+            let (turn_now, ended_at) = (Cell::new(0), Cell::new(None));
+            let (served, record) = stage.serve_until(
+                |_, turn, stop| {
+                    turn_now.set(turn);
+                    let due = match stop_at {
+                        Some(at) => turn == at,
+                        None => ended_at.get().is_some(),
+                    };
+                    stop.store(due || turn > 4_000, Ordering::Release);
+                },
+                |owner, now| {
+                    let held = owner.holds_fills();
+                    let exit = duties.turn(owner, now);
+                    if held && !owner.holds_fills() {
+                        ended_at.set(Some(turn_now.get()));
+                    }
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            let lines = record.lines().map(str::to_owned).collect();
+            (lines, ended_at.get().expect("the duties ended the hold"))
+        })
+    };
+    crate::host::serve::tests::inline(serve)
+}
+
+/// What `serve` does today, and not what the standing decision on `fills-open` asks: a hold that ends in the turn
+/// that ends the tenure gets no line. The first tenure goes on behind the turn whose duties ended the hold, and
+/// its sink holds the one `fills-open` line. The second tenure takes the same turns, and its stop is requested at
+/// the start of that very turn: the duties end the hold, the turn returns the stop, `serve` leaves its loop ahead
+/// of its read of the hold, and the sink, which takes every write, holds no line. A `serve` that read the hold
+/// ahead of leaving the loop would write the line in both tenures and fail the second comparison; the case then
+/// changes with the code, to the line of the first tenure.
+#[test]
+fn a_hold_that_ends_in_the_turn_that_stops_the_tenure_gets_no_fills_open_line_today() {
+    let (lines, ended_at) = lines_under_a_stop(None);
+    let [open] = &lines[..] else {
+        panic!("a tenure that goes on behind the hold's end writes one line: {lines:?}");
+    };
+    assert!(open.starts_with("fills-open g "), "{open}");
+
+    let (lines, stopped_at) = lines_under_a_stop(Some(ended_at));
+    assert_eq!(
+        stopped_at, ended_at,
+        "the duties ended the hold in the turn whose start requested the stop"
+    );
+    assert_eq!(
+        lines,
+        Vec::<String>::new(),
+        "today the turn that ends the tenure offers no `fills-open` line for the hold that ended in it"
+    );
+}
+
 /// Serves a tenure of duties under `policy` over [`refusing_volume`] until `limit` statuses carried an entry or the
 /// tenure ended. The tenure serves no request, and a capture pass's helpers run on the test thread, so the pass
 /// takes the same turns in every run.
