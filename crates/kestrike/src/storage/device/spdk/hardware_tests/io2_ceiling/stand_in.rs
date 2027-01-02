@@ -176,6 +176,7 @@ esac
             node: &self.node,
             childless: &self.childless,
             boot: BOOT,
+            wall: &|| Some(1_700_000_600_000_000),
             workload: &Pinned::of(&workload).expect("a sealed copy"),
             sealing: Some(&lock),
             limit_us: clock_us().unwrap() + 600_000_000,
@@ -188,6 +189,9 @@ esac
             serial: "vol0123456789abcde",
             rate: 1200,
             load_start: None,
+            host_class: Some("made.metal".to_owned()),
+            length: 1_073_745_920,
+            wall_start_us: Some(1_700_000_000_000_000),
             raw_depth: &raw_depth(&workload),
         };
         let ran = raw.run(&stated, &mut clock_us, &|| None);

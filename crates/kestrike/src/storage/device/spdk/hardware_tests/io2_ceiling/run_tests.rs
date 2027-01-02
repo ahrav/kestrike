@@ -219,6 +219,27 @@ fn a_record_states_the_depth_of_its_raw_rates() {
     assert_eq!(flushed, stated);
 }
 
+/// `RECORD` states what tells a run from one on another host or volume, and when it ran: the host's class and boot id, the serial, the number and the whole length of the volume, and the wall clock at the run's begin and at its end.
+#[test]
+fn a_record_states_its_host_its_volume_s_length_and_its_times() {
+    let record = record(&StandIn::WHOLE.ran(TABLE));
+    let host = json!({"class": "made.metal", "boot": BOOT});
+    assert_eq!(record["host"], host);
+    let device = ["serial", "rdev", "length"].map(|member| &record["device"][member]);
+    let stated = [
+        json!("vol0123456789abcde"),
+        json!(66_305),
+        json!(1_073_745_920),
+    ];
+    assert_eq!(device, stated.each_ref());
+    let times = ["wall_start_us", "wall_end_us"].map(|member| &record[member]);
+    let stated = [
+        json!(1_700_000_000_000_000_u64),
+        json!(1_700_000_600_000_000_u64),
+    ];
+    assert_eq!(times, stated.each_ref());
+}
+
 /// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table. A time of two decimals, one with no digit ahead of its point and one with a sign are in another form.
 #[test]
 fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {

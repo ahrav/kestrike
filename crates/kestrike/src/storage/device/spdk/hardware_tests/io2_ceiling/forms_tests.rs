@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 37] = [
+const CURED: [(&str, &str); 41] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -186,7 +186,7 @@ const CURED: [(&str, &str); 37] = [
     ),
     (
         "boot: device.boot, rdev, _guard: guard,",
-        "boot: device.boot, node, _guard: guard,",
+        "boot: device.boot, length: device.size, node, _guard: guard,",
     ),
     (
         "serial: &admission.serial,",
@@ -204,11 +204,28 @@ const CURED: [(&str, &str); 37] = [
     ),
     (
         "load_start: load(),",
-        "load_start: load(), raw_depth: &admission.raw_depth,",
+        "load_start: load(), host_class: host_class(admission.host.sys()), length: admission.length, wall_start_us: wall_us(), raw_depth: &admission.raw_depth,",
     ),
     (
         r#""rates": rates,"#,
         r#""rates": rates, "depth": stated.raw_depth,"#,
+    ),
+    // `RECORD` tells a run from one on another host, in another boot or at another time, and states the volume's length.
+    (
+        "boot: &admission.boot,",
+        "boot: &admission.boot, wall: &wall_us,",
+    ),
+    (
+        r#""load_start": stated.load_start,"#,
+        r#""load_start": stated.load_start, "host": {"class": stated.host_class, "boot": self.boot}, "wall_start_us": stated.wall_start_us,"#,
+    ),
+    (
+        r#""rdev": self.rdev"#,
+        r#""rdev": self.rdev, "length": stated.length,"#,
+    ),
+    (
+        r#"record["load_end"] = json!(load_end);"#,
+        r#"record["load_end"] = json!(load_end); record["wall_end_us"] = json!((self.wall)());"#,
     ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (
@@ -288,7 +305,7 @@ const PROBED: [(&str, &str); 6] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 34] = [
+const ADDED: [&str; 36] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -323,6 +340,8 @@ const ADDED: [&str; 34] = [
     "node_kept",
     "node_held",
     "raw_depth",
+    "host_class",
+    "wall_us",
 ];
 
 /// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.

@@ -125,6 +125,11 @@ pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     Some(field)
 }
 
+/// The host's class: the machine's product name as the kernel shows it below the sysfs root `sys`, which is the instance type on the provider's hosts. `None` where it shows none that [`serial_shown`] reads.
+pub(super) fn host_class(sys: &Path) -> Option<String> {
+    serial_shown(sys, &sys.join("devices/virtual/dmi/id/product_name"))
+}
+
 /// The device number of the node `namespace` in the host's device directory, where [PROBED-NODE](self) holds: `open`'s one read of the node gives the number, and the kernel shows that number under the volume's name and `serial` under that number. The serial is compared whole but for one final line feed and the spaces ahead of it.
 pub(super) fn node_of(
     host: &Host,

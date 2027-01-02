@@ -127,6 +127,8 @@ pub(super) struct Admission {
     pub(super) namespace: String,
     pub(super) host: Host,
     pub(super) boot: String,
+    /// The bytes of the whole volume, as the probe read them.
+    pub(super) length: u64,
     /// The volume's kernel node, held open until this value is dropped, with the serial and the device number that the run states.
     pub(super) node: Held,
     _guard: AdmittedDir,
@@ -233,6 +235,7 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         namespace: device.namespace,
         host,
         boot: device.boot,
+        length: device.size,
         node,
         _guard: guard,
         lock,

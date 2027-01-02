@@ -14,7 +14,7 @@ use super::admission::admission;
 use super::conversion::{Table, table_admitted};
 use super::end::Stated;
 use super::left::adopting;
-use super::node::{node_of, node_opened};
+use super::node::{host_class, node_of, node_opened};
 use super::notes::NOTE;
 use super::raw::Raw;
 use crate::storage::warm_cycle;
@@ -97,6 +97,11 @@ pub(super) fn reported(
     }
 }
 
+/// The reading that [`Raw::wall`] names, or nothing where the host gives none.
+fn wall_us() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_REALTIME).map(|ticks| ticks / 1_000)
+}
+
 /// Runs the class `characterization` over the variables `var` and prints a line for each row of `table` and then `RECORD`, on standard output alone. It gives the exit: 0 with every line; 1 with `RECORD` and no line for a run that a tool, a check or the limit ended, whether or not a tool started, and 1 where standard output refuses a write or takes no whole print within [`PRINT_WAIT_US`], behind the lines it took, with `RECORD` missing, cut short or, at that bound, whole, and where the print's end is not dated; 2 for a refusal ahead of the run's mark or at its install, that of a table that [`table_admitted`] refuses among them, which reads no variable. At the bound it returns while the print's thread is still in its write, so a reader that then takes the rest can hold every line and a whole `RECORD` beside the exit 1. So take a `RECORD` as a result at exit 0 alone.
 ///
 /// It sets the process's dispositions of `SIGXFSZ` and `SIGCHLD`, makes the process the parent of each descendant that is left in its PID namespace, and takes the end of every child. At an unproven end it does not return until the mark stands. Over the cell of the io2 kind's start commit the wait behind a kill at the limit has no bound, so a tool that does not leave the kernel holds the call past its limit, with no `RECORD`. So a caller whose variables the admission can pass is an ignored case of its own, which calls `said::entered` first, runs this inside `queued` and ends its process with the exit, since libtest's own failure exits 101.
@@ -117,6 +122,9 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
         serial: &admission.node.serial,
         rate: admission.rate,
         load_start: load(),
+        host_class: host_class(admission.host.sys()),
+        length: admission.length,
+        wall_start_us: wall_us(),
         raw_depth: &admission.raw_depth,
     };
     let named = (admission.node.serial.as_str(), admission.namespace.as_str());
@@ -131,6 +139,7 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
         node: &|| node_of(&admission.host, named, &node_opened),
         childless: &|clock| adopted.childless(clock),
         boot: &admission.boot,
+        wall: &wall_us,
         workload: &admission.workload,
         sealing: Some(admission.lock()),
         limit_us: admission.limit_us,

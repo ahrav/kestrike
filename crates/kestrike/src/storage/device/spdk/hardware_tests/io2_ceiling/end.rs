@@ -30,6 +30,12 @@ pub(super) struct Stated<'s> {
     pub(super) serial: &'s str,
     pub(super) rate: u64,
     pub(super) load_start: Option<String>,
+    /// The host's class, as [`host_class`](super::node::host_class) reads it.
+    pub(super) host_class: Option<String>,
+    /// The bytes of the whole volume.
+    pub(super) length: u64,
+    /// [`Raw::wall`]'s reading at the run's begin.
+    pub(super) wall_start_us: Option<u64>,
     /// The depth of the two raw rates, as [`raw_depth`](super::admission::raw_depth) states it.
     pub(super) raw_depth: &'s Value,
 }
@@ -62,9 +68,16 @@ impl Raw<'_> {
             "rustc": env!("KESTRIKE_RUSTC_VERSION"),
             "load_source": LOAD_SOURCE,
             "load_start": stated.load_start,
+            "host": {"class": stated.host_class, "boot": self.boot},
+            "wall_start_us": stated.wall_start_us,
             "workload_sha256": self.workload.sha256(),
             "working": {"requests_per_second": stated.rate},
-            "device": {"node": inputs.device, "serial": stated.serial, "rdev": self.rdev},
+            "device": {
+                "node": inputs.device,
+                "serial": stated.serial,
+                "rdev": self.rdev,
+                "length": stated.length,
+            },
             "fio": {"path": self.fio, "sha256": self.fio_sha256},
             "warm": {"install_run": self.install_run},
         })
@@ -221,6 +234,7 @@ impl Raw<'_> {
         record["fio_left"] = json!(fio_left.then_some(FIO_LEFT_NOTE));
         record["unstopped"] = json!(unstopped);
         record["load_end"] = json!(load_end);
+        record["wall_end_us"] = json!((self.wall)());
         let exit = i32::from(cut.is_some());
         record["exit"] = exit.into();
         Ended {

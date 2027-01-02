@@ -21,7 +21,8 @@ use super::driver::characterized;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, unmarked};
 use super::node::{
-    node_held, node_kept, node_of, node_opened, serial_admitted, serial_shown, volume_admitted,
+    host_class, node_held, node_kept, node_of, node_opened, serial_admitted, serial_shown,
+    volume_admitted,
 };
 use super::pinned::regular_opened;
 use super::probe::probed;
@@ -407,6 +408,17 @@ fn a_node_is_opened_for_data_through_the_pin_that_was_checked() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&path, &link).unwrap();
     assert!(node_kept(&link, &|node| node == (0, true)).is_none());
+}
+
+/// The host's class is what the kernel shows as the machine's product name, which is the instance type on the provider's hosts, and nothing where it shows none.
+#[test]
+fn the_host_s_class_is_the_product_name_that_the_kernel_shows() {
+    let root = Dir::new();
+    assert_eq!(host_class(root.path()), None);
+    let shown = root.path().join("devices/virtual/dmi/id");
+    std::fs::create_dir_all(&shown).unwrap();
+    std::fs::write(shown.join("product_name"), "made.metal\n").unwrap();
+    assert_eq!(host_class(root.path()).as_deref(), Some("made.metal"));
 }
 
 /// The read of an attribute takes a regular file of at most 4,096 bytes in UTF-8 on the mount of its root alone, with no link followed at the name, and a root that is a directory and, where it is its mount's root, of sysfs. An entry of another type is refused with no open for data.

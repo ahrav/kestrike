@@ -47,8 +47,10 @@ pub(super) struct Raw<'r> {
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
     /// The wait behind an exit 0 of `fio-run` for each process that it left. An `Err` says that one can live on. An `Ok` stands for the writers' end only in a process that adopted what is left ahead of the run.
     pub(super) childless: &'r dyn Fn(Clock<'_>) -> Result<(), String>,
-    /// The host's boot id, which the run's mark holds.
+    /// The host's boot id, which the run's mark holds and `RECORD` states.
     pub(super) boot: &'r str,
+    /// The host's wall clock in microseconds since the epoch, which `RECORD` states at the run's begin and at its end. No bound is held to it.
+    pub(super) wall: &'r dyn Fn() -> Option<u64>,
     pub(super) workload: &'r Pinned,
     /// `None` in a case that takes no lock.
     pub(super) sealing: Option<&'r OwnerLock>,
