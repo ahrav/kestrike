@@ -7,9 +7,10 @@ The case `the_adapter_s_directory_and_the_list_name_the_same_measuring_files` of
 the checkout it runs in, by the text of the tools crate's path. It passes only where the directory,
 the list and the manifest below that top agree. It reads the list through the workload reader and
 compares paths. It reads no record of a build and holds no row's digest against its file; the tool
-`workload-inputs` does the second. The case takes its lines from one function, `adapter_refusals`,
-which walks the directory once and gives the lines of the comparison and, behind them, those of
-the floor.
+`workload-inputs` does the second. The case takes its lines from one function, `checkout_refusals`.
+That function looks at the tools crate's own directory, through no link, and then takes the lines
+of `adapter_refusals`, the joined function, which walks the adapter's directory once and gives the
+lines of the comparison and, behind them, those of the floor.
 
 ## What the case holds
 
@@ -26,9 +27,13 @@ the floor.
   root gets the floor's line as well, as a root that is no regular file. The cases plant a
   symbolic link with a row onto a regular file with a row, a second link with a row onto a file
   with none, a link with no row, one under a test file's name, one to a directory and one whose
-  target does not stand, and a Unix socket under a test file's name with no row. The socket
-  stands for each entry that is neither a file, a directory nor a link, and no case plants a
-  FIFO: an open of a FIFO can hold a case with no bound, where an open of a socket ends at once.
+  target does not stand, and a Unix socket under a test file's name with no row. A case of its
+  own plants a FIFO with no writer under a test file's name with no row. An open of such a FIFO
+  has no end, so that case asks the comparison in a child process, which it starts under a bound
+  of 60 seconds, and passes on the line that the child prints behind its own assertion; a child
+  that ends quietly is no pass. The three lines that make the FIFO are copied from the function
+  `fifo` of `crates/kestrike-tools/tests/measure/mod.rs`, which is private to the cases of the
+  measuring tools.
   The case reads an entry's kind as the directory gives it and does not walk a linked
   directory. The comparison gives such an entry its refusal and asks its reader for no such
   entry. The comparison takes the reader of a listed file's text as an argument and takes a
@@ -36,13 +41,17 @@ the floor.
   link's case a reader that holds the texts of its two regular files with a row itself, opens
   nothing, notes each path that it is asked for and ends the case where it is asked for another
   path. Across the calls of the link's case the notes are those two files and no link,
-  whichever file a link names. Reason: a row that names a link would pass as the file that the
+  whichever file a link names. The link's case also watches the file that its second link with
+  a row names, `fixture/plan`, by an inotify watch across the comparison's calls: it counts no
+  open of that file, then reads the file itself and counts one. Reason: a row that names a link
+  would pass as the file that the
   link names, and the tool `workload-inputs` refuses such a row, so the case and the tool
   agree; a helper that admits a listed link where its target has a row as well would pass the
   first link; an entry of another kind under a test file's name would pass with no row; a read
   of a link through the reader that is made and thrown away changes no line, and the note
-  names it for each link; and a reader that opens nothing is held by no entry whose open does
-  not end.
+  names it for each link; a read of a listed link that a helper makes by itself and throws away
+  changes no line and no note, and the watch counts it for the one file; and a reader that
+  opens nothing is held by no entry whose open does not end.
 - Ahead of its walk the case looks at each directory on the way from the tree's top down to the
   adapter's directory, that one among them, through no link. Where one of them is a link or no
   directory, or cannot be looked at, the function that the checkout's case calls refuses the
@@ -52,24 +61,36 @@ the floor.
   that the system does not let the case look at, one that does not stand among them, gets
   another, with the system's error behind the path's name. The top of the tree is the text of
   the tools crate's path without its last two names: no name of it is resolved, and the top
-  itself is not looked at. Reason: a walk that opens the directory by its name follows a link
+  itself is not looked at. The checkout's case looks at one place more in the same way, ahead
+  of the others: the tools crate's own directory, `crates/kestrike-tools`, the path that the top
+  is taken from. Where it is a link or no directory, or cannot be looked at, the case gets that
+  place's one line, in the same words, and nothing of the tree is read. The case reads the
+  workload list ahead of each of these looks: a list that does not read, or that the workload
+  reader does not take, ends the case in a panic, ahead of the line on a link. Reason: a walk
+  that opens the directory by its name follows a link
   at that place or above it, and holds the list to the files of another directory with nothing
   to tell of it; a top that the system resolves from the crate's directory and `../..` is the
-  top of a second checkout where `crates` is a link into it; and a look that fails tells
-  nothing of the tree, so it is no pass.
+  top of a second checkout where `crates` is a link into it; the cases are built from the files
+  of the tools crate's directory, so where that directory is a link into a second checkout the
+  top by the path's text is the first checkout's, and a pass of the first says nothing of the
+  tree that the tools are built from, which a top that the system resolves reads and holds; and
+  a look that fails tells nothing of the tree, so it is no pass.
 - The floor: the file that `crates/kestrike/Cargo.toml` names as the root of the end-to-end
   program, by the `path` of its `bin` table named `kestrike-end-to-end`, is a regular file under
   the directory and has a row. The table is taken by its name, ahead of another `bin` table or
   behind one, and no other table's file stands in for the root. One `bin` table carries the
   name: where two carry it, the read of the manifest ends in its panic, which gives the count,
-  and takes the root of neither. Reason: a directory with no measuring file and a list with no
+  and takes the root of neither. The cases on that panic compare its whole text: a text that
+  holds the expected one and more, a count of 10 for 1 among them, is no pass. Reason: a
+  directory with no measuring file and a list with no
   row below it name the same files, and the workload reader takes a list with no input, so the
   comparison alone passes a tree that has lost the adapter. The root is read from the manifest
   because the build takes it from there; a name written into the case could differ from it. A
   read that takes the first table of the name chooses between two roots where the manifest does
   not.
-- The checkout's case calls `adapter_refusals` and neither the comparison nor the floor by
-  itself. That function walks the directory once and hands the entries of the walk to both;
+- The checkout's case calls `checkout_refusals`, which calls the joined function, and neither
+  the comparison nor the floor by itself. The joined function walks the directory once and hands
+  the entries of the walk to both;
   neither of the two walks. A planted tree of test files alone is held to the floor's two lines
   through that function, and a planted tree with a list that is not empty to the comparison's
   line and, behind it, the floor's two. An empty directory under a list of one row outside it
@@ -85,6 +106,9 @@ the floor.
   a directory of the way down aside, behind the walk, is held through it to the floor's two
   lines: a floor that walks by itself can read another tree than the comparison read, and one
   that takes a walk that failed for a floor that passed gives no line where it judged nothing.
+  A root that the manifest names outside the directory, with a row, is held through the function
+  to the floor's one line on the file: a join that skips the floor where the root has a row
+  gives that tree no line.
 
 ## What counts as a test file
 
@@ -151,7 +175,8 @@ top agree, and it takes each by its name below that top. Three things are assume
 at. The workload file and the manifest are regular files of that tree: where the name of one of
 them is a link, the case reads through it with nothing to tell of it. The directories that hold
 the workload file are that tree's own: the case looks at the way down to the adapter's directory
-and at no directory above the list. The tree stands still while the case runs: an entry that is
+and at the tools crate's own directory, and at no directory above the list. The tree stands still
+while the case runs: an entry that is
 replaced between the look at it and the read of it is not covered. An entry of the directory has a
 name in UTF-8, and another name ends the case in a panic. The case reads no record of a build and
 holds no row's digest against its file. It takes a row as one below the directory where the row's
@@ -169,36 +194,63 @@ of that build. It takes the root from the one `bin` table of the program's name,
 `path`, and its read ends in a panic on a manifest that carries the name in no table, in more
 than one, or in one that states no `path`.
 
-The notes of the link's case are the paths that the comparison asks its reader
-for, and the case holds no open. The listing of a directory and the floor's read of the manifest
-do not pass through the reader and are not noted. A helper that opens a listed link by a read of
-its own and throws the text away gives the same lines and the same notes, and no case turns it
-away. The socket of the link's case is refused on every target that compiles the case's file,
-which is compiled on Linux. A walk that knows a socket and no other entry that is neither a file,
-a directory nor a link, a FIFO among them, is not held: no case plants such an entry beside the
-socket.
+The notes of the link's case are the paths that the comparison asks its reader for. The listing
+of a directory and the floor's read of the manifest do not pass through the reader and are not
+noted. An open that a helper makes by itself is counted for one file alone, `fixture/plan`, which
+the link `watched.rs` names: a count of 0 says nothing of another file, `page.rs` behind
+`linked.rs` among them, and two opens with no other event between them can read as one event. The
+watch is built where the cases of the measuring tools are built, on 64-bit Linux for x86-64 and
+aarch64. On another target, and on a host that gives no watch, the case says on standard error
+that the opens are unobserved and makes no count, which is no count of 0: such a run holds the
+lines and the notes alone, and a helper that opens a listed link by a read of its own and throws
+the text away passes it. The socket and the FIFO are refused on every target that compiles the
+cases' file, which is compiled on Linux. The child's case of the FIFO asserts nothing in a run
+that names it no tree, the suite's own run among them, and counts as a passed case there. A walk
+that knows a link, a socket and a FIFO and no other entry that is neither a file nor a directory,
+a device among them, is not held: no case plants such an entry.
+
+The case of a link on the way down asks the joined function twice for each tree. A walk that
+follows the link fails the first call, where the manifest parses, by its own answer. A function
+that reads and parses the manifest ahead of the walk's answer ends the second call, where the
+manifest does not parse, in the parser's panic. A function that reads the manifest's text ahead
+of the walk's answer and parses it behind that answer passes both calls and is not held. The
+case whose reader moves a directory aside shows that the joined function gives the floor's lines
+with the directory gone. It counts no walks: a function that walks twice ahead of its first
+request to the reader passes it. The same case holds one error of the system, that of a path
+that does not stand, in the English words that the C library gives it, `No such file or
+directory (os error 2)`, and the case of the tools crate's directory holds the same one: no case
+plants another error, a refused permission among them, and a C library with other words fails
+both.
 
 The cases of that file that plant a tree hold each rule to a wrong form:
 
 - `a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader_is_asked_for_it`
   the walk that takes every entry that is no directory as a file, the helper that admits a
   listed link where its target has a row as well, the walk that turns links alone away, the
-  walk that takes a socket for a regular file, and the helper that reads a listed link through
-  its reader and throws the text away;
+  walk that takes a socket for a regular file, the helper that reads a listed link through
+  its reader and throws the text away, and, where the host gives a watch, the helper that opens
+  a listed link by a read of its own and throws the text away;
+- `a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_a_bounded_child`
+  the walk that knows a link and a socket and no other entry that is neither a file nor a
+  directory, and, by its bound, the helper whose read of such an entry does not end;
 - `a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_and_not_followed`
-  the walk that opens the adapter's directory by its name and follows a link there or above it,
-  the helper that gives the link's line and reads on below it, the function that reads the
-  manifest ahead of the walk's answer, and the walk that turns links alone away, over a plain
-  file on the way down;
+  at its first call the walk that opens the adapter's directory by its name and follows a link
+  there or above it, the helper that gives the link's line and reads on below it, and the walk
+  that turns links alone away, over a plain file on the way down; at its second call the
+  function that reads and parses the manifest ahead of the walk's answer;
 - `the_top_is_the_text_of_the_tools_crate_s_path_where_crates_is_a_link_into_a_second_tree`
   the top that the system resolves from the tools crate's directory and `../..`;
+- `the_tools_crate_s_own_directory_as_a_link_into_a_second_tree_is_refused_by_its_own_name`
+  the function that takes the top from the path's text and looks at no more, the function that
+  gives the line on the crate's directory for every tree, and the function that takes a look
+  that fails for a directory;
 - `the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error`
   the floor that walks again and takes a look that fails for a floor that passed, the walk
-  that gives a place that does not stand the words of a link, and the function that reads the
-  manifest ahead of the walk's answer;
+  that gives a place that does not stand the words of a link, and the function that reads and
+  parses the manifest ahead of the walk's answer;
 - `a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names`
-  the comparison with no floor, in the two helpers and in the function that the checkout's case
-  calls;
+  the comparison with no floor, in the two helpers and in the joined function, and the join
+  that skips the floor where the root has a row;
 - `the_joined_function_gives_the_comparison_s_line_ahead_of_the_floor_s_two_lines` the function
   that gives the floor's lines alone, the function that asks the floor under an empty list
   alone, and the function that joins the two in the other order;
