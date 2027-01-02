@@ -1482,6 +1482,37 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
     ));
 }
 
+const STOPPING_LIMIT_US: u64 = 1_000;
+
+/// One unit whose stop request the service manager takes as the clock reaches the stop's limit, and which each
+/// listing behind that request shows in its stop. Its setting reads `no`.
+struct Stopping {
+    unit: String,
+    asked: bool,
+    now: Rc<Cell<Option<u64>>>,
+}
+
+impl super::units::Units for Stopping {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::units::Live>, String> {
+        let state = if self.asked { "deactivating" } else { "active" };
+        Ok(vec![super::units::Live {
+            unit: self.unit.clone(),
+            state: Some(state.to_owned()),
+            named: true,
+        }])
+    }
+
+    fn stop(&mut self, _: &str, _: u64) -> Result<super::units::Stopped, super::units::Ran> {
+        self.asked = true;
+        self.now.set(Some(STOPPING_LIMIT_US));
+        Ok(super::units::Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(Some("no".to_owned()))
+    }
+}
+
 #[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
@@ -1585,35 +1616,57 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
         "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop inside that timeout, and stop waits one whole limit for the unit's end",
-        "The unit's setting SendSIGKILL=no keeps the service manager from a kill when that timeout runs out: a stop of the unit, by stop or by a failed start, asks the service manager to stop the unit, the manager sends the unit's processes its stop signal, at each stage of its stop that sends one, and the cell signals no process of the unit; an owner that does not end stays.",
+        "Every unit that start launches carries the setting SendSIGKILL=no.",
+        "A stop of the unit, by stop or by a failed start, asks the service manager to stop the unit, and the cell signals no process of the unit.",
         "stop's wait for the unit's end has one limit and its release behind that wait another, so stop can return later than one limit.",
         "Where that wait runs out, stop exits 1.",
-        "Its error names a unit in the words below where three readings stand together: the unit's own setting reads SendSIGKILL=no, the clock reads at or past the end of the wait, and a listing taken behind that reading shows the unit running behind its stop request: the owner of the unit <run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill.",
-        "Short of one of the three the error says what stop saw and nothing of signals.",
-        "Where a listing fails behind a stop request that the manager took, the error names that unit as asked with its end not observed.",
-        "stop asks a unit whose request the manager took once for as long as the unit stays listed, and its release hands nothing back while the owner holds the owner lock.",
-        "While that owner runs, a start over the state directory exits 2, a further stop exits 1, fill and check read no ended owner, and a release is refused at the owner lock.",
-        "A service manager that has waited its last stop timeout gives the unit up as failed with its processes left, as systemd 252 did behind a second stop timeout, and it keeps the unit listed and its control group held for as long as one of them runs.",
-        "The cell reads such a unit as one that may run: start exits 2 and names it, and stop asks it nothing and exits 1 with these words: stop left the unit <run>-<cycle>-<ordinal> running: the service manager gave its stop up and a process of the unit still runs.",
-        "A process of that unit that holds the owner lock keeps the device; stop's release stays with that lock, so behind a process that took no owner lock it hands the device back.",
-        "A service manager older than systemd 250 lets go of the unit with its process left, and no unit then shows that process: the owner lock alone stands for an owner there.",
-        "The end of a process of a listed unit shows as the unit's end in the units' listing.",
-        "Run stop behind it: the release goes ahead where the owner lock is free and no custody mark of this boot forbids it.",
-        "An owner whose thread is parked may never end by itself.",
-        "Where the cycle's order names a kill, a kill through the service manager by the unit's name reaches a unit that the listing shows, a unit given up included, and reaches no process that no unit shows: that is a killed owner, and on a host with no IOMMU the next bind then waits for the proof of a quiet controller or for the host's next boot, and an order that asks a boot is met by a boot alone.",
+        "Its error says of each unit it met what it read and nothing else: what the unit's request came to (it was asked to stop, the request was not sent and why, or it returned an error), the unit's state in the listing's own word, read ahead of the limit or behind it, and the word of the unit's SendSIGKILL as stop read it with the unit's launch, as in these words: the unit <run>-<cycle>-<ordinal> was asked to stop and reads deactivating behind the limit; its SendSIGKILL reads no.",
+        "Where the clock reads at or past the limit, stop takes one listing more, within five seconds, and a state read behind the limit is that listing's; a unit that it no longer shows is named no more, and a listing that fails stands in the error with its own error.",
+        "stop asks a unit whose request the manager took once for as long as the unit stays listed.",
+        "Of a unit that the listing shows ended, the cell reads the state, the control group and the job in one query: ended with a control group and no job, the unit reads given up, and with a job or in another state it is listed with what was read.",
+        "The cell takes each for a unit that may run: start exits 2 and names it, and stop sends a unit that reads given up no request, names it and exits 1.",
+        "stop's release runs behind such an error as behind a unit's end, and is refused while the owner lock is held.",
+        "A free owner lock is no proof that no process of the unit lives, and a listed unit is no proof that a kill reaches a process.",
+        "fill and check read an ended owner from an end record alone, and reach an owner that listens by its socket, whatever the listing shows.",
+        "start reads the service manager's version ahead of its lifecycle lock and launches no unit under one older than systemd 250, exit 2, or under one whose version does not read, exit 1: the cell reads a unit that a stop left by the units' listing alone.",
+        "Behind a stop that exits 1 so, read the unit with systemctl, and run stop again once the listing no longer shows it.",
+        "Where the cycle's order names a kill, the crash exercise's kill sends it by the unit's name: that is a killed owner, and on a host with no IOMMU the next bind then waits for the proof of a quiet controller or for the host's next boot, and an order that asks a boot is met by a boot alone.",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
-    // The usage text quotes the words of a stop as the stop writes them.
-    let outlasted = "the owner of the unit <run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill";
-    assert!(unwrapped.contains(outlasted), "{outlasted}");
-    assert_eq!(
-        super::units::outlasted("<run>-<cycle>-<ordinal>"),
-        outlasted
-    );
-    let gave_up = "the service manager gave its stop up and a process of the unit still runs";
-    assert!(unwrapped.contains(gave_up), "{gave_up}");
-    assert_eq!(super::units::GAVE_UP, gave_up);
+    // The usage text says nothing of what a service manager, an owner or a process did: a stop reads none of
+    // it, and these are words of such sentences.
+    for gone in [
+        "did not end inside the limit",
+        "was sent no kill",
+        "a process of the unit still runs",
+        "sends the unit's processes its stop signal",
+        "stop left the unit",
+        "is asked nothing",
+    ] {
+        assert!(!unwrapped.contains(gone), "{gone}");
+    }
+    // The usage text quotes the words of a stop as a stop writes them of a unit whose request the manager took
+    // and that the listing behind the limit shows in its stop, with the setting as launched.
+    let quoted = "the unit <run>-<cycle>-<ordinal> was asked to stop and reads deactivating behind the limit; its SendSIGKILL reads no";
+    assert!(unwrapped.contains(quoted), "{quoted}");
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unit = super::units::unit_name(&base, 1);
+    let mut units = Stopping {
+        unit: unit.clone(),
+        asked: false,
+        now: Rc::new(Cell::new(Some(1))),
+    };
+    let now = Rc::clone(&units.now);
+    let mut clock = || now.get();
+    let limit: super::tools::Clock<'_> = (&mut clock, STOPPING_LIMIT_US);
+    let stopped = super::units::ended_by(&base, (1, 2), &mut units, limit, &mut |_| {});
+    let written = stopped
+        .unwrap_err()
+        .replace(&unit, "<run>-<cycle>-<ordinal>");
+    let late = "the limit passed and the last listing ahead of it held a unit of the cycle; ";
+    assert_eq!(written.strip_prefix(late), Some(quoted));
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
     let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/thread-self/fd; start also holds it, behind the owner lock and ahead of the device probe, to the soak store's rule for its state directory, outside the volatile roots by identity and on a file system whose type reads other than tmpfs and ramfs, and the owner's store holds it to that rule at each draw; stop, fill and check apply no such rule of their own; a scan of its records";
     assert!(words.contains(unnamed), "{unnamed}");

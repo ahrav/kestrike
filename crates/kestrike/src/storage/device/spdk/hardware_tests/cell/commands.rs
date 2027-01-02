@@ -50,8 +50,8 @@ use super::tools::{
 };
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    digest_formed, ended, kept, loaded_another, none_above, prefix, ready_name, ready_record,
+    stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2592,7 +2592,9 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
 }
 
 /// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
-/// that directory and writes the start's records there.
+/// that directory and writes the start's records there. Ahead of that lock and of every record it reads the
+/// service manager's version, and [`kept`] turns the start away under a manager that keeps no unit listed whose
+/// stop it gave up, or whose version does not read.
 pub(crate) fn launched(
     var: Var<'_>,
     held: &std::fs::File,
@@ -2623,6 +2625,12 @@ pub(crate) fn launched(
         ..base.clone()
     };
     let (base, dir) = (&launched, launched.state.as_path());
+    // A start launches no unit under a service manager that lets go of a unit whose stop it gave up.
+    match kept(units.version()) {
+        Ok(()) => {}
+        Err((1, reason)) => return failed(&reason),
+        Err((_, reason)) => return usage(&reason),
+    }
     let cycle = match lifecycle(&within(held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

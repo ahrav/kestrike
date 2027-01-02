@@ -1735,11 +1735,15 @@ impl super::super::cell::units::Units for Listing {
         self.0.clone()
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        _: &str,
+        _: u64,
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         unreachable!("replace stops no unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
         unreachable!("replace reads no unit's environment")
     }
 }
@@ -2030,11 +2034,15 @@ impl super::super::cell::units::Units for Sleeping {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        _: &str,
+        _: u64,
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         unreachable!("replace stops no unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
         unreachable!("replace reads no unit's environment")
     }
 }

@@ -14150,16 +14150,25 @@ impl Units for Signalled {
         Ok(self.0.iter().map(live).collect())
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        _: &str,
+        _: u64,
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         unreachable!("kill signals a unit and stops none")
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Option<String>, String> {
         assert!(
             self.0.iter().any(|live| live == unit),
             "the launch of {unit} is read while the unit is listed"
         );
-        stated_over(&self.2, state)
+        stated_over(&self.2, state).map(|()| None)
     }
 }
 
@@ -14387,7 +14396,7 @@ impl Units for Unsignalled {
         &mut self,
         unit: &str,
         limit_us: u64,
-    ) -> Result<super::super::cell::units::Stopped, String> {
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         self.0.stop(unit, limit_us)
     }
 
@@ -14396,7 +14405,7 @@ impl Units for Unsignalled {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.0.launched_over(unit, state, limit_us)
     }
 }
@@ -14456,7 +14465,7 @@ impl<F: FnMut()> Units for Trailed<F> {
         &mut self,
         unit: &str,
         limit_us: u64,
-    ) -> Result<super::super::cell::units::Stopped, String> {
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         self.units.stop(unit, limit_us)
     }
 
@@ -14465,7 +14474,7 @@ impl<F: FnMut()> Units for Trailed<F> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.units.launched_over(unit, state, limit_us)
     }
 }

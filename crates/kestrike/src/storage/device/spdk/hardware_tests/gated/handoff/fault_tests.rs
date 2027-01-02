@@ -19,7 +19,7 @@ use super::super::super::cell::ops::Op;
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::rules::Arm;
 use super::super::super::cell::state;
-use super::super::super::cell::units::{Live, Stopped as Ceased, Units, unit_name};
+use super::super::super::cell::units::{Live, Ran, Stopped as Ceased, Units, unit_name};
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, tagged, tenure_as, untouched};
 use super::super::instants::{Given, line as line_of, recorded};
@@ -225,13 +225,13 @@ impl Units for Census {
         Ok(live.collect())
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<Ceased, String> {
+    fn stop(&mut self, _: &str, _: u64) -> Result<Ceased, Ran> {
         *self = Self::Lists(None);
         Ok(Ceased::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 

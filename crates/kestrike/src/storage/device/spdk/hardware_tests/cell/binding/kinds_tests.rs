@@ -1734,13 +1734,17 @@ impl super::super::super::units::Units for Running {
         Ok(self.live.iter().map(shown).collect())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::super::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        unit: &str,
+        _: u64,
+    ) -> Result<super::super::super::units::Stopped, super::super::super::units::Ran> {
         self.stopped.push(unit.to_owned());
         Ok(super::super::super::units::Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 

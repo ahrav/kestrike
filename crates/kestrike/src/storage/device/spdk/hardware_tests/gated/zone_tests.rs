@@ -115,11 +115,11 @@ impl Units for Units0 {
         Ok(self.0.clone())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::super::cell::units::Ran> {
         panic!("the command stops {unit}")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
         panic!("the command reads no unit's environment")
     }
 }

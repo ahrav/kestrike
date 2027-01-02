@@ -15,7 +15,7 @@ use super::measure::{clock_us, inside};
 use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
-use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
+use super::units::{Listing, Live, Ran, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
 
 const TICK: Duration = Duration::from_millis(5);
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -398,7 +398,7 @@ impl Units for Manager {
         Ok(self.running().then_some(live).into_iter().collect())
     }
 
-    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, Ran> {
         assert_eq!(unit, self.unit);
         while self.extension().is_some() {}
         if !self.running() {
@@ -424,16 +424,16 @@ impl Units for Manager {
                 return Ok(Stopped::Ended);
             }
             if !inside(clock_us(), limit_us) {
-                return Err(format!(
+                return Err(Ran::Unknown(format!(
                     "systemctl stop {unit}: systemctl: unfinished at the limit"
-                ));
+                )));
             }
             std::thread::sleep(TICK);
         }
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 

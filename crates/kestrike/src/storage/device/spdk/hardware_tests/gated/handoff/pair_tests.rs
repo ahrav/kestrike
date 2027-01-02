@@ -25,7 +25,7 @@ use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
-use super::super::super::cell::units::{Live, Stopped as Ceased, Units, stop_exit, unit_name};
+use super::super::super::cell::units::{Live, Ran, Stopped as Ceased, Units, stop_exit, unit_name};
 use super::super::commands::{self, ended_clean};
 use super::super::crash::{Timing, filled};
 use super::super::crash_tests::{Cycle, Hosting, fill, tagged, tenure_as, untouched};
@@ -66,11 +66,11 @@ impl Units for Unit<'_> {
             .collect())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Ceased, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Ceased, Ran> {
         panic!("the command stops {unit}")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
         panic!("the command reads no unit's environment")
     }
 }

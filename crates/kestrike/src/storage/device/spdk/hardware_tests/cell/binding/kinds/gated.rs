@@ -26,7 +26,7 @@ use super::super::super::measure::{Reads, Steps, clock_us, tagged};
 use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
-use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
+use super::super::super::units::{Live, Ran, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 pub(super) use super::prepare::{kind_stated, prepare_command, run};
 #[cfg(test)]
@@ -236,7 +236,7 @@ impl<U: Units> Units for ByRecord<'_, U> {
         self.units.active(prefix, limit_us)
     }
 
-    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, Ran> {
         self.units.stop(unit, limit_us)
     }
 
@@ -249,12 +249,8 @@ impl<U: Units> Units for ByRecord<'_, U> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.units.launched_over(unit, state, limit_us)
-    }
-
-    fn unkilled(&mut self, unit: &str, limit_us: u64) -> bool {
-        self.units.unkilled(unit, limit_us)
     }
 }
 

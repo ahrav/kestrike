@@ -72,13 +72,13 @@ impl Units for Fake {
         Ok(shown)
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -4633,12 +4633,12 @@ impl Units for Gone {
         Ok(Vec::from_iter((self.0 == 1).then_some(live)))
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         Ok(Stopped::Absent)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -4828,15 +4828,15 @@ impl Units for Starting {
         Ok(Vec::from_iter(shown.then_some(live)))
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         assert!(self.read.get(), "the kind's read precedes a unit's stop");
         assert!(self.locked_by_stop(), "stop ends a unit under its lock");
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -5441,13 +5441,15 @@ impl Units for Stuck {
         }])
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         self.0.push(unit.to_owned());
-        Err(format!("systemctl stop {unit}: exit status: 1"))
+        Err(super::units::Ran::Unknown(format!(
+            "systemctl stop {unit}: exit status: 1"
+        )))
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -5605,13 +5607,13 @@ impl Units for Counted {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         self.0 += 1;
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -6765,7 +6767,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         (true, None)
     };
     let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
-    assert!(stopped.is_err_and(|why| why.contains("past the limit")));
+    assert!(stopped.is_err_and(|why| why.starts_with("the limit passed and ")));
     assert_eq!(asked, Some(180_000_000));
 }
 
@@ -8357,11 +8359,16 @@ impl Units for Moving<'_> {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         panic!("no unit is listed, so none is stopped: {unit}")
     }
 
-    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<Option<String>, String> {
         panic!("no unit is listed, so none is read: {unit}")
     }
 }
@@ -9437,11 +9444,11 @@ impl Units for Marking<'_> {
         Ok(self.1.clone())
     }
 
-    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         panic!("a refused start stopped a unit")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
         panic!("a refused start read a unit's launch")
     }
 }
@@ -9457,6 +9464,10 @@ impl super::units::Runner for Marking<'_> {
 
     fn shows(&mut self, _: &str, _: &Path, _: u64, _: Option<&Launch>) -> Result<bool, String> {
         panic!("a refused start asked for its unit")
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("252".to_owned())
     }
 }
 
@@ -10887,11 +10898,16 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
             Ok(Vec::new())
         }
 
-        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, super::units::Ran> {
             panic!("start stopped a unit")
         }
 
-        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        fn launched_over(
+            &mut self,
+            _: &str,
+            _: (u64, u64),
+            _: u64,
+        ) -> Result<Option<String>, String> {
             panic!("start read a unit's launch")
         }
     }
@@ -11866,11 +11882,16 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             }])
         }
 
-        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
             panic!("the wait stopped {unit}")
         }
 
-        fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        fn launched_over(
+            &mut self,
+            unit: &str,
+            _: (u64, u64),
+            _: u64,
+        ) -> Result<Option<String>, String> {
             panic!("the wait read the launch of {unit}")
         }
     }
@@ -16171,13 +16192,18 @@ fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_bes
             Ok(Vec::new())
         }
 
-        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, super::units::Ran> {
             self.0.set(self.0.get() + 1);
             Ok(Stopped::Ended)
         }
 
-        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-            Ok(())
+        fn launched_over(
+            &mut self,
+            _: &str,
+            _: (u64, u64),
+            _: u64,
+        ) -> Result<Option<String>, String> {
+            Ok(None)
         }
     }
     let scratch = private_scratch();
@@ -16638,14 +16664,14 @@ impl Units for Recording<'_> {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, limit: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, limit: u64) -> Result<Stopped, super::units::Ran> {
         self.journal.borrow_mut().push(format!("stop {limit}"));
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -16674,6 +16700,10 @@ impl super::units::Runner for Recording<'_> {
             Some(environment) => own_unit(environment, state, ordinal, launch),
             None => true,
         })
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("252".to_owned())
     }
 }
 
@@ -19403,14 +19433,14 @@ impl Units for Spanned<'_> {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         self.note("stop");
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -19432,6 +19462,10 @@ impl super::units::Runner for Spanned<'_> {
     fn shows(&mut self, _: &str, _: &Path, _: u64, _: Option<&Launch>) -> Result<bool, String> {
         self.note("shows");
         Ok(true)
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("252".to_owned())
     }
 }
 
@@ -21041,7 +21075,7 @@ impl Units for Shown<'_> {
         })))
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         let mut start = self.0.borrow_mut();
         assert!(start.read, "the kind's read under the lock precedes a stop");
         assert!(start.locked_by_stop(), "stop ends a unit under its lock");
@@ -21052,8 +21086,8 @@ impl Units for Shown<'_> {
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -24000,7 +24034,7 @@ impl Units for Homed {
         self.placed.active(prefix, limit_us)
     }
 
-    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, super::units::Ran> {
         if let Some((_, home)) = self.homes.iter().find(|(homed, _)| homed == unit) {
             std::fs::remove_file(super::binding::mappings_path(home)).unwrap();
         }
@@ -24012,7 +24046,7 @@ impl Units for Homed {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.placed.launched_over(unit, state, limit_us)
     }
 }
@@ -24129,7 +24163,7 @@ fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_r
     });
     let refusal = refused.unwrap_err();
     for unit in [&foreign, &unstated] {
-        let named = format!("stop left the unit {unit} running: it states no ");
+        let named = format!("the stop request of the unit {unit} was not sent (it states no ");
         assert_eq!(refusal.matches(&named).count(), 1, "{refusal}");
     }
     assert_eq!(units.listings, 2, "the refused units' listings");
@@ -24182,15 +24216,20 @@ impl Units for Swapping<'_> {
         })))
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         let mut start = self.0.borrow_mut();
         start.stopped.push(unit.to_owned());
         std::fs::remove_file(super::binding::mappings_path(&start.aside)).unwrap();
         Ok(Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
-        super::units::stated_over(&self.0.borrow().launched, state)
+    fn launched_over(
+        &mut self,
+        _: &str,
+        state: (u64, u64),
+        _: u64,
+    ) -> Result<Option<String>, String> {
+        super::units::stated_over(&self.0.borrow().launched, state).map(|()| None)
     }
 }
 
@@ -24278,11 +24317,16 @@ impl Units for Measuring<'_> {
         Ok(Vec::new())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, super::units::Ran> {
         panic!("a stop with no unit listed asked the stop of {unit}")
     }
 
-    fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        _: (u64, u64),
+        _: u64,
+    ) -> Result<Option<String>, String> {
         panic!("a stop with no unit listed read the launch of {unit}")
     }
 }
@@ -25110,15 +25154,14 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
     );
 }
 
-/// An owner that a stop did not end keeps the owner lock while it runs, and the unit's launch keeps the service
-/// manager from a kill. The case holds that lock in the owner's place and runs each next command's part over the
-/// state directory in the two states a manager may show: its unit still listed, and its unit no longer listed, as
-/// a manager shows it that lets go of a unit it gave up while a process of the unit runs. A stop fails at its
-/// limit in the words
-/// that name the unit, or sees the unit gone, and exits 1; a start is refused ahead of any launch; a release is
-/// refused at the owner lock; no end record stands for fill and check to read an ended owner from; and the binding
-/// and the device stay as they stood. A stop of an owner that ends at its request reads apart from each: it returns
-/// no error, and its release goes ahead, takes the binding's record and hands the device back.
+/// The next commands over an owner whose unit stays listed behind a stop, and over one whose unit is no longer
+/// listed while its process holds the owner lock. The case holds that lock in the owner's place, and one manager
+/// stands behind every command over the listed unit. A stop runs into its limit and says what it read of the
+/// unit, by its part and by the whole command, and each sends the unit one request; a start is refused ahead of
+/// any launch; a release is refused at the owner lock; no end record stands for fill and check to read an ended
+/// owner from; and the binding and the device stay as they stood. A stop of an owner that ends at its request
+/// reads apart from each: it returns no error, and its release goes ahead, takes the binding's record and hands
+/// the device back.
 #[test]
 fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_no_stopped_owner() {
     use super::commands::{idle_with_room, released};
@@ -25147,7 +25190,6 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
         let launched = launched_at(held_id(state));
         let mut units = Placed::of(vec![(UNIT.to_owned(), Ok(launched))]);
         units.stuck = stuck;
-        units.unkilled = true;
         units
     };
     let untouched = |what: &str| {
@@ -25157,20 +25199,21 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
         assert_eq!(ended, Ok(None), "{what}: no end record stands");
     };
     let custody = (Some(boot), false);
-    let outlasted = "a unit of the cycle stayed active past the limit; the owner of the unit made-run-1-4-1 did \
-                     not end inside the limit and was sent no kill";
+    let outlasted = "the limit passed and the last listing ahead of it held a unit of the cycle; the unit \
+                     made-run-1-4-1 was asked to stop and reads active behind the limit; its SendSIGKILL was not \
+                     read";
 
-    // The owner's process holds the owner lock for as long as it runs.
+    // The owner's process holds the owner lock for as long as it runs. One manager stands behind every
+    // command: each stop, by its part and by the whole command, sends the unit one request more.
     let owner = locked(state);
-    for what in ["the first stop", "a second stop beside the unit"] {
-        let mut units = listed(true);
+    let mut units = listed(true);
+    for (what, asked) in [("the first stop", 1), ("a second stop beside the unit", 3)] {
         let stop = stopped(&base, held_id(state), &mut units, &mut || tick(), |limit| {
             release(SERIAL, limit)
         });
         assert_eq!(stop, Err(outlasted.to_owned()), "{what}");
-        assert_eq!(units.stopped, [UNIT], "{what}: one stop request");
+        assert_eq!(units.stopped.len(), asked, "{what}: one stop request");
         untouched(what);
-        let mut units = listed(true);
         let exit = stop_run(
             &base,
             &dir,
@@ -25180,12 +25223,12 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
             custody,
         );
         assert_eq!(exit, 1, "{what}: the command's exit");
+        assert_eq!(units.stopped.len(), asked + 1, "{what}: the command's");
         untouched(what);
     }
-    let mut units = listed(true);
     let start = idle_with_room(lifecycle(state).unwrap(), &mut units, &base);
     assert_eq!(start.err(), Some(2), "a start beside the unit");
-    assert_eq!(units.stopped.len(), 0, "a start asks no unit to stop");
+    assert_eq!(units.stopped.len(), 4, "a start asks no unit to stop");
     untouched("a start beside the unit");
 
     let gone = "a stop behind a unit that is no longer listed";
@@ -25218,14 +25261,14 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
     assert_eq!(bound.overrides(), restored, "that stop released the device");
 }
 
-/// A process of an owner's unit that stalls ahead of its claim holds no owner lock. Where it outlasts the stop
-/// of its unit, the launch's words keep the manager from a kill, and at the end of the unit's stop timeouts the
-/// manager gives the unit up: its listing shows the unit as failed, and it holds the unit's control group for as
-/// long as the process runs. The case runs such a process under the stand-in manager, through the stop that it
-/// outlasts and the manager's give-up. For as long as the process runs, the next start is turned away in its
-/// admission and the next stop names the unit, asks it nothing and exits 1. The release of that stop stays with
-/// the owner lock, which this process never took, so the device goes back. Behind the process's end a stop finds
-/// no unit and a start is admitted.
+/// A process of an owner's unit that stalls ahead of its claim holds no owner lock. The case runs such a process
+/// under the stand-in manager, through a stop whose limit lies between the manager's two stop timeouts and the
+/// manager's give-up, which the manager makes by its own clock: its listing then shows the unit as failed, and it
+/// holds the unit's control group for as long as the process runs. While that stands, the next start is turned
+/// away in its admission in words that name the unit as it reads, and the next stop, run once as the whole
+/// command over the bound device, names the unit, sends it no request and exits 1. That stop's release runs and
+/// is not refused at the owner lock, which this process never took, so the binding's record goes and the device
+/// goes back. Behind the process's end a stop finds no unit and a start is admitted.
 #[test]
 fn a_start_and_a_stop_behind_a_unit_that_the_manager_gave_up_with_a_process_left_read_no_clear_host()
  {
@@ -25264,31 +25307,31 @@ fn a_start_and_a_stop_behind_a_unit_that_the_manager_gave_up_with_a_process_left
         ..base.clone()
     };
     let mut clock = clock_us;
-    let limit_us = clock_us().unwrap() + 1_000_000;
+    let limit_us = clock_us().unwrap() + 750_000;
     let outlasted = ended(&quick, held_id(state), &mut manager, (&mut clock, limit_us));
-    let unended = "systemctl stop made-run-1-4-1: systemctl: unfinished at the limit; the owner of the unit \
-                   made-run-1-4-1 did not end inside the limit and was sent no kill";
-    assert_eq!(outlasted, Err(unended.to_owned()), "the stop it outlasts");
-    manager.settled();
     assert_eq!(manager.due, Some(Due::Spared), "the stop timeout's end");
+    let unended = "the stop request of the unit made-run-1-4-1 returned an error (systemctl stop \
+                   made-run-1-4-1: systemctl: unfinished at the limit) and the unit reads deactivating behind \
+                   the limit; its SendSIGKILL reads no";
+    assert_eq!(outlasted, Err(unended.to_owned()), "the stop it outlasts");
+    manager.outwaited();
     assert!(manager.running(), "the process runs behind the give-up");
 
+    let given_up = "failed with a control group and no job";
+    let said = super::said::Deferred::begin();
     let start = idle_with_room(lifecycle(state).unwrap(), &mut manager, &base);
+    let told = super::said::waiting();
+    drop(said);
     assert_eq!(start.err(), Some(2), "a start behind the unit given up");
-    let left = "stop left the unit made-run-1-4-1 running: the service manager gave its stop up and a process \
-                of the unit still runs";
-    let stop = stopped(
-        &base,
-        held_id(state),
-        &mut manager,
-        &mut || tick(),
-        |limit| release(SERIAL, limit),
+    let named = format!("cell: the unit made-run-1-4-1 in state {given_up} is still active\n");
+    let names = told.iter().filter(|line| line.starts_with(&named)).count();
+    assert_eq!(names, 1, "the admission names the unit: {told:?}");
+    assert!(
+        bound.record().is_some(),
+        "a start turned away releases nothing"
     );
-    assert_eq!(
-        stop,
-        Err(left.to_owned()),
-        "a stop behind the unit given up"
-    );
+
+    let said = super::said::Deferred::begin();
     let exit = stop_run(
         &base,
         &dir,
@@ -25297,15 +25340,24 @@ fn a_start_and_a_stop_behind_a_unit_that_the_manager_gave_up_with_a_process_left
         || Ok(release),
         (Some(boot), false),
     );
-    assert_eq!(exit, 1, "that stop's exit");
-    assert_eq!(manager.requests, 1, "neither asks the unit given up");
-    assert_eq!(manager.sent, [libc::SIGTERM], "and neither signals it");
-    assert!(manager.running(), "the process runs behind both");
+    let told = super::said::waiting();
+    drop(said);
+    assert_eq!(exit, 1, "a stop behind the unit given up");
+    let unasked = format!(
+        "cell: the stop request of the unit made-run-1-4-1 was not sent (a unit that reads so is asked \
+         nothing) and the unit reads {given_up} ahead of the limit; its SendSIGKILL was not read"
+    );
+    assert!(told.contains(&unasked), "that stop's words: {told:?}");
+    assert_eq!(manager.requests, 1, "it asks the unit given up nothing");
+    assert_eq!(manager.sent, [libc::SIGTERM], "and signals it nothing");
     assert_eq!(
         bound.record(),
         None,
-        "the release stays with the owner lock"
+        "its release ran: no owner lock is held"
     );
+    let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), restored, "and handed the device back");
+    assert!(manager.running(), "the process runs behind it");
 
     std::fs::write(root.join("end"), "").unwrap();
     assert!(manager.main.wait().unwrap().success(), "its own end");
@@ -25317,38 +25369,47 @@ fn a_start_and_a_stop_behind_a_unit_that_the_manager_gave_up_with_a_process_left
     assert!(start.is_ok(), "a start behind the process's end");
 }
 
-/// An owner that a stop did not end serves on. The case holds the owner lock in the owner's place over a state
-/// directory with the records of a warm open, and runs two stops over one manager whose unit stays listed: each
-/// fails in the words that name the unit and asks the unit once. Behind them `fill` and `check` run by their own
-/// paths against the owner's stand-in: each reaches the owner and ends as it does beside an owner that no stop
-/// touched, fill with its ledger written and check with the result of an open device. Neither reads an ended
-/// owner, and no end record stands.
+/// The paths of `fill` and `check` behind stops that ran into their limit over a unit that stays listed. The
+/// case holds the owner lock in the owner's place over a state directory with the records of a warm open, and
+/// one stand-in for the owner's endpoint stands from ahead of the stops: two stops over one manager each say
+/// what they read of the unit, send it one request and ask the endpoint nothing. Behind them `fill` and `check`
+/// run by their own paths: each connects to the endpoint and ends as it does beside an owner that no stop
+/// touched, fill with its ledger written and check with the result of an open device, and neither reads an ended
+/// owner, since no end record stands. A check with no endpoint that answers fails at its connect: the control.
+/// The endpoint is the connection seam's, so the case shows nothing of an owner's own listener behind a stop.
 #[test]
 fn fill_and_check_behind_stops_that_an_owner_outlasted_reach_the_owner_that_still_serves() {
     use super::units_tests::{Placed, launched_at};
     let cell = Cell::new(Opened::Warm);
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let owner = locked(dir);
+    let mut mem = Mem::new();
     let mut units = Placed::of(vec![(UNIT.to_owned(), Ok(launched_at(held_id(dir))))]);
-    (units.stuck, units.unkilled) = (true, true);
+    units.stuck = true;
     let stride = base.limit_s * 1_000_000 / 16;
     let now = std::cell::Cell::new(0);
     let mut tick = || {
         now.set(now.get() + stride);
         Some(now.get())
     };
-    let outlasted = "a unit of the cycle stayed active past the limit; the owner of the unit made-run-1-4-1 did \
-                     not end inside the limit and was sent no kill";
+    let outlasted = "the limit passed and the last listing ahead of it held a unit of the cycle; the unit \
+                     made-run-1-4-1 was asked to stop and reads active behind the limit; its SendSIGKILL was not \
+                     read";
     for (what, asked) in [("the first stop", 1), ("a second stop", 2)] {
         let stop = stopped(base, held_id(dir), &mut units, &mut tick, |_| (false, None));
         assert_eq!(stop, Err(outlasted.to_owned()), "{what}");
         assert_eq!(units.stopped.len(), asked, "{what}: one request");
     }
     assert_eq!(end_status(dir, 1, base), Ok(None), "no end record");
+    assert_eq!((mem.asked, cell.connects.get()), (0, 0), "the stops");
 
-    let mut mem = Mem::new();
     assert_eq!(cell.fill(&mut mem), 0, "fill behind the stops");
     assert_eq!(cell.connects.get(), 1, "fill reached the owner");
+    let filled = mem.asked;
+    assert!(
+        filled > 0,
+        "fill asked the endpoint that stood ahead of the stops"
+    );
     let (ledger, _) = Book::open(dir, &cell.exercise.header()).unwrap().unwrap();
     assert_eq!(ledger.lines.len(), pattern().acts().len(), "fill's ledger");
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
@@ -25359,10 +25420,127 @@ fn fill_and_check_behind_stops_that_an_owner_outlasted_reach_the_owner_that_stil
         (&Value::Bool(true), &Value::from("Open"))
     );
     assert_eq!(cell.connects.get(), 2, "check reached the owner");
+    assert!(mem.asked > filled, "check asked the same endpoint");
+    let (exit, out) = cell.check(&seen("b1", true), None);
+    assert_ne!(exit, 0, "a check with no endpoint that answers: {out}");
+    assert_eq!(cell.connects.get(), 3, "which fails at its connect");
     assert_eq!(
         end_status(dir, 1, base),
         Ok(None),
         "no end record behind them"
     );
     drop(owner);
+}
+
+/// The units of a start with a service manager of a stated version, or of one that does not read.
+struct Versioned<'a> {
+    units: Spanned<'a>,
+    version: Result<String, String>,
+}
+
+impl Units for Versioned<'_> {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.units.active(prefix, limit_us)
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, super::units::Ran> {
+        self.units.stop(unit, limit_us)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<Option<String>, String> {
+        self.units.launched_over(unit, state, limit_us)
+    }
+}
+
+impl super::units::Runner for Versioned<'_> {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        self.units.run(words)
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        self.units.deadline()
+    }
+
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String> {
+        self.units.shows(unit, state, ordinal, launch)
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        self.version.clone()
+    }
+}
+
+/// A start under a service manager of version 249, and under one whose version does not read, is turned away
+/// ahead of each call of its units but the read of the version, ahead of its bind and of any record: it launches
+/// no unit. Under version 250 the same start submits its unit.
+#[test]
+fn a_start_under_a_service_manager_older_than_250_or_of_no_version_launches_no_unit() {
+    let _quiet = super::binding::spawn_quiet();
+    let unread = Err("systemctl show: exit status: 1".to_owned());
+    let rows = [
+        (Ok("249".to_owned()), (2, 0, 0)),
+        (unread, (1, 0, 0)),
+        (Ok("250".to_owned()), (0, 1, 1)),
+    ];
+    for (version, ended) in rows {
+        let what = format!("{version:?}");
+        let bound = Bound::under(state_scratch(), "vfio-pci");
+        let state = bound.state.as_path();
+        std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+        let mut vars = vars(state);
+        vars.insert("KESTRIKE_CELL_DEVICE".to_owned(), "/dev/nvme7n1".to_owned());
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let exercise = Exercise::read(&var).unwrap();
+        let identity = super::record::identity(&exercise.base, SERIAL, "nvme7n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let manifest = bound.mappings.manifest();
+        let host = bound.binder().host().clone();
+        let boot = host.instance_and_boot().unwrap().1;
+        super::measure::mark(state, &boot).unwrap();
+        let binder = Told(bound.binder(), Ok(None), Steps::default(), Seams::default());
+        let mut units = Versioned {
+            units: Spanned {
+                state,
+                opens: true,
+                held: Vec::new(),
+                ran: Vec::new(),
+                stopped: Vec::new(),
+            },
+            version,
+        };
+        let digest = loaded_digest();
+        let inputs = (&exercise, &manifest, digest.as_str());
+        let clocks = ((Some(1), None, None), true);
+        let held = state_held(state, euid()).unwrap();
+        let before = written(state);
+        let caller = (euid(), &host);
+        let exit =
+            super::commands::launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let listings = units
+            .units
+            .held
+            .iter()
+            .filter(|(call, _)| *call == "active");
+        let came = (exit, units.units.ran.len(), listings.count());
+        assert_eq!(
+            came, ended,
+            "{what}: the exit, the launches and the listings"
+        );
+        if ended.0 != 0 {
+            assert_eq!(units.units.held, [], "{what}: a call of the units");
+            assert_eq!(written(state), before, "{what}: a record");
+        }
+    }
 }

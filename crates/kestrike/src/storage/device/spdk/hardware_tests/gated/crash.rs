@@ -178,7 +178,7 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed, hex, sha256_of};
 use super::super::cell::units::{
-    Live, Stopped, Systemd, Units, ended, loaded_another, ready_state,
+    Live, Ran, Stopped, Systemd, Units, ended, loaded_another, ready_state,
 };
 use super::commands::{demanded, usage};
 use super::hold::Removed;
@@ -5130,8 +5130,8 @@ impl<S: Signals> Units for Killing<'_, S> {
         live
     }
 
-    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
-        self.units.kill(unit, limit_us)?;
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, Ran> {
+        self.units.kill(unit, limit_us).map_err(Ran::Unknown)?;
         self.killed.borrow_mut().units.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
@@ -5145,7 +5145,7 @@ impl<S: Signals> Units for Killing<'_, S> {
         unit: &str,
         state: (u64, u64),
         limit_us: u64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         self.units.launched_over(unit, state, limit_us)
     }
 }

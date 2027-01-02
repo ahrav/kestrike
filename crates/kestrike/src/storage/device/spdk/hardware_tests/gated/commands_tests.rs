@@ -3705,12 +3705,16 @@ impl super::super::cell::units::Units for Shown {
         self.0.clone()
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        unit: &str,
+        _: u64,
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         panic!("a wipe stops no unit: {unit}")
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -4187,13 +4191,17 @@ impl super::super::cell::units::Units for Lingering {
         Ok(live.into_iter().collect())
     }
 
-    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+    fn stop(
+        &mut self,
+        unit: &str,
+        _: u64,
+    ) -> Result<super::super::cell::units::Stopped, super::super::cell::units::Ran> {
         self.stopped.push(unit.to_owned());
         Ok(super::super::cell::units::Stopped::Ended)
     }
 
-    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
-        Ok(())
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<Option<String>, String> {
+        Ok(None)
     }
 }
 
@@ -4215,6 +4223,10 @@ impl super::super::cell::units::Runner for Lingering {
         _: Option<&super::super::cell::inputs::Launch>,
     ) -> Result<bool, String> {
         Ok(unit == self.unit)
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("252".to_owned())
     }
 }
 
