@@ -448,9 +448,11 @@ fn object_of(pairs: Vec<(&str, Value)>) -> Value {
 /// and the receipt. `derive` reads [`REGISTRY`] under `registry`. `run` is a run the caller made for a join, or `None` for the run that
 /// [`shard_run`] reads from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN` of
 /// `environ`. The receipt's `ci` takes `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` from the GitHub run
-/// the shards were held to, `run` where the caller gave one, and from `environ` where no run was
-/// held; it takes `GITHUB_JOB` from `environ`, and holds three nulls beside `host` where the run is
-/// a host run. `environ` is also the
+/// a join held its shards to, which is `run` where the caller gave one, and from `environ` where
+/// the judgment held no shards to a run: a single run, and a join that ends ahead of its shards,
+/// read `environ` under a given GitHub run as well. `ci` takes `GITHUB_JOB` from `environ`, and
+/// holds three nulls beside `host` where the held or the given run is a host run. `environ` is
+/// also the
 /// environment of the listing's Git start, and `directory` the working directory a relative path of
 /// the evidence resolves against.
 ///
@@ -529,8 +531,7 @@ pub fn derive(
         .collect();
     let registry = judged.registry.as_ref().map(|(registry, _)| registry);
     let member = |key: &str| registry.and_then(|registry| registry.get(key)).cloned();
-    let held = judged.run.as_ref().or(run).map(Run::kind);
-    let host = match held {
+    let host = match judged.run.as_ref().or(run).map(Run::kind) {
         Some(RunKind::Host(host)) => Some(host.name().to_owned()),
         _ => None,
     };
@@ -538,7 +539,7 @@ pub fn derive(
         Some(_) => Value::Null,
         None => variable(environ, name).map_or(Value::Null, Value::String),
     };
-    let (id, attempt) = match held {
+    let (id, attempt) = match judged.run.as_ref().map(Run::kind) {
         Some(RunKind::Github { id, attempt }) => (
             Value::String(Text::from(id)),
             Value::String(Text::from(attempt)),

@@ -23,7 +23,7 @@ use crate::judge_tlc::identity::stored;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane::tool::homes;
-use crate::rust_lane::{Lane, PRIVATE};
+use crate::rust_lane::{Lane, PRIVATE, namespaced};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const LAUNCHER: &str = "scripts/tool.sh";
@@ -921,10 +921,12 @@ exec unshare --user --map-root-user --mount /bin/bash -c '
   exit "$code"' bash "$0" "$@"
 "#;
 
+/// `mounting` gives the startup file under which a lane runs in a user and mount namespace of its
+/// own, with a tmpfs at its one tool cache entry, or at `below` behind that entry's name. Where
+/// the host makes no such namespace it returns `None` and says so through [`namespaced`], under
+/// which a row without its body fails where `KESTRIKE_REQUIRE_BODY` requires the body.
 pub(crate) fn mounting(lane: &Lane, below: &str) -> Option<String> {
-    let probe = lane.unshared(&PRIVATE);
-    if probe.code != Some(0) {
-        eprintln!("skipped: no mount in a user namespace: {}", probe.stderr);
+    if !namespaced(&lane.unshared(&PRIVATE)) {
         return None;
     }
     let startup = lane.path("mounting.sh");
@@ -939,11 +941,15 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
     let mounted = " is a mount point, and the lane removes ";
     let fails = |on: &str, program: &str| {
         let real = shell_word(&which(program));
-        format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n")
+        format!(
+            "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$STUB_WORDS\"\n\
+             case \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n"
+        )
     };
     for (program, on, fetched, reason) in [
         ("mount", "/mounted", 0, mounted),
         ("mount", "", 0, mounted),
+        ("mount", ".partial/mounted", 0, mounted),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk", 0, "the lane could not make "),
         (
@@ -960,7 +966,11 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         ),
     ] {
         let lane = Lane::new();
-        let mut inherited = Vec::new();
+        let words = lane.path("words");
+        let mut inherited = vec![(
+            "STUB_WORDS",
+            words.to_str().expect("a scratch path is UTF-8"),
+        )];
         let startup = match program {
             "mount" => match mounting(&lane, on) {
                 Some(startup) => startup,
@@ -990,15 +1000,40 @@ fn a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_comma
         let row = format!("{program} {on}: {}", shown(&lane, &ran.step));
         assert_eq!(ran.step.code, Some(1), "{row}");
         let failure = lane.read("evidence/failure.txt");
-        let found = if program == "mount" {
-            failure.contains(reason)
+        let name = ran.entry.file_name().expect("the entry has a name");
+        let tree = format!("{HOME}/.cache/kestrike-tlc/{}", name.display());
+        if program == "mount" {
+            let resolved = fs::canonicalize(&ran.entry).expect("the cached entry resolves");
+            let staging = if on.starts_with(".partial") {
+                ".partial"
+            } else {
+                ""
+            };
+            let first = format!(
+                "{}{on}{reason}{tree}{staging}; the lane starts nothing of the cached TLC install, ",
+                resolved.display()
+            );
+            assert!(failure.starts_with(&first), "{row}");
         } else {
-            failure.starts_with(reason)
-        };
-        assert!(found, "{row}");
+            assert!(failure.starts_with(reason), "{row}");
+        }
         assert_eq!(ran.calls.len(), fetched, "{row}");
         if program == "mount" {
             assert_eq!(lane.read("root/kept"), "mounted\n", "{row}");
+            assert_eq!(
+                read(&ran.entry.join("tla2tools.jar")),
+                "another jar\n",
+                "{row}"
+            );
+        }
+        if on == "-rf*" {
+            let removed =
+                format!("-rf --one-file-system --preserve-root=all -- {tree} {tree}.partial");
+            let called = read(&words);
+            assert!(
+                called.lines().any(|line| line == removed),
+                "{row}: {called}"
+            );
         }
     }
 }

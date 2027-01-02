@@ -3080,6 +3080,9 @@ tlc_install() {
     || fail "the lane could not read the declared URLs of the TLC tools"
   [[ $jar == https://api.github.com/* ]] \
     || fail "the declared TLA+ tools jar stands at $jar, and the lane sends GH_TOKEN to https://api.github.com/ alone"
+  # The look reads the mount list once for each tree and sees the mounts of that read, by the path `realpath` gives
+  # the tree. A mount made behind the look, and a mount whose path the list spells otherwise than that path, as on
+  # a directory that folds case, are not seen, and the removal then crosses that mount as it did ahead of the look.
   unmounted "$prefix" "$staging"
   rm -rf --one-file-system --preserve-root=all -- "$prefix" "$staging" \
     || fail "the lane could not remove the tool cache entry $prefix ahead of its install"
@@ -3264,7 +3267,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
-  local kind=run console=
+  local kind=run console= clobber=-C
   local -a argv identity=() artifact=() _sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
@@ -3387,16 +3390,21 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  # The console file takes the entry policy of `step`. The lane unlinks a regular file, which keeps its bytes at
-  # any other name, opens the name under `noclobber` where no entry stands and hands the runner that descriptor.
-  # A link or a special entry at the name ends the lane ahead of the runner: the lane writes through no link and
-  # waits on no FIFO.
-  [ -L "$EVIDENCE/quint.txt" ] || [ ! -f "$EVIDENCE/quint.txt" ] \
+  # The console file takes the entry policy of `step` whole. A lane that started under `noclobber` unlinks nothing
+  # and keeps the option. Any other lane unlinks a regular file, which keeps its bytes at any other name, and sets
+  # the option back behind the open. The lane opens the name under `noclobber` where no entry stands and hands the
+  # runner that descriptor. A link or a special entry at the name ends the lane ahead of the runner: the lane
+  # writes through no link and waits on no FIFO that stands at the look. As in `step`, Bash opens a FIFO or a
+  # device that appears at the name between the look and the open.
+  [[ $- == *C* ]] || clobber=+C
+  [ "$clobber" = -C ] || [ -L "$EVIDENCE/quint.txt" ] || [ ! -f "$EVIDENCE/quint.txt" ] \
     || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/quint.txt") 2> /dev/null || :
   if [ ! -e "$EVIDENCE/quint.txt" ] && [ ! -L "$EVIDENCE/quint.txt" ]; then
     set -C
     { exec {console}> "$EVIDENCE/quint.txt"; } 2> /dev/null || console=
-    set +C
+    set "$clobber"
+    [ -n "$console" ] || [ -e "$EVIDENCE/quint.txt" ] || [ -L "$EVIDENCE/quint.txt" ] \
+      || fail "the lane could not create quint.txt in the evidence, where no entry stands"
   fi
   [ -n "$console" ] || fail "the lane could not create quint.txt in the evidence, where an entry stands"
   deadline 600m "${argv[@]}" >&"$console" 2>&1 {console}>&- || code=$?

@@ -108,7 +108,7 @@ esac
 case "$1 $2" in
   "scripts/tool.sh --fresh-build")
     echo tools >> "$STUB_CALLS"
-    [ -z "${STUB_AT_BUILD:-}" ] || eval "$STUB_AT_BUILD"
+    [ -z "${STUB_AT_BUILD:-}" ] || eval "$STUB_AT_BUILD" || exit 1
     printf '%s\n' "$@"
     [ -n "$(ls -A "$3")" ] || echo empty
     [ "${STUB_BUILD:-}" != fails ] || exit 1
@@ -272,7 +272,8 @@ const CONSOLE_BOUND: Duration = Duration::from_secs(30);
 /// The lane opens the runner's console file `quint.txt` anew: it unlinks a regular file, which
 /// keeps its bytes at its other name, and ends ahead of the runner at a link or a FIFO, which it
 /// neither writes through nor waits on. Each entry stands in an evidence directory that is used
-/// again, or appears behind the lane's removal of the earlier records, while the tools build runs.
+/// again, or appears behind the lane's removal of the earlier records, while the tools build runs:
+/// the stand-in of that build ends the build where the line that makes the entry fails.
 /// The runner's exit goes into `quint.exit` behind the open.
 #[test]
 fn the_runner_s_console_file_is_opened_anew_and_through_no_link_and_no_fifo() {
@@ -322,6 +323,87 @@ fn the_runner_s_console_file_is_opened_anew_and_through_no_link_and_no_fifo() {
             }
         }
     }
+}
+
+/// The open of the console file holds to the rest of `step`'s policy. A lane that started under
+/// `noclobber` unlinks no regular file at the name and ends there, and it keeps the option behind
+/// the open: it writes the runner's exit over no file that the runner left at `quint.exit`. A
+/// lane that started without the option has it off again behind the open and writes that exit. A
+/// create that fails where no entry stands is named as that.
+///
+/// Under `noclobber` Bash refuses the redirection of the lane's read of `HEAD` onto the file that
+/// `mktemp` made, so the stand-in `mktemp` of those rows gives a call with no word a name and
+/// makes no file there.
+#[test]
+fn the_console_file_s_open_keeps_the_noclobber_of_the_lane_s_start_and_names_a_failed_create() {
+    let stands = "the lane could not create quint.txt in the evidence, where an entry stands\n";
+    for (noclobber, standing) in [(false, false), (true, false), (true, true)] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        let other = lane.path("other");
+        written(&other, "kept\n");
+        let console = lane.path("evidence/quint.txt");
+        if standing {
+            fs::hard_link(&other, &console).expect("the second name");
+        }
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command
+            .env("STUB_RUNNER", "3")
+            .env("STUB_SOURCE", lane.path("evidence/quint.exit"));
+        if noclobber {
+            let real = shell_word(&which("mktemp"));
+            let unmade =
+                format!("#!/bin/bash\n[ \"$#\" -ne 0 ] || exec {real} -u\nexec {real} \"$@\"\n");
+            executable(&lane.bin().join("mktemp"), &unmade);
+            let startup = lane.path("noclobber.sh");
+            written(&startup, "set -C\n");
+            command.env("BASH_ENV", &startup);
+        }
+        let step = lane.run(command);
+        let row = format!(
+            "noclobber {noclobber}, standing {standing}: {}",
+            shown(&step)
+        );
+        assert_eq!(step.code, Some(1), "{row}");
+        let failure = lane.read("evidence/failure.txt");
+        if standing {
+            assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
+            assert_eq!(failure, stands, "{row}");
+            assert_eq!(read(&console), "kept\n", "{row}");
+            let entry = fs::symlink_metadata(&console).expect("the console file's entry");
+            assert!(entry.is_file() && entry.nlink() == 2, "{row}");
+            continue;
+        }
+        assert_eq!(calls(&lane), REACHED, "{row}");
+        assert!(read(&console).starts_with("replay tools: "), "{row}");
+        if noclobber {
+            assert_eq!(lane.read("evidence/quint.exit"), "", "{row}");
+            assert!(
+                failure.starts_with("rust-lane.sh failed at line "),
+                "{row}: {failure}"
+            );
+        } else {
+            assert_eq!(lane.read("evidence/quint.exit"), "3\n", "{row}");
+            assert_eq!(failure, "Quint shard 1's runner exited 3\n", "{row}");
+        }
+    }
+    if root() {
+        return;
+    }
+    let lane = Lane::new();
+    let checkout = rooted(&lane, true);
+    let evidence = lane.path("evidence");
+    let mut command = quint(&lane, &checkout, &["quint", "1"]);
+    let closes = r#": > "$EVIDENCE/quint.argv" && chmod a-w "$EVIDENCE""#;
+    command.env("STUB_AT_BUILD", closes);
+    let step = lane.run(command);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\ntools\n", "{}", shown(&step));
+    let named =
+        "::error::the lane could not create quint.txt in the evidence, where no entry stands\n";
+    assert!(step.stdout.contains(named), "{}", shown(&step));
+    assert!(absent(&evidence.join("quint.txt")), "{}", shown(&step));
 }
 
 /// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's,
@@ -1015,6 +1097,7 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
     for (program, on, fetched, reason) in [
         ("mount", "/mounted", 0, mounted),
         ("mount", "", 0, mounted),
+        ("mount", ".partial/mounted", 0, mounted),
         ("rm", "-rf*", 0, removal),
         ("mkdir", "*.partial/jdk*", 0, "the lane could not make "),
         ("cp", "verification/*", 4, staged),
@@ -1034,6 +1117,8 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         let kept = cached(Some("java"), "none");
         executable(&kept.lane.bin().join("curl"), FETCHED);
         executable(&kept.lane.bin().join("tar"), UNPACKED);
+        let resolved = fs::canonicalize(&kept.entry).expect("the cached entry resolves");
+        let words = kept.lane.path("words");
         let mut startup = None;
         if program == "mount" {
             fs::remove_dir_all(kept.lane.path("home/.cache/kestrike-tlc"))
@@ -1044,21 +1129,30 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
             }
         } else {
             let real = shell_word(&which(program));
-            let fails =
-                format!("#!/bin/bash\ncase \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n");
+            let fails = format!(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$STUB_WORDS\"\n\
+                 case \"$*\" in {on}) exit 1 ;; esac\nexec {real} \"$@\"\n"
+            );
             executable(&kept.lane.bin().join(program), &fails);
         }
-        let inherited: Vec<(&str, &str)> = startup.iter().map(|at| ("BASH_ENV", &**at)).collect();
+        let mut inherited: Vec<(&str, &str)> =
+            startup.iter().map(|at| ("BASH_ENV", &**at)).collect();
+        inherited.push(("STUB_WORDS", utf8(&words)));
         let (step, _) = kept.run_under("quinttools", &inherited);
         let row = format!("{program} {on}: {}", shown(&step));
         assert_eq!(step.code, Some(1), "{row}");
         let failure = kept.lane.read("evidence/failure.txt");
-        let found = if program == "mount" {
-            failure.contains(reason)
+        if program == "mount" {
+            let tree = if on.starts_with(".partial") {
+                partial(&kept.entry)
+            } else {
+                kept.entry.clone()
+            };
+            let first = format!("{}{on}{reason}{}; ", resolved.display(), tree.display());
+            assert!(failure.starts_with(&first), "{row}: {failure}");
         } else {
-            failure.starts_with(reason)
-        };
-        assert!(found, "{row}: {failure}");
+            assert!(failure.starts_with(reason), "{row}: {failure}");
+        }
         assert!(
             failure.contains("; the lane starts nothing of the cached Quint install, "),
             "{row}: {failure}"
@@ -1066,8 +1160,28 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         assert_eq!(calls(&kept.lane), "curl\n".repeat(fetched), "{row}");
         if startup.is_some() {
             assert_eq!(read(&kept.root.join("kept")), "mounted\n", "{row}");
+            assert!(kept.entry.join("jdk/bin/java").is_file(), "{row}");
+        }
+        if on == "-rf*" {
+            let removed = format!(
+                "-rf --one-file-system --preserve-root=all -- {} {}",
+                kept.entry.display(),
+                partial(&kept.entry).display()
+            );
+            let called = read(&words);
+            assert!(
+                called.lines().any(|line| line == removed),
+                "{row}: {called}"
+            );
         }
     }
+}
+
+/// The staging directory of a tool cache entry: the entry's name with `.partial` behind it.
+fn partial(entry: &Path) -> PathBuf {
+    let mut name = entry.as_os_str().to_owned();
+    name.push(".partial");
+    PathBuf::from(name)
 }
 
 /// The TLC tool cache entry that [`TLC_DECLARATION`] names, below the scratch directory.
@@ -1109,16 +1223,24 @@ fn removing(lane: &Lane, tree: usize) -> (String, PathBuf, &'static str, Command
     }
 }
 
-/// The lane checks each tree it removes by name for a mount ahead of the removal. The stand-in
-/// `realpath` answers the check's question for the tree with `/proc`, which is a mount point
+/// The lane checks each tree it removes by name for a mount ahead of the removal: the runner's
+/// earlier output, and the entry and the staging directory of each of the two tool caches. The
+/// stand-in `realpath` answers the check's question for the tree with `/proc`, which is a mount point
 /// wherever the mount list reads, so the check finds a mount at the tree on a host that makes no
-/// mount namespace. The lane ends at the mount's line, the entry under the tree stands, and the
-/// stand-in `rm`, which records its words, is started for no such tree.
+/// mount namespace. The lane ends at the mount's line, which names the tree. The entry `kept`
+/// stands: under the tree, or under the cache entry where the tree is that entry's staging
+/// directory, so a lane that looks at the staging directory behind the entry's removal fails the
+/// row. The stand-in `rm`, which records its words, is started for no such tree.
 #[test]
 fn a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree() {
-    for tree in 0..3 {
+    for (tree, staging) in TREES_REMOVED {
         let lane = Lane::new();
-        let (below, named, reached, mut command) = removing(&lane, tree);
+        let (below, entry, reached, mut command) = removing(&lane, tree);
+        let named = if staging {
+            partial(&entry)
+        } else {
+            entry.clone()
+        };
         let kept = lane.path(&format!("{below}/kept"));
         written(&kept, "kept\n");
         let real = shell_word(&which("realpath"));
@@ -1136,7 +1258,7 @@ fn a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree(
             .env("STUB_MOUNTED", &named)
             .env("STUB_REMOVALS", lane.path("removals"));
         let step = lane.run(command);
-        let row = format!("{below}: {}", shown(&step));
+        let row = format!("{}: {}", named.display(), shown(&step));
         assert_eq!(step.code, Some(1), "{row}");
         assert_eq!(read(&kept), "kept\n", "{row}");
         assert_eq!(calls(&lane), reached, "{row}");
@@ -1146,7 +1268,9 @@ fn a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree(
             named.display()
         );
         assert!(
-            failure.starts_with("/proc") && failure.ends_with(&removes),
+            failure.starts_with("/proc")
+                && failure.ends_with(&removes)
+                && failure.lines().count() == 1,
             "{row}: {failure}"
         );
         let removals = if absent(&lane.path("removals")) {
@@ -1154,26 +1278,67 @@ fn a_quint_lane_ends_at_a_mount_its_check_finds_ahead_of_each_removal_of_a_tree(
         } else {
             lane.read("removals")
         };
-        let named = named.to_str().expect("a scratch path is UTF-8");
-        assert!(removals.lines().all(|word| word != named), "{row}");
+        let trees = [partial(&entry), entry];
+        let removed = removals
+            .lines()
+            .any(|word| trees.iter().any(|tree| Path::new(word) == tree));
+        assert!(!removed, "{row}: {removals}");
     }
 }
 
+/// The five trees the Quint lane removes by name, each as its number for [`removing`] and whether
+/// the tree is the staging directory of that number's tool cache entry.
+const TREES_REMOVED: [(usize, bool); 5] =
+    [(0, false), (1, false), (2, false), (1, true), (2, true)];
+
 /// `rm --one-file-system` enters a bind mount of the tree's own file system and empties it. The lane
 /// ends at such a mount below each tree it removes by name, and the file behind the mount keeps
-/// its bytes. Where the host makes no user and mount namespace or turns the mount down,
-/// [`Lane::mount_kept`] says that the body did not run, and the case starts no further row.
+/// its bytes. The entry `kept` stands as in the case above, so a mount below a staging directory
+/// alone ends the lane ahead of the cache entry's removal too. Where the host makes no user and
+/// mount namespace or turns the mount down, [`Lane::mount_kept`] says that the body did not run,
+/// and the case starts no further row.
 #[test]
 fn a_quint_lane_ends_ahead_of_the_removal_of_a_tree_that_holds_a_mount() {
-    for tree in 0..3 {
+    for (tree, staging) in TREES_REMOVED {
         let lane = Lane::new();
-        let (below, named, _, command) = removing(&lane, tree);
-        let held = format!("{below}/held");
+        let (below, entry, _, command) = removing(&lane, tree);
+        let kept = lane.path(&format!("{below}/kept"));
+        written(&kept, "kept\n");
+        let (held, named) = if staging {
+            (format!("{below}.partial/held"), partial(&entry))
+        } else {
+            (format!("{below}/held"), entry)
+        };
         let step = lane.run(lane.over_mount(&command, &held));
         if !lane.mount_kept(&step, "evidence", &held, &named) {
             return;
         }
+        assert_eq!(read(&kept), "kept\n", "{held}: {step:?}");
     }
+}
+
+/// The removal of the runner's earlier output keeps `--one-file-system` and `--preserve-root=all`
+/// behind the look, for a mount that the look does not find. The stand-in `rm` records the words
+/// of each call on a line, and a lane with no mount below the tree calls the removal with both.
+#[test]
+fn the_removal_of_the_runner_s_earlier_output_keeps_both_options_behind_the_look() {
+    let lane = Lane::new();
+    let (below, named, _, mut command) = removing(&lane, 0);
+    written(&lane.path(&format!("{below}/results.json")), "earlier\n");
+    let real = shell_word(&which("rm"));
+    let records =
+        format!("#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$STUB_REMOVALS\"\nexec {real} \"$@\"\n");
+    executable(&lane.bin().join("rm"), &records);
+    command.env("STUB_REMOVALS", lane.path("removals"));
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert!(absent(&lane.path(&format!("{below}/results.json"))));
+    let removed = format!(
+        "-rf --one-file-system --preserve-root=all -- {}",
+        named.display()
+    );
+    let called = lane.read("removals");
+    assert!(called.lines().any(|line| line == removed), "{called}");
 }
 
 #[test]

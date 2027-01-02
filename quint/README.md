@@ -638,7 +638,11 @@ token where the Cargo home holds one. A run that ends at one of those checks
 removes none of these entries; the refusal of an `EVIDENCE` that holds
 `shards` replaces `failure.txt` alone. A run whose `rm` fails on one of the
 files ends there with every other file of the list that `rm` could unlink
-removed and the directory `quint` in place. Every other file of an earlier
+removed and the directory `quint` in place. A run whose look finds a mount
+at the directory `quint` or below it ends with
+`<mount point> is a mount point, and the lane removes <tree>`, with the
+files of the list removed and the directory kept as it stands. Every other
+file of an earlier
 run, the runner's log `quint.txt`, the step logs and the identity records
 among them, stays until the step that writes it runs again, so a run that
 ends early leaves them beside its `failure.txt`.

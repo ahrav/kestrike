@@ -786,6 +786,50 @@ fn a_join_s_receipt_names_the_given_run_under_an_environment_of_another_run() {
     assert_eq!(reason, precisely);
 }
 
+/// A judgment that held no shards to a run names the environment's run in the receipt's `ci`,
+/// under a given GitHub run as well: a single run, whose judge takes no run, and a join that is
+/// refused at the registry, ahead of its shards.
+#[test]
+fn a_judgment_that_held_no_shards_to_a_run_names_the_environment_s_run_under_a_given_one() {
+    let mut refused = joined(GITHUB);
+    let ours = refused.environ.len() - 2;
+    refused.environ.truncate(ours);
+    fs::remove_file(refused.scratch.0.join(format!("top/{REGISTRY}")))
+        .expect("the registry leaves");
+    let call = Call {
+        run: Some(run_of(GITHUB)),
+        ..Call::plain()
+    };
+    let mut named = Vec::new();
+    for (mut built, refusal) in [(single(), None), (refused, Some("unreadable "))] {
+        for (name, value) in [
+            ("GITHUB_RUN_ID", "7"),
+            ("GITHUB_RUN_ATTEMPT", "1"),
+            ("GITHUB_JOB", "quint"),
+        ] {
+            built.environ.push((name.into(), value.into()));
+        }
+        let (report, receipt) = call.derived(&built);
+        let verdict = string(get(&report, "verdict"));
+        match refusal {
+            None => assert_eq!(verdict, "credited"),
+            Some(lead) => {
+                assert_eq!(verdict, "tool failure");
+                let reason = string(get(&report, "reason"));
+                assert!(
+                    reason.starts_with(lead) && reason.contains(REGISTRY),
+                    "{reason}"
+                );
+                assert!(report.get("shards").is_none());
+            }
+        }
+        assert!(receipt.get("host").is_none());
+        named.push(json::line(get(&receipt, "ci")));
+    }
+    let environment = r#"{"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "quint"}"#;
+    assert_eq!(named, [environment; 2]);
+}
+
 /// Each refusal keeps its code, its reason and its completion, and an error of another class is
 /// malformed evidence or an unreadable input.
 #[test]
