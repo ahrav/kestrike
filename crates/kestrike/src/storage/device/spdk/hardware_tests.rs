@@ -922,8 +922,8 @@ fn address(bdf: &str) -> PciAddress {
 /// whose last component is not `mappings` is refused ahead of the read, as [`locked_at`] refuses it: its case
 /// acts on this record ahead of the lock, and the lock reads no other entry of its directory.
 /// The instance and the boot are read as the attach reads them (`Host::shown_instance_and_boot`), which gives
-/// none where a mount covers an identifier: a case on such a host ends here, and none passes this check to be
-/// refused as stale at its attach.
+/// none where a mount covers an identifier: a case on such a host ends here. The check holds this one read:
+/// the attach reads the two again, and a record that is stale by then is refused there.
 #[cfg(test)]
 fn mapped() -> Mappings {
     let path =
@@ -4163,7 +4163,8 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
     use crate::failover::identity::Incarnation;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
-    let (instance, _) = host.instance_and_boot().unwrap();
+    // The instance as the attach reads it: none where a mount covers the identifier.
+    let (instance, _) = host.shown_instance_and_boot().unwrap();
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
     let az = metadata
         .get("placement/availability-zone")
@@ -4268,7 +4269,8 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 ///
 /// # Panics
 ///
-/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read, and
+/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read or
+/// stands under a mount, and
 /// mappings that do not read or record no volume, panic here ahead of `connect` as they would in
 /// [`recorded`] behind it.
 #[cfg(test)]
@@ -4301,7 +4303,8 @@ fn recorded_as<M: crate::bind::Metadata>(
             ));
         }
         let named = signed.fields();
-        let (instance, _) = host.instance_and_boot().unwrap();
+        // The instance as the attach reads it: none where a mount covers the identifier.
+        let (instance, _) = host.shown_instance_and_boot().unwrap();
         if named.instance != instance {
             return Err(format!(
                 "the state directory's assignment names the instance {}, and this host is the instance \
