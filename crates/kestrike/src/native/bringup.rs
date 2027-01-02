@@ -48,7 +48,10 @@
 //!   of the burst's hand-back, where the body handed its transport back;
 //!   ahead of the caller's stop, where the body handed the port back
 //!   itself or a stage behind the caller's attach refused; and ahead of
-//!   the port's stop stage, where no caller's stage attached. Every stage
+//!   the port's stop stage, where no caller's stage attached. Where a body
+//!   began the deadline itself, ahead of a stop of the port that it makes
+//!   ahead of its return, the release begins none and goes on under that
+//!   one. Every stage
 //!   from there through the checkpoint of
 //!   the environment's finish stands under it, the port's stop among
 //!   them: where one does not return, the watchdog asks the supervisor to
@@ -59,7 +62,10 @@
 //!   the deadline. The gate is a read of the clock ahead of a stage and no
 //!   entry into it: a call it admitted runs to its return. A
 //!   stop that a body makes of a port it took back itself stands ahead of
-//!   the release, under no deadline. A start of several owners reserves
+//!   the release, under no deadline, unless the body began the release's
+//!   deadline ahead of it ([`Teardown::begin`]), as the hosted client's
+//!   body does ahead of its burst's hand-back, whose settling of a frame
+//!   set aside stops the port. A start of several owners reserves
 //!   no worker: it arms its watchdog where it takes one, behind its stops.
 //! - Every exit behind the teardown watchdog's arming reads the deadline.
 //!   A release that runs to its end reads it at the environment's finish,
@@ -301,6 +307,7 @@
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
 //! the one coordinator runs without native environment state.
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -1042,6 +1049,8 @@ pub struct Dataplane<'b, 'e, P: Platform> {
     pub startup: StartupReport,
     /// The budget the stages charged, for the endpoint's own state.
     pub budget: &'b mut EngineBudget,
+    /// The start's teardown watchdog, for a body that makes a stop of the port ahead of its return ([`Teardown::begin`]); `None` for a start of several owners, which reserves no worker.
+    pub(crate) teardown: Option<&'b Teardown>,
 }
 
 /// What the body hands back for the release.
@@ -1058,6 +1067,36 @@ pub enum Returned<'b, 'e> {
     /// whose proof the body took holds the release at
     /// [`ReleaseStage::PortStop`], and the release makes no stop of it.
     Port(EnaPort<'e>),
+}
+
+/// The teardown watchdog of a start between its reservation and its release, as the start's body is lent it. THE RELEASE BEGINS WHERE THE START ENDS: the release begins the deadline behind the body's return, ahead of its own first stage. NO STOP OF THE PORT STANDS OUTSIDE THE DEADLINE for a body that begins it first: a body that makes a stop of the port ahead of its return, as the hosted client's does where the burst it takes its port back from settles a frame set aside, begins the deadline itself, ahead of that stop, and the release goes on under that one deadline. The hosted client's body begins it as well where an unwind passes its frame, ahead of the drop of the burst that the frame holds, which stops a started port. A driver that does not return from such a stop is so asked about at the deadline, and an unwind out of the body behind the begin makes the final checkpoint where this value drops, behind the body's frames and the port they held.
+pub(crate) struct Teardown {
+    reserved: Cell<Option<Reserved>>,
+    begun: Cell<Option<Watch>>,
+}
+
+impl Teardown {
+    fn over(watch: Reserved) -> Self {
+        Self {
+            reserved: Cell::new(Some(watch)),
+            begun: Cell::new(None),
+        }
+    }
+
+    /// Begins the deadline where it has not begun, by [`Reserved::begin`], a stamp of the clock that allocates nothing. A later call does nothing.
+    pub(crate) fn begin(&self) {
+        if let Some(watch) = self.reserved.take() {
+            self.begun.set(Some(Watch::begin(watch)));
+        }
+    }
+
+    /// The release's watchdog, taken once: the one whose deadline the body began, or begun here.
+    fn watch(&self) -> Watch {
+        self.begin();
+        let begun = self.begun.take();
+        // `begin` leaves the watchdog in the place of the worker it takes, and the release takes it here, once.
+        begun.unwrap_or_else(|| unreachable!("a teardown holds its worker or its watchdog"))
+    }
 }
 
 /// One method for each acquisition and release, in the order [`run`] calls
@@ -2516,6 +2555,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     registration: &registration,
                     budget,
                 };
+                let teardown = Teardown::over(watch);
                 let (outcome, port::Left(returned)) = port::lent(
                     self.stages,
                     config,
@@ -2523,13 +2563,14 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     &rig,
                     port,
                     over,
+                    Some(&teardown),
                     &mut self.ran,
                     caller,
                     C::completed,
                     body,
                     |_, _, returned| port::Left(returned),
                 );
-                let watchdog = Watch::begin(watch);
+                let watchdog = teardown.watch();
                 let port = port::port_of(self.stages, &mut self.ran, returned);
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);

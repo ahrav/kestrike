@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{
     Cause, Dataplane, DataplaneConfig, Pools, Refused, ReleaseStage, Returned, Stage, Stages,
-    StartError,
+    StartError, Teardown,
 };
 use crate::bind::Mappings;
 use crate::native::burst::{BurstRefusal, Port, Unproven};
@@ -163,7 +163,7 @@ pub(super) struct Over<'b, 'r, P: Platform> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the stages' own arguments, the caller with its listener and the body"
+    reason = "the stages' own arguments, the start's teardown watchdog, the caller with its listener and the body"
 )]
 pub(super) fn lent<'b, 'e, P, S, C, E, B, O, R>(
     stages: &mut S,
@@ -172,6 +172,7 @@ pub(super) fn lent<'b, 'e, P, S, C, E, B, O, R>(
     rig: &'b Rig<'_, '_>,
     port: EnaPort<'e>,
     over: Over<'b, '_, P>,
+    teardown: Option<&'b Teardown>,
     ran: &mut Vec<ReleaseStage>,
     caller: &'b mut C,
     told: fn(&mut C, Stage),
@@ -219,6 +220,7 @@ where
         pools,
         startup: rig.startup.clone(),
         budget,
+        teardown,
     };
     let (returned, value) = body(dataplane, caller);
     (Ok(value), back(stages, ran, returned))

@@ -42,7 +42,7 @@ fn stood_in_its_driver(plant: Plant, ahead: &[ReleaseStage]) -> Left {
         let mut process = Process::new();
         process.supervisor = given;
         let script = Rc::clone(&process.script);
-        *process.script.in_stop.borrow_mut() = Some(Box::new(move || {
+        *process.script.in_stop.borrow_mut() = Some(Box::new(move |_: &Script| {
             // The stop stands in its driver from here until the case lets it go.
             let memory = script.memory.borrow().clone();
             let memory = memory.expect("the start mapped its arena");

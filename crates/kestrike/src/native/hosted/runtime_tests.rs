@@ -5252,6 +5252,171 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
 }
 
+const HELD_BACK: &str = concat!(
+    "native::hosted::runtime_tests::",
+    "a_hosted_stop_whose_hand_back_stands_in_its_driver_is_contained_at_the_teardown_s_deadline",
+);
+
+/// NO STOP OF THE PORT STANDS OUTSIDE THE DEADLINE: a hosted stop whose burst gives its port back with a frame set aside, and whose port's driver does not return from the stop that settles that frame. The start runs on the public start's own path and lends its driver the port's own burst, over a wired port that takes no frame and reports the first it is offered as one its device may hold. A get's frame reaches the port's prepare and is held there, inside its turn, until a stop on another thread has closed admission; the burst then sets the frame aside, and the loop, which finds admission closed, begins no recovery. The body closes its driver and has the burst hand its port back, which stops the port to settle the frame, and the scripted driver stands in that stop for the life of the case's child. At its call the driver reads the teardown's deadline running, so the deadline began ahead of the hand-back. The hold then passes the scripted clock, the watchdog asks the supervisor on its own thread, and the stop returns its contained report on that notice, with no release, while the driver still stands in its stop.
+///
+/// The body runs in a child of its own under a bound of 120 seconds, which ends the driver's thread with it. The case rejects a body that takes its port back ahead of the begin of the teardown's deadline: the driver then reads no deadline begun, nothing asks while it stands in its stop, and the stop waits on the polling thread with no bound.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_hosted_stop_whose_hand_back_stands_in_its_driver_is_contained_at_the_teardown_s_deadline() {
+    use bringup_tests::{Plant as Planted, Watched};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    run_in_scratch(HELD_BACK, Duration::from_secs(120), || {
+        let bound = Bound::new("held-back");
+        // What the driver reads of the teardown's deadline at the call of its stop; that the get's frame stands at the port's prepare; and the case's word that admission is closed.
+        let (stands, stood) = mpsc::channel();
+        let (offers, offered) = mpsc::channel();
+        let (closes, closed) = mpsc::channel::<()>();
+        let started = hosted_public_start(bound.config(), process_latch(), move |script, _| {
+            script.plant.set(Some(Planted::HeldStop));
+            let held = move |_: &[*mut sys::rte_mbuf]| {
+                let _ = offers.send(());
+                let _ = closed.recv_timeout(PROMPT);
+            };
+            let wire = MockPort {
+                accept: 0,
+                uncertain: true,
+                probe: Some(Box::new(held)),
+                ..MockPort::open()
+            };
+            *script.wire.borrow_mut() = Some(Rc::new(RefCell::new(wire)));
+            *script.in_stop.borrow_mut() = Some(Box::new(move |script: &Script| {
+                let watched = script.watched();
+                let _ = stands.send(watched);
+                if watched == Watched::Running {
+                    // The deadline passes with the stop in its driver, and the watchdog's worker publishes the expiry and asks.
+                    let clock = script.deadline.borrow();
+                    let passed = clock.as_ref().is_some_and(|clock| clock.pass());
+                    assert!(passed, "the deadline passed inside the hand-back's stop");
+                }
+                // The driver stands in its stop for the life of the case's child.
+                loop {
+                    thread::park();
+                }
+            }));
+            Box::new(|_| {})
+        });
+        let runtime = started.expect("the start comes up over the wired port");
+        let handle = runtime.handle();
+        let submitted = handle.get(KEY, 0, handle.now_us() + FAR_US);
+        let ticket = submitted.expect("the table takes the get").ticket;
+        (offered.recv_timeout(PROMPT)).expect("the get's frame reached the port's prepare");
+        // The polling thread stands inside the turn that offers the frame, so this stop closes admission inside that turn.
+        let stopping = thread::spawn(move || runtime.stop());
+        let began = Instant::now();
+        while !matches!(handle.lend(), Err(refused) if refused.cause == Refusal::Stopped) {
+            assert!(began.elapsed() < PROMPT, "the stop closes admission");
+            thread::sleep(Duration::from_micros(200));
+        }
+        closes
+            .send(())
+            .expect("the prepare waits for the case's word");
+        let watched = stood.recv_timeout(PROMPT);
+        assert_eq!(
+            watched,
+            Ok(Watched::Running),
+            "the hand-back's settling stop reached the driver, which reads the teardown's deadline running"
+        );
+        let began = Instant::now();
+        while !stopping.is_finished() {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the stop returns on the watchdog's notice while the driver stands in its stop"
+            );
+            thread::sleep(Duration::from_micros(200));
+        }
+        let contained = StopReport {
+            outcome: Outcome::Contained,
+            release: None,
+        };
+        let report = stopping.join().expect("the stop returned");
+        assert_eq!(report, contained, "the stop's report on the notice");
+        // The get has its terminal, which is the driver's own to choose behind the frame set aside.
+        let _terminal = done(handle.take(ticket));
+        assert!(bound.held(), "the held thread keeps the lock");
+    });
+}
+
+const UNWOUND_STOP: &str = concat!(
+    "native::hosted::runtime_tests::",
+    "an_unwind_between_two_turns_whose_port_stands_in_its_driver_is_contained_at_the_teardown_s_deadline",
+);
+
+/// NO STOP OF THE PORT STANDS OUTSIDE THE DEADLINE, under an unwind as at the hand-back: a hosted body that unwinds between two turns drops its burst in its own frame, and the started port stops at that drop. The start runs on the public start's own path and lends its driver the port's own burst, over a wired port. Behind the start's return the work between two turns panics, and the scripted driver stands in the stop that the port's drop makes, for the life of the case's child. At its call the driver reads the teardown's deadline running, so the deadline began ahead of the drop. The hold then passes the scripted clock, the watchdog asks the supervisor on its own thread, and a stop of the runtime returns its contained report on that notice, with no release, while the driver still stands in its stop.
+///
+/// The body runs in a child of its own under a bound of 120 seconds, which ends the driver's thread with it. The case rejects a body whose unwind drops its burst with no deadline begun: the driver then reads no deadline, nothing asks while it stands in its stop, and the stop waits on the polling thread with no bound.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_unwind_between_two_turns_whose_port_stands_in_its_driver_is_contained_at_the_teardown_s_deadline()
+ {
+    use bringup_tests::{Plant as Planted, Watched};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    run_in_scratch(UNWOUND_STOP, Duration::from_secs(120), || {
+        let bound = Bound::new("unwound-stop");
+        // What the driver reads of the teardown's deadline at the call of its stop.
+        let (stands, stood) = mpsc::channel();
+        let unwinds = Unwinds::default();
+        let hook = unwinds.hook();
+        let started = hosted_public_start(bound.config(), process_latch(), move |script, _| {
+            script.plant.set(Some(Planted::HeldStop));
+            *script.wire.borrow_mut() = Some(Rc::new(RefCell::new(MockPort::open())));
+            *script.in_stop.borrow_mut() = Some(Box::new(move |script: &Script| {
+                let watched = script.watched();
+                let _ = stands.send(watched);
+                if watched == Watched::Running {
+                    // The deadline passes with the stop in its driver, and the watchdog's worker publishes the expiry and asks.
+                    let clock = script.deadline.borrow();
+                    let passed = clock.as_ref().is_some_and(|clock| clock.pass());
+                    assert!(passed, "the deadline passed inside the drop's stop");
+                }
+                // The driver stands in its stop for the life of the case's child.
+                loop {
+                    thread::park();
+                }
+            }));
+            Box::new(hook)
+        });
+        // The arm stands behind the start's return, as where [`unwinding`] arms its hook.
+        unwinds.arm();
+        let runtime = started.expect("the start comes up over the wired port");
+        unwinds.reached();
+        let watched = stood.recv_timeout(PROMPT);
+        assert_eq!(
+            watched,
+            Ok(Watched::Running),
+            "the drop of the burst that the unwind left reached the port's driver, which reads the teardown's deadline running"
+        );
+        let stopping = thread::spawn(move || runtime.stop());
+        let began = Instant::now();
+        while !stopping.is_finished() {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the stop returns on the watchdog's notice while the driver stands in its stop"
+            );
+            thread::sleep(Duration::from_micros(200));
+        }
+        let contained = StopReport {
+            outcome: Outcome::Contained,
+            release: None,
+        };
+        let report = stopping.join().expect("the stop returned");
+        assert_eq!(report, contained, "the stop's report on the notice");
+        assert!(bound.held(), "the held thread keeps the lock");
+    });
+}
+
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer. The one step that sends the INVALIDATE is read by its trail: the link took the put's frame, the cleanup ran, and the link took the INVALIDATE, in that order and inside that one turn.
 ///
 /// The case rejects a loan whose poll leaves the cleanup to the reclaim behind the turn: each poll then takes the buffer that reclaim returned, each offer of the INVALIDATE finds it out, and no INVALIDATE leaves while the put sends. It rejects a purge that leaves in a later turn whose poll used no header, whose trail holds no frame of the put ahead of the cleanup.

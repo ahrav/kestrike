@@ -243,6 +243,7 @@ impl<'e, 't, S> Raised<'e, 't, S> {
             &self.rig,
             port,
             over,
+            None,
             &mut Vec::new(),
             beside,
             |_, _| {},

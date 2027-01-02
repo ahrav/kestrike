@@ -240,6 +240,8 @@ pub(super) enum Plant {
     /// The caller's stop refuses, and the driver's stop fails where the
     /// port, dropped unstopped behind that refusal, stops itself.
     UnprovenDrop,
+    /// The port's driver does not return from its stop until the case's hold returns ([`Script::in_stop`]), and the script moves no clock there: the hold is given the script, reads what the stop finds of the teardown's deadline and moves the clock itself.
+    HeldStop,
     /// The port's driver does not return from its stop until the case lets it go ([`Script::in_stop`]), and the scripted clock passes the teardown watchdog's deadline inside that stop, where a watchdog stands by then.
     StalledStop,
     /// The caller's stop refuses, and the port's driver, which the port's drop then stops, stays in that stop as under [`Plant::StalledStop`], with the scripted clock passed inside it where a watchdog's deadline runs by then.
@@ -369,6 +371,9 @@ impl Steps {
 
 pub(super) type Watch = Box<dyn Fn(Step)>;
 
+/// A case's hold of the scripted port's driver inside its stop ([`Script::in_stop`]).
+pub(super) type InStop = Box<dyn FnMut(&Script)>;
+
 /// A weak reference to a watchdog's locked state and its condvar ([`watchdog::Shared`]).
 type WatchdogState = std::sync::Weak<(Mutex<watchdog::State>, Condvar)>;
 
@@ -438,7 +443,7 @@ pub(super) struct Script {
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
     /// The scripted clock of the teardown watchdog of the start in hand. It stands still unless the start's plant moves it: under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::CrossAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
-    deadline: RefCell<Option<watchdog_tests::Scripted>>,
+    pub(super) deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
     volume: Cell<bool>,
@@ -446,8 +451,8 @@ pub(super) struct Script {
     allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
-    /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`] and [`Plant::StalledDrop`], on the thread that stops the port: the driver answers once the hold returns.
-    pub(super) in_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`], [`Plant::StalledDrop`] and [`Plant::HeldStop`], on the thread that stops the port, with the script in hand: the driver answers once the hold returns.
+    pub(super) in_stop: RefCell<Option<InStop>>,
     /// The state of the teardown watchdog whose worker the stages reserved for the start in hand, which each scripted stop reads at its own call. A weak reference, so the script keeps no watchdog's state alive and counts as no holder of it. A reservation that failed leaves none.
     watchdog: RefCell<Option<WatchdogState>>,
     /// The stops the script was called for, in order, each with what it read of the teardown watchdog at its own call.
@@ -509,7 +514,7 @@ impl Script {
     }
 
     /// The teardown watchdog of the start in hand as its own state reads now. The two reads take the state's lock one after the other, in this order: a deadline that ended with no expiry decided takes none later.
-    fn watched(&self) -> Watched {
+    pub(super) fn watched(&self) -> Watched {
         let Some(state) = self
             .watchdog
             .borrow()
@@ -1001,6 +1006,7 @@ impl Stages<TestPlatform> for Scripted {
         let mut at_refused = self.script.at_refused_stop.take();
         let stalled = [Plant::StalledStop, Plant::StalledDrop];
         let stalled = stalled.into_iter().find(|plant| self.script.plants(*plant));
+        let held = stalled.is_some() || self.script.plants(Plant::HeldStop);
         let mut in_stop = self.script.in_stop.take();
         let script = Rc::clone(&self.script);
         let card = Rc::clone(&self.script.card);
@@ -1026,9 +1032,9 @@ impl Stages<TestPlatform> for Scripted {
                             "the deadline passed inside the port's stop"
                         );
                     }
-                    if let Some(hold) = in_stop.as_mut() {
-                        hold();
-                    }
+                }
+                if held && let Some(hold) = in_stop.as_mut() {
+                    hold(&script);
                 }
                 if !unproven {
                     if let Some(wire) = &wire {
@@ -2250,8 +2256,13 @@ pub(super) fn hosted_public_start(
         let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
         let between = prepare(&process.script, rig.wire);
         let supervisor = (process.script.supervisor.take()).unwrap_or(rig.supervisor);
+        // A case that wired the scripted port lends it, as the public start does: the wire stands in for the device, so the driver's datagrams cross the port's own burst.
+        let wire = match process.script.wire.borrow().is_some() {
+            true => rig.wire,
+            false => hosted::runtime::Wire::Silent,
+        };
         Ok(hosted::runtime::Rig {
-            wire: hosted::runtime::Wire::Silent,
+            wire,
             between,
             supervisor,
             ..rig
