@@ -259,7 +259,7 @@ impl fmt::Display for StopReport {
 ///
 /// In each the polling thread ends with the process inside the bring-up's call: the ordered release does not run, the port's stop is not proven, no request is given the stop's outcome and no report is read. The host is then left as a death by signal leaves it, which shows no return of its pages.
 ///
-/// So a service is ended through a path on which its manager's stop reaches [`Runtime::stop`] in ordinary code: it takes the signal its manager sends in a handler or a waiting thread of its own, leaves its own loop, and calls `stop` from the frame that owns the runtime, ahead of its return from `main`. The runtime installs no signal handler of its own. A thread of the runtime that parks, and a thread that asks the controller supervisor, ahead of its exchange, first asks for `SIGINT`, `SIGHUP` and `SIGQUIT` to be set to ignore for the whole process, and nothing sets them back. A change the host turns down leaves that signal's action as it stood. So behind a park and behind a controller's containment, of those three and `SIGTERM`, only `SIGTERM` still reaches a handler of the service where each change was made and while those three actions stay ignored.
+/// So a service is ended through a path on which its manager's stop reaches [`Runtime::stop`] in ordinary code: it takes the signal its manager sends in a handler or a waiting thread of its own, leaves its own loop, and calls `stop` from the frame that owns the runtime, ahead of its return from `main`. The runtime installs no signal handler of its own. A thread of the runtime that parks first sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, so behind a park, of those three and `SIGTERM`, only `SIGTERM` still reaches a handler of the service.
 pub struct Runtime {
     shell: Arc<Shell>,
     /// The polling thread, until the stop joins it or, behind a containment's notice, lets it go unjoined.
@@ -1296,11 +1296,10 @@ where
             Stages::<P>::stop_function(&mut rig.stages)
         });
     if in_reach {
-        // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame. WAKE FIRST, THEN HOLD: the thread sets SIGINT, SIGHUP and SIGQUIT ignored and then tells the containment, both ahead of its park, so the start or the stop that waits on it returns contained with none of the three able to end the process, and no refusal, no release and no panic leaves the runtime.
+        // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame. WAKE FIRST, THEN HOLD: the thread tells the containment ahead of its park, so the start or the stop that waits on it returns contained, and no refusal, no release and no panic leaves the runtime.
         match &rig.hold {
             Some(owed) => owed.arm(),
             None => {
-                crate::net::serving::ignore_terminal_signals();
                 shell.contain();
                 hold_once(HELD_IN_REACH)
             }

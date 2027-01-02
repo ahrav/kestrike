@@ -365,22 +365,15 @@ fn a_guard_dropped_beside_a_park_leaves_sigint_and_sighup_ignored() {
     });
 }
 
-/// Polls `reached` five milliseconds apart until it holds, and fails with `what` at a poll that finds it unmet at
-/// or behind [`PROMPT`] from the call's start. A poll that finds it met returns, also where the sleep ahead of that
-/// poll passed the bound.
-fn until(reached: impl Fn() -> bool, what: &str) {
+fn until_ignored() {
     let began = Instant::now();
-    while !reached() {
-        assert!(began.elapsed() < PROMPT, "{what}");
+    while !ignored() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the three signals are ignored once a thread has entered its park"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-fn until_ignored() {
-    until(
-        ignored,
-        "the three signals are ignored once a thread has entered its park",
-    );
 }
 
 #[test]
@@ -395,11 +388,9 @@ fn a_caller_a_lost_containment_channel_parks_ignores_sigint_sighup_and_sigquit()
             std::thread::spawn(move || lost.contain())
         };
         until_ignored();
-        // The supervisor asks for the three ahead of its exchange, so the request is waited for as well.
-        until(|| lost.requested(), "the request goes out");
         assert!(
-            !lost.acknowledged(),
-            "premise: the channel ended with no acknowledgement"
+            lost.requested() && !lost.acknowledged(),
+            "premise: the request went out and the channel ended with no acknowledgement"
         );
         for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
             sent(signal);
