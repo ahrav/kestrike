@@ -2277,3 +2277,35 @@ fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
     assert!(entry.remove("end").is_some());
     assert_eq!(entry, parsed(r#"{"id":"the::case","exit":0}"#));
 }
+
+/// A case starts over a mappings file within the format's byte limit, and its stand-in sets the
+/// file's length one byte past the limit while the case runs. An earlier failure of the role
+/// stands when the lane reads the file again behind the case. The role's first failure then
+/// names the file and the cause beside the earlier sentence, and the entry records a null
+/// digest behind the run under the word `refused`. A lane that keeps its first failure alone
+/// leaves the file and the cause unnamed.
+#[test]
+fn a_mappings_file_past_the_limit_behind_a_case_is_named_beside_an_earlier_failure() {
+    let declared = r#"{"inputs":["KESTRIKE_MAPPINGS"]}"#;
+    let bench = Bench::new("case-mappings-beside", profile("{}", declared));
+    let value = format!("{}/mappings", bench.root());
+    let record = "format=5\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\nnvme.mark=41\n";
+    bench.set("mappings", record);
+    let past = crate::fis_controller::MAPPINGS_BYTES + 1;
+    crate::hit_gate::test_support::fitting(&bench.at("mappings"), past);
+    let grows = format!("/usr/bin/truncate -s {past} '{value}'\nexit 0\n");
+    bench.set("then", &grows);
+    let host = bench.host();
+    let given = [("KESTRIKE_MAPPINGS", value.as_str())];
+    let mut execution = bench.execution(&host, &given, Path::new("/proc"));
+    execution.fail(Text::from("an earlier failure of the role"));
+    let ran = run(&mut execution, &bench);
+    assert_eq!(ran.halt, None, "{:?}", ran.failure);
+    let named = format!(
+        "an earlier failure of the role; the::case ended with a mappings file at '{value}' that \
+         is longer than 3276766 bytes"
+    );
+    assert_eq!(ran.failure.as_deref(), Some(named.as_str()));
+    assert_eq!(ran.entry.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(ran.get("mappings_unread"), text("refused"));
+}

@@ -944,7 +944,8 @@ fn a_mappings_file_one_byte_past_the_limit_is_refused() {
 /// The metadata read describes a regular file of nine bytes. A reader that returns those nine
 /// bytes gives them; a reader that returns one byte more than that size, or one byte fewer, is
 /// refused as changed. A reader that holds ten bytes more than [`MAPPINGS_BYTES`] is refused as
-/// too long, and the read leaves nine of them unread: it stops one byte past the limit.
+/// changed and too long, and the read leaves nine of them unread: it stops one byte past the
+/// limit.
 #[test]
 fn a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused() {
     let scratch = Scratch::new("launch-count");
@@ -971,7 +972,7 @@ fn a_reader_that_returns_more_bytes_than_its_descriptor_reported_is_refused() {
     let mut unread: &[u8] = &long;
     assert_eq!(
         super::source_bytes(&mut unread, |_| described.metadata()),
-        Err(MappingsRefusal::TooLong)
+        Err(MappingsRefusal::Grown)
     );
     assert_eq!(unread.len(), 9, "the read stops one byte past the limit");
 }
@@ -1329,4 +1330,24 @@ fn the_last_turn_role_runs_only_with_the_token_of_its_start() {
         &[LAST_TURN_DIRECTORY],
         1,
     );
+}
+
+/// The descriptor reports a regular file of exactly [`MAPPINGS_BYTES`] bytes, and the read
+/// returns one byte more: the file changed under the read and is past the limit. The refusal
+/// says both, the change among them. A reader that tests the excess ahead of the inequality
+/// says too long alone, as for a file whose descriptor reported that length.
+#[test]
+fn a_read_of_one_byte_more_than_a_reported_size_at_the_limit_is_refused_as_changed() {
+    let scratch = Scratch::new("launch-grown");
+    let path = sized(&scratch, MAPPINGS_BYTES);
+    let described = fs::File::open(&path).expect("the described file opens");
+    let grown = vec![b'x'; MAPPINGS_BYTES + 1];
+    let mut bytes: &[u8] = &grown;
+    let refused = super::source_bytes(&mut bytes, |_| described.metadata())
+        .expect_err("a read of one byte more than the reported size is refused");
+    assert_eq!(
+        refused.to_string(),
+        "changed while it was read and is longer than 3276766 bytes"
+    );
+    assert_eq!(bytes, b"", "the read took every byte");
 }

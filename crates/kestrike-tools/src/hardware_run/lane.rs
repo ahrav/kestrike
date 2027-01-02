@@ -413,6 +413,15 @@ impl<'a, C: Clocks> Lane<'a, C> {
         self.first_failure.get_or_insert(reason);
     }
 
+    /// `fail_beside` records `reason` as the role's first failure where none stands, and behind
+    /// the first failure that stands, after `; `, where one does.
+    pub fn fail_beside(&mut self, reason: Text) {
+        self.first_failure = Some(match self.first_failure.take() {
+            Some(first) => text!(first, "; ", reason),
+            None => reason,
+        });
+    }
+
     /// `wait_after` polls the `after` role for a `ready` event. Each poll, one [`POLL`] apart, reads
     /// one snapshot of the log's events of that role and this profile. `wait_after` acknowledges the
     /// snapshot's first `ready` event: it appends an `ack` with `acknowledges` set to that event's

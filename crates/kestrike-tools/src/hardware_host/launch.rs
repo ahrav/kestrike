@@ -55,14 +55,16 @@ impl std::error::Error for RevisionError {}
 /// Why [`mappings_read`] refuses a mappings file it opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MappingsRefusal {
-    /// The descriptor reports, or the read returns, more than [`MAPPINGS_BYTES`] bytes.
+    /// The descriptor reports more than [`MAPPINGS_BYTES`] bytes, and the file is not read.
     TooLong,
     /// The read returns at most [`MAPPINGS_BYTES`] bytes, and another count of bytes than the
-    /// descriptor reported ahead of it: a read above the limit is [`MappingsRefusal::TooLong`],
-    /// whatever the descriptor reported. A regular file whose descriptor reports a size that is
+    /// descriptor reported ahead of it. A regular file whose descriptor reports a size that is
     /// not its byte count, as a file of `/proc` does, is refused here too, though no writer
     /// changed it.
     Changed,
+    /// The descriptor reports at most [`MAPPINGS_BYTES`] bytes and the read returns more than
+    /// that: the read gave another count than the reported one, and the file is past the limit.
+    Grown,
 }
 
 /// The refusal as the words that follow the file's name in a sentence.
@@ -71,6 +73,10 @@ impl fmt::Display for MappingsRefusal {
         match self {
             Self::TooLong => write!(f, "is longer than {MAPPINGS_BYTES} bytes"),
             Self::Changed => f.write_str("changed while it was read"),
+            Self::Grown => write!(
+                f,
+                "changed while it was read and is longer than {MAPPINGS_BYTES} bytes"
+            ),
         }
     }
 }
@@ -301,9 +307,11 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 ///
 /// # Errors
 ///
-/// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports, or
-/// the read returns, more than [`MAPPINGS_BYTES`] bytes, and [`MappingsRefusal::Changed`] where
-/// the read returns, within that limit, another count of bytes than the descriptor reported.
+/// `mappings_read` returns [`MappingsRefusal::TooLong`] where the opened regular file reports
+/// more than [`MAPPINGS_BYTES`] bytes, [`MappingsRefusal::Changed`] where the read returns,
+/// within that limit, another count of bytes than the descriptor reported, and
+/// [`MappingsRefusal::Grown`] where the read returns more than the limit behind a reported size
+/// within it.
 pub(crate) fn mappings_read(path: &OsStr) -> Result<MappingsRead, MappingsRefusal> {
     if path.is_empty() {
         return Ok(MappingsRead::Failed);
@@ -361,9 +369,11 @@ fn opened_bytes(mut file: File) -> Result<Option<Vec<u8>>, MappingsRefusal> {
 ///
 /// # Errors
 ///
-/// `source_bytes` returns [`MappingsRefusal::TooLong`] where the reported size or the count of
-/// bytes read passes [`MAPPINGS_BYTES`], and [`MappingsRefusal::Changed`] where both stand within
-/// the limit and differ.
+/// `source_bytes` returns [`MappingsRefusal::TooLong`] where the reported size passes
+/// [`MAPPINGS_BYTES`], [`MappingsRefusal::Changed`] where the reported size and the count of
+/// bytes read both stand within the limit and differ, and [`MappingsRefusal::Grown`] where the
+/// count of bytes read passes the limit behind a reported size within it: every read of
+/// another count than the reported one is refused as changed.
 fn source_bytes<S: Read>(
     source: &mut S,
     metadata: impl FnOnce(&S) -> io::Result<Metadata>,
@@ -382,7 +392,7 @@ fn source_bytes<S: Read>(
         return Ok(None);
     };
     if data.len() > MAPPINGS_BYTES {
-        return Err(MappingsRefusal::TooLong);
+        return Err(MappingsRefusal::Grown);
     }
     if data.len() != reported {
         return Err(MappingsRefusal::Changed);

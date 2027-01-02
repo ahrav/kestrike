@@ -2,12 +2,12 @@
 //! its predecessor's readiness, its start under supervision, its end, and the verdicts that decide
 //! whether the case fails the role.
 //!
-//! The case reads the mappings file its inputs name once ahead of its start and, where the
-//! supervision of a started case returns with no error, once behind it, each through the host
-//! module's bounded reader. A file that reader refuses ahead of the start leaves the case
-//! unstarted. One it refuses behind the case fails the role and records a null digest, and its
-//! sentence is the role's first failure only where no earlier failure stands. An error of
-//! supervision behind the start leaves the case's entry without `mappings_after`. The lane keeps
+//! The case reads the mappings file its inputs name once ahead of its start and once behind
+//! every case that started, also where the supervision of the started case returned an error,
+//! each through the host module's bounded reader. A file that reader refuses ahead of the start
+//! leaves the case unstarted. One it refuses behind the case fails the role and records a null
+//! digest, with the file and the cause named in the role's first failure: as that failure where
+//! none stands, and behind the earlier sentence, after `; `, where one does. The lane keeps
 //! no descriptor between the two reads: the two digests it records compare the bytes the two
 //! reads returned, and what the path held between them is not the lane's to show.
 //!
@@ -502,13 +502,17 @@ impl Execution<'_> {
             &stdout,
             &stderr,
         );
-        if matches!(started, Ok(Some(_))) {
+        // The lane keeps a handle of each transcript from the start of a case's child until the
+        // read behind the case, so the two stand here behind every case that started, also
+        // where its supervision then returned an error, and behind no other.
+        let began = self.lane.as_ref();
+        if began.is_some_and(|lane| lane.transcripts.is_some()) {
             let (digest, unread) = match named_mappings(&path) {
                 Ok(MappingsRead::Facts(facts)) => (facts.get("sha256").cloned(), None),
                 Ok(MappingsRead::Absent) => (None, Some("absent")),
                 Ok(MappingsRead::Failed) => (None, Some("failed")),
                 Err(refused) => {
-                    self.fail(text!(
+                    self.fail_beside(text!(
                         id,
                         " ended with a mappings file at ",
                         repr(&path),

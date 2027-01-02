@@ -98,6 +98,17 @@ impl<'a> Execution<'a> {
         }
     }
 
+    /// `fail_beside` fails the role with `reason` as [`Execution::fail`] does where no failure
+    /// stands, and where one stands it writes `reason` behind that first failure, after `; `:
+    /// the earlier sentence stays first, and the later cause is told beside it.
+    pub(super) fn fail_beside(&mut self, reason: Text) {
+        match (&mut self.first, &mut self.lane) {
+            (Some(first), _) => *first = text!(first.clone(), "; ", reason),
+            (None, Some(lane)) => lane.fail_beside(reason),
+            (None, None) => self.first = Some(reason),
+        }
+    }
+
     pub(super) fn first_failure(&self) -> Option<&Text> {
         self.first
             .as_ref()

@@ -574,3 +574,53 @@ fn a_marker_written_ahead_of_the_stop_outlasts_a_leader_that_exits_0_behind_its_
     assert_eq!(ran.held, [(0, Text::from(device_custody()))]);
     assert_eq!(ran.markers, [format!("device-e1-{group}.json")]);
 }
+
+/// The case of [`an_error_of_the_supervision_is_the_role_s_failure_in_its_own_sentence`] over a
+/// mappings file: the leader sets the file's length one byte past the format's byte limit once
+/// it runs, and the supervision then ends with the error of the `ready` append. The case
+/// started, so the lane reads the file again behind it: the role's first failure names the file
+/// and the cause beside the supervision's sentence, and the entry records a null digest behind
+/// the run under the word `refused`. A lane that reads the file again only behind a supervision
+/// that returned no error names neither.
+#[test]
+fn a_mappings_file_past_the_limit_is_named_behind_a_started_case_whose_supervision_failed() {
+    let declared = r#"{"inputs":["KESTRIKE_MAPPINGS"]}"#;
+    let role = r#"{"ready":"READY"}"#;
+    let bench = Bench::new("ending-error-mappings", profile(role, declared));
+    let value = format!("{}/mappings", bench.root());
+    let record = "format=5\nnvme.bdf=0000:00:1e.0\nnvme.volume=vol-1\nnvme.mark=41\n";
+    bench.set("mappings", record);
+    let past = crate::fis_controller::MAPPINGS_BYTES + 1;
+    crate::hit_gate::test_support::fitting(&bench.at("mappings"), past);
+    let second = Cue::new(bench.at("cue2"));
+    bench.set("out", "");
+    let then = format!(
+        "/usr/bin/truncate -s {past} '{value}'\n{}echo READY\nread line < '{}/cue2'\n",
+        waits(&bench),
+        bench.root()
+    );
+    bench.set("then", &then);
+    let host = bench.host();
+    let given = [("KESTRIKE_MAPPINGS", value.as_str())];
+    let mut execution = bench.execution(&host, &given, Path::new("/proc"));
+    let (log, cue) = (log(&bench), &bench.cue);
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the lane records the start", || {
+                fs::read_to_string(&log).is_ok_and(|log| log.contains("\"start\""))
+            });
+            garbled(&log);
+            cue.give();
+        });
+        run(&mut execution, &bench)
+    });
+    drop(second);
+    assert_eq!(ran.halt, Some(2));
+    let named = format!(
+        "{}; the::case ended with a mappings file at '{value}' that is longer than 3276766 bytes",
+        unread(&bench)
+    );
+    assert_eq!(ran.failure.as_deref(), Some(named.as_str()));
+    assert_eq!(ran.entry.get("mappings_after"), Some(&Value::Null));
+    assert_eq!(ran.get("mappings_unread"), text("refused"));
+}
