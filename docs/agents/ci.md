@@ -4062,9 +4062,12 @@ names the milestone would start the waiting role early. So a case makes its
 file ahead of every program it starts, and appends its line once its own
 checks hold: a turn that found the string in a transcript ahead of the file
 has appended the event, and a file made behind that turn takes nothing back.
-A case appends whole lines to its file and never writes it over, since the
-lane reads on from where its last turn ended, within the budget of a
-transcript. A file past that budget gives no readiness, and neither does a
+The lane opens the file once, at the first turn that finds a regular file at
+the path, and reads on from that open file at every later turn, from where
+its last turn ended and within the budget of a transcript; what stands at
+the path behind that turn is not read. So a case appends whole lines to the
+file it made, and neither writes it over nor puts another file in its place.
+A file past that budget gives no readiness, and neither does a
 link or another entry that is no regular file; the transcripts give none
 then either. The lane searches the two transcripts for the string, anywhere
 in them, only while no entry stands at the path, which is how each case of

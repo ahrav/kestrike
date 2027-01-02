@@ -4,14 +4,18 @@ The hardware lane takes a role's readiness from one of two sources, and
 one source rules a case at a time. The lane names each case a file in
 `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the run's directory, beside
 the case's two transcripts. The lane makes no file there. Each turn of
-the readiness search looks first at that path, at the entry itself.
+the readiness search looks first at that path, at the entry itself,
+until a look finds a regular file there: the lane holds that file open
+from then on and reads it alone, whatever stands at the path later.
 While no entry stands there, the search reads the two transcripts, where
-the role's `ready` string counts anywhere. From the first turn that finds
-an entry, the transcripts count for nothing, and the role's readiness is
-a whole line of the file, ended by a line feed, that opens with the
-string. A look that fails by another error than a missing entry counts
-as an entry. The file's rule latches: it holds for the rest of the case,
-also where the entry is gone again. `Search` of
+the role's `ready` string counts anywhere; a string found there counts
+only where a second look at the path, made behind the read, still shows
+no entry. From the first look that finds an entry, the transcripts count
+for nothing, and the role's readiness is a whole line of the file, ended
+by a line feed, that opens with the string. A look that fails by another
+error than a missing entry counts as an entry. The file's rule latches:
+it holds for the rest of the case, also where the entry is gone again.
+`Search` of
 `crates/kestrike-tools/src/hardware_run/supervise.rs` holds the switch,
 and `case_body` of `crates/kestrike-tools/src/hardware_run/case.rs`
 names the file.
@@ -56,8 +60,9 @@ no case writes.
 What it asks of a case that takes the file: it makes the file ahead of
 every program it starts, since a turn that found the string in a
 transcript ahead of the file has appended the event; and it appends
-whole lines and never writes the file over, since the lane reads on from
-where its last turn ended, within the budget of a transcript.
+whole lines to the file it made, and neither writes it over nor puts
+another file in its place, since the lane opens the file once and reads
+on from where its last turn ended, within the budget of a transcript.
 
 The manifest check refuses a case or a role's `env` that names the
 variable, as it refuses the two other names the lane sets. The rows of
@@ -68,10 +73,9 @@ to the environment that the row `environment` records, and the head's
 
 Limits: a program that a case starts inherits the variable and can write
 the file on purpose; the lane's start does not look at the path, where a
-run's new directory holds nothing unless a program put it there; the
-look at the entry and the read are two calls, and the read follows a
-link; and the cases run over a child of the test executable and a shell
-stand-in, with nothing run on hardware.
+run's new directory holds nothing unless a program put it there; and the
+cases run over a child of the test executable and a shell stand-in, with
+nothing run on hardware.
 
 Rejected:
 

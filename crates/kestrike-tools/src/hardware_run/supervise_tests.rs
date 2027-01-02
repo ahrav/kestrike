@@ -2822,6 +2822,47 @@ fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_th
     assert!(search.holds(&ready), "the file's line is the readiness");
 }
 
+/// The search's place in a readiness file is a place in the file that a look opened, whatever
+/// stands at the path behind that look. A turn finds the file the case made, with no byte in
+/// it. The path is then given another file, which holds the line `READY`, and the next turn
+/// finds no readiness: it reads the case's file, and not the path, and it reads no stream, where
+/// [`FORWARDED`] stands throughout. The case then appends `READY` to the file it made, through
+/// the descriptor it holds, and the turn behind that finds the readiness. A search that reads
+/// the path anew at each turn notes the other file's line and never reads the case's.
+#[test]
+fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_is_read_on() {
+    let place = Place::new("run-ready-replaced");
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: place.ready(),
+    };
+    let ready = Text::from("READY");
+    let mut search = super::Search::of(&start);
+    fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
+    let made = File::create_new(place.ready()).expect("the case makes its file");
+    assert!(
+        !search.holds(&ready),
+        "a file with no line is the readiness"
+    );
+    let other = place.scratch.0.join("other");
+    fs::write(&other, "READY\n").expect("the other file is written");
+    fs::rename(&other, place.ready()).expect("the other file takes the path");
+    assert!(
+        !search.holds(&ready),
+        "a file put at the path behind the look is read, or a stream is"
+    );
+    wrote(&made, "READY\n");
+    assert!(
+        search.holds(&ready),
+        "the line the case appended to its file is the readiness"
+    );
+}
+
 /// In a readiness file the string counts only where it opens a whole line, and a line that turns
 /// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
 /// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
@@ -2988,7 +3029,7 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
     let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
     let turns = |name: &str, length: u64, at: u64| {
         let stream = place.scratch.0.join(name);
-        let sought = super::Sought::of((stream.clone(), 0));
+        let sought = super::Sought::of(super::Stream::Path(stream.clone()));
         three_turns(sought, &stream, length, (at, b"READY"))
     };
     assert_eq!(
@@ -3040,7 +3081,9 @@ fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read
     let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
     let turns = |name: &str, length: u64, written: (u64, &[u8])| {
         let file = place.scratch.0.join(name);
-        three_turns(super::Sought::lines(&file), &file, length, written)
+        let held = File::create_new(&file).and_then(|_| File::open(&file));
+        let held = super::Stream::Lines(held.expect("the file is made and opened"));
+        three_turns(super::Sought::of(held), &file, length, written)
     };
     assert_eq!(
         turns("past", budget + 1, (25, b"READY\n")),

@@ -633,14 +633,20 @@ fn member<'e>(event: &'e Object, name: &'static str) -> Result<&'e Value, Error>
 /// gives the rest at its caller's next turns, from the offset the caller moves, and a stream
 /// shorter than the offset gives no byte. The relay and the readiness search of
 /// `hardware_run/supervise.rs` each read a case's streams through it, from an offset of their
-/// own, and the search reads a case's readiness file through it as well. [`Lane::relay`] reads
-/// [`TRANSCRIPT_BYTES`] at a turn and moves its offset past whole
+/// own. [`Lane::relay`] reads [`TRANSCRIPT_BYTES`] at a turn and moves its offset past whole
 /// lines, and past a chunk of the full budget that holds no line feed. The search reads one
 /// byte past what the budget leaves behind its place.
 pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
-    let Ok(Opened::File(mut file)) = open_regular(stream) else {
+    let Ok(Opened::File(file)) = open_regular(stream) else {
         return None;
     };
+    past_in(&file, offset, most)
+}
+
+/// The bytes of the open `file` from `offset` on, at most `most` of them, or none where its
+/// seek or its read fails. [`past`] reads the file it opened through it, and the readiness
+/// search reads a case's readiness file through it, by the descriptor the search holds.
+pub(super) fn past_in(mut file: &File, offset: u64, most: u64) -> Option<Vec<u8>> {
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut data = Vec::new();
     file.take(most).read_to_end(&mut data).ok()?;
