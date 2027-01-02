@@ -283,6 +283,78 @@ echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
     );
 }
 
+/// YAML reads the two bytes `\n` as a line feed inside a double-quoted scalar and nowhere
+/// else, so there alone the name behind them opens a command of its own. The first file holds
+/// such a scalar behind a key below another key's plain value, behind a tag, in a list and a
+/// mapping in brackets, and over two and three lines, where the line that holds the name is the
+/// finding. Each line of the second holds the same bytes outside such a scalar: in a
+/// single-quoted one, one of them over two lines, in a block scalar, in a plain one and its
+/// later line, behind a backslash that YAML takes for the text's own, and in a comment. Its
+/// last line stands behind them all and is a finding, so the reading goes on behind each. A
+/// rule that ends a word at the two bytes wherever they stand refuses the lines of the second
+/// file, one that looks for a quote mark on the name's own line alone passes the scalar over
+/// two lines, and one that takes each quote mark for the start of a scalar refuses the plain
+/// and the block one. The third file holds such a scalar outside `.github/`, where the line is
+/// read as a shell's, to which the two bytes are text.
+#[test]
+fn the_escape_of_a_line_feed_in_a_workflow_s_double_quoted_scalar_ends_a_word() {
+    let ci = ".github/workflows/ci.yml";
+    let starts = r##"on: push
+jobs:
+  a:
+    steps:
+      - name: Build it
+        run: "set -e\npython3 --version"
+      - name: "say \"a\" # b"
+        "run": !!str "set -e\n\npython3 b" # c
+      - {name: [x, 'y'], run: "set -e\npython3 c"}
+      - run: "set -e;
+          echo a\npython3 d"
+      - run:
+          "echo a\
+          b
+          \npython3 e"
+"##;
+    let passes = r##"jobs:
+  a:
+    steps:
+      - run: 'set -e\npython3 --version'
+      - run: 'it''s "
+          \npython3 a'
+      - run: |
+          printf "set -e\npython3 --version"
+
+          x: "set -e\npython3 --version"
+      - run: >-
+         "set -e\npython3 --version"
+        name: printf "set -e\npython3 --version"
+      - run: printf
+          "set -e\npython3 --version"
+      - run: "echo a\\npython3"
+      # run: "set -e\npython3 --version"
+      - run: cargo check # as: "set -e\npython3 --version"
+      - |
+       "set -e\npython3 --version"
+      - run: "set -e\npython3 --last"
+"##;
+    let text = "run: \"set -e\\npython3\"\n";
+    let action = ".github/actions/a/action.yaml";
+    assert_eq!(
+        tree(&[(ci, starts), (action, passes), ("scripts/a.yml", text)]),
+        [
+            starting(ci, r##"        run: "set -e\npython3 --version""##),
+            starting(ci, r##"        "run": !!str "set -e\n\npython3 b" # c"##),
+            starting(
+                ci,
+                r##"      - {name: [x, 'y'], run: "set -e\npython3 c"}"##
+            ),
+            starting(ci, r##"          echo a\npython3 d""##),
+            starting(ci, r##"          \npython3 e""##),
+            starting(action, r##"      - run: "set -e\npython3 --last""##)
+        ]
+    );
+}
+
 #[test]
 fn a_tree_passes_with_exactly_the_lines_of_the_port_list() {
     let left = [

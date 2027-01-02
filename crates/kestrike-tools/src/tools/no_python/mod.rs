@@ -109,7 +109,8 @@ fn help() -> String {
          of theirs is a line of theirs. A line that starts a Python interpreter in the\n\
          reading by lines is no comment line and holds python as a\n\
          whole word, alone or followed by digits and dots, which one t may follow behind a\n\
-         digit. The port list, the file\n\
+         digit. In a .yml or .yaml file under .github/ the escape \\n of a double-quoted scalar\n\
+         ends a word as a line feed does. The port list, the file\n\
          {LEFT_PATH} of the tree, holds the lines that\n\
          start a Python interpreter today: a tree passes with exactly the lines of its own\n\
          list, and fails for each other such line and for each line of the list it lacks. A\n\
