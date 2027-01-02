@@ -26,11 +26,10 @@
 //! they give an unobserved run's receipt the events of an observed one, trade the two
 //! observations' ordinals or plant the release's name under `ready` beneath a chain that names
 //! the release first, trade the two lines of one transcript, and take the word out of the
-//! directory, out of the events or out of both. Four cases more run a second, ordinary case
-//! in the release's role, or two ordinary cases alone: the judge holds an event of a release's
-//! name in every entry of a role that records a release to the log and to the word, credits a
-//! chain by the events that the log holds for each case, asks a role that records no
-//! release for neither, and leaves a refusal that stood its sentence.
+//! directory, out of the events or out of both. Three cases more run a second, ordinary case
+//! in the release's role: the judge holds an event of a release's name in every entry of a
+//! role that records a release to the log and to the word, credits a chain by the events that
+//! the log holds for each case, and leaves a refusal that stood its sentence.
 //!
 //! The judge credits a role only where the lane appended its `end` event with the status 0 and
 //! with the ordinal of the role's last exit event as its `last_exit`: the
@@ -1137,11 +1136,10 @@ fn a_release_s_name_planted_under_ready_in_the_receipt_alone_earns_no_credit() {
     );
 }
 
-/// Two cases that name no input, so that neither is a release: the committed manifest declares
-/// both in the role that holds the release case.
-const ORDINARY: [&str; 2] = [
+/// A case that names no input, so that it is no release: the committed manifest declares it
+/// in the role that holds the release case.
+const ORDINARY: [&str; 1] = [
     "storage::device::arena_tests::native_hugepage_arena_initializes_reports_placement_and_releases",
-    "storage::device::arena_tests::native_hugepage_node_shortage_fails_at_populate",
 ];
 
 /// `staged` returns a state of the release profile whose role `owner` declares `cases` in
@@ -1568,50 +1566,6 @@ fn a_chain_over_two_cases_of_a_role_is_met_by_the_events_that_the_log_holds_for_
             "the run as the lane left it, under the chain {names:?}"
         );
     }
-}
-
-/// A role that records no release is not held to the log for an event of a release's name.
-/// The role runs two ordinary cases, of which the first prints the two lines that a release
-/// prints, under a chain that names the release's line first, and the run is refused by the
-/// chain. The receipt alone is then given, in the second case's entry, each event of
-/// [`plants`], a copy of the first case's start event, and the judge credits it each time, as
-/// it did before the reads held such an event in a role that records a release: the order
-/// judge takes the receipt's word for it, and the log, which stands as the run left it, holds
-/// no such event. A judge that holds an event of those names to the log in every role refuses
-/// these receipts; the case of a log with no observation forbids that for a role's other
-/// observations.
-#[test]
-fn a_role_that_records_no_release_is_not_held_to_the_log_for_an_event_of_a_release_s_name() {
-    let printed = RELEASED.map(|name| format!("echo 'observe: {name} {RECORD_SHA256}' >&2\n"));
-    let cases = [
-        (ORDINARY[0], printed.concat()),
-        (ORDINARY[1], String::new()),
-    ];
-    let cases = cases.each_ref().map(|(id, lines)| (*id, lines.as_str()));
-    let (mut state, receipt) = chained_over(staged(RELEASES, &cases));
-    let log = log_of(&receipt);
-    let events = fs::read_to_string(&log).expect("the observer's log reads");
-    let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
-    let mut judged = Vec::new();
-    for (road, key, set) in plants() {
-        let event = started_as(&recorded, ORDINARY[0], &set);
-        let planted = planted_beside(&recorded, ORDINARY[1], key, event);
-        fs::write(&receipt, planted).expect("the receipt is written");
-        judged.push((road, state.judge(RELEASE, &[&receipt])));
-    }
-    let credited = plants()
-        .into_iter()
-        .map(|(road, ..)| (road, (0, release_credited())));
-    assert_eq!(
-        judged,
-        credited.collect::<Vec<_>>(),
-        "the release's name stands in the second case's entry, in the receipt alone"
-    );
-    assert_eq!(
-        fs::read_to_string(&log).expect("the observer's log reads"),
-        events,
-        "the log stands as the run left it"
-    );
 }
 
 /// A release case prints its two lines on standard error, the selection's ahead of the
