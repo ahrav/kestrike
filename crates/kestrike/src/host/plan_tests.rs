@@ -10861,7 +10861,7 @@ struct WarmOpen {
     unread: (u32, Option<u32>),
     micros: u64,
     line: String,
-    /// The first unit and the count of units of each read that the device accepted at or past the first unit of
+    /// The byte start and the byte length of each read that the device accepted at or past the first unit of
     /// slot 0, in the order of their submissions.
     slot: Vec<(u64, u32)>,
     /// The device's count of accepted writes once the load ended.
@@ -11025,8 +11025,7 @@ fn warm_open_failing(
                 };
                 reads += 1;
                 if device.start() >= byte(0) {
-                    let unit = IO_UNIT as u64;
-                    slot.push((device.start() / unit, device.byte_len() / unit as u32));
+                    slot.push((device.start(), device.byte_len()));
                 }
                 let several = device.byte_len() >= least * IO_UNIT as u32;
                 if several && device.start() < unreadable.end && unreadable.start < device.end() {
@@ -11101,15 +11100,19 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_six
     assert!(one.micros > 500_000, "{one:?}");
     // Slot 0 opens at unit 9 of the prefix. Its 131,072 entries, 41 to a data unit, fill 3,197 data units behind the
     // slot's unit 0, so the slot is the units 9 to 3,206. Cut on boundaries of 64 units, which are 256 KiB, those are
-    // 55 units up to unit 64, 49 commands of 64 units, and 7 units from unit 3,200.
+    // 55 units up to unit 64, 49 commands of 64 units, and 7 units from unit 3,200. A unit is 4,096 bytes, and the
+    // case holds each command's byte start and byte length, so a command that is one sector longer differs.
     let split = [(9, 55)].into_iter();
     let split = split.chain((1..50).map(|window| (64 * window, 64)));
-    let split: Vec<(u64, u32)> = split.chain([(3_200, 7)]).collect();
+    let split = split.chain([(3_200, 7)]);
+    let split: Vec<(u64, u32)> = split
+        .map(|(unit, units): (u64, u32)| (unit * 4_096, units * 4_096))
+        .collect();
     for (arm, opened) in [("open", &open), ("slow", &slow), ("one", &one)] {
         assert_eq!(
             opened.slot, split,
-            "{arm}: the slot's commands in the order of their submissions, cut on boundaries of 64 units with both \
-             short edges"
+            "{arm}: the slot's commands in the order of their submissions, each by its byte start and its byte \
+             length, cut on boundaries of 64 units with both short edges"
         );
         assert_eq!(opened.writes, 0, "{arm}: the device accepted no write");
     }

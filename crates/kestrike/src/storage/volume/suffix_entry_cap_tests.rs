@@ -845,6 +845,30 @@ fn first_block() -> u32 {
     crate::failover::records::FIRST_SLOT_UNIT as u32 + layout().slots * layout().slot_units
 }
 
+/// Each write that `control` captured and whose byte range overlaps the delta region of [`layout`], the units from
+/// [`first_block`] to the prefix's end, by its first and its last unit. The capture holds every event, or the read
+/// fails.
+fn delta_writes(control: &SimControl) -> Vec<(u64, u64)> {
+    use crate::storage::IO_UNIT;
+    use crate::storage::device::Operation;
+    use crate::storage::device::sim::Captured;
+    let capture = control.capture();
+    assert!(!capture.overflow, "the capture holds every device event");
+    let unit = IO_UNIT as u64;
+    let delta = u64::from(first_block()) * unit..layout().units * unit;
+    let overlapping = capture.events.iter().filter_map(|event| match *event {
+        Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } if device.start() < delta.end && delta.start < device.end() => {
+            Some((device.start() / unit, (device.end() - 1) / unit))
+        }
+        _ => None,
+    });
+    overlapping.collect()
+}
+
 /// A warm tenure whose fenced coverage holds version 0 of each key of `covered`. `e` is the attempt count ahead of
 /// the tenure's bump of `E`, and the tenure's session is that of the bump from `e` to `e + 1` at generation 3. The
 /// tenure bumps `E` and attaches a fresh storage over `medium` with the warm source of the stored record, under
@@ -2347,7 +2371,7 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     // The blocks of the opened suffix landed, read from the log, the volume and the device, by the first block that
     // the store's record names for the suffix: the log's open block is that one, so the suffix holds no block below
     // it, the log's durable end and the volume's durable prefix word name it, and the device holds no command and
-    // has accepted no write of the delta region.
+    // has accepted no write that overlaps the delta region, which opens at that first block's unit.
     let first = (read.value().ancestry.as_slice().last()).map(|suffix| suffix.start);
     let log = {
         let capture = (storage.pool().capture_lock()).expect("premise: the capture mutex");
@@ -2357,12 +2381,13 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         (
             Some(log),
             Some(dev.volume.journal_words.prefix.load(Ordering::Acquire)),
-            super::delta_units(&dev.control),
+            delta_writes(&dev.control),
             (dev.control.pending(), dev.control.outstanding())
         ),
         (first.map(|first| (first, first)), first, vec![], (0, 0)),
         "premise: the blocks of the opened suffix landed: the log's open block and its durable end, the volume's \
-         durable prefix word, the delta units the device accepted a write of, and the commands it holds"
+         durable prefix word, the writes the device accepted that overlap the delta region, and the commands it \
+         holds"
     );
     let checkpoint = read.value().checkpoint;
     assert_eq!(

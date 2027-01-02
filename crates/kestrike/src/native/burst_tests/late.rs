@@ -12,7 +12,8 @@ struct Left {
     stages: Vec<RecoveryStage>,
     /// The calls of the registration's recheck.
     rechecks: u32,
-    /// The supervisor's requests when `reclaim` returned, and behind the fixture's drop, which joins the worker.
+    /// The supervisor's requests when `reclaim` returned, and after the fixture's drop, by which point the worker has
+    /// been joined.
     contained: [u32; 2],
 }
 

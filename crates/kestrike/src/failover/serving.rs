@@ -135,8 +135,10 @@ pub enum Cause {
     },
     /// A failed store write whose result shows a later tenure.
     LaterTenure,
-    /// A store result below the local watermark, or a coverage page that a re-read shows below the tenure's own fence
-    /// or behind the page the tenure knows, for which the fencing builds a regression.
+    /// A store result that the store's client reports as a contradiction: one below the local watermark, or a write
+    /// that committed at another version than the one its writer expected, a version above it among them. Or a
+    /// coverage page that a re-read shows below the tenure's own fence or behind the page the tenure knows, for
+    /// which the fencing builds a regression.
     Regression,
     /// The holder names a volume other than the one the bump committed.
     HolderVolume,
