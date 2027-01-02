@@ -206,26 +206,19 @@ impl<W: Wire, C: Clock> Client<W, C> {
     /// under one deadline, `Service::deadline` after `send_all` starts. It preserves each signing fault at the
     /// call's input position and maps wire losses to faults as `send` does.
     pub fn send_all(&mut self, calls: &[Call<'_>]) -> Vec<Result<Reply, Fault>> {
-        self.send_group(calls, None)
+        self.send_group(calls, None, None)
     }
 
-    /// `send_led` is `send_all` with the last call under `lead`, cut to the deadline of the other calls. The
-    /// wire receives `lead` only when the last call signed.
-    pub(crate) fn send_led(
+    /// `full` is the service deadline of an enclosing call. `lead` bounds the last call further, and goes to the
+    /// wire only when the last call signed.
+    pub(crate) fn send_group(
         &mut self,
         calls: &[Call<'_>],
-        lead: Instant,
-    ) -> Vec<Result<Reply, Fault>> {
-        self.send_group(calls, Some(lead))
-    }
-
-    fn send_group(
-        &mut self,
-        calls: &[Call<'_>],
+        full: Option<Instant>,
         lead: Option<Instant>,
     ) -> Vec<Result<Reply, Fault>> {
         let start = Instant::now();
-        let deadline = start + self.config.service.deadline;
+        let deadline = full.unwrap_or(start + self.config.service.deadline);
         let lead = lead.map(|lead| lead.min(deadline));
         let last = calls.len().saturating_sub(1);
         let signed: Vec<_> = (calls.iter().enumerate())

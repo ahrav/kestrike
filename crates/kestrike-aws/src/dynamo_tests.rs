@@ -3422,15 +3422,20 @@ fn a_description_takes_the_deadline_of_the_one_write_it_shows_and_the_full_one_b
         assert_eq!(taken[sent - 1], taken[sent - 2], "{beside:?} {deadline:?}");
     }
     // A page that succeeded has the full deadline, also where the last write beside it failed.
-    for last in [("page#7#1", &create), ("shard#7", &stale)] {
+    let refused = Err(Fault::Error(CONDITION_FAILED.into()));
+    for (last, expected) in [
+        (("page#7#1", &create), Ok(Version::FIRST)),
+        (("shard#7", &stale), refused),
+    ] {
         let (_, limits, mut table) = limited(DEADLINE);
         table.stood = None;
         let pages = [("page#7#0", &create), last].map(|(key, write)| (key.to_owned(), write));
         let before = Instant::now();
         let (written, _) = table.write_asked(&pages, Ask::Short);
-        assert_eq!(written[0], Ok(Version::FIRST));
+        assert_eq!(written, [Ok(Version::FIRST), expected]);
         let taken = limits.lock().unwrap().clone();
         assert_eq!(taken.len(), 3, "two writes and one description");
+        assert_eq!(taken[2], taken[0], "the description shares the page's end");
         assert!(
             before + DEADLINE <= taken[2],
             "the page beside it has a second"

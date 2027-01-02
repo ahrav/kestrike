@@ -453,7 +453,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             Err(refused) => return vec![Err(refused); writes.len()],
         };
         let deadline = self.client.deadline_from_now();
-        let mut written = self.write_groups(writes);
+        let mut written = self.write_groups(writes, None);
         self.stands(boot, deadline, &mut written);
         written
     }
@@ -486,8 +486,8 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             writes => {
                 let split = writes.len().saturating_sub(1) / IDLE_CONNECTIONS * IDLE_CONNECTIONS;
                 let (beside, led) = writes.split_at(split);
-                let mut written = self.write_groups(beside);
-                let (group, timed_out) = self.write_group(led, Some(lead));
+                let mut written = self.write_groups(beside, Some(full));
+                let (group, timed_out) = self.write_group(led, Some(full), Some(lead));
                 written.extend(group);
                 (written, timed_out)
             }
@@ -606,10 +606,14 @@ impl<W: Wire, C: Clock> Table<W, C> {
         }
     }
 
-    fn write_groups(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+    fn write_groups(
+        &mut self,
+        writes: &[(String, &Write)],
+        full: Option<Instant>,
+    ) -> Vec<Result<Version, Fault>> {
         let mut written = Vec::with_capacity(writes.len());
         for group in writes.chunks(IDLE_CONNECTIONS) {
-            written.extend(self.write_group(group, None).0);
+            written.extend(self.write_group(group, full, None).0);
         }
         written
     }
@@ -633,6 +637,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
     fn write_group(
         &mut self,
         writes: &[(String, &Write)],
+        full: Option<Instant>,
         lead: Option<Instant>,
     ) -> (Vec<Result<Version, Fault>>, bool) {
         let puts: Vec<_> = writes
@@ -646,10 +651,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .collect();
         let lead = lead.filter(|_| puts.last().is_some_and(Result::is_ok));
         let start = Instant::now();
-        let sent = match lead {
-            Some(lead) => self.client.send_led(&calls, lead),
-            None => self.client.send_all(&calls),
-        };
+        let sent = self.client.send_group(&calls, full, lead);
         self.ended(start);
         let timed_out = lead.is_some() && sent.last().is_some_and(timed_out);
         let mut sent = sent.into_iter();
