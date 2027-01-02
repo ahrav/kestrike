@@ -1,8 +1,9 @@
 //! An INVALIDATE inside the walk of a capture pass, ahead of the walk's visit to the member, leaves the member's row in
 //! the checkpoint that the pass publishes. The cases judge a restart that loads this checkpoint and learns of the
-//! removal from the journal's REMOVE alone. Further cases count the states of a pass that a sweep cuts behind: over the
-//! warm sweeps together, over the sweeps that a takeover follows, and for one pass of one tenure. That pass is then cut
-//! at three places inside a turn.
+//! removal from the journal's REMOVE alone. One case gives such an INVALIDATE its coverage page and cuts the power behind
+//! its acknowledgment. Further cases count the states of a pass that a sweep cuts behind: over the warm sweeps together,
+//! over the sweeps that a takeover follows, and for one pass of one tenure. That pass is then cut at three places inside a
+//! turn.
 
 use super::*;
 use crate::host::duties::capture::Unit;
@@ -478,24 +479,33 @@ pub(in super::super) fn left_to_their_removes(left: &Left) -> Vec<(usize, Captur
         return Vec::new();
     }
     let named = (left.record.checkpoint).map(|named| (named.session, named.capture));
-    let Notes { turns, changes, .. } = &left.notes;
     let removed = |&(of, at): &(PassOf, usize)| {
         if named != Some(of) || at >= left.durable || left.passes.refused > at {
             return None;
         }
-        let ahead = turns.iter().rfind(|noted| noted.changes == at);
-        let ahead = ahead.expect("a note ahead of the INVALIDATE");
-        let row = row_of(changes[at].0, &ahead.rows).expect("a note of the row that it took");
-        assert!(
-            (ahead.walk).is_some_and(|(pass, cursor)| pass == of.1 && cursor <= row.slot()),
-            "pass {of:?} saved slot {} with its walk (pass, first slot not visited) at {:?}",
-            row.slot(),
-            ahead.walk
-        );
-        let later = changes[at + 1..].iter().filter_map(|(_, row)| row.clone());
+        let row = saved_row(left, (of, at));
+        let later = left.notes.changes[at + 1..]
+            .iter()
+            .filter_map(|(_, row)| row.clone());
         stands_free(&row, &later.collect::<Vec<_>>()).then_some((at, row))
     };
     left.passes.saved.iter().filter_map(removed).collect()
+}
+
+/// The row that the INVALIDATE at index `at` of the ledger took, by the tenure's own notes. Pass `of` saved it ahead of
+/// its walk's visit to the slot.
+fn saved_row(left: &Left, (of, at): (PassOf, usize)) -> CaptureEntry {
+    let Notes { turns, changes, .. } = &left.notes;
+    let ahead = turns.iter().rfind(|noted| noted.changes == at);
+    let ahead = ahead.expect("a note ahead of the INVALIDATE");
+    let row = row_of(changes[at].0, &ahead.rows).expect("a note of the row that it took");
+    assert!(
+        (ahead.walk).is_some_and(|(pass, cursor)| pass == of.1 && cursor <= row.slot()),
+        "pass {of:?} saved slot {} with its walk (pass, first slot not visited) at {:?}",
+        row.slot(),
+        ahead.walk
+    );
+    row
 }
 
 /// The first four seeds whose uncut tenure ends over a row that is left to its REMOVE, under the device's run of the
@@ -528,7 +538,16 @@ struct Witness<'l> {
 /// Restarts over a copy of the volume of `left`, and returns the load and what the sweep's judgment gives its twelve
 /// answers: their prefix of the ledger and the marks.
 fn restarted(name: &str, left: &Left) -> (Loaded, (Option<usize>, Vec<String>)) {
-    let loaded = restarted_over(&(left.store.clone(), left.media.clone()));
+    restarted_from(name, left, &left.store)
+}
+
+/// [`restarted`] with `store` in the place of the cut's own.
+fn restarted_from(
+    name: &str,
+    left: &Left,
+    store: &Shared,
+) -> (Loaded, (Option<usize>, Vec<String>)) {
+    let loaded = restarted_over(&(store.clone(), left.media.clone()));
     let named = |record: &ShardRecord| (record.checkpoint, record.cut);
     assert!(
         loaded.warm && named(&loaded.record) == named(&left.record),
@@ -542,7 +561,12 @@ fn restarted(name: &str, left: &Left) -> (Loaded, (Option<usize>, Vec<String>)) 
 impl Witness<'_> {
     /// [`restarted`], with the answer for the row's key.
     fn restarted(&self) -> (Loaded, Got, Vec<String>) {
-        let (loaded, (_, marks)) = restarted(&self.name, self.left);
+        self.restarted_from(&self.left.store)
+    }
+
+    /// [`restarted_from`], with the answer for the row's key.
+    fn restarted_from(&self, store: &Shared) -> (Loaded, Got, Vec<String>) {
+        let (loaded, (_, marks)) = restarted_from(&self.name, self.left, store);
         let got = loaded.served[&object_of(&self.row)].clone();
         (loaded, got, marks)
     }
@@ -665,6 +689,210 @@ fn control_a_replay_that_excludes_nothing_serves_a_key_removed_inside_the_walk_o
         prefixes.get() > 0,
         "premise: at least one witnessed resurrection equals no ledger prefix"
     );
+}
+
+/// [`WALKED`] with each INVALIDATE held for its coverage page. The stage's client sends each one again, and the owner
+/// answers it behind the commit of the page's write.
+const COVERED: Shape = Shape {
+    cover: true,
+    asks: true,
+    ..WALKED
+};
+
+/// Runs `judge` at each cut behind the acknowledgment of one INVALIDATE in each of four tenures of [`COVERED`], with
+/// whether the cut's record names the checkpoint that holds the member's row. Each round behind the acknowledgment is cut
+/// with four draws.
+///
+/// The INVALIDATE took a member ahead of the walk's visit to its slot, the owner acknowledged it while that walk went
+/// on, and the walk's pass published later. The tenures are those of the first four seeds of 1 to [`SEEDS`] with such an
+/// INVALIDATE, and the first one of each is judged.
+fn at_each_cut_behind_an_acknowledgment(judge: impl Fn(&Witness<'_>, bool)) {
+    let named_by = |named: NamedCheckpoint| (named.session, named.capture);
+    let judged = |seed: u64| {
+        let _run = crate::storage::device::sim::Run::hold(seed);
+        let whole = tenure_of(seed, COVERED, None);
+        let published =
+            |of| (whole.notes.published.iter()).any(|(named, ..)| named_by(*named) == of);
+        let mut saved = (whole.passes.saved.iter()).filter(|(of, _)| published(*of));
+        saved.any(|&(of, at)| {
+            let row = saved_row(&whole, (of, at));
+            let n = object_of(&row);
+            let cuts = (1..).flat_map(|round| (0..4).map(move |draw| (round, draw)));
+            let mut lefts = cuts
+                .map(|cut| (cut, tenure_of(seed, COVERED, Some(cut))))
+                .take_while(|(_, left)| left.cut)
+                .skip_while(|(_, left)| !left.covers_acked.contains(&n))
+                .peekable();
+            let walks = |stood: Stood| stood.of == of && stood.state == WALKING;
+            let inside = (lefts.peek()).is_some_and(|(_, left)| left.passes.stood.is_some_and(walks));
+            if !inside {
+                return false;
+            }
+            for ((round, draw), left) in lefts {
+                let name = format!(
+                    "seed {seed}, cut {round} rounds behind the first, draw {draw}: object {n}, removed at place {}, \
+                     {row:?}",
+                    at + 1
+                );
+                let named = left.record.checkpoint.map(named_by) == Some(of);
+                assert!(
+                    left.passes.saved.contains(&(of, at)),
+                    "{name}: the side list of the pass grew by one row at the INVALIDATE"
+                );
+                let (left, row) = (&left, row.clone());
+                judge(&Witness { name, left, at, row }, named);
+            }
+            true
+        })
+    };
+    let found = crate::host::serve::tests::inline(|| {
+        let seeds = (1..=SEEDS).filter(|seed| judged(*seed)).take(4);
+        seeds.collect::<Vec<_>>()
+    });
+    println!("seeds {found:?}");
+    assert_eq!(
+        found.len(),
+        4,
+        "premise: 4 of {SEEDS} seeds acknowledge an INVALIDATE inside the walk that saved its member's row, and that \
+         walk's pass publishes"
+    );
+}
+
+#[test]
+fn an_acknowledged_invalidate_that_took_a_member_inside_the_walk_of_its_checkpoint_s_pass_holds_across_the_restart()
+ {
+    let (cuts, others) = (Cell::new([0; 2]), Cell::new(0));
+    at_each_cut_behind_an_acknowledgment(|witness, named| {
+        let (name, left, row) = (&witness.name, witness.left, &witness.row);
+        let n = object_of(row);
+        assert!(
+            left.paged.contains(&n),
+            "{name}: the store holds the page that the owner's acknowledgment rests on"
+        );
+        let (loaded, got, marks) = witness.restarted();
+        assert_eq!(
+            (got, marks),
+            (Got::Missing, Vec::new()),
+            "{name}: the key misses, and each other key answers as behind one durable prefix of the ledger"
+        );
+        let [behind, over] = cuts.get();
+        cuts.set([behind + 1, over + usize::from(named)]);
+        if !named {
+            return;
+        }
+        assert!(
+            left.told.contains(&n),
+            "{name}: the client had its INVALIDATED ahead of the cut"
+        );
+        let mut staged = loaded.staged.iter().filter(|of| of.key == row.key);
+        assert_eq!(
+            (staged.next(), staged.next()),
+            (Some(row), None),
+            "{name}: the rows of the key in the named checkpoint"
+        );
+        others.set(others.get() + hits(&loaded.served));
+    });
+    let counts = format!(
+        "cuts behind the acknowledgment, and those of them over the checkpoint that holds the row: {:?}; answers with \
+         another member's bytes behind the latter: {}",
+        cuts.get(),
+        others.get()
+    );
+    println!("{counts}");
+    assert!(others.get() > 0, "premise: {counts}");
+}
+
+/// A copy of the store of `left` whose coverage pages stand as they were first written, over no removed key.
+fn unpaged(left: &Left) -> Shared {
+    let store = copied_store(&left.store);
+    first_pages(&store);
+    assert_eq!(
+        paged_in(&store),
+        Vec::<u8>::new(),
+        "premise: the first pages are empty"
+    );
+    store
+}
+
+/// The code leaves no store without the page, since a page commits ahead of the acknowledgment.
+#[test]
+fn control_with_neither_its_page_nor_its_remove_a_restart_serves_the_key_of_an_invalidate_acknowledged_inside_the_walk()
+ {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    let cuts = Cell::new(0);
+    at_each_cut_behind_an_acknowledgment(|witness, named| {
+        if !named {
+            return;
+        }
+        let (name, n) = (&witness.name, object_of(&witness.row));
+        let store = unpaged(witness.left);
+        let plant = Planted::Replay(ReplayPlant::NoExclusion);
+        let (_, got, marks) = planted(plant, || replaying(|| witness.restarted_from(&store)));
+        let held = state_after(&warm_objects(), &witness.left.acked, witness.at);
+        assert_eq!(
+            got,
+            Got::Bytes(held[&n].clone()),
+            "control: {name}: with neither the page nor the REMOVE the restart serves the old bytes"
+        );
+        let covered = format!("COVERED: object {n} is served behind an acknowledged INVALIDATE");
+        assert!(marks.contains(&covered), "control: {name}: {marks:?}");
+        cuts.set(cuts.get() + 1);
+    });
+    let counts = format!(
+        "cuts over the checkpoint that holds the row: {}",
+        cuts.get()
+    );
+    println!("{counts}");
+    assert!(cuts.get() > 0, "premise: {counts}");
+}
+
+/// Each restart lacks one of the two. The REMOVE's block stands where each block of the change lies below the first hole
+/// that the cut left on the medium.
+#[test]
+fn control_the_page_alone_keeps_the_key_out_and_the_remove_alone_does_once_its_block_stands() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the planted replay restores a removed entry over units that no later object took",
+    );
+    let cuts = Cell::new([0; 2]);
+    at_each_cut_behind_an_acknowledgment(|witness, named| {
+        if !named {
+            return;
+        }
+        let (name, left, n) = (&witness.name, witness.left, object_of(&witness.row));
+        let plant = Planted::Replay(ReplayPlant::NoExclusion);
+        let (_, by_page, _) = planted(plant, || replaying(|| witness.restarted()));
+        assert_eq!(
+            by_page,
+            Got::Missing,
+            "control: {name}: the page alone keeps the key out"
+        );
+        let (_, by_remove, _) = witness.restarted_from(&unpaged(left));
+        let stands = held_at(name, left.held).whole > witness.at;
+        if stands {
+            assert_eq!(
+                by_remove,
+                Got::Missing,
+                "control: {name}: the REMOVE alone keeps the key out where its block stands"
+            );
+        } else {
+            let held = state_after(&warm_objects(), &left.acked, witness.at);
+            assert_eq!(
+                by_remove,
+                Got::Bytes(held[&n].clone()),
+                "control: {name}: with no page and no whole block of the REMOVE the restart serves the old bytes"
+            );
+        }
+        let [with, without] = cuts.get();
+        cuts.set([with + usize::from(stands), without + usize::from(!stands)]);
+    });
+    let counts = format!(
+        "cuts over the checkpoint that holds the row, with the REMOVE's block and without it: {:?}",
+        cuts.get()
+    );
+    println!("{counts}");
+    assert!(!cuts.get().contains(&0), "premise: {counts}");
 }
 
 /// A place inside the duties' turn.

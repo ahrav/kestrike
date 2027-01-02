@@ -105,6 +105,8 @@ struct Left {
     within: Within,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
+    /// The objects for whose INVALIDATE the client has taken an INVALIDATED.
+    told: Vec<u8>,
     paged: Vec<u8>,
     queued: usize,
     table: (Vec<Registrant>, u8),
@@ -378,6 +380,8 @@ struct Shape {
     walk: Option<u32>,
     /// A covered tenure removes under no coverage page until its Publish of this number.
     paged_from: u64,
+    /// Has the stage's client send each covered INVALIDATE again over the wire and fills [`Left::told`].
+    asks: bool,
     /// `Some` moves the cut from the start of its round to this place inside the duties' turn of the round. A turn that
     /// does not come to the place leaves the tenure uncut.
     instant: Option<Instant>,
@@ -409,6 +413,7 @@ const PLAIN: Shape = Shape {
     thrice: false,
     walk: None,
     paged_from: 0,
+    asks: false,
     instant: None,
 };
 
@@ -976,6 +981,7 @@ fn tenure_or_cut(
             let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
+            let (told, mut asked_again) = (RefCell::new(Vec::<u8>::new()), 0);
             let queued = Cell::new(0);
             let span = Cell::new((u64::MAX, 0));
             let turned = Cell::new(None::<u64>);
@@ -1051,6 +1057,7 @@ fn tenure_or_cut(
                     within,
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
+                    told: told.borrow().clone(),
                     queued: queued.get(),
                     table: table_of(&table),
                     refused: histories.get(),
@@ -1081,6 +1088,18 @@ fn tenure_or_cut(
                     let count = shape.window.map_or(0, |(count, _)| count);
                     if windowed.get().is_none() && acked.borrow().len() >= count {
                         windowed.set(Some(turn));
+                    }
+                    if shape.asks && !dead.get() {
+                        let mut client = rounds.client.borrow_mut();
+                        let taken = std::iter::from_fn(|| client.take_invalidated());
+                        (told.borrow_mut()).extend(taken.filter_map(|of| object_under(&of.key)));
+                        // The entry is that of the tenure's own INVALIDATE, so the owner answers the client for it.
+                        let covers = covers.borrow();
+                        while let Some(n) = covers.get(asked_again)
+                            && client.invalidate(object_key(*n), 0, 5).is_ok()
+                        {
+                            asked_again += 1;
+                        }
                     }
                     if let Some((offset, seed)) = cut.filter(|_| shape.instant.is_none())
                         && turn == span.get().0 + offset
@@ -1381,6 +1400,7 @@ fn tenure_or_cut(
                 within: Within::default(),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
+                told: told.take(),
                 paged: paged_in(&stage.store),
                 queued: queued.get(),
                 table: table_of(&stage.registry),
