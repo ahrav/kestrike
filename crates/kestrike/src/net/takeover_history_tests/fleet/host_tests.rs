@@ -9998,9 +9998,9 @@ fn omitted_behind(between: Option<Option<Left>>) -> Option<u32> {
     opened.first().map(|row| row.omitted)
 }
 
-/// An INVALIDATE that left neither an exclusion on a coverage page nor a removal record takes no entry out, so a
-/// checkpoint that replaces the restored one behind it and omits nothing fails the checkpoint rule, as it does with no
-/// INVALIDATE ahead of it. Behind one that left either, the capture follows a change, and the rule asks nothing of it.
+/// An INVALIDATE that left no exclusion on a coverage page takes no entry out, so a checkpoint that replaces the
+/// restored one behind it and omits nothing fails the checkpoint rule, as it does with no INVALIDATE ahead of it.
+/// Behind one that a page holds, the capture follows a change, and the rule asks nothing of it.
 #[test]
 fn an_invalidate_that_left_nothing_excuses_no_publish_at_an_open() {
     let report = passing(&Config::host_loss(1));
@@ -10018,8 +10018,6 @@ fn an_invalidate_that_left_nothing_excuses_no_publish_at_an_open() {
     assert_eq!(judged(Some(None)), replaced, "no evidence");
     assert_eq!(judged(Some(Some(Left::Neither))), replaced, "neither");
     assert_eq!(judged(Some(Some(Left::Covered))), None, "a page");
-    let removed = Left::Removed { frozen: 1 };
-    assert_eq!(judged(Some(Some(removed))), None, "a removal record");
 }
 
 /// The limiter's control: under plant `IgnoredShare` (code 95) storage's limiter admits every charge, so H3's
