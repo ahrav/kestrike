@@ -750,9 +750,12 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 
 /// Checks `state_dir` as [`private_state_dir`] does and returns the descriptor of the entry its walk ended
 /// at: an `O_PATH` descriptor of a directory or of another entry that is no link, which the walk judged. It
-/// is the entry the walk judged last, but for a path that ends in a link whose text is `.`: the walk judges
+/// is the entry the walk judged last, but for a path that ends in a link whose text names the directory that
+/// holds it, as `.` does: the walk judges
 /// that link last and returns the directory that holds it, which it judged ahead of the link. What a caller
 /// looks up below that descriptor stands in the judged entry, whatever `state_dir` names behind the walk.
+/// The walk says nothing of what the kernel resolves `state_dir` to: a caller that acts below the
+/// descriptor holds it against the kernel's answer for the same spelling ([`reached`]).
 pub(crate) fn private_held(state_dir: &Path, owner: u32) -> Result<File, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
     let walked = trusted.judged(state_dir);
@@ -1425,8 +1428,11 @@ impl Resolution {
 /// `check` refuses, and the returned descriptor ends the chain `check` admitted.
 ///
 /// A relative `state_dir` is walked from the root through the text of the working directory, so `check`
-/// judges each ancestor of the working directory as well, and the working directory is not held. For a
-/// last link whose text is `.`, the directory returned is not the entry `check` judged last: that entry is
+/// judges each ancestor of the working directory as well, and the working directory is not held: the walk's
+/// end is held to the kernel's working directory only where a caller asks the kernel of the same spelling
+/// ([`reached`]). For a
+/// last link whose text names the directory that holds it, as `.` does, the directory returned is not the
+/// entry `check` judged last: that entry is
 /// the link, and the walk returns the directory that holds it, which `check` judged ahead of the link.
 ///
 /// `check` is given a component of `state_dir` under the spelling `state_dir` gives it, the path up to and
