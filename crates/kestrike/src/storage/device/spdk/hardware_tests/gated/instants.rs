@@ -592,10 +592,16 @@ fn hooked(at: &'static std::thread::LocalKey<RefCell<Option<Listed>>>, reader: &
 }
 
 /// The kinds of record that [`earlier`] counts beside the open records: the endings record, the fixture owner's
-/// hold record, the recording disk's records, which it takes from [`DISK`], and the ready record. [`earlier`]
+/// hold record, the recording disk's records, which it takes from [`DISK`], the two records that the first owner
+/// of a planned handoff writes, and the ready record. [`earlier`]
 /// states for each why an entry of it stands behind the publication of its start's open record.
 fn witnesses() -> impl Iterator<Item = &'static str> {
-    ["endings", "hold"].into_iter().chain(DISK).chain(["ready"])
+    let handed = ["handoff", "handoff-fault"];
+    ["endings", "hold"]
+        .into_iter()
+        .chain(DISK)
+        .chain(handed)
+        .chain(["ready"])
 }
 
 /// `earlier` finds the start that `ordinal` stands behind: the latest start below it whose open record reads warm
@@ -615,7 +621,15 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 /// which it took an ask, and its worker hands it an ask only where it reads
 /// the start's accepted open record in the directory (`due` of `takeover/worker.rs`). The hold record: the
 /// fixture owner alone writes it, at a state of a fill that it serves, and it serves only behind its
-/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). The ready record: a gated
+/// announcement, which publishes the open record (`tended` of `cell/commands.rs`). The handoff record: the gated
+/// owner of a planned handoff's first host publishes it only for an ask that names its own start and session,
+/// and it takes an ask only once it read the publication of its open record as made (the `session` of the
+/// handoff's `Turn`, which `owner.rs` shows it); the command `handoff` writes that ask behind its read of the
+/// start's accepted open record and of the ready record behind it (`look` and `sealed` of `handoff/tenure.rs`,
+/// `asked` of `handoff/commands.rs`), and it
+/// publishes the record a second time, and only over the owner's own. The handoff-fault record: the hook
+/// of that owner's lane publishes it only for a fault that the owner handed it behind its handoff record
+/// (`transferred` of `handoff/faults.rs`). The ready record: a gated
 /// owner starts its writer on the turn that reads the publication of its accepted open record as made
 /// (`Readying::start` of `commands.rs`), and the cell's own owner publishes it behind the open record of its
 /// announcement, a refused one as well (`announced_row` of `cell/commands.rs`). So the lookup lists these

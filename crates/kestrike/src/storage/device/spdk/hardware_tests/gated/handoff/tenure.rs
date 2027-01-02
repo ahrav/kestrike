@@ -63,7 +63,8 @@ pub(crate) struct Turn<'t> {
     pub(crate) exits: bool,
     /// Where the owner's transfer stands.
     pub(crate) transfer: Option<net::Handoff>,
-    /// The session of the accepted open.
+    /// The session of the accepted open, once the owner read the publication of its open record as made, and `None`
+    /// ahead of that: the tenure takes no ask while the open record of its start may still fail to publish.
     pub(crate) session: Option<u64>,
     pub(crate) lock: &'t OwnerLock,
     pub(crate) inputs: &'t Inputs,

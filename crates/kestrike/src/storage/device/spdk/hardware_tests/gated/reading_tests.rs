@@ -7537,8 +7537,8 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
 /// record, and so does a gated owner its endings record, its recording disk's five, its instant, loaded, successor,
-/// returned and gated records, its record of its last status and the handoff and handoff-fault records of a planned
-/// handoff's first owner, and the fixture owner its hold record.
+/// returned and gated records, its record of its last status, the handoff and handoff-fault records of a planned
+/// handoff's first owner and the cut-went record of an owner under a cut's hold, and the fixture owner its hold record.
 /// No other command writes one where its owner wrote none. So one of them that stands at an earlier start with
 /// no tenure record is what is
 /// left of a tenure whose own record is gone, and the first-tenure rule takes it as an entered tenure: the device
@@ -7555,7 +7555,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
     use super::super::cell::commands::{refusal as refused_open, took_record};
     use super::super::cell::exercise::{Ended, end_record, open_record};
     use super::super::cell::units::ready_record;
-    const ROWS: usize = 21;
+    const ROWS: usize = 22;
     let left = |dir: &Path, ordinal: u64| -> [(&str, String); ROWS] {
         let base = base(dir);
         [
@@ -7580,6 +7580,7 @@ fn an_owner_s_record_that_stands_with_no_tenure_record_is_an_entered_tenure() {
             ("hold", "{\"form\":1,\"run\":\"made".to_owned()),
             ("handoff", String::new()),
             ("handoff-fault", String::new()),
+            ("cut-went", String::new()),
         ]
     };
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();

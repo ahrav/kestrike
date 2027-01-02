@@ -62,6 +62,17 @@ fn recorded(dir: &std::path::Path, takes: bool, before: u64) -> i32 {
     successor::recorded_as(dir, (takes, None), before)
 }
 
+/// `open_restated` writes the open record at the name of start `named` again with `ordinal` as the start it
+/// states and every other member as it stood, and returns the start that the record stated.
+fn open_restated(dir: &std::path::Path, named: u64, ordinal: u64) -> u64 {
+    let name = dir.join(format!("cell-open.{named}"));
+    let text = std::fs::read_to_string(&name).unwrap();
+    let mut open: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let stated = std::mem::replace(&mut open["ordinal"], ordinal.into());
+    std::fs::write(&name, format!("{open}\n")).unwrap();
+    stated.as_u64().expect("the open record states its start")
+}
+
 pub(super) fn copied(from: &std::path::Path, to: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     let (source, target) = (
@@ -1343,6 +1354,15 @@ fn the_start_s_read_of_the_record_exits_1_where_the_reader_refuses_it_behind_an_
     let (_former, _doubled, took, _) = taken_over();
     let dir = &took.setup.state;
     assert_eq!(recorded(dir, true, 0), 0);
+    // The judged start's own open record states another start than its name, and nothing else changed.
+    assert_eq!(open_restated(dir, 1, 3), 1);
+    assert_eq!(recorded(dir, true, 0), 1, "cell-open.1 states start 3");
+    open_restated(dir, 1, 1);
+    assert_eq!(
+        recorded(dir, true, 0),
+        0,
+        "cell-open.1 states start 1 again"
+    );
     assert_eq!(
         recorded(dir, false, 0),
         1,
@@ -1914,6 +1934,23 @@ fn a_restart_wants_the_accepted_takeover_s_record_of_the_start_before_and_its_ve
     value["ordinal"] = 1.into();
     std::fs::write(&name, format!("{value}\n")).unwrap();
     assert_eq!(recorded(dir, false, 1), 0);
+    // The judgment reads two open records by their names: the takeover's, behind the restart, and the
+    // restart's own. Each is held to the start that its name states: the takeover's open record under
+    // another ordinal, and the restart's, with nothing else changed, fail the judgment.
+    for named in [1, 2] {
+        assert_eq!(open_restated(dir, named, 3), named);
+        assert_eq!(
+            recorded(dir, false, 1),
+            1,
+            "cell-open.{named} states start 3"
+        );
+        open_restated(dir, named, named);
+        assert_eq!(
+            recorded(dir, false, 1),
+            0,
+            "cell-open.{named} states its own start again"
+        );
+    }
     drop(value["acts"].as_array_mut().unwrap().pop());
     std::fs::write(&name, format!("{value}\n")).unwrap();
     assert_eq!(
@@ -2113,7 +2150,9 @@ fn refused_behind(restart: &(Succeeded, usize), why: &str, what: &str) {
 
 /// `refused_at` holds a restart at start `ordinal` to the refusal of one that follows no accepted takeover,
 /// for the reason `why`: a refused open under the code `carried`, no device command and no driver, and a
-/// record that names no takeover and counts no try.
+/// record that names no takeover and counts no try. The record is a restart's own, of the start `ordinal`,
+/// and states that refused open; its members `behind`, `boot_id` and `tries` stand and are null. A takeover's
+/// record holds none of the three, so a comparison that read an absent member as null would pass one.
 fn refused_at((again, issued): &(Succeeded, usize), ordinal: u64, why: &str, what: &str) {
     let tenured = &again.tenured;
     let reason = format!("a restart follows an accepted takeover: {why}");
@@ -2133,21 +2172,48 @@ fn refused_at((again, issued): &(Succeeded, usize), ordinal: u64, why: &str, wha
         (&serde_json::Value::Null, &None),
         "{what}: {value}"
     );
+    assert_eq!(
+        (value["start"].as_str(), parsed.takeover, parsed.ordinal),
+        (Some("restart"), false, ordinal),
+        "{what}: a restart's record of the requested start: {value}"
+    );
+    assert_eq!(
+        (parsed.open.as_str(), parsed.reason_code.as_str()),
+        ("refused", "carried"),
+        "{what}: {value}"
+    );
+    let members = value.as_object().expect("the record is one object");
+    for member in ["behind", "boot_id", "tries"] {
+        assert_eq!(
+            members.get(member),
+            Some(&serde_json::Value::Null),
+            "{what}: the member {member} stands and is null: {value}"
+        );
+    }
 }
 
 /// Takeover 1 is accepted. Start 2 then opened and served an operation with its endings record armed, and
 /// the directory lost that start's tenure record and open record: its start record and `cell-endings.2`
 /// stand. The entry proves, by its name, an owner that entered start 2, so start 2 is no try that a refused
 /// bind left. The restart at start 3 is refused by the entry's name ahead of its count of tries, whatever
-/// the entry holds: a whole line, nothing, a cut line or a directory.
+/// the entry holds: a whole line, nothing, a cut line or a directory. The record's own reader takes each of
+/// the first three as what the row calls it.
 #[test]
 fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_endings_entry() {
+    use super::endings_tests::{taken, whole_line};
     let unentered = "cell-endings.2 stands with no tenure record of its start";
-    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
-    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+    let whole = whole_line(2);
+    let rows = [
+        ("whole", &whole[..], (1, false)),
+        ("empty", &b""[..], (0, false)),
+        ("cut", &whole[..17], (0, true)),
+    ];
+    for (what, held, read) in rows {
         let restart = restart_behind(|setup| {
             started(setup, 2, SECOND_BOOT);
             std::fs::write(setup.state.join("cell-endings.2"), held).unwrap();
+            let lines = taken(&setup.state, 2);
+            assert_eq!(lines, Ok(Some(read)), "the record's reader: {what}");
         });
         refused_behind(&restart, unentered, what);
     }
@@ -2156,6 +2222,68 @@ fn a_restart_is_refused_where_a_start_between_it_and_its_takeover_left_an_ending
         std::fs::create_dir(setup.state.join("cell-endings.2")).unwrap();
     });
     refused_behind(&restart, unentered, "a directory");
+}
+
+/// The same history at the command. Start 1 left its start and tenure records and an accepted open, as an
+/// accepted takeover does, and start 2 its start record and `cell-endings.2`, with no open record. The command
+/// `successor_restart` is a gated start, and a gated start asks the lookup of the start it stands behind ahead
+/// of its launch. So the restart is refused there by the entry's name with exit 2: it launches no owner and
+/// leaves no record of start 3, and the owner's refusal under the code `carried`, which the case above reads
+/// from the owner's own restart, is not reached. A lookup that passed the entry over would answer start 1, and
+/// the command would launch. The refusal ahead of the launch runs at every host. The command asks the host's PID
+/// namespace ahead of its state directory, so its own rows run only where the process stands in that namespace.
+#[test]
+fn a_restart_s_command_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_open_record_of_its_start()
+ {
+    use super::super::cell::exercise::{Exercise, composing, tenure_record};
+    use super::super::cell::rules::Composition;
+    use super::commands_tests::{Lingering, custody, opened_at};
+    let _words = composing(Composition::Cache { named: None });
+    let unopened = "cell-endings.2 stands with no open record of its start";
+    let mut cycle = custody::Cycle::new();
+    cycle.manifested();
+    cycle.started(1);
+    opened_at(&cycle, 1, true);
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join("cell-tenure.1"), tenure).unwrap();
+    cycle.started(2);
+    std::fs::write(cycle.state.join("cell-endings.2"), b"").unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let plain = super::instants::Given::default();
+    assert_eq!(
+        super::commands::ahead_of_launch(&exercise, &digest, &plain),
+        Err(unopened.to_owned()),
+        "the restart's own refusal ahead of its launch"
+    );
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the restart's command needs the host's PID namespace");
+        return;
+    }
+    let launched = Cell::new(0);
+    let launch: super::commands::Launch<'_, Lingering> = &|_, _, _, _, _, _| {
+        launched.set(launched.get() + 1);
+        0
+    };
+    let units = |_: &super::super::cell::inputs::Base| Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: String::new(),
+    };
+    let caller = (super::super::cell::commands::own_euid(), (0, &host));
+    let exit = successor::start_over(&cycle.var(), false, caller, units, launch);
+    assert_eq!(
+        (exit, launched.get()),
+        (2, 0),
+        "the command exits 2 and launches no owner"
+    );
+    let third = std::fs::symlink_metadata(cycle.state.join("cell-start.3"));
+    assert_eq!(
+        third.map(drop).map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "no record of start 3"
+    );
 }
 
 /// The same history with another record of start 2's owner as the one that survives, alone and empty: the
@@ -2193,8 +2321,10 @@ fn a_restart_is_refused_by_a_ready_entry_of_a_start_behind_a_try_that_it_passes(
 
 /// Controls on directories that lost no record. Start 2 with its tenure record and its open record beside
 /// its ready and endings records is a tenure that left no takeover's record, and the restart is refused as
-/// before. Start 2 with its start record alone is a try that a refused bind left: the restart is admitted
-/// and counts it.
+/// before. Its open record states start 2, as the owner of that start writes it, and the cell's own reader
+/// takes it at its name: a directory whose open record of start 2 stated another start would be no history
+/// that lost no record. Start 2 with its start record alone is a try that a refused bind left: the restart
+/// is admitted and counts it.
 #[test]
 fn a_restart_answers_as_before_where_the_start_between_lost_no_record() {
     let whole = restart_behind(|setup| {
@@ -2202,6 +2332,11 @@ fn a_restart_answers_as_before_where_the_start_between_lost_no_record() {
         entered(setup, 2);
         let open = std::fs::read(setup.state.join("cell-open.1")).unwrap();
         std::fs::write(setup.state.join("cell-open.2"), open).unwrap();
+        assert_eq!(open_restated(&setup.state, 2, 2), 1);
+        let base = super::commands_tests::based(&setup.state);
+        let read = super::super::cell::exercise::opening(&setup.state, 2, &base);
+        let read = read.map(|read| read.map(|(open, _)| open.open));
+        assert_eq!(read, Ok(Some(Opened::Warm)), "the open record of start 2");
         for kind in ["ready", "endings"] {
             std::fs::write(setup.state.join(format!("cell-{kind}.2")), b"{}\n").unwrap();
         }

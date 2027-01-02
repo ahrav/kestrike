@@ -5881,37 +5881,14 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 #[test]
 fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_differ_in_late_or_in_the_stream_s_rounds()
  {
-    use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
+    use super::super::cell::exercise::{Exercise, composing};
     use super::instants::{Given, Instant};
     let _words = composing(Composition::Cache { named: None });
     let mut cycle = custody::Cycle::new();
     let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
-    let opened = |cycle: &custody::Cycle, ordinal: u64, open: Opened| {
-        let accepted = open != Opened::Refused;
-        let record = super::super::cell::owner::OpenRecord {
-            open,
-            reason_code: if accepted { OPENED_COLD } else { "Unloadable" }.to_owned(),
-            reason: None,
-            generation: accepted.then_some(3),
-            session: accepted.then_some((3 << 32) + 2),
-            owner_file: false,
-            fallback: false,
-            unproven: false,
-            stop: None,
-            cut: None,
-        };
-        let text = open_record(&cycle.base(), ordinal, &record);
-        let name = record_name("open", ordinal);
-        state::publish(&cycle.state, &name, text.as_bytes()).unwrap();
-    };
     let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
     let ahead = |cycle: &custody::Cycle, crash: &Given| {
         super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
-    };
-    let stream = |rounds: u64| Given {
-        instant: Some(Instant::Streaming),
-        rounds,
-        ..Given::default()
     };
     let held = Given {
         instant: Some(Instant::PayloadWrite),
@@ -5922,7 +5899,13 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         timeout_us: Some(timeout_us),
         ..Given::default()
     };
-    let given = [Given::default(), held, stream(2), stream(3), late(200_000)];
+    let given = [
+        Given::default(),
+        held,
+        stream_of(2),
+        stream_of(3),
+        late(200_000),
+    ];
     let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
     cycle.started(1);
     let fills = |cycle: &custody::Cycle, crash: &Given| {
@@ -5941,14 +5924,14 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         [true; 5],
         "a start behind no open record takes any stream and late"
     );
-    opened(&cycle, 1, Opened::Refused);
+    opened_at(&cycle, 1, false);
     assert_eq!(
         admitted(&cycle),
         [true; 5],
         "a refused open is no earlier start"
     );
     cycle.started(2);
-    opened(&cycle, 2, Opened::Cold);
+    opened_at(&cycle, 2, true);
     assert_eq!(
         admitted(&cycle),
         [true, true, false, false, false],
@@ -5961,14 +5944,14 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
          and a start behind it takes the same: it is given late"
     );
     cycle.started(3);
-    opened(&cycle, 3, Opened::Cold);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
+    opened_at(&cycle, 3, true);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &stream_of(2)), 0);
     assert_eq!(
         admitted(&cycle),
         [false, false, true, false, false],
         "start 3 was armed with a stream of 2 rounds"
     );
-    let refused = ahead(&cycle, &stream(3)).unwrap_err();
+    let refused = ahead(&cycle, &stream_of(3)).unwrap_err();
     assert_eq!(
         refused,
         "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 3 of the cycle was armed with stream \
@@ -5976,13 +5959,13 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     let refused = ahead(&cycle, &held).unwrap_err();
     assert!(refused.ends_with("it is given no stream"), "{refused}");
-    let unsized_stream = ahead(&cycle, &stream(1_000)).unwrap_err();
+    let unsized_stream = ahead(&cycle, &stream_of(1_000)).unwrap_err();
     assert!(
         unsized_stream.starts_with("the sizing: "),
         "the sizing refuses ahead of the stream's comparison: {unsized_stream}"
     );
     cycle.started(4);
-    opened(&cycle, 4, Opened::Cold);
+    opened_at(&cycle, 4, true);
     assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
     let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
     let read_back = read_back
@@ -6000,14 +5983,14 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         "a held word sizes nothing, so the start behind it takes a held word or none"
     );
     cycle.started(5);
-    opened(&cycle, 5, Opened::Refused);
+    opened_at(&cycle, 5, false);
     assert_eq!(
         admitted(&cycle),
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
     );
     cycle.started(6);
-    opened(&cycle, 6, Opened::Cold);
+    opened_at(&cycle, 6, true);
     assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
     let behind_late = [false, false, false, false, true];
     assert_eq!(
@@ -6026,7 +6009,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 6 of the cycle was armed with late, and a \
          start behind it takes the same: it is given no stream"
     );
-    let refused = ahead(&cycle, &stream(1)).unwrap_err();
+    let refused = ahead(&cycle, &stream_of(1)).unwrap_err();
     assert!(
         refused.ends_with(
             "was armed with late, and a start behind it takes the same: it is given stream rounds 1"
@@ -6034,7 +6017,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
         "a stream of one round refills as late does and is still another start: {refused}"
     );
     cycle.started(7);
-    opened(&cycle, 7, Opened::Refused);
+    opened_at(&cycle, 7, false);
     assert_eq!(
         admitted(&cycle),
         behind_late,
@@ -6056,7 +6039,7 @@ fn stream_of(rounds: u64) -> super::instants::Given {
 
 /// `opened_at` publishes the open record of start `ordinal` of `cycle`: a cold open where `accepted`, and a
 /// refused one otherwise.
-fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
+pub(super) fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
     use super::super::cell::exercise::{open_record, record_name};
     let open = match accepted {
         true => Opened::Cold,
@@ -6126,18 +6109,27 @@ fn lost(cycle: &custody::Cycle) {
 /// record, so the entry shows by its name a tenure that the next start stands behind, and the open record
 /// that the lookup would answer with is gone. So the next start is refused ahead of its launch by the
 /// entry's name, a stream of three rounds among its words, and whatever the entry holds: a whole line,
-/// nothing, a cut line or a directory.
+/// nothing, a cut line or a directory. The record's own reader takes each of the first three as what the
+/// row calls it.
 #[test]
 fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_open_record_of_its_start()
  {
     use super::super::cell::exercise::{composing, record_name};
+    use super::endings_tests::{taken, whole_line};
     let _words = composing(Composition::Cache { named: None });
     let unopened = "cell-endings.1 stands with no open record of its start";
-    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":1,\"seq\":0}\n"[..];
-    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+    let whole = whole_line(1);
+    let rows = [
+        ("whole", &whole[..], (1, false)),
+        ("empty", &b""[..], (0, false)),
+        ("cut", &whole[..17], (0, true)),
+    ];
+    for (what, held, read) in rows {
         let cycle = streamed();
         lost(&cycle);
         std::fs::write(cycle.state.join(record_name("endings", 1)), held).unwrap();
+        let lines = taken(&cycle.state, 1);
+        assert_eq!(lines, Ok(Some(read)), "the record's reader: {what}");
         let refused = [(); 4].map(|()| Err(unopened.to_owned()));
         assert_eq!(ahead_of(&cycle), refused, "an entry that is {what}");
     }
@@ -6172,6 +6164,51 @@ fn a_start_is_refused_ahead_of_its_launch_where_a_ready_entry_stands_with_no_ope
     let unopened = "cell-ready.1 stands with no open record of its start";
     let refused = [(); 4].map(|()| Err(unopened.to_owned()));
     assert_eq!(ahead_of(&cycle), refused);
+}
+
+/// A gated start 1 of a planned handoff opened with no instant, its owner stated the handoff in `cell-handoff.1`
+/// on a serving turn, the hook of its lane left `cell-handoff-fault.1` behind a transfer that took a scripted
+/// fault, and the owner ended. With each record standing the next start is held to what start 1 was armed with,
+/// no stream, as before. The directory then lost the start's open, tenure, ready and end records, and one of the
+/// two entries stands. The owner publishes the first only for an ask that it takes behind its read of its open
+/// record's publication as made, and the command `handoff` writes an ask behind its
+/// read of the start's accepted open record, and the second only behind the first, so either entry shows by its
+/// name a tenure that the next start stands behind, and the open record that the lookup would answer with is
+/// gone. So the next start is refused ahead of its launch by the entry's name under each of its four words. A
+/// lookup that passed the entry over would find no earlier start and admit all four, the two streams among
+/// them.
+#[test]
+fn a_start_is_refused_ahead_of_its_launch_where_an_entry_of_a_planned_handoff_stands_with_no_open_record_of_its_start()
+ {
+    use super::super::cell::exercise::{composing, record_name, tenure_record};
+    let _words = composing(Composition::Cache { named: None });
+    const HANDED: [&str; 2] = ["handoff", "handoff-fault"];
+    let beside = ["tenure", "ready", "end"];
+    let handed = || {
+        let mut cycle = custody::Cycle::new();
+        cycle.started(1);
+        opened_at(&cycle, 1, true);
+        for kind in beside.into_iter().chain(HANDED) {
+            std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
+        }
+        let tenure = tenure_record(&cycle.base(), 1);
+        std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
+        cycle
+    };
+    assert_eq!(
+        ahead_of(&handed()).map(|answer| answer.is_ok()),
+        [true, true, false, false],
+        "start 1 with its open record: it was armed with no stream"
+    );
+    for (kind, other) in [(HANDED[0], HANDED[1]), (HANDED[1], HANDED[0])] {
+        let cycle = handed();
+        for lost in ["open"].into_iter().chain(beside).chain([other]) {
+            std::fs::remove_file(cycle.state.join(record_name(lost, 1))).unwrap();
+        }
+        let unopened = format!("cell-{kind}.1 stands with no open record of its start");
+        let refused = [(); 4].map(|()| Err(unopened.clone()));
+        assert_eq!(ahead_of(&cycle), refused, "the {kind} entry alone");
+    }
 }
 
 /// Controls on cycles whose open records stand. The whole history of the armed start, its open record beside

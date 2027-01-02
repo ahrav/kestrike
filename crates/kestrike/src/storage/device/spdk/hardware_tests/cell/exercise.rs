@@ -199,10 +199,12 @@ open of that code, the first pattern stands whole in the ledger under the sessio
 accepted open ahead of that ordinal, at generation g, and the second pattern stands whole behind it under the
 session of the successor's open. A start is passed over in these readings where its start record reads whole
 and it left no tenure, open, ready, took, end, endings, pending, fence, overwrite, readback, late, instant,
-loaded, successor, returned, gated, handoff or handoff-fault record, no gated owner's record of its last status
+loaded, successor, returned, gated, handoff, handoff-fault or cut-went record, no gated owner's record of its
+last status
 and no hold record of the
 fixture owner's, as a start refused at its bind does. RESULT then
-reads order shown. Every other check of a return behind a generation change reads check:5, whatever rule
+reads order shown. Every other check of a return behind a generation change whose inputs are admitted reads
+check:5, whatever rule
 fails: an accepted open of the former disk, a hit beside its refusal and a pass under StaleSession among them.
 That arm exits 2 where no pattern record stands behind a generation change. An open refused by that code with no
 generation record reads check:5 as well. The return's start exits 1, and so does the stop behind it. On a disk
@@ -595,7 +597,8 @@ the owner refuses, answers under another session than its open record's, the cha
 pattern record that fill finds behind its connect refuses it. fill
 and check exit 2 where a record of the cycle that they read is refused: an
 open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned,
-gated, handoff or handoff-fault record, a gated owner's record of its last status or a hold record of the fixture
+gated, handoff, handoff-fault or cut-went record, a gated owner's record of its last status or a hold record of the
+fixture
 owner's above the
 last start; the last start's start, open, tenure or ready
 record, an open record of the last start with no tenure record, and a warm or cold open with no ready record;
@@ -652,10 +655,11 @@ whoever wrote it. A record that stop reads and
 refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the
 names of the start, open, end,
 tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned, gated,
-handoff and handoff-fault
+handoff, handoff-fault and cut-went
 records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure
 record, the open
-record of each ready, hold, pending, fence, overwrite, readback and late record, and the last start's
+record of each ready, hold, endings, handoff, handoff-fault, pending, fence, overwrite, readback and late record,
+and the last start's
 start, open and end records. Over a state directory of another
 identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
 end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
@@ -964,12 +968,14 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
 /// the state of a fill that its start's words name, behind an accepted open; the handoff record, which the gated
 /// owner of a planned handoff's first host publishes on a serving turn, ahead of the request that it delivers to
 /// its own inbox, and which alone of these a command writes as well: `handoff` publishes it a second time, only
-/// over that owner's record of its ask, so an entry at the name still shows the owner's write; and the
+/// over that owner's record of its ask, so an entry at the name still shows the owner's write; the
 /// handoff-fault record, which the hook of that owner's lane thread publishes behind the return of a transfer
-/// whose store write took a scripted fault. An entry at such a name counts by its
+/// whose store write took a scripted fault; and the cut-went record, which a gated owner that its cycle's cut
+/// gives a hold creates inside its tenure, ahead of the submit of its driver's Register and so ahead of its open
+/// record. An entry at such a name counts by its
 /// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads
 /// this list beside the tenure record.
-pub(crate) const OWNED: [&str; 19] = [
+pub(crate) const OWNED: [&str; 20] = [
     "open",
     "ready",
     "took",
@@ -989,6 +995,7 @@ pub(crate) const OWNED: [&str; 19] = [
     "hold",
     "handoff",
     "handoff-fault",
+    "cut-went",
 ];
 
 /// The kinds of the recording disk's records, five of [`OWNED`]. Only a tenure that was given a takeover's form
@@ -1775,7 +1782,8 @@ pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
 ///
 /// `clean` returns an error if a visited start has no start record of its ordinal, if an entry stands at the name
 /// of a visited start's open, ready, took, end, endings, pending, fence, overwrite, readback, late, instant, loaded,
-/// successor, returned, gated, handoff or handoff-fault record, of a gated owner's record of its last status or of the
+/// successor, returned, gated, handoff, handoff-fault or cut-went record, of a gated owner's record of its last status
+/// or of the
 /// fixture owner's hold record
 /// while its tenure record does not, or if a visited end record reads status 0 while the open record of its
 /// ordinal is refused or missing.
@@ -1791,7 +1799,8 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
 /// an open record nor a tenure record, and ends with `None` at a start with a tenure record alone. It visits each
 /// earlier start that a start record, a tenure record or a record that only an owner writes behind its tenure
 /// record names: the open, ready, took and end records, a gated owner's endings, instant, loaded, successor, returned,
-/// gated, handoff and handoff-fault records and its record of its last status, the pending, fence, overwrite,
+/// gated, handoff, handoff-fault and cut-went records and its record of its last status, the pending, fence,
+/// overwrite,
 /// readback and late records of its
 /// recording disk, and the fixture owner's hold record. Such a record with no tenure record of its start is what
 /// stands of a tenure whose own record is gone, so the search refuses it and passes no start it names, also where

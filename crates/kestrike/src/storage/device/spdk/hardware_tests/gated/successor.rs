@@ -338,8 +338,7 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
         tries += 1;
     }
     let record = Record::parse(&text_of(dir, &record_name(before))?)?;
-    let open = Opening::parse(&text_of(dir, &format!("cell-open.{before}"))?);
-    let open = open.ok_or("the open record does not parse")?;
+    let open = opened(dir, before)?;
     let named = (record.run.as_str(), record.cycle, record.ordinal) == (run, cycle, before);
     if !record.takeover || !named || open.open == Opened::Refused {
         return Err(format!(
@@ -1585,14 +1584,29 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
+/// `opened` reads the open record at the name of start `ordinal` and holds it to that start: a record that states
+/// another ordinal than its name is the open record of another start, whatever else it holds.
+///
+/// # Errors
+///
+/// The failure of the record's read, a record that does not parse, and a record that states another start.
+fn opened(dir: &Path, ordinal: u64) -> Result<Opening, String> {
+    let text = text_of(dir, &format!("cell-open.{ordinal}"))?;
+    let open = Opening::parse(&text).ok_or("the open record does not parse")?;
+    let record: Option<Value> = serde_json::from_str(&text).ok();
+    match record.is_some_and(|record| record["ordinal"] == ordinal) {
+        true => Ok(open),
+        false => Err("the open record states another start than its name".to_owned()),
+    }
+}
+
 /// `recorded_as` reads the record that the start behind the ordinal `before` left, beside its open record. `takes` is
 /// whether that start takes the volume over, and `given` its form: the record states a made mark where that form takes
 /// one, and the played mark elsewhere.
 pub(super) fn recorded_as(dir: &Path, (takes, given): (bool, Option<Form>), before: u64) -> i32 {
     let checked = commands::launched_start(dir, before).and_then(|ordinal| {
         let record = Record::parse(&text_of(dir, &record_name(ordinal))?)?;
-        let open = Opening::parse(&text_of(dir, &format!("cell-open.{ordinal}"))?);
-        let open = open.ok_or("the open record does not parse")?;
+        let open = opened(dir, ordinal)?;
         if record.takeover != takes {
             return Err("the record is of another start than this command's".to_owned());
         }

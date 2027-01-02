@@ -1052,7 +1052,8 @@ fn unread(error: std::io::Error) -> String {
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
 /// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, loaded, successor,
-/// returned, gated, handoff and handoff-fault records and its record of its last status, the pending, fence,
+/// returned, gated, handoff, handoff-fault and cut-went records and its record of its last status, the pending,
+/// fence,
 /// overwrite, readback and
 /// late records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that
 /// this history holds no start of.
@@ -1136,11 +1137,31 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for kind in ["ready", "hold"].into_iter().chain(DISK) {
+    // An owner leaves a record of each of these kinds only behind its start's open record. One that stands with no
+    // open record of its start is what a lost open left, and the refusal says so: it names the entry, the start
+    // whose open record is gone and what the entry is left of, and asks no act of its reader.
+    let owners = [
+        ("ready", "an owner that stood ready behind its open record"),
+        ("hold", "a fill that the fixture owner held"),
+        (
+            "endings",
+            "a fill or an invalidation that a gated owner ended",
+        ),
+        ("handoff", "a planned handoff that its first owner stated"),
+        (
+            "handoff-fault",
+            "a transfer of a planned handoff that took a fault",
+        ),
+    ];
+    let disk = DISK.map(|kind| (kind, "an ask that a gated owner's recording disk took"));
+    for (kind, left) in owners.into_iter().chain(disk) {
         for ordinal in ordinals(dir, kind).map_err(unread)? {
             if opening(dir, ordinal, base)?.is_none() {
                 let name = record_name(kind, ordinal);
-                return Err(format!("{name} stands with no open record of its start"));
+                return Err(format!(
+                    "{name} stands with no open record of its start: the open record of start {ordinal} is gone, \
+                     and the entry is left of {left}"
+                ));
             }
             opened = true;
         }

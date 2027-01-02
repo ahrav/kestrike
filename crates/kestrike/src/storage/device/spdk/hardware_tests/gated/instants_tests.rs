@@ -952,7 +952,7 @@ fn an_open_record_that_leaves_its_name_between_the_listing_and_its_read_refuses_
 }
 
 /// The kinds of record that the lookup counts beside the open records, by hand.
-const COUNTED: [&str; 8] = [
+const COUNTED: [&str; 10] = [
     "endings",
     "hold",
     "pending",
@@ -960,11 +960,15 @@ const COUNTED: [&str; 8] = [
     "overwrite",
     "readback",
     "late",
+    "handoff",
+    "handoff-fault",
     "ready",
 ];
 
 /// `standing` runs the tenure of a start 1 that opens cold and returns its state directory's setup with the text
-/// of an accepted open record of the start `ordinal`: the first start's record under that ordinal.
+/// of an accepted open record of the start `ordinal`: the first start's record under that ordinal and under a
+/// session of that start's own, which stands two above the session of the start below it, as the session of a
+/// tenure behind another does.
 fn standing() -> (Setup, impl Fn(u64) -> String) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -975,7 +979,10 @@ fn standing() -> (Setup, impl Fn(u64) -> String) {
     let first = first.expect("the open record of start 1");
     let accepted = move |ordinal: u64| {
         let mut open: serde_json::Value = serde_json::from_str(first.trim_end()).unwrap();
+        let session = open["session"].as_u64();
+        let session = session.expect("an accepted open states its session");
         open["ordinal"] = ordinal.into();
+        open["session"] = (session + 2 * (ordinal - 1)).into();
         format!("{open}\n")
     };
     (setup, accepted)
@@ -996,7 +1003,9 @@ fn unopened<T>(kind: &str, start: u64) -> Result<T, String> {
 /// two lost starts the lookup names the later start's, and of two at one lost start the kind that it lists first.
 /// A lookup that kept the first kind's start would answer the open between the two starts, and one that took the
 /// later kind on a tie would name the hold entry. The ready entry is listed last: beside a late entry of the
-/// recording disk at one lost start the lookup names the late entry.
+/// recording disk at one lost start the lookup names the late entry, and beside an entry of either record of a
+/// planned handoff it names that entry. Of the handoff's two at one lost start it names the owner's own record,
+/// which stands ahead of the fault's.
 #[test]
 fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start_that_would_answer_and_not_below_it()
  {
@@ -1064,6 +1073,26 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
     );
     leaves(record_name("ready", 2));
     leaves(record_name("late", 2));
+    for kind in ["handoff", "handoff-fault"] {
+        lays("ready", 2);
+        lays(kind, 2);
+        assert_eq!(
+            found(&dir, &base, 3),
+            unopened(kind, 2),
+            "a ready entry and a {kind} entry at the one lost start 2"
+        );
+        leaves(record_name("ready", 2));
+        leaves(record_name(kind, 2));
+    }
+    lays("handoff-fault", 2);
+    lays("handoff", 2);
+    assert_eq!(
+        found(&dir, &base, 3),
+        unopened("handoff", 2),
+        "the two entries of a planned handoff at the one lost start 2"
+    );
+    leaves(record_name("handoff-fault", 2));
+    leaves(record_name("handoff", 2));
     assert_eq!(
         (found(&dir, &base, 4), found(&bare.state, &none, 2)),
         (Ok(Some(1)), Ok(None)),
@@ -1076,7 +1105,9 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
 /// the directory, so the lookup refuses no entry and answers that start. A lookup that listed the open records
 /// first would hold no open of that start beside its entries, and would refuse the first of them. An owner with no
 /// recording disk publishes its open and an endings record alone, and that start answers too: a lookup that listed
-/// the open records first and once more for an entry of [`DISK`] would refuse the endings entry.
+/// the open records first and once more for an entry of [`DISK`] would refuse the endings entry. The open of start 2
+/// states a session of its own, and the lookup answers that start with its own opening: a lookup that paired the
+/// ordinal 2 with the opening of start 1 would answer the session of start 1.
 #[test]
 fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_between_the_lookup_s_listings_answer_it_with_that_start()
  {
@@ -1084,8 +1115,14 @@ fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_betwee
     for entries in [&COUNTED[..], &["endings"][..]] {
         let (setup, accepted) = standing();
         let (dir, base) = (setup.state.clone(), based(&setup.state));
-        let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
-        assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
+        let found = || {
+            let found = earlier(&dir, &base, 3);
+            found.map(|found| found.map(|(before, opening)| (before, opening.session)))
+        };
+        let Ok(Some((1, Some(first)))) = found() else {
+            panic!("ahead of the owner of start 2: {:?}", found());
+        };
+        let second = Some(first + 2);
         let between = Rc::new(Cell::new(0));
         let (counted, held) = (Rc::clone(&between), dir.clone());
         let publishing = move |reader: &str| {
@@ -1106,12 +1143,12 @@ fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_betwee
         );
         assert_eq!(
             answered,
-            Ok(Some(2)),
+            Ok(Some((2, second))),
             "an open that came between the listings with {entries:?} is no lost record"
         );
         assert_eq!(
             found(),
-            Ok(Some(2)),
+            Ok(Some((2, second))),
             "and a lookup behind {entries:?} answers the same"
         );
     }

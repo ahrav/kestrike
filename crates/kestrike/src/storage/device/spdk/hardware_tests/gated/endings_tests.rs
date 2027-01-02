@@ -55,6 +55,22 @@ fn record() -> (Record, Rc<Kept>) {
     (record, kept)
 }
 
+/// One line of the endings record of start `start` of cycle 4 of `made-run-1`, each member written out by hand
+/// in the writer's order: the fill of key 3 that a tenure under session 77 published. The cases that lay an
+/// endings entry for a reader of its name take their whole row from here.
+pub(crate) fn whole_line(start: u64) -> Vec<u8> {
+    let tenure =
+        format!(r#"{{"form":1,"run":"made-run-1","cycle":4,"start":{start},"session":77,"#);
+    let end = r#""seq":0,"op":"fill","key":3,"version":6,"arrival":1,"ending":"published","status":null,"phase":"data","turn_us":null}"#;
+    format!("{tenure}{end}\n").into_bytes()
+}
+
+/// What the record's own reader takes of the entry of start `start` in `dir`: the count of its whole lines and
+/// whether a cut line stands behind them, or `None` where it finds no entry.
+pub(crate) fn taken(dir: &Path, start: u64) -> Result<Option<(usize, bool)>, String> {
+    read(dir, start).map(|read| read.map(|read| (read.lines.len(), read.cut)))
+}
+
 /// Each ending's line, every member's text written out. A failed put holds the owner's number at each stage and
 /// every other ending holds `null` there, a put the client admitted holds its stage and every other end `null`,
 /// and a turn with no reading of the cell's clock holds `null` for it.

@@ -2100,7 +2100,7 @@ fn a_start_whose_tenure_entered_and_left_no_record_exits_3() {
 }
 
 /// The kinds of record that only an entered owner writes behind its tenure record, by hand.
-const OWNERS: [&str; 19] = [
+const OWNERS: [&str; 20] = [
     "open",
     "ready",
     "took",
@@ -2120,6 +2120,7 @@ const OWNERS: [&str; 19] = [
     "hold",
     "handoff",
     "handoff-fault",
+    "cut-went",
 ];
 
 /// A start that left no returned record exits 1 only where no owner of it ran. An entry at the name of a record

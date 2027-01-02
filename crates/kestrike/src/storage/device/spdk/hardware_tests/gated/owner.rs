@@ -2460,7 +2460,11 @@ where
                     views: duties.views(),
                     exits: duties.roll_active(),
                     transfer: owner.transfer(),
-                    session: accepted.get().map(|(_, _, (_, session))| session),
+                    // The handoff takes an ask of the start's session, and its record of one shows a published open
+                    // record to the cell's readers: the session is shown once the open record's writer answered.
+                    session: (accepted.get())
+                        .filter(|_| matches!(*write.borrow(), Write::Done(Ok(()))))
+                        .map(|(_, _, (_, session))| session),
                     lock,
                     inputs: &inputs,
                     link: &link,

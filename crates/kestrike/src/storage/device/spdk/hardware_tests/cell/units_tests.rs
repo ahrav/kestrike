@@ -2444,25 +2444,59 @@ fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_cle
     );
 }
 
-/// An owner writes a ready record, the fixture owner its hold record, and a gated owner's recording disk each of its
-/// five, behind the start's accepted open. One that stands with no open record of its start, at the last start or
-/// below it, is what a lost open left: stop refuses it by name, where the history reads otherwise as one that never
-/// opened. Beside its open record it changes no answer. A loop over the ready records alone answers 0 for each of the
-/// other six. The gated owner's other
-/// seven are held to no open record: it writes its gated, loaded and successor records ahead of the open record, can write its
-/// instant and status records there, and leaves its tenure record and its status record with no open record where it is
-/// killed ahead of that one. A loop that took one of the seven would refuse the stop of such a start.
+/// The kinds of record that an owner leaves only behind its start's open record, each with what the refusal of
+/// `stop` says an entry of it is left of, written out by hand.
+const BEHIND_AN_OPEN: [(&str, &str); 10] = [
+    ("ready", "an owner that stood ready behind its open record"),
+    ("hold", "a fill that the fixture owner held"),
+    (
+        "endings",
+        "a fill or an invalidation that a gated owner ended",
+    ),
+    ("pending", "an ask that a gated owner's recording disk took"),
+    ("fence", "an ask that a gated owner's recording disk took"),
+    (
+        "overwrite",
+        "an ask that a gated owner's recording disk took",
+    ),
+    (
+        "readback",
+        "an ask that a gated owner's recording disk took",
+    ),
+    ("late", "an ask that a gated owner's recording disk took"),
+    ("handoff", "a planned handoff that its first owner stated"),
+    (
+        "handoff-fault",
+        "a transfer of a planned handoff that took a fault",
+    ),
+];
+
+/// The refusal of `stop` for the entry of `kind` at the start `ordinal` that stands with no open record: it names the
+/// entry, the start whose open record is gone and what the entry is left of, and it asks no act of its reader.
+fn lost_open(kind: &str, ordinal: u64, left: &str) -> String {
+    format!(
+        "cell-{kind}.{ordinal} stands with no open record of its start: the open record of start {ordinal} is gone, \
+         and the entry is left of {left}"
+    )
+}
+
+/// An owner writes a ready record, the fixture owner its hold record, a gated owner its endings record, that owner's
+/// recording disk each of its five, and the first owner of a planned handoff its handoff record and its handoff-fault
+/// record, behind the start's accepted open. One that stands with no open record of its start,
+/// at the last start or below it, is what a lost open left: stop refuses it by name, where the history reads otherwise
+/// as one that never opened, and its sentence names the start whose open record is gone and what the entry is left of.
+/// Beside its open record it changes no answer. A loop over the ready records alone answers 0
+/// for each of the other nine. The gated owner's other
+/// seven are held to no open record: it writes its gated, loaded and successor records ahead of the open record, can write
+/// its instant, status and cut-went records there, and leaves its tenure record and its status record with no open record
+/// where it is killed ahead of that one. A loop that took one of the seven would refuse the stop of such a start.
+///
+/// The endings entry refuses beside a failed end record of its start as well: an owner that served and then failed
+/// leaves the two, and with its open record gone a stop that read the end record alone would answer 0, the answer of a
+/// cycle in which no start opened.
 #[test]
 fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
-    for kind in [
-        "ready",
-        "hold",
-        "pending",
-        "fence",
-        "overwrite",
-        "readback",
-        "late",
-    ] {
+    for (kind, left) in BEHIND_AN_OPEN {
         for ordinal in [1, 2] {
             let scratch = Scratch::new();
             let (dir, base) = (scratch.path(), base(scratch.path()));
@@ -2479,20 +2513,19 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
             let stop = || stop_exit(dir, &base, false);
             assert_eq!(stop(), Ok(0), "no start opened");
             for free in [
-                "endings",
                 "instant",
                 "loaded",
                 "successor",
                 "returned",
                 "gated",
                 "status",
+                "cut-went",
             ] {
                 publish(&scratch.anchored(), free, ordinal, "");
                 assert_eq!(stop(), Ok(0), "{free}: no open record");
             }
             publish(&scratch.anchored(), kind, ordinal, "");
-            let why = format!("cell-{kind}.{ordinal} stands with no open record of its start");
-            assert_eq!(stop(), Err(why));
+            assert_eq!(stop(), Err(lost_open(kind, ordinal, left)));
             let open = open_record(&base, ordinal, &record(Opened::Warm));
             publish(&scratch.anchored(), "open", ordinal, &open);
             let beside = stop();
@@ -2500,6 +2533,98 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
             assert_eq!((beside, stop()), (Ok(1), Ok(1)), "{kind} beside its open");
         }
     }
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let line = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(&scratch.anchored(), "start", 1, &line);
+    publish(&scratch.anchored(), "tenure", 1, &tenure_record(&base, 1));
+    let failed = end_record(&base, 1, Ended::Failed);
+    publish(&scratch.anchored(), "end", 1, &failed);
+    let stop = || stop_exit(dir, &base, false);
+    assert_eq!(stop(), Ok(0), "a failed end record and no open record");
+    publish(&scratch.anchored(), "endings", 1, "");
+    let why = lost_open(
+        "endings",
+        1,
+        "a fill or an invalidation that a gated owner ended",
+    );
+    assert_eq!(stop(), Err(why), "beside a failed end record");
+    let open = open_record(&base, 1, &record(Opened::Warm));
+    publish(&scratch.anchored(), "open", 1, &open);
+    assert_eq!(stop(), Ok(1), "the endings entry beside its open");
+}
+
+/// `handed_off` is the state directory of a start 1 that left its start record, its tenure record and the end record
+/// of `ended`, and, where `kind` names one, an empty entry of that kind. No open record stands.
+fn handed_off(ended: Ended, kind: Option<&str>) -> Scratch {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let line = start_record(&base, 1, "boot", (5, None, None), true);
+    publish(&scratch.anchored(), "start", 1, &line);
+    publish(&scratch.anchored(), "tenure", 1, &tenure_record(&base, 1));
+    publish(&scratch.anchored(), "end", 1, &end_record(&base, 1, ended));
+    if let Some(kind) = kind {
+        publish(&scratch.anchored(), kind, 1, "");
+    }
+    scratch
+}
+
+/// The first owner of a planned handoff whose transfer took a scripted fault ends with a failed end record. With its
+/// open record gone, each of its two records of the handoff, standing by itself, is what is left of a start that
+/// opened: stop refuses it by name, and says which start's open record is gone and what the entry is left of. The
+/// end record alone answers 0, the answer of a cycle in which no start opened, and a stop that held either kind to
+/// no open record would give that answer beside the entry: the clean end of the case below this one does not stand
+/// here to refuse in the kind's place.
+#[test]
+fn stop_refuses_each_record_of_a_planned_handoff_that_stands_beside_a_failed_end_with_no_open_record()
+ {
+    let failed = |kind: Option<&str>| {
+        let scratch = handed_off(Ended::Failed, kind);
+        stop_exit(scratch.path(), &base(scratch.path()), false)
+    };
+    assert_eq!(failed(None), Ok(0), "a failed end record alone");
+    let refusals = ["handoff", "handoff-fault"].map(|kind| failed(Some(kind)));
+    assert_eq!(
+        refusals,
+        [
+            Err(lost_open(
+                "handoff",
+                1,
+                "a planned handoff that its first owner stated"
+            )),
+            Err(lost_open(
+                "handoff-fault",
+                1,
+                "a transfer of a planned handoff that took a fault"
+            )),
+        ],
+        "each record of a planned handoff by itself, beside a failed end record"
+    );
+}
+
+/// Behind a landed transfer the first owner's end record is clean, and stop refuses a clean end record that stands
+/// with no open record of the last start whatever stands beside it. So over this state stop refuses with each
+/// record of a planned handoff and with neither, and a stop that held neither kind to an open record refuses here
+/// as well: this state does not tell such a stop from one that holds them, and the case above this one does.
+#[test]
+fn stop_refuses_a_clean_end_with_no_open_record_beside_each_record_of_a_planned_handoff_and_beside_none()
+ {
+    let clean = |kind: Option<&str>| {
+        let scratch = handed_off(Ended::Clean, kind);
+        let refused = stop_exit(scratch.path(), &base(scratch.path()), false);
+        refused.expect_err("a clean end record with no open record")
+    };
+    for kind in [None, Some("handoff"), Some("handoff-fault")] {
+        let why = clean(kind);
+        assert!(
+            why.contains("stands with no open record"),
+            "{kind:?}: {why}"
+        );
+    }
+    assert_eq!(
+        clean(None),
+        "a clean end record, cell-end.1, stands with no open record cell-open.1"
+    );
 }
 
 #[test]

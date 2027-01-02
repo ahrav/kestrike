@@ -819,6 +819,75 @@ fn an_ask_whose_end_has_passed_sends_no_request_and_the_owner_serves_on() {
     assert_eq!((record.owner.get(), record.standby), (1, None));
 }
 
+/// AHEAD: an ask that states the start's session can stand ahead of that start's open record, where another writer than
+/// the command `handoff` left it. The owner takes it only once it read the publication of its open record as made, so
+/// its record of the ask, which the cell's readers take for a published open record, stands behind one. The ask's end
+/// has passed, so the owner answers it at its second look with a record that states so. An owner that took the ask by
+/// the session of the open it accepted in memory would publish that record while the open record's writer still ran,
+/// and the first turn behind the record would find no open record.
+#[test]
+fn an_ask_that_stands_ahead_of_the_open_record_is_answered_only_behind_that_record() {
+    // The session of a first start and a row of its ledger, read from a cycle of the same words.
+    let (session, boundary) = {
+        let (cycle, mut doubled) = (Cycle::new(), Doubled::new());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (exercise, given) = (&cycle.exercise, Given::default());
+        let read = |_: &AtomicBool| {
+            assert_eq!(fill(exercise, &given), (0, String::new()));
+            let rows = ledger(exercise);
+            let last = rows.lines.last().unwrap();
+            (last.session, Row::from(last))
+        };
+        let rigs = (&mut rig, &mut doubled);
+        tenure_as(&cycle, rigs, (1, &given), untouched(), &Hosting::OWN, read).1
+    };
+    let (cycle, mut doubled) = (Cycle::new(), Doubled::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (base, given) = (cycle.base(), Given::default());
+    let [answer, open] = [HANDOFF, "open"].map(|kind| base.state.join(record_name(kind, 1)));
+    let (laid, ahead) = (AtomicBool::new(false), Mutex::new(None::<bool>));
+    let turn = || {
+        if !laid.swap(true, Ordering::AcqRel) {
+            let ask = Ask {
+                of: Of::own(base, 1, session).unwrap(),
+                standby: STANDBY.to_owned(),
+                boundary: boundary.clone(),
+                limit_us: 1_000_000,
+                ends_us: clock_us().unwrap(),
+                transfer: None,
+            };
+            state::publish(&base.state, &record_name(ASK, 1), line(&ask).as_bytes()).unwrap();
+        }
+        let mut ahead = ahead.lock().unwrap();
+        if ahead.is_none() && answer.exists() {
+            *ahead = Some(!open.exists());
+        }
+    };
+    let answered = |_: &AtomicBool| {
+        let seen = waits(|| ahead.lock().unwrap().is_some());
+        assert!(seen, "a turn behind the owner's record");
+        recorded::<Handoff>(&base.state, HANDOFF, 1, base).unwrap()
+    };
+    let hosting = Hosting {
+        turn: &turn,
+        ..Hosting::OWN
+    };
+    let _armed = arming(cycle.base(), 1, acts_tests::limits(&cycle));
+    let (rigs, start) = ((&mut rig, &mut doubled), (1, &given));
+    let (tenured, answer, _) = tenure_as(&cycle, rigs, start, untouched(), &hosting, answered);
+    let refused = answer.expect("the owner's record").refused;
+    let refused = refused.expect("no request");
+    assert!(refused.contains("end has passed"), "{refused}");
+    assert_eq!(
+        *ahead.lock().unwrap(),
+        Some(false),
+        "whether the owner's record stood ahead of its start's open record"
+    );
+    assert_eq!((tenured.stopped, tenured.ended), (Stopped::Clean, None));
+}
+
 /// The second host refuses a store that still names the first host its owner, as a copy that was taken ahead of the
 /// handoff does, and issues no reservation command on the volume. `handoff` takes no clean end of that first host for a
 /// landed transfer where the owner sent no request of the ask.

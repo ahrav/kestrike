@@ -6404,12 +6404,95 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some((0, &|| Ok(())))), none);
 }
 
+/// `standing` is every entry of `dir` by its name, with no link followed: a regular file with its bytes, a link
+/// with its target, and each other entry by its type alone.
+fn standing(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let entries = std::fs::read_dir(dir).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let held = if kind.is_file() {
+            format!("a file of {:?}", std::fs::read(entry.path()).unwrap())
+        } else if kind.is_symlink() {
+            format!("a link to {:?}", std::fs::read_link(entry.path()).unwrap())
+        } else {
+            format!("{kind:?}")
+        };
+        (entry.file_name().into_string().unwrap(), held)
+    });
+    entries.collect()
+}
+
+/// What an owner's entry left: its answer, a refusal as its code and reason; the look at the name of the start's
+/// tenure record behind it, with no link followed, which tells a regular file from every other entry and both from
+/// a name with no entry; each name of the state directory whose entry the call added, removed or changed; and the
+/// lines that the entry told.
+#[derive(Debug, PartialEq)]
+struct Asked {
+    entry: Result<(), (String, Option<String>)>,
+    tenure: Result<bool, std::io::ErrorKind>,
+    changed: Vec<String>,
+    told: Vec<String>,
+}
+
+impl Asked {
+    /// The entry of an owner of start `ordinal` in the directory `dir`, which `lock` locks, under `base`.
+    fn of(base: &super::inputs::Base, ordinal: u64, lock: OwnerLock) -> Self {
+        let dir = base.state.as_path();
+        let before = standing(dir);
+        let said = super::said::Deferred::begin();
+        let entry = entered(base, ordinal, lock, None).map(drop);
+        let told = super::said::waiting();
+        drop(said);
+        let after = standing(dir);
+        let names = before.keys().chain(after.keys());
+        let mut changed: Vec<String> = names
+            .filter(|name| before.get(*name) != after.get(*name))
+            .cloned()
+            .collect();
+        changed.dedup();
+        let tenure = std::fs::symlink_metadata(dir.join(record_name("tenure", ordinal)));
+        Self {
+            entry: entry.map_err(|refused| (refused.code, refused.reason)),
+            tenure: (tenure.map(|entry| entry.is_file())).map_err(|error| error.kind()),
+            changed,
+            told,
+        }
+    }
+
+    /// An entry that was refused with `code` and `reason` and told `told`: no entry stands at the tenure record's
+    /// name, and the refusal changed no entry of the directory, so each record that stood there stands as it was.
+    fn refused(code: &str, reason: Option<&str>, told: &[&str]) -> Self {
+        Self {
+            entry: Err((code.to_owned(), reason.map(str::to_owned))),
+            tenure: Err(std::io::ErrorKind::NotFound),
+            changed: Vec::new(),
+            told: told.iter().map(|line| format!("cell: {line}")).collect(),
+        }
+    }
+
+    /// An entry that was admitted for start `ordinal`: it told nothing and added the tenure record, a regular
+    /// file, and nothing else.
+    fn admitted(ordinal: u64) -> Self {
+        Self {
+            entry: Ok(()),
+            tenure: Ok(true),
+            changed: vec![record_name("tenure", ordinal)],
+            told: Vec::new(),
+        }
+    }
+}
+
 /// A gated owner writes its records of `ENTERED` of its start behind that start's tenure record, the fixture owner
 /// its hold record, and no other command writes one of them where its owner wrote none. Where one is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
 /// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
 /// an owner that was killed ahead of its open record leaves the two.
+///
+/// A refusal leaves the directory as it found it: no entry of any type stands at the tenure record's name, and the
+/// record that refused the owner stands as it was laid, the link still a link to no entry. An entry that removed the
+/// record it read, or that left a directory or a link at the tenure record's name, would pass a case that asked only
+/// whether a regular file stands there.
 #[test]
 fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
     let _quiet = super::binding::spawn_quiet();
@@ -6421,17 +6504,18 @@ fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
             lay(&dir.join(record_name(kind, 1)));
         }
         let lock = OwnerLock::acquire(dir).unwrap();
-        let entry = entered(&base, 1, lock, None).map(drop);
-        let code = entry.map_err(|refused| refused.code);
-        (code, dir.join(record_name("tenure", 1)).is_file())
+        Asked::of(&base, 1, lock)
     };
-    assert_eq!(entry(None), (Ok(()), true), "no such entry");
-    let refused = || (Err("entered".to_owned()), false);
+    assert_eq!(entry(None), Asked::admitted(1), "no such entry");
+    let reason = "an owner of start 1 has run";
+    let refused = || Asked::refused("entered", Some(reason), &[]);
     let empty: Effect = |at| std::fs::write(at, b"").unwrap();
     // The records of a takeover's form and of a start's instant stand ahead of the start's tenure record and show no
-    // entered tenure.
-    for kind in ["takeover", "armed"] {
-        assert_eq!(entry(Some((kind, empty))), (Ok(()), true), "{kind}");
+    // entered tenure. So does the ring of a cut, which the owner's command maps ahead of its entry and also where
+    // the entry is refused later: the ring is admitted here, and the cut-went record of the same cut, which the
+    // owner creates behind its hold, refuses in the loop below.
+    for kind in ["takeover", "armed", "cut-ring"] {
+        assert_eq!(entry(Some((kind, empty))), Asked::admitted(1), "{kind}");
     }
     let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
     // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
@@ -6450,29 +6534,24 @@ fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
             "{kind}: an empty entry, one that ends in a cut line and a link to no entry"
         );
         let staged = entry(Some((kind, staging)));
-        assert_eq!(staged, (Ok(()), true), "{kind}: its staging name");
+        assert_eq!(staged, Asked::admitted(1), "{kind}: its staging name");
         let beside = entry(Some((kind, killed)));
-        assert_eq!(
-            beside,
-            (refused().0, true),
-            "{kind}: beside a tenure record"
-        );
+        let tenured = Asked {
+            tenure: Ok(true),
+            ..refused()
+        };
+        assert_eq!(beside, tenured, "{kind}: beside a tenure record");
     }
 }
 
-/// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills: the entry's
-/// answer, a refusal as its code and reason, and whether the tenure record of that start stands behind it.
-fn asked_again(
-    ordinal: u64,
-    lay: impl FnOnce(&Path),
-) -> (Result<(), (String, Option<String>)>, bool) {
+/// `asked_again` is the entry of an owner of start `ordinal` in a directory that `lay` fills, as [`Asked`] reads
+/// it.
+fn asked_again(ordinal: u64, lay: impl FnOnce(&Path)) -> Asked {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     lay(dir);
     let lock = OwnerLock::acquire(dir).unwrap();
-    let entry = entered(&base, ordinal, lock, None).map(drop);
-    let entry = entry.map_err(|refused| (refused.code, refused.reason));
-    (entry, dir.join(record_name("tenure", ordinal)).is_file())
+    Asked::of(&base, ordinal, lock)
 }
 
 /// The records that an armed owner of a start leaves at its clean end, beside its endings record. Its took
@@ -6484,34 +6563,40 @@ const LEFT_AT_AN_END: [&str; 4] = ["tenure", "open", "ready", "end"];
 /// entry. The start's own read of that history refuses the entry above the last start by its name, and the
 /// entry of an owner asked again for start 1 refuses it as that read does: with the history's code, the
 /// entry's name, and no tenure record of start 1. It reads the name alone: the entry is whole, empty, cut
-/// inside a line or a directory.
+/// inside a line or a directory, and the record's own reader takes each of the first three as what the row
+/// calls it. The entry tells the line that it returns as its reason, changes no entry of the directory and
+/// leaves no entry of any type at the tenure record's name.
 #[test]
 fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_endings_entry_stands() {
+    use super::super::gated::endings_tests::{taken, whole_line};
     let _quiet = super::binding::spawn_quiet();
     let above = "cell-endings.2 stands above the last start 1";
-    let whole = &b"{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"start\":2,\"seq\":0}\n"[..];
-    for (what, held) in [("whole", whole), ("empty", &b""[..]), ("cut", &whole[..17])] {
+    let whole = whole_line(2);
+    let rows = [
+        ("whole", &whole[..], (1, false)),
+        ("empty", &b""[..], (0, false)),
+        ("cut", &whole[..17], (0, true)),
+    ];
+    for (what, held, read) in rows {
         let entry = asked_again(1, |dir| {
             started(dir, 1);
             std::fs::write(dir.join(record_name("endings", 2)), held).unwrap();
+            let lines = taken(dir, 2);
+            assert_eq!(lines, Ok(Some(read)), "the record's reader: {what}");
             let read = super::units::none_above(dir, 1);
             assert_eq!(read, Err(above.to_owned()), "the start's read: {what}");
         });
-        let refused = ("history".to_owned(), Some(above.to_owned()));
-        assert_eq!(entry, (Err(refused), false), "an entry that is {what}");
+        let refused = Asked::refused("history", Some(above), &[above]);
+        assert_eq!(entry, refused, "an entry that is {what}");
     }
-    let (entry, tenured) = asked_again(1, |dir| {
+    let entry = asked_again(1, |dir| {
         started(dir, 1);
         std::fs::create_dir(dir.join(record_name("endings", 2))).unwrap();
     });
-    let (code, reason) = entry.expect_err("a directory at the entry's name");
-    assert_eq!((code.as_str(), tenured), ("history", false), "{reason:?}");
-    assert!(
-        reason
-            .as_deref()
-            .is_some_and(|why| why.contains("InvalidData")),
-        "the listing's own refusal of a name that is no regular file: {reason:?}"
-    );
+    // The listing's own refusal of a name that is no regular file.
+    let listing = "the state directory: InvalidData";
+    let refused = Asked::refused("history", Some(listing), &[listing]);
+    assert_eq!(entry, refused, "a directory at the entry's name");
 }
 
 /// The same history with another record of start 2's owner as the one that survives: each of the four that
@@ -6527,8 +6612,8 @@ fn an_owner_asked_again_for_a_start_is_refused_by_each_record_a_later_start_s_ow
             std::fs::write(dir.join(&name), b"").unwrap();
         });
         let above = format!("{name} stands above the last start 1");
-        let refused = ("history".to_owned(), Some(above));
-        assert_eq!(entry, (Err(refused), false), "{kind}");
+        let refused = Asked::refused("history", Some(&above), &[&above]);
+        assert_eq!(entry, refused, "{kind}");
     }
 }
 
@@ -6545,8 +6630,8 @@ fn an_owner_asked_again_for_a_start_is_refused_where_a_later_start_s_took_entry_
         started(dir, 1);
         std::fs::write(dir.join(record_name("took", 2)), b"").unwrap();
     });
-    let refused = ("history".to_owned(), Some(above.to_owned()));
-    assert_eq!(entry, (Err(refused), false));
+    let refused = Asked::refused("history", Some(above), &[above]);
+    assert_eq!(entry, refused);
 }
 
 /// Controls on histories that lost no record. Where the start record of start 2 stands beside its owner's
@@ -6566,16 +6651,17 @@ fn the_owner_s_entry_answers_as_before_where_the_history_lost_no_record() {
         started(dir, 2);
         owned(dir, 2);
     });
-    let superseded = ("superseded".to_owned(), None);
-    assert_eq!(whole, (Err(superseded), false), "start 2 with its records");
+    let superseded = Asked::refused("superseded", None, &[]);
+    assert_eq!(whole, superseded, "start 2 with its records");
     let alone = asked_again(1, |dir| started(dir, 1));
-    assert_eq!(alone, (Ok(()), true), "start 1 alone");
+    assert_eq!(alone, Asked::admitted(1), "start 1 alone");
     let last = asked_again(2, |dir| {
         started(dir, 1);
         owned(dir, 1);
         started(dir, 2);
     });
-    assert_eq!(last, (Ok(()), true), "the last start above an ended tenure");
+    let entered = Asked::admitted(2);
+    assert_eq!(last, entered, "the last start above an ended tenure");
 }
 
 #[test]

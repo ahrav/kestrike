@@ -39,7 +39,7 @@ use super::super::cell::units::{Live, Stopped as UnitStopped, Units};
 use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
 use super::commands::counted;
 use super::commands_tests::{Raised, SPAN, rebooted};
-use super::crash_tests::{Cycle, WORKLOAD, tagged, tenure_over, untouched};
+use super::crash_tests::{Cycle, WORKLOAD, ready_of_behind_open, tagged, tenure_over, untouched};
 use super::damage::{self, Damaged, Found, Stepping, Stored, Struck, Target, Unstruck, Word};
 use super::instant_tests::heard;
 use super::instants::{Given, line};
@@ -175,7 +175,8 @@ impl<'a> Cell<'a> {
     }
 
     /// The tenure of start `ordinal`, with `client` on a thread of its own once the open record stands. The end of
-    /// `client` asks for the tenure's clean stop.
+    /// `client` asks for the tenure's clean stop. The start's ready record is laid behind its open record, and only
+    /// where that record reads warm or cold, as a gated owner writes it ([`ready_of_behind_open`]).
     fn tenured<T: Send>(
         &mut self,
         ordinal: u64,
@@ -183,13 +184,14 @@ impl<'a> Cell<'a> {
     ) -> (Tenured, T) {
         self.cycle.started(ordinal, &Given::default());
         let sum = sha256_of(workload().as_bytes());
-        commands::readied(self.cycle.base(), ordinal, &sum).unwrap();
+        let base = self.cycle.base();
         let open = self.cycle.dir().join(record_name("open", ordinal));
         let requested = AtomicBool::new(false);
         std::thread::scope(|threads| {
             let client = threads.spawn(|| {
                 let _requested = Raised(&requested);
                 awaited("the open record", || open.exists());
+                ready_of_behind_open(base, ordinal, &sum);
                 client()
             });
             let turns = PacedTicks::default();

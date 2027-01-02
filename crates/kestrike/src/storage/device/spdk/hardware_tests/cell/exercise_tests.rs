@@ -1571,7 +1571,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the control arm of a check of a return or of a successor finds its accepted open under such a session",
         "below 160 on a bound volume",
         "or standard output refuses RESULT or CLOCK",
-        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned, gated, handoff and handoff-fault records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure record, the open record of each ready, hold, pending, fence, overwrite, readback and late record, and the last start's start, open and end records",
+        "Every other check of a return behind a generation change whose inputs are admitted reads check:5, whatever rule fails",
+        "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned, gated, handoff, handoff-fault and cut-went records, of the gated owners' records of their last status and of the fixture owner's hold records, each tenure record, the open record of each ready, hold, endings, handoff, handoff-fault, pending, fence, overwrite, readback and late record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
         "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A sync of the state directory goes between the two removals: without it a loss of power can bring the entry back with no mark beside it. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
@@ -1579,7 +1580,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files, the boundary record) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
         "Behind a failed launch or wait, start releases the device only where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and stop ends the unit and releases",
-        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned, gated, handoff or handoff-fault record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
+        "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned, gated, handoff, handoff-fault or cut-went record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
@@ -2730,9 +2731,10 @@ fn a_start_with_no_tenure_record_keeps_the_clean_stop_and_one_with_a_tenure_reco
 
 /// The kinds of the records that only an owner that entered its start writes, beside the cell's own four, each behind
 /// the start's tenure record: a gated owner's endings record, its recording disk's five, its instant, loaded, successor,
-/// returned and gated records and its record of its last status, the fixture owner's hold record, and the two records
-/// of a planned handoff's first owner, the handoff record and the handoff-fault record.
-pub(super) const ENTERED: [&str; 15] = [
+/// returned and gated records and its record of its last status, the fixture owner's hold record, the two records
+/// of a planned handoff's first owner, the handoff record and the handoff-fault record, and the cut-went record of
+/// an owner that its cycle's cut gives a hold.
+pub(super) const ENTERED: [&str; 16] = [
     "endings",
     "pending",
     "fence",
@@ -2748,6 +2750,7 @@ pub(super) const ENTERED: [&str; 15] = [
     "hold",
     "handoff",
     "handoff-fault",
+    "cut-went",
 ];
 
 /// An entered owner writes the records of [`ENTERED`] behind its start's tenure record, and no other command writes
@@ -2816,6 +2819,20 @@ fn clean_counts_an_earlier_start_s_owner_records_and_refuses_each_with_no_tenure
     // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
     std::fs::write(dir.join(record_name("takeover", 2)), empty).unwrap();
     assert_eq!(read(), Ok(true), "the form's record alone");
+    // The two entries of a cut: the owner creates the cut-went record behind its hold, and its command maps the ring
+    // ahead of its entry, also where the entry is refused later. The first is refused by name and the second passed.
+    let of_a_cut = ["cut-went", "cut-ring"].map(|kind| {
+        let entry = dir.join(record_name(kind, 2));
+        std::fs::write(&entry, empty).unwrap();
+        let read = read();
+        std::fs::remove_file(entry).unwrap();
+        read
+    });
+    assert_eq!(
+        of_a_cut,
+        [untenured("cut-went"), Ok(true)],
+        "the cut-went record alone and the ring alone"
+    );
     cycle.publish("tenure", 2, &tenure_record(base, 2));
     assert_eq!(read(), Ok(false), "the start 2 entered its tenure");
     for kind in ENTERED {
@@ -5124,4 +5141,435 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         assert_eq!(ending(dir, 1, base), refused, "{what}");
         assert_eq!(ended(dir, 1, base), Ok(None), "{what}");
     }
+}
+
+/// Whether `token` is an identifier or a keyword.
+fn worded(token: &str) -> bool {
+    let mut letters = token.chars();
+    letters
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && letters.all(|letter| letter.is_alphanumeric() || letter == '_')
+}
+
+/// Whether `text` has the form of a record's kind: lowercase words joined by hyphens.
+fn kind_formed(text: &str) -> bool {
+    let word = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_lowercase());
+    text.split('-').all(word)
+}
+
+/// The text between the quotes of `token`, a plain string literal.
+fn quoted(token: &str) -> Option<&str> {
+    token.strip_prefix('"')?.strip_suffix('"')
+}
+
+/// The index behind the `>` that closes the angle bracket at `open`. The `>` of an arrow closes nothing.
+fn angled(tokens: &[&str], open: usize) -> usize {
+    let (mut depth, mut at) = (0_usize, open);
+    loop {
+        match tokens[at] {
+            "<" => depth += 1,
+            ">" if tokens[at - 1] != "-" => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+        if depth == 0 {
+            return at;
+        }
+    }
+}
+
+/// The token slices between the commas of the group that the bracket at `open` opens, and the index behind the
+/// bracket that closes it. A comma inside an inner bracket, or inside the angle brackets of a type or of a
+/// turbofish, splits nothing. In a parameter list, which `typed` tells, each `<` opens a type's arguments; in a
+/// call's arguments the `<` behind `::` alone does.
+fn grouped<'t, 's>(tokens: &'t [&'s str], open: usize, typed: bool) -> (Vec<&'t [&'s str]>, usize) {
+    let (mut depth, mut angles, mut from, mut parts) = (0_usize, 0_usize, open + 1, Vec::new());
+    for (at, token) in tokens.iter().enumerate().skip(open) {
+        match *token {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    parts.extend((from < at).then(|| &tokens[from..at]));
+                    return (parts, at + 1);
+                }
+            }
+            "<" if typed || angles > 0 || tokens[at - 1] == "::" => angles += 1,
+            ">" if angles > 0 && tokens[at - 1] != "-" => angles -= 1,
+            "," if depth == 1 && angles == 0 => {
+                parts.push(&tokens[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    unreachable!("a source closes each bracket that it opens")
+}
+
+/// A function of a source: its name, the names of its parameters behind a receiver, whether it takes a receiver,
+/// and the tokens of its body.
+struct Function<'t, 's> {
+    name: &'s str,
+    params: Vec<Option<&'s str>>,
+    receiver: bool,
+    body: &'t [&'s str],
+}
+
+fn functions<'t, 's>(tokens: &'t [&'s str]) -> Vec<Function<'t, 's>> {
+    let mut found = Vec::new();
+    for (at, window) in tokens.windows(3).enumerate() {
+        let [key, name, next] = *window else { continue };
+        if key != "fn" || !worded(name) {
+            continue;
+        }
+        let open = match next {
+            "<" => angled(tokens, at + 2),
+            _ => at + 2,
+        };
+        if tokens.get(open) != Some(&"(") {
+            continue;
+        }
+        let (params, mut behind) = grouped(tokens, open, true);
+        let receiver = params.first().is_some_and(|first| {
+            let pattern = first.iter().take_while(|token| **token != ":");
+            pattern.into_iter().any(|token| *token == "self")
+        });
+        let named = params.iter().skip(usize::from(receiver));
+        let params = named.map(|param| {
+            let name = param.iter().copied().find(|token| *token != "mut");
+            name.filter(|name| worded(name))
+        });
+        let params = params.collect();
+        while tokens
+            .get(behind)
+            .is_some_and(|token| !["{", ";"].contains(token))
+        {
+            behind += 1;
+        }
+        let body = match tokens.get(behind) {
+            Some(&"{") => &tokens[behind + 1..grouped(tokens, behind, false).1 - 1],
+            _ => &tokens[..0],
+        };
+        found.push(Function {
+            name,
+            params,
+            receiver,
+            body,
+        });
+    }
+    found
+}
+
+/// Each call in `tokens`: the called name, whether it is called as a method, and its arguments.
+fn calls<'t, 's>(tokens: &'t [&'s str]) -> Vec<(&'s str, bool, Vec<&'t [&'s str]>)> {
+    let mut found = Vec::new();
+    for (at, name) in tokens.iter().enumerate() {
+        if !worded(name) || (at > 0 && tokens[at - 1] == "fn") {
+            continue;
+        }
+        let turbofish = tokens.get(at + 1) == Some(&"::") && tokens.get(at + 2) == Some(&"<");
+        let open = match turbofish {
+            true => angled(tokens, at + 2),
+            false => at + 1,
+        };
+        if tokens.get(open) == Some(&"(") {
+            let method = at > 0 && tokens[at - 1] == ".";
+            found.push((*name, method, grouped(tokens, open, false).0));
+        }
+    }
+    found
+}
+
+/// The kinds under which the sources of the cell and of the gated code name a record `cell-<kind>.<ordinal>`, each
+/// with the first source that names it. The scan reads each Rust source of the two trees that is no file of cases.
+/// A source names a kind in three ways. It gives [`record_name`] the kind as a text: a string literal, or a
+/// constant of the two trees that holds one, found in the naming source, else beside it, else in either tree. It
+/// gives such a text to a function that hands its own parameter on as the kind, to [`record_name`] or to another
+/// such function, which the scan follows to the end. Or it spells the name whole in a format string,
+/// `cell-<kind>.{..}`. A call counts for a function only where it gives as many arguments as that function takes,
+/// a method's call for a function with a receiver and every other call for one without, and for the function of
+/// its own source where that source holds one of the name.
+///
+/// The scan reads names and no types. A kind that reaches [`record_name`] only out of a list that a loop walks is
+/// not read there, and is read where a source names it in one of the three ways; at this tree the lists of the
+/// readers are walked so, and no writer publishes out of one.
+fn record_kinds() -> std::collections::BTreeMap<String, String> {
+    use crate::oracle::guard_tests::{literal_tokens, sources};
+    let tests =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests");
+    let mut read = Vec::new();
+    for tree in ["cell", "gated"] {
+        sources(&tests, &tests.join(tree), &mut read);
+    }
+    let cases = |part: &str| {
+        let stem = part.strip_suffix(".rs").unwrap_or(part);
+        stem == "tests" || stem.ends_with("_tests")
+    };
+    read.retain(|(name, _)| !name.split('/').any(cases));
+    read.sort();
+    let files: Vec<(&str, Vec<&str>)> = (read.iter())
+        .map(|(name, text)| (name.as_str(), literal_tokens(text)))
+        .collect();
+    let parsed: Vec<Vec<Function<'_, '_>>> =
+        files.iter().map(|(_, tokens)| functions(tokens)).collect();
+    // Each row of a name is a function that takes a kind: its source, the parameter that holds the kind, whether it
+    // takes a receiver, and the count of its parameters.
+    type Taking = (usize, usize, bool, usize);
+    let mut taking: std::collections::BTreeMap<&str, Vec<Taking>> = Default::default();
+    let own = parsed.iter().enumerate().flat_map(|(file, functions)| {
+        let named = functions
+            .iter()
+            .filter(|function| function.name == "record_name");
+        named.filter_map(move |function| {
+            let kind = function
+                .params
+                .iter()
+                .position(|param| *param == Some("kind"))?;
+            Some((file, kind, function.receiver, function.params.len()))
+        })
+    });
+    taking.insert("record_name", own.collect());
+    assert_eq!(
+        taking["record_name"].len(),
+        1,
+        "one function builds a record's name of a kind"
+    );
+    // The places of the kind among the arguments of a call of `name` in the source `file`.
+    let placed = |taking: &std::collections::BTreeMap<&str, Vec<Taking>>,
+                  file: usize,
+                  (name, method, given): (&str, bool, usize)| {
+        let own = parsed[file].iter().any(|function| function.name == name);
+        let rows = taking.get(name).into_iter().flatten();
+        let rows = rows.filter(move |(at, ..)| !own || *at == file);
+        let fits = rows.filter_map(move |&(_, kind, receiver, params)| {
+            (receiver == method && params == given).then_some(kind)
+        });
+        fits.collect::<Vec<usize>>()
+    };
+    let called: Vec<Vec<_>> = (parsed.iter())
+        .map(|functions| {
+            functions
+                .iter()
+                .map(|function| calls(function.body))
+                .collect()
+        })
+        .collect();
+    loop {
+        let mut grown = Vec::new();
+        for (file, functions) in parsed.iter().enumerate() {
+            for (function, calls) in functions.iter().zip(&called[file]) {
+                for (name, method, given) in calls {
+                    for at in placed(&taking, file, (*name, *method, given.len())) {
+                        let [passed] = given[at] else { continue };
+                        let kind = function
+                            .params
+                            .iter()
+                            .position(|param| *param == Some(*passed));
+                        let row =
+                            kind.map(|kind| (file, kind, function.receiver, function.params.len()));
+                        let known = |row: &Taking| {
+                            taking
+                                .get(function.name)
+                                .is_some_and(|rows| rows.contains(row))
+                        };
+                        grown.extend(
+                            row.filter(|row| !known(row))
+                                .map(|row| (function.name, row)),
+                        );
+                    }
+                }
+            }
+        }
+        if grown.is_empty() {
+            break;
+        }
+        for (name, row) in grown {
+            let rows = taking.entry(name).or_default();
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    let constants: Vec<Vec<(&str, &str)>> = (files.iter())
+        .map(|(_, tokens)| {
+            let stated = |at: usize| {
+                let typed = match &tokens[at + 2..] {
+                    [":", "&", "'", "static", "str", "=", text, ..] => Some(text),
+                    [":", "&", "str", "=", text, ..] => Some(text),
+                    _ => None,
+                };
+                Some((tokens[at + 1], quoted(typed?)?))
+            };
+            let consts = (0..tokens.len().saturating_sub(2)).filter(|at| tokens[*at] == "const");
+            consts.filter_map(stated).collect()
+        })
+        .collect();
+    let directory = |file: usize| {
+        files[file]
+            .0
+            .rsplit_once('/')
+            .map_or("", |(directory, _)| directory)
+    };
+    let valued = |file: usize, name: &str| {
+        let of = |keep: &dyn Fn(usize) -> bool| -> Vec<&str> {
+            let kept = constants.iter().enumerate().filter(|(at, _)| keep(*at));
+            let rows = kept.flat_map(|(_, rows)| rows.iter().filter(|(stated, _)| *stated == name));
+            rows.map(|(_, value)| *value).collect()
+        };
+        let steps: [&dyn Fn(usize) -> bool; 3] = [
+            &|at| at == file,
+            &|at| directory(at) == directory(file),
+            &|_| true,
+        ];
+        steps.into_iter().map(of).find(|values| !values.is_empty())
+    };
+    let mut found = std::collections::BTreeMap::new();
+    for (file, (source, tokens)) in files.iter().enumerate() {
+        let mut names = |kind: &str| {
+            found
+                .entry(kind.to_owned())
+                .or_insert_with(|| (*source).to_owned());
+        };
+        for (name, method, given) in calls(tokens) {
+            for at in placed(&taking, file, (name, method, given.len())) {
+                let path = given[at]
+                    .iter()
+                    .enumerate()
+                    .all(|(place, token)| match place % 2 {
+                        0 => worded(token),
+                        _ => *token == "::",
+                    });
+                match given[at] {
+                    [text] if quoted(text).is_some_and(kind_formed) => names(quoted(text).unwrap()),
+                    [.., constant] if path && !constant.chars().any(char::is_lowercase) => {
+                        // A constant that no source of the two trees states as a text is named as it stands,
+                        // so the case that sorts the kinds fails by it.
+                        let values = valued(file, constant);
+                        let values = values.unwrap_or_else(|| vec![*constant]);
+                        values.into_iter().for_each(&mut names);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for text in tokens.iter().filter_map(|token| quoted(token)) {
+            let spelled = text
+                .strip_prefix("cell-")
+                .and_then(|rest| rest.split_once(".{"));
+            let spelled = spelled.filter(|(kind, rest)| {
+                let held = rest.strip_suffix('}');
+                let plain = |held: &str| {
+                    held.bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                };
+                kind_formed(kind) && held.is_some_and(plain)
+            });
+            if let Some((kind, _)) = spelled {
+                names(kind);
+            }
+        }
+    }
+    found
+}
+
+/// The kinds that an owner's process writes and [`OWNED`](super::exercise::OWNED) leaves out by its rule, each
+/// with its writer: the tenure record, which each reader of the list reads beside the list, and four that an
+/// owner's command leaves ahead of its entry, so that an entry of one shows no entered tenure.
+const BESIDE_THE_LIST: [(&str, &str); 5] = [
+    (
+        "tenure",
+        "the owner's entry under the owner lock, `entered` of `cell/commands.rs`",
+    ),
+    (
+        "armed",
+        "the gated owner's step ahead of its tenure record, `Armed::lodged`; `start` confirms it",
+    ),
+    (
+        "takeover",
+        "the gated owner's step ahead of its tenure record, `lodged` of `gated/takeover/form.rs`",
+    ),
+    (
+        "process",
+        "the command of the binding's gated owner ahead of its tenure, `recording` of `cell/binding/kinds/gated.rs`",
+    ),
+    (
+        "cut-ring",
+        "the gated owner's command ahead of its entry, `armed_in` of `gated/cut/mod.rs`: a mapped ring",
+    ),
+];
+
+/// The kinds that a command publishes and no owner does, each with the command.
+const COMMANDS: [(&str, &str); 17] = [
+    ("start", "`start`, the record of the start that it launches"),
+    (
+        "check",
+        "`check` and each gated check, the report that it files",
+    ),
+    ("reuse", "the gated `reuse`, its tally"),
+    (
+        "settle",
+        "the gated `reuse` behind a kill, what the late completions settled",
+    ),
+    (
+        "second-fill",
+        "the gated `fill` of a returned host, its claim of the second fill",
+    ),
+    (
+        "ask",
+        "the gated `fill`, `reuse` and `check` of a crash, their ask of the owner's record",
+    ),
+    ("boundary", "the gated steps `mark`, `refused` and `probe`"),
+    (
+        "takeover-ask",
+        "the takeover's commands `pending`, `successor`, `overwrite`, `readback` and `late`",
+    ),
+    ("handoff-ask", "`handoff`, what it asks of the first owner"),
+    ("handoff-resolved", "`handoff_resolve`"),
+    ("damage", "`damage`, the record of its step"),
+    ("struck", "`damage`, its attempt"),
+    ("generation", "the gated `replace` step and the zone loop"),
+    (
+        "intent",
+        "`start` under the event `replace`, ahead of its bind",
+    ),
+    ("root", "the root step `blank`"),
+    ("restored", "the root step `return`"),
+    ("loop", "the zone loop"),
+];
+
+/// A record that only an entered owner writes counts in every reader of such records, which take their kinds from
+/// [`OWNED`](super::exercise::OWNED). So each kind under which the sources name a record stands in that list, or
+/// in one of the two lists of this case, which name the kinds that the list leaves out by its rule: those of an
+/// owner's process that show no entered tenure, and those that a command publishes. A kind that a writer brings
+/// and no list holds fails the case by its name and its first source, so the change that brings it sorts it: an
+/// entered owner's into the list with its readers, and each other here with its writer. No list holds a kind twice
+/// or one that no source names.
+#[test]
+fn each_kind_of_record_that_the_sources_name_stands_in_the_owner_s_list_or_is_sorted_here_with_its_writer()
+ {
+    use super::exercise::OWNED;
+    let named = record_kinds();
+    let beside = BESIDE_THE_LIST
+        .iter()
+        .chain(&COMMANDS)
+        .map(|(kind, _)| *kind);
+    let sorted: Vec<&str> = OWNED.into_iter().chain(beside).collect();
+    let unsorted: Vec<String> = (named.iter())
+        .filter(|(kind, _)| !sorted.contains(&kind.as_str()))
+        .map(|(kind, source)| format!("cell-{kind}.<ordinal>, named in {source}"))
+        .collect();
+    assert_eq!(
+        unsorted,
+        Vec::<String>::new(),
+        "a kind that no list sorts: an entered owner's joins `OWNED` and its readers, each other this case"
+    );
+    let unnamed: Vec<&str> = (sorted.iter().copied())
+        .filter(|kind| !named.contains_key(*kind))
+        .collect();
+    assert_eq!(unnamed, Vec::<&str>::new(), "a kind that no source names");
+    let mut once = sorted.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), sorted.len(), "a kind in two lists: {sorted:?}");
 }

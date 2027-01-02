@@ -147,9 +147,15 @@ pub(super) type Device = Box<dyn FnMut(&SimControl)>;
 /// warm or cold, and nothing elsewhere: a gated owner writes its ready record behind the publication of its
 /// accepted open alone, so a start that entered and did not open holds none.
 pub(super) fn ready_behind_open(base: &Base, ordinal: u64) {
+    ready_of_behind_open(base, ordinal, &sha256_of(WORKLOAD));
+}
+
+/// [`ready_behind_open`] for a cycle whose workload is another than [`WORKLOAD`]: the record states
+/// `workload_sha256`, the SHA-256 of that workload's bytes.
+pub(super) fn ready_of_behind_open(base: &Base, ordinal: u64, workload_sha256: &str) {
     let open = opening(&base.state, ordinal, base).ok().flatten();
     if open.is_some_and(|(opening, _)| opening.open != Opened::Refused) {
-        readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+        readied(base, ordinal, workload_sha256).unwrap();
     }
 }
 
@@ -14552,6 +14558,66 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
          third and the fourth with an entry of no ordinal under the start records' prefix and under the open \
          records' prefix behind the signal"
     );
+}
+
+/// The gated `kill` reads the standing stop's final scan, so that scan's refusal is a cut of the kill. Start 1 left
+/// its start record, its tenure record and a failed end record, as the first owner of a planned handoff does whose
+/// transfer took a fault, and no open record. Over that history the kill signals the unit, releases the device,
+/// tells nothing and exits 0. With one record of the planned handoff standing beside it, the open record of that
+/// start is gone: the kill signals and releases as before, prints the same lines, tells the scan's refusal, which
+/// names the entry, the start and what the entry is left of, and exits 1. A scan that held neither kind to an open
+/// record would pass the entry, and the kill would exit 0 beside it.
+#[test]
+fn kill_exits_1_and_tells_the_scan_s_refusal_where_a_record_of_a_planned_handoff_stands_with_no_open_record()
+ {
+    use super::super::cell::said::{Deferred, waiting};
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    cycle.started(1, &Given::default());
+    let failed = end_record(base, 1, Ended::Failed);
+    state::publish(dir, &record_name("end", 1), failed.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let run = |laid: Option<&str>| {
+        let entry = laid.map(|kind| dir.join(record_name(kind, 1)));
+        if let Some(entry) = &entry {
+            std::fs::write(entry, b"").unwrap();
+        }
+        let units = Signalled(vec![unit.clone()], true, launched.clone());
+        let mut out = Vec::new();
+        let custody = (Some(FIRST_BOOT), false);
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, true);
+        let own = || Ok(release);
+        let said = Deferred::begin();
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        let told = waiting();
+        drop(said);
+        if let Some(entry) = &entry {
+            std::fs::remove_file(entry).unwrap();
+        }
+        (exit, String::from_utf8(out).unwrap(), told)
+    };
+    // What the kill prints over the failed end record alone: each row below prints the same.
+    let (exit, printed, told) = run(None);
+    assert!(tagged(&printed, "KILL").is_some(), "{printed}");
+    assert_eq!(
+        (exit, told),
+        (0, Vec::new()),
+        "a failed end record and no open record"
+    );
+    let lost = "stands with no open record of its start: the open record of start 1 is gone, and the entry is left of";
+    let rows = [
+        ("handoff", "a planned handoff that its first owner stated"),
+        (
+            "handoff-fault",
+            "a transfer of a planned handoff that took a fault",
+        ),
+    ];
+    for (kind, left) in rows {
+        let told = format!("cell: cell-{kind}.1 {lost} {left}");
+        assert_eq!(run(Some(kind)), (1, printed.clone(), vec![told]), "{kind}");
+    }
+    assert_eq!(run(None), (0, printed, Vec::new()), "with each entry gone");
 }
 
 #[test]

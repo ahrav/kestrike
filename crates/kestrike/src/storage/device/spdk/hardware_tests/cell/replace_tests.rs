@@ -455,6 +455,19 @@ fn a_second_check_of_one_start_of_a_replace_is_refused_and_a_start_with_no_owner
     }
     alone(3);
 
+    // A start that the walk passes left no record of an owner: an entry at the name of one, with no tenure record
+    // and no open record beside it, is what stands of an owner that entered, and the walk refuses it in both arms.
+    publish(dir, &record_name("took", 3), "");
+    for arm in [&event, &control] {
+        assert_eq!(
+            recorded(arm, 4, &judged),
+            Err("an owner of start 3 has run".to_owned()),
+            "a passed start with an owner's record and no tenure record"
+        );
+    }
+    std::fs::remove_file(dir.join("cell-took.3")).unwrap();
+    assert_eq!(recorded(&event, 4, &judged), Ok(Some(true)));
+
     publish(dir, "cell-check.4", "a first report\n");
     let once = "cell-check.4 stands: a replace is checked once";
     assert_eq!(recorded(&event, 4, &judged), Err(once.to_owned()));
