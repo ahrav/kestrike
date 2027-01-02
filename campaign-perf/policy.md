@@ -75,12 +75,30 @@ driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, o
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 
-**A session that a provider's stop ended.** The agent command of a run exits non-zero
-whenever a provider's filter or a safety classifier ended its session, also where a
-result file stands. With `retries = 0` under `[budgets]` the task's row then stays
-stalled, and nobody grants such a task again: a request that such a stop ended is not
-sent again. A case of the check holds `retries` at 0 in this contract's file and in that
-of `campaign-perf/nvme/`.
+**A session that a provider's stop ended.** The agent command that a run is started with
+has to answer such a stop, by the owner's order of 1 January 2027 and his amendment of
+2 January 2027, which the entry of 2027-01-02 under "What is committed" in
+`docs/DECISIONS.md` quotes:
+
+- A content filter or a cyber policy stopped the task, by a typed field of the client. The
+  command has to send the same task, with no byte changed, to the next provider of the
+  owner's list, and never again to a provider that stopped it.
+- A provider rejected the request and named no reason. The command has to send the task
+  once, unchanged, to a different provider. Where that one ends without a reason too, it
+  has to exit non-zero.
+- A provider stopped the task for any other named harm. That closes the task: the
+  command has to send it nowhere again and exit non-zero, also where a result file stands.
+- Every provider stopped the task. The command has to exit non-zero and leave a record of
+  what stopped it.
+
+`retries = 0` under `[budgets]` stays. A retry of the judge starts the same command on the
+same task again, and the judge cannot tell a provider's stop from another failure, so a
+retry could send a task back to a provider that stopped it, or send a closed one. The
+move to the next provider therefore belongs to the command. Behind a non-zero exit the
+task's row stays stalled. Nobody grants a closed task again. Where every provider stopped
+a task, or two rejected it and named no reason, its result is reached in another way. A
+case of the check holds `retries` at 0 in this contract's file and in that of
+`campaign-perf/nvme/`.
 
 **The surveys ran another executable.** The three surveys under `campaign-perf/survey/`
 and the record of the oracle mutant ran the release test executable that `check build`

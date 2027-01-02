@@ -114,10 +114,10 @@ fn each_kill_bound_holds_the_run_s_limit_the_gate_s_wait_and_the_teardown() {
 }
 
 #[test]
-fn each_retry_budget_is_0_so_a_request_that_a_provider_s_stop_ended_is_not_sent_again() {
+fn each_retry_budget_is_0_so_the_judge_starts_no_stopped_task_again() {
     for contract in CONTRACTS {
-        let rule =
-            "a request that a provider's filter or a safety classifier stopped is not sent again";
+        let rule = "the judge cannot tell a provider's stop from another failure, so it starts no \
+                    command again, and the command alone moves a stopped task to the next provider";
         let retries = number(&project(contract), "retries");
         assert_eq!(retries, 0, "{contract}/project.toml: {rule}");
     }
