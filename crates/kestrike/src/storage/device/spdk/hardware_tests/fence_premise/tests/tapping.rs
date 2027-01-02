@@ -190,10 +190,7 @@ fn a_restarts_trial_takes_its_fence_from_the_taps_and_its_confirmation_from_repo
     let fence = trial.fence.as_ref().expect("the self-preempt is the fence");
     assert_eq!((fence.start, fence.end), (2_000_000, 3_000_000));
     assert_eq!((&fence.ended, fence.sole_registrant), (&Ok(()), Some(true)));
-    assert_eq!(
-        (trial.fault.as_deref(), trial.word()),
-        (None, Word::Counted)
-    );
+    assert_eq!((trial.fault.as_deref(), trial.word()), (None, Word::Here));
 
     let unsent = read(&Taps {
         preempt: None,

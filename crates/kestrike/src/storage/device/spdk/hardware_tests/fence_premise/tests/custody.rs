@@ -797,7 +797,8 @@ fn left(leave: Leave) -> Left {
         seed: 9,
         holders: vec![side.nonce],
         issuer: 0x15,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     };
     let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, fenced) = (rig.pace.devices[0].clone(), Rc::new(Cell::new(None)));
@@ -975,14 +976,21 @@ fn a_meeting_that_holds_a_controllers_event_beside_an_aborted_write_is_not_count
         assert_eq!(met, Some((3, true)), "{ends:?}");
         trial.writes = Some(writer);
         assert_eq!(side.record.trial(&trial), Word::Apart, "{ends:?}");
-        assert!(side.end(), "an apart trial ends the side at status 0");
+        assert!(!side.end(), "a run with no counted trial has no answer");
         let (_, lines) = rig.record("holder");
         let endings =
             json!({"aborted": 2, "conflict": 0, "event": 1, "none": 0, "other": 0, "success": 0});
         assert_eq!(lines[1]["writes"]["fence_met"]["endings"], endings);
         assert_eq!(
             lines[2]["counts"],
-            json!(["counted=0", "apart=1", "landing=0", "failure=0"])
+            json!([
+                "counted=0",
+                "apart=1",
+                "landing=0",
+                "failure=0",
+                "mixed=0",
+                "counted-here=0"
+            ])
         );
     }
 }
@@ -1040,10 +1048,10 @@ fn a_meeting_that_holds_another_ending_beside_an_aborted_write_is_not_counted() 
         ("fence's abort", "behind", "counted", 2, [2, 0, 0, 0]),
         ("fence's abort", "ahead", "counted", 2, [2, 0, 0, 0]),
         ("fence's abort", "later", "counted", 2, [2, 0, 0, 0]),
-        ("conflict", "behind", "counted", 2, [1, 1, 0, 0]),
+        ("conflict", "behind", "mixed", 2, [1, 1, 0, 0]),
         ("conflict", "ahead", "counted", 1, [1, 0, 0, 0]),
-        ("conflict", "later", "counted", 2, [1, 1, 0, 0]),
-        ("success", "later", "counted", 2, [1, 0, 0, 1]),
+        ("conflict", "later", "mixed", 2, [1, 1, 0, 0]),
+        ("success", "later", "mixed", 2, [1, 0, 0, 1]),
     ];
     let mut read = Vec::new();
     for (name, end) in ends {
@@ -1086,7 +1094,11 @@ fn a_meeting_that_holds_another_ending_beside_an_aborted_write_is_not_counted() 
             assert!(writer.tokens().is_empty(), "every terminal is collected");
             trial.writes = Some(writer);
             let word = side.record.trial(&trial);
-            assert!(side.end(), "such a trial ends the side at status 0");
+            assert_eq!(
+                side.end(),
+                word == Word::Counted,
+                "{name}, {place}: a run ends at status 0 only with a counted trial"
+            );
             let (_, lines) = rig.record("holder");
             let (met, rows) = (
                 &lines[1]["writes"]["fence_met"],
@@ -1123,11 +1135,11 @@ fn a_meeting_that_holds_another_ending_beside_an_aborted_write_is_not_counted() 
                 .lines()
                 .filter(|line| line.starts_with("RESULT "))
                 .collect();
-            let counted = usize::from(word == Word::Counted);
+            let [counted, apart, mixed] =
+                [Word::Counted, Word::Apart, Word::Mixed].map(|read| usize::from(word == read));
             let trial = format!("TRIAL other-keys 0 {} writes=", word.name());
             let result = format!(
-                "RESULT other-keys counted={counted} apart={} landing=0 failure=0 ",
-                1 - counted
+                "RESULT other-keys counted={counted} apart={apart} landing=0 failure=0 mixed={mixed} counted-here=0 "
             );
             assert!(
                 matches!(trials[..], [line] if line.starts_with(&trial)),
@@ -1176,15 +1188,19 @@ fn an_ending_beside_the_fence_on_a_write_set_up_behind_the_meeting_is_not_read()
     device.fault(replacement, Fault::Status(status(0x04)));
     super::drained(&rig, &mut side, &mut table, &mut writer);
     trial.writes = Some(writer);
-    assert_eq!(side.record.trial(&trial), Word::Counted);
-    assert!(side.end(), "a counted trial ends the side at status 0");
+    // The meeting holds a write that ended with success beside the one the fence aborted, so the trial
+    // reads `mixed`, where a reading that counted a trial on its one abort reads `counted`; the ending
+    // behind the meeting is not read. A run with no counted trial has no answer and ends at a status
+    // other than 0.
+    assert_eq!(side.record.trial(&trial), Word::Mixed);
+    assert!(!side.end(), "a run with no counted trial has no answer");
     let (_, lines) = rig.record("holder");
     let (met, writes) = (&lines[1]["writes"]["fence_met"], &lines[1]["writes"]);
     let endings =
         json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
     assert_eq!(
         (&lines[1]["word"], &met["in_flight"], &met["endings"]),
-        (&json!("counted"), &json!(2), &endings)
+        (&json!("mixed"), &json!(2), &endings)
     );
     assert_eq!(writes["served_behind"], json!(null));
     let behind = met["behind"]
@@ -1224,7 +1240,8 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
         seed: 9,
         holders: vec![side.nonce],
         issuer: 0x15,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     };
     let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
@@ -1247,7 +1264,7 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
         "every command of the trial has its terminal"
     );
     assert_eq!(settle(&mut side, &mut table, None, 50 * MS), Some(0));
-    assert!(side.end(), "an apart trial ends the side at status 0");
+    assert!(!side.end(), "a run with no counted trial has no answer");
     let (text, lines) = rig.record("holder");
     let [_, line, found, end] = lines.as_slice() else {
         panic!("a header, one trial, the word ahead of the stop and an end: {lines:?}");
@@ -1263,12 +1280,19 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
     assert_eq!(met["endings"], endings);
     let counted = found["word_ahead_of_stop"]["word"].as_str();
     assert!(
-        counted.is_some_and(|word| word.ends_with(" read=counted")),
+        counted.is_some_and(|word| word.ends_with(" read=counted-here")),
         "{found}"
     );
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=1", "landing=0", "failure=0"])
+        json!([
+            "counted=0",
+            "apart=1",
+            "landing=0",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     let said = rig.said();
     let trials: Vec<&str> = said
@@ -1284,8 +1308,9 @@ fn a_trial_whose_write_a_controllers_event_ended_beside_the_fence_reads_no_count
         "the side says one `TRIAL` line, which reads `apart`: {said}"
     );
     let digest = hex(&Sha256::digest(text.as_bytes()));
-    let counts = "counted=0 apart=1 landing=0 failure=0";
-    let result = format!("RESULT other-keys {counts} record-sha256={digest}");
+    let counts = "counted=0 apart=1 landing=0 failure=0 mixed=0 counted-here=0";
+    // A run whose one trial reads `apart` holds no counted trial, which `RESULT` says behind the digest.
+    let result = format!("RESULT other-keys {counts} record-sha256={digest} no answer");
     assert_eq!(
         results,
         [result.as_str()],
@@ -1458,7 +1483,10 @@ fn a_controllers_event_of_an_earlier_poll_at_the_same_reading_is_not_in_the_meet
     let endings = writer.endings();
     assert_eq!((endings.aborted, endings.event, endings.none), (2, 0, 1));
     trial.writes = Some(writer);
-    assert_eq!(trial.word(), Word::Counted);
+    // The write set up in the ended write's place was in flight at the meeting and has no end: the fence did
+    // not end each write of the meeting, so the trial reads `mixed`, where a reading that counted a trial on
+    // its two aborts reads `counted`.
+    assert_eq!(trial.word(), Word::Mixed);
 }
 
 /// A controller's event of an earlier poll of the stop is not in a meeting at the stop. A holder's trial that

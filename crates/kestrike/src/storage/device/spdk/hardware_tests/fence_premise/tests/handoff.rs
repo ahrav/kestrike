@@ -206,7 +206,7 @@ fn an_issuer_that_read_a_landing_hands_no_word_and_the_holder_starts_no_further_
     assert_eq!(landed.clean, [false, false]);
     let said = &landed.said;
     let none = !said.contains("WORD ") && !said.contains("READY other-keys 1");
-    let result = "\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256=";
+    let result = "\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 mixed=0 counted-here=0 record-sha256=";
     assert!(none && said.contains(result), "{said}");
 }
 
@@ -260,7 +260,7 @@ fn behind_the_issuers_word_on_the_trial_before_the_holder_takes_its_next_trial()
     let word = |trial: u32| {
         format!(
             "WORD other-keys {trial} seed=0x0000000000000007 holder={holder:#018x} issuer={issuer:#018x} \
-             read=counted"
+             read=counted-here"
         )
     };
     let file = |trial: u32| format!("fence-premise.issuer.{issuer:016x}.word-{trial}");
@@ -319,7 +319,9 @@ fn behind_the_issuers_word_on_the_trial_before_the_holder_takes_its_next_trial()
         "{handoff} ahead of {line}"
     );
     assert_eq!(last["handoff"]["word"], json!(word(1)));
-    assert_eq!(ran.clean, [true, true]);
+    // The issuer of these runs takes no closing scan, so its counted trials stand unclosed and its run holds
+    // no answer: it ends at a status other than 0.
+    assert_eq!(ran.clean, [true, false]);
     let said = &ran.said;
     let lines = said.contains(&format!("\n{}\n", word(0))) && said.contains("READY other-keys 1\n");
     assert!(lines, "{said}");
@@ -359,7 +361,7 @@ fn the_holders_stop_follows_the_issuers_word_where_its_fence_ended_late() {
         // SAFETY: as for `fenced` in the fencing cases; no read of this run's scans fails, and the case calls
         // neither the double nor the rig's controls of the issuer's device again.
         let (_, trial) = unsafe { fence(side, driver, &rig.arenas[1], 0, pair(1)) };
-        assert_eq!(recorded(side, &trial), (Word::Counted, true));
+        assert_eq!(recorded(side, &trial), (Word::Here, true));
     };
     let paired = Paired {
         clock: &rig.pace,
@@ -408,7 +410,9 @@ fn the_holders_stop_follows_the_issuers_word_where_its_fence_ended_late() {
         found >= Some(handed) && ended >= found && returned >= handed,
         "the word found at {found:?} and the end at {ended:?}, behind the save at {handed}"
     );
-    assert_eq!(clean, [true, true]);
+    // The issuer of this run takes no closing scan, so its counted trial stands unclosed and its run holds no
+    // answer: it ends at a status other than 0.
+    assert_eq!(clean, [true, false]);
 }
 
 /// A word on trial 0 of the run of seed 9 that lists `nonce` beside another run's nonce, from the issuer 0x15.
@@ -418,7 +422,8 @@ fn word_for(nonce: u64) -> Handoff {
         seed: 9,
         holders: vec![7, nonce],
         issuer: 0x15,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     }
 }
 
@@ -476,6 +481,7 @@ fn a_word_of_another_run_seed_or_trial_and_a_file_with_no_whole_word_admit_nothi
         ("that reads landing", |word| {
             filed(&Handoff {
                 read: Word::Landing,
+                plan: None,
                 ..word
             })
         }),
@@ -675,7 +681,7 @@ fn a_word_lists_the_runs_whose_stamps_of_the_trial_the_last_image_holds_and_none
             device.write_device(6 * BLOCK, &stamped(0xbad, 5, 6));
         }
         let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
-        let handed = (Word::Counted, listed.is_some());
+        let handed = (Word::Here, listed.is_some());
         assert_eq!(recorded(&mut issuing, &trial), handed);
         let (_, lines) = rig.record("issuer");
         let [_, _, handed] = lines.as_slice() else {
@@ -694,7 +700,8 @@ fn a_word_lists_the_runs_whose_stamps_of_the_trial_the_last_image_holds_and_none
             seed: 7,
             holders: vec![nonce],
             issuer: issuing.nonce,
-            read: Word::Counted,
+            read: Word::Here,
+            plan: None,
         };
         assert_eq!(line["word"], json!(word.line()));
         assert_eq!(words(&rig), [filed(&word)]);
@@ -715,7 +722,7 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     let standing = Handoff::file_name(issuing.nonce, 0);
     std::fs::write(rig.dir.join(&standing), "another file\n").unwrap();
     let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
-    assert_eq!(recorded(&mut issuing, &trial), (Word::Counted, false));
+    assert_eq!(recorded(&mut issuing, &trial), (Word::Here, false));
     let line = &rig.record("issuer").1[2]["handoff"];
     let unsaved = "the word's file was not saved: AlreadyExists";
     assert_eq!(
@@ -736,13 +743,14 @@ fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> (Side<'_>, Side<'_>, 
     let device = &rig.pace.devices[0];
     device.write_device(5 * BLOCK, &stamped(writing.nonce, 0, 5));
     let (_, trial) = fenced(rig, &mut issuing, issuer, 0);
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    assert_eq!(issuing.record.trial(&trial), Word::Here);
     let word = Handoff {
         trial: 0,
         seed: 7,
         holders: vec![writing.nonce],
         issuer: issuing.nonce,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     };
     (writing, issuing, word)
 }
@@ -823,7 +831,14 @@ fn what_stands_at_the_words_name_when_the_word_takes_it_is_not_replaced() {
         assert!(!rig.said().contains("WORD"), "{}", rig.said());
         assert!(!issuing.end(), "a failed hand-off ends the side unclean");
         let end = rig.record("issuer").1.pop().expect("the end line");
-        let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+        let counts = json!([
+            "counted=0",
+            "apart=0",
+            "landing=0",
+            "failure=1",
+            "mixed=0",
+            "counted-here=0"
+        ]);
         assert_eq!(end["counts"], counts, "linked: {linked}");
     }
 }
@@ -873,9 +888,10 @@ fn a_word_that_stands_behind_a_failed_directory_sync_is_recorded_as_standing() {
     assert_eq!(words(&rig), [filed(&word)]);
     assert!(found(&rig, &writing), "the holder finds the word");
     assert!(rig.said().ends_with(&format!("{}\n", word.line())));
+    // The issuer takes no closing scan here, so its counted trial stands unclosed and its run holds no answer.
     assert!(
-        issuing.end(),
-        "a word that stands ends the side at status 0"
+        !issuing.end(),
+        "a word that stands leaves an unclosed trial's run with no answer"
     );
 }
 
@@ -892,7 +908,7 @@ fn an_issuer_whose_record_refused_its_trials_line_hands_no_word() {
     device.write_device(5 * BLOCK, &stamped(0x5eed, 0, 5));
     let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
     rig.lines.1.set(Some("TRIAL"));
-    assert_eq!(recorded(&mut issuing, &trial), (Word::Counted, false));
+    assert_eq!(recorded(&mut issuing, &trial), (Word::Here, false));
     assert!(issuing.record.refused().is_some(), "the output's refusal");
     let (text, lines) = rig.record("issuer");
     assert_eq!(lines.len(), 2, "a header and the trial's line: {text}");

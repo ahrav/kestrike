@@ -8,7 +8,8 @@ use super::handoff::Handoff;
 use super::reading::{Trial, Word};
 use super::record::Handed;
 use super::scan::{Scans, View};
-use super::session::{Inputs, Side, clocks, realtime};
+use super::session::{Inputs, Side, clocks, control, label, realtime};
+use super::stamp::UNIT;
 use crate::failover::evidence::{Holding, Pair};
 use crate::host::fencer::Release;
 use crate::storage::owner_fixture::TestPlatform;
@@ -73,17 +74,41 @@ impl Inputs {
         1_000_000_000 + seeded.below(2_000_000_001)
     }
 
+    /// Where and when the issuer plants its write in the control `number`: the unit of the control's region,
+    /// counted from the region's first, and the nanoseconds behind the fence's end at which the plant is due,
+    /// below the time of the window's last planned slot, so that a planned scan stands behind it. Both come
+    /// from the control's seeded generator, behind the draw of its [`wait`](Self::wait). The unit is one
+    /// behind the region's first: a holder writes the first unit whatever count of writes it keeps in flight,
+    /// so a stamp of the holder's stands beside the plant, and the issuer's word on the control can name the
+    /// holder's run by it. A run with a control holds a region of two units or more.
+    pub(super) fn planting(&self, number: u32) -> (u64, u64) {
+        let mut seeded = crate::storage::seeded::SplitMix64::new(self.seed ^ u64::from(number));
+        seeded.below(2_000_000_001);
+        let last = self.window / self.interval * self.interval;
+        let due = seeded.below(last.max(1));
+        let behind = (self.region_bytes / u64::from(UNIT))
+            .saturating_sub(1)
+            .max(1);
+        (1 + seeded.below(behind), due)
+    }
+
     /// The nanoseconds an issuer waits ahead of `trial` for the holder's pair to hold: the window and a minute,
-    /// and behind the first trial the margin of its word longer, since the holder takes the reservation back
-    /// only behind that word and may look for it through that margin.
+    /// and behind the plan's first entry the margin of its word longer, since the holder takes the reservation
+    /// back only behind that word and may look for it through that margin.
     pub(super) fn holder_wait(&self, trial: u32) -> u64 {
-        let margin = if trial > 0 { self.word } else { 0 };
+        let first = self.plan().first() == Some(&trial);
+        let margin = if first { 0 } else { self.word };
         self.patience().saturating_add(margin)
     }
 }
 
 /// What the scans of trial `number`'s region are taken with.
 fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
+    // A control's view holds its plant: the unit and the time the inputs give it, and the side's nonce.
+    let plant = control(number).map(|_| {
+        let (unit, due) = side.inputs.planting(number);
+        (unit, due, side.nonce)
+    });
     View {
         pace: side.steps.pace,
         images: side.record.images(),
@@ -92,6 +117,7 @@ fn view<'p>(side: &Side<'p>, number: u32) -> View<'p> {
         region_bytes: side.inputs.region_bytes,
         window: side.inputs.window,
         interval: side.inputs.interval,
+        plant,
     }
 }
 
@@ -321,6 +347,8 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> (Word, bool) {
             holders,
             issuer: side.nonce,
             read: word,
+            // The word on a control states the issuer's plan, which the holder compares with its own.
+            plan: control(trial.number).map(|_| side.inputs.stated()),
         };
         said.line()
     });
@@ -335,7 +363,10 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> (Word, bool) {
     }
 }
 
-/// The issuer's trials over `disk`, one behind the other, and then its closing scans. Each trial is fenced,
+/// The issuer's trials over `disk`, one behind the other in the order of the run's plan, and then its closing
+/// scans. The plan's first entry is a control, and each further control stands ahead of a trial of its own: a
+/// control is fenced, scanned and recorded as a trial is, with the issuer's plant in its window, and no entry
+/// follows a control that did not read `seen`. Each trial is fenced,
 /// scanned and recorded, with the issuer's word handed behind it. No trial follows a landing, a failure, a line
 /// the record refused, or a table that still owns a command: at the first block that differs behind a completed
 /// fence the issuer starts no further trial and sends no further reservation command. No trial follows a word
@@ -344,7 +375,9 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> (Word, bool) {
 /// the last, the record takes an `unadmitted` line with the trial the issuer does not fence and why, and the
 /// side ends at a status other than 0. The closing scans of
 /// every trial's region follow where the driver was released and the last trial took its scans: a last trial
-/// that took none left the reservation with the holder, whose hold refuses the issuer's reads. Returns the
+/// that took none left the reservation with the holder, whose hold refuses the issuer's reads. A control takes
+/// no closing scan: the trial behind it writes the control's region, and that trial's closing scan closes it.
+/// Returns the
 /// driver, or the table where it still owns a command, for the caller's proven stop.
 ///
 /// # Safety
@@ -362,7 +395,7 @@ pub(super) unsafe fn issuing<'a, D: Disk>(
 ) -> Release<'a, D> {
     // The driver between trials, each trial's scans for the closing scans, and whether the last trial took scans.
     let (mut held, mut watched, mut holds) = (Release::Driver(disk), Vec::new(), false);
-    for number in 0..side.inputs.trials {
+    for number in side.inputs.plan() {
         let Release::Driver(disk) = held else {
             unreachable!("a trial starts only over a released driver")
         };
@@ -371,16 +404,26 @@ pub(super) unsafe fn issuing<'a, D: Disk>(
         held = released;
         let (word, handed) = recorded(side, &trial);
         holds = trial.scans.is_some();
-        watched.extend(trial.scans.take().map(|scans| (number, scans)));
+        // A control's scans are kept for no closing scan: the trial behind it writes the control's region, and
+        // that trial's closing scan closes it.
+        let closes = control(number).is_none();
+        watched.extend(
+            trial
+                .scans
+                .take()
+                .filter(|_| closes)
+                .map(|scans| (number, scans)),
+        );
         if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {
             break;
         }
-        if !handed && number + 1 < side.inputs.trials {
+        if let (false, Some(next)) = (handed, side.inputs.behind(number)) {
             let why = format!(
-                "the issuer handed no word on trial {number}, and the holder starts no trial without one"
+                "the issuer handed no word on trial {}, and the holder starts no trial without one",
+                label(number)
             );
             let at = clocks(side.steps.pace, realtime());
-            side.record.unadmitted(number + 1, &why, &at);
+            side.record.unadmitted(next, &why, &at);
             break;
         }
     }

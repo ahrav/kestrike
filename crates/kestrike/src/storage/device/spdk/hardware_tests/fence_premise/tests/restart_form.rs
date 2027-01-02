@@ -398,7 +398,14 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
                 continue;
             }
             assert_eq!((&line["fault"], word), (&json!(failed), Word::Failure));
-            let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+            let counts = json!([
+                "counted=0",
+                "apart=0",
+                "landing=0",
+                "failure=1",
+                "mixed=0",
+                "counted-here=0"
+            ]);
             assert_eq!((&end["counts"], clean), (&counts, false), "{address}");
         }
     });
@@ -455,15 +462,17 @@ fn a_restarts_trial_that_would_count_over_a_table_that_read_a_loss_reads_failure
         ("faulted-0x08", (true, true), None, Some((0x08, true))),
     ];
     // What each history's line holds: its word, its fault, whether its side ended at status 0, and its
-    // meeting's count in flight with its endings under `event`, `none` and `other` and the trial's veto.
+    // meeting's count in flight with its endings under `event`, `none` and `other` and the trial's veto. A
+    // side whose one trial reads `apart` holds no counted trial, so its run has no answer and does not end at
+    // status 0.
     let expected = json!([
         ["failed-0x05", "failure", lost, false, [2, [0, 2, 0], []]],
         ["failed-0x08", "failure", lost, false, [2, [0, 2, 0], []]],
         ["earlier-0x07", "failure", lost, false, [1, [0, 1, 0], []]],
-        ["delivered-0x08", "apart", null, true, [1, [0, 1, 0], [2]]],
-        ["delivered-0x05", "apart", null, true, [1, [0, 1, 0], [2]]],
+        ["delivered-0x08", "apart", null, false, [1, [0, 1, 0], [2]]],
+        ["delivered-0x05", "apart", null, false, [1, [0, 1, 0], [2]]],
         ["quiet", "counted", null, true, [2, [0, 2, 0], []]],
-        ["unready-0x08", "apart", null, true, [2, [0, 2, 0], []]],
+        ["unready-0x08", "apart", null, false, [2, [0, 2, 0], []]],
         ["faulted-0x08", "failure", passed, false, [2, [0, 2, 0], []]],
     ]);
     let mut read = Vec::new();

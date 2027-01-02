@@ -3,7 +3,8 @@
 //! holder's trial that ends with a command still owed its terminal has one line more ahead of its own: the trial
 //! as it stands ahead of the case's stop, under the one member `ahead_of_stop`, synced ahead of the stop's
 //! quiesce, so a side that ends inside the driver's calls of that quiesce leaves the trial in its record. The
-//! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen.
+//! lines `READY`, `TRIAL`, `LANDING` and `RESULT` go to the side's output as they happen, and so do the
+//! `CONTROL` line of a control, in the `TRIAL` line's place, and the `PLANT` line of a control that read `seen`.
 //!
 //! A line that the record's file or the side's output refuses ends neither the case nor its process, which would
 //! skip the case's proven stop with writes outstanding. The record holds two latches, one for its file and one
@@ -26,7 +27,8 @@
 //!
 //! In the other keys' form further lines stand between two trials' lines and behind the last. An issuer's
 //! record holds a
-//! `handoff` line behind the line of each trial that read `counted` or `apart`: the word it hands the holder as
+//! `handoff` line behind the line of each trial that read `counted-here` or `apart` and of each control that
+//! read `seen`: the word it hands the holder as
 //! a file beside the record, or why it withheld one, with both clocks read behind the file's staging and ahead
 //! of its name. The file takes the word's name only behind that line, so a word that stands is one the record
 //! holds. Where the file could not be given its name an `unpublished` line follows, with why, and the trial
@@ -51,6 +53,7 @@ use sha2::{Digest, Sha256};
 use super::super::cell::tools::hex;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
+use super::session::{control, label};
 use super::stamp::Form;
 
 /// One side's record file and its output.
@@ -265,14 +268,15 @@ impl Record {
     ///
     /// The record's refusal, where it holds one.
     pub(super) fn ready(&mut self, trial: u32) -> Result<(), String> {
-        self.say(&format!("READY {} {trial}", self.form.name()));
+        self.say(&format!("READY {} {}", self.form.name(), label(trial)));
         self.refused()
             .map_or(Ok(()), |refused| Err(refused.to_owned()))
     }
 
-    /// Says a `LANDING` line of `trial`.
+    /// Says a `LANDING` line of `trial`, which names a control as `control-k`.
     fn landing(&mut self, trial: u32, what: &str) {
-        self.say(&format!("LANDING {} {trial} {what}", self.form.name()));
+        let line = format!("LANDING {} {} {what}", self.form.name(), label(trial));
+        self.say(&line);
     }
 
     /// Writes `trial` into the record as it stands ahead of the case's stop, synced, under the one member
@@ -291,17 +295,32 @@ impl Record {
     /// and a `LANDING` line for each landing it holds. `TRIAL` follows a synced line, so it is said only where
     /// neither sink has refused a line; a `LANDING` is said wherever the output itself has refused none. Returns
     /// the trial's word.
+    ///
+    /// A control's line is said as `CONTROL <form> <k> <word>` in the `TRIAL` line's place, and a control that
+    /// read `seen` says a `PLANT` line behind it, which names the planted landing by its block, its stamp and
+    /// the two scans that first showed it. A control owes no closing scan: the trial behind it writes the
+    /// control's region, and that trial's closing scan closes it.
     pub(super) fn trial(&mut self, trial: &Trial) -> Word {
         let (word, form) = (trial.word(), self.form.name());
         self.append(trial);
         self.words.push((trial.number, word));
+        let control = control(trial.number);
         if trial.scans.is_some() {
-            self.owed.push(trial.number);
+            if control.is_none() {
+                self.owed.push(trial.number);
+            }
             self.scans = true;
         }
         let (number, counts) = (trial.number, trial.counts());
         if self.refused().is_none() {
-            self.say(&format!("TRIAL {form} {number} {}{counts}", word.name()));
+            let line = match control {
+                Some(control) => format!("CONTROL {form} {control} {}{counts}", word.name()),
+                None => format!("TRIAL {form} {number} {}{counts}", word.name()),
+            };
+            self.say(&line);
+        }
+        if let (Some(control), Some(plant), None) = (control, trial.plant(), self.refused()) {
+            self.say(&format!("PLANT {form} {control} {plant}"));
         }
         for landing in trial.landings() {
             self.landing(number, &landing);
@@ -449,32 +468,84 @@ impl Record {
         self.append(&json!({"unadmitted": line}));
     }
 
-    /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken, the unclosed trials
-    /// and the four words' counts, and says `RESULT` with those counts, the count of unclosed trials where the
-    /// side took scans, and the record's SHA-256, where neither sink has refused a line. An unclosed trial, one
-    /// that owes its closing scan and read `counted` or `apart`, stands in no word's count. Returns whether the
-    /// side ends at status 0: a trial recorded, no landing, no failure, no line refused, and no trial the side
-    /// was not admitted to.
+    /// Writes the record's end line, synced, with `clocks`, the count of closing scans taken, the unclosed trials,
+    /// the trials that read `mixed`, the controls' counts, whether the run holds an answer and the words'
+    /// counts, and says `RESULT` with those counts, the controls' counts where the record holds a control, the
+    /// count of unclosed trials where the side took scans, and the record's SHA-256, where neither sink has
+    /// refused a line. An unclosed trial, one that owes its closing scan and read `counted`, `apart` or `mixed`,
+    /// stands in no word's count. Both sides of a form say their counts in one order, and a side that scans
+    /// says `unclosed` behind them.
+    ///
+    /// A control is counted with none of the trials: the four words, `mixed` and `counted-here` count trials,
+    /// and `controls`,
+    /// `seen`, `blind` and `control-failure` count the controls recorded, those that read `seen`, those that
+    /// read `blind` and those that read `failure`. A landing in a control is a landing of the run and stands
+    /// under `landing`. `counted-here` counts the trials of a side that sent the fence and wrote nothing: its
+    /// line is one side's, and `counted` on that side stays zero. Behind the digest `RESULT` says `no answer`
+    /// where the record holds no landing and
+    /// either no trial that read `counted` or `counted-here` or a control that read `blind` or `failure`: such
+    /// a run is evidence of nothing, and a count of zero is no pass. The line speaks for its own side. In the
+    /// other keys' form a trial counts only where both sides' lines say so and its closing scan is good.
+    ///
+    /// Returns whether the side ends at status 0: an answer that is no landing, so a trial that read `counted`
+    /// or `counted-here` and no control that read `blind` or `failure`; no landing and no failure; no line
+    /// refused; and no trial the side was not admitted to.
     pub(super) fn close(&mut self, clocks: &Value) -> bool {
         let unclosed = |(number, word): &(u32, Word)| !word.stops() && self.owed.contains(number);
-        let count = |word: Word| {
+        let of = |word: Word, controls: bool| {
             let closed = self.words.iter().filter(|read| !unclosed(read));
-            closed.filter(|(_, read)| *read == word).count()
+            let read = closed
+                .filter(|(number, read)| *read == word && control(*number).is_some() == controls);
+            read.map(|(number, _)| *number).collect::<Vec<u32>>()
         };
-        let counts = Word::ALL.map(|word| format!("{}={}", word.name(), count(word)));
+        let landings = of(Word::Landing, false).len() + of(Word::Landing, true).len();
+        let count = |word: Word| match word {
+            Word::Landing => landings,
+            word => of(word, false).len(),
+        };
+        let mixed = of(Word::Mixed, false);
+        let mut counts: Vec<String> = Word::ALL
+            .iter()
+            .map(|word| format!("{}={}", word.name(), count(*word)))
+            .collect();
+        counts.push(format!("mixed={}", mixed.len()));
+        let here = count(Word::Here);
+        counts.push(format!("counted-here={here}"));
         let apart = self.words.iter().filter(|read| unclosed(read));
         let apart: Vec<u32> = apart.map(|(number, _)| *number).collect();
-        let said = match self.scans {
-            true => format!("{} unclosed={}", counts.join(" "), apart.len()),
-            false => counts.join(" "),
-        };
-        let end = json!({"clocks": clocks, "closing_scans": self.closings, "unclosed": apart});
+        let recorded = self
+            .words
+            .iter()
+            .filter(|(number, _)| control(*number).is_some());
+        let (recorded, seen) = (recorded.count(), of(Word::Seen, true).len());
+        let (blind, failed) = (of(Word::Blind, true).len(), of(Word::Failure, true).len());
+        let mut said = counts.join(" ");
+        if recorded > 0 {
+            said.push_str(&format!(
+                " controls={recorded} seen={seen} blind={blind} control-failure={failed}"
+            ));
+        }
+        if self.scans {
+            said.push_str(&format!(" unclosed={}", apart.len()));
+        }
+        let answer = landings > 0 || (count(Word::Counted) + here > 0 && blind + failed == 0);
+        let end = json!({
+            "clocks": clocks,
+            "closing_scans": self.closings,
+            "unclosed": apart,
+            "mixed": mixed,
+            "controls": {"recorded": recorded, "seen": seen, "blind": blind, "failure": failed},
+            "answer": answer,
+        });
         self.append(&json!({"end": end, "counts": counts}));
         let (form, digest) = (self.form.name(), hex(&self.digest.clone().finalize()));
         if self.refused().is_none() {
-            self.say(&format!("RESULT {form} {said} record-sha256={digest}"));
+            let none = if answer { "" } else { " no answer" };
+            self.say(&format!(
+                "RESULT {form} {said} record-sha256={digest}{none}"
+            ));
         }
         let stopped = self.words.iter().any(|(_, word)| word.stops());
-        self.refused().is_none() && !self.words.is_empty() && !stopped && !self.unadmitted
+        answer && self.refused().is_none() && !stopped && !self.unadmitted
     }
 }

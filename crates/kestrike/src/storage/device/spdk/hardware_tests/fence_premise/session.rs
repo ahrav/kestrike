@@ -43,6 +43,27 @@ pub(super) struct Inputs {
     /// ended, counted from the fence's meeting. An issuer waits that much longer for the holder's pair to hold
     /// behind its first trial.
     pub(super) word: u64,
+    /// The controls of the run, which the other keys' form reads beside the other inputs
+    /// ([`controlled`](Self::controlled)): at least one there, and none in the other forms.
+    pub(super) controls: u32,
+}
+
+/// The number of a run's first control. A control is numbered apart from the trials: control `k` is number
+/// `CONTROL + k` wherever a trial's number stands, in a stamp, in a seeded wait, in the name of a word's file
+/// and in a record's line. No plan's trial reaches it, since a run holds at most 16,320 trials.
+pub(super) const CONTROL: u32 = 1 << 31;
+
+/// Which control `number` is, counted from zero; `None` for a trial's number.
+pub(super) fn control(number: u32) -> Option<u32> {
+    number.checked_sub(CONTROL)
+}
+
+/// `number` as a side's lines name it: a trial by its number, and control `k` as `control-k`.
+pub(super) fn label(number: u32) -> String {
+    control(number).map_or_else(
+        || number.to_string(),
+        |control| format!("control-{control}"),
+    )
 }
 
 /// The most bytes a trial's region holds: 268,435,456. The fencing side keeps the scan it reads and the scan
@@ -63,10 +84,12 @@ pub(super) const SLOT_KEPT: u64 = 128;
 
 /// What a trial costs a scanning side until the run's end beside its slots, counted in slots: 256, which are
 /// 32,768 bytes at [`SLOT_KEPT`]. Read from the scanning side's code, a kept trial holds its record of scans,
-/// 544 bytes, in a vector of at most twice the trials, 1,088 bytes; its two vectors' least capacity of four
+/// 880 bytes with the room of a control's plant and of the landing beside it, which a trial leaves empty, in a
+/// vector of at most twice the trials, 1,760 bytes; its two vectors' least capacity of four
 /// entries, 288 bytes; the path of its window's last image at up to twice its length, at most 8,192 bytes,
 /// since the record's own path is one the kernel took, under 4,096 bytes; and its word in the record, 24
-/// bytes: 9,592 bytes. The one trial that ends a run adds a landing's two paths, 16,384 bytes, and a failure's
+/// bytes: 10,264 bytes. A control's scans are dropped behind its line, so a control is charged as a trial and
+/// keeps less. The one trial that ends a run adds a landing's two paths, 16,384 bytes, and a failure's
 /// words. What the allocator adds to a trial's three blocks is unmeasured, and the rest of the 32,768 bytes
 /// is left to it.
 pub(super) const TRIAL_AS_SLOTS: u64 = 1 << 8;
@@ -157,6 +180,7 @@ impl Inputs {
             window: nanos("WINDOW_MS", 120_000)?,
             interval: nanos("INTERVAL_MS", 100)?,
             word: nanos("WORD_MS", 60_000)?,
+            controls: 0,
         };
         let whole = |bytes: u64| bytes.is_multiple_of(u64::from(UNIT));
         if !whole(inputs.region) || !whole(inputs.region_bytes) || inputs.region_bytes == 0 {
@@ -191,10 +215,103 @@ impl Inputs {
         Ok(inputs)
     }
 
+    /// These inputs with the controls `lookup` holds under `KESTRIKE_FENCE_CONTROLS`, one where it holds none:
+    /// the inputs of the other keys' form, whose run begins with a control. No value leaves the first control
+    /// out.
+    ///
+    /// # Errors
+    ///
+    /// In words that name the variable: a value that is no whole number from 1 to the count of trials; a window
+    /// of one slot, which leaves no gap between two planned scans for a control's plant; a region of one unit,
+    /// under the region's own variable, since the plant takes a unit whole and a stamp of the holder's has to
+    /// stand beside it; and a plan whose controls, each counted as a trial is, pass [`SLOTS_A_RUN`].
+    pub(super) fn controlled(
+        self,
+        lookup: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, String> {
+        let name = "KESTRIKE_FENCE_CONTROLS";
+        let controls = match lookup(name) {
+            Some(text) => text.to_str().and_then(|text| text.parse::<u32>().ok()),
+            None => Some(1),
+        };
+        let controls = controls.filter(|controls| (1..=self.trials).contains(controls));
+        let controls = controls.ok_or(format!(
+            "{name} is a whole number from 1 to KESTRIKE_FENCE_TRIALS: a run of the other keys' form begins \
+             with a control, and each further one stands ahead of a trial of its own"
+        ))?;
+        let slots = self.window / self.interval + 1;
+        if slots < 2 {
+            return Err(format!(
+                "{name}: a control plants its write between two planned scans, and \
+                 KESTRIKE_FENCE_WINDOW_MS under KESTRIKE_FENCE_INTERVAL_MS plans one"
+            ));
+        }
+        if self.region_bytes < 2 * u64::from(UNIT) {
+            return Err(format!(
+                "KESTRIKE_FENCE_REGION_BYTES is at least two units of {UNIT} bytes in a run with a control: \
+                 the plant takes one unit whole, and the issuer's word on a control names the holder's run \
+                 by a stamp of the holder's that stands beside it"
+            ));
+        }
+        let entries = u64::from(self.trials) + u64::from(controls);
+        if (slots + TRIAL_AS_SLOTS) * entries > SLOTS_A_RUN {
+            return Err(format!(
+                "{name}: a control costs a scanning side what a trial costs, and {entries} trials and \
+                 controls of {slots} slots, each counted as {TRIAL_AS_SLOTS} slots more, pass {SLOTS_A_RUN} \
+                 a run"
+            ));
+        }
+        Ok(Self { controls, ..self })
+    }
+
+    /// The trial that control `control` stands ahead of: the controls stand evenly through the trials, the
+    /// first ahead of trial 0, and no two ahead of one trial, since a run holds no more controls than trials.
+    pub(super) fn ahead_of(&self, control: u32) -> u32 {
+        (u64::from(control) * u64::from(self.trials) / u64::from(self.controls.max(1))) as u32
+    }
+
+    /// The run's plan: the numbers of its trials in their order, each control ahead of the trial it stands
+    /// ahead of. Both sides of the other keys' form read it from the same inputs.
+    pub(super) fn plan(&self) -> Vec<u32> {
+        let mut plan = Vec::with_capacity((self.trials + self.controls) as usize);
+        let mut next = 0;
+        for trial in 0..self.trials {
+            if next < self.controls && self.ahead_of(next) == trial {
+                plan.push(CONTROL + next);
+                next += 1;
+            }
+            plan.push(trial);
+        }
+        plan
+    }
+
+    /// The plan's entry behind `number`; `None` behind its last, and for a number the plan does not hold.
+    pub(super) fn behind(&self, number: u32) -> Option<u32> {
+        let plan = self.plan();
+        let at = plan.iter().position(|planned| *planned == number)?;
+        plan.get(at + 1).copied()
+    }
+
+    /// The plan as an issuer's word on a control states it and as a holder compares it with its own.
+    pub(super) fn stated(&self) -> handoff::Plan {
+        handoff::Plan {
+            trials: self.trials,
+            controls: self.controls,
+            region_bytes: self.region_bytes,
+        }
+    }
+
+    /// The trial whose region `number` works on: its own for a trial, and for a control the trial it stands
+    /// ahead of.
+    fn place(&self, number: u32) -> u32 {
+        control(number).map_or(number, |control| self.ahead_of(control))
+    }
+
     /// The first byte of trial `trial`'s region: two region lengths past the trial before it. It is read for a
-    /// trial whose region [`fits`](Self::fits).
+    /// trial whose region [`fits`](Self::fits). A control works on the region of the trial it stands ahead of,
+    /// so it takes no byte of the volume that the trials do not take.
     pub(super) fn region_of(&self, trial: u32) -> u64 {
-        self.region + 2 * u64::from(trial) * self.region_bytes
+        self.region + 2 * u64::from(self.place(trial)) * self.region_bytes
     }
 
     /// The byte behind trial `trial`'s region; `None` where it passes 64 bits.
@@ -207,7 +324,7 @@ impl Inputs {
     /// Whether the region of every trial of the run, and of trial `trial`, lies whole on a volume of `capacity`
     /// bytes: the whole region and not the units a writer keeps in flight, since the fencing side scans it whole.
     pub(super) fn fits(&self, trial: u32, capacity: u64) -> bool {
-        let last = trial.max(self.trials.saturating_sub(1));
+        let last = self.place(trial).max(self.trials.saturating_sub(1));
         self.end_of(last).is_some_and(|end| end <= capacity)
     }
 
@@ -283,6 +400,26 @@ const OWN_KEY_LIMITS: [&str; 3] = [
      shows whether or when its bytes reached the medium",
 ];
 
+/// What a run with controls shows and what it does not, written behind the other limits into the header of a
+/// side whose plan holds a control.
+const CONTROL_LIMITS: [&str; 5] = [
+    "a control reads seen where the scanner saw the change that the issuer planted, through the driver that \
+     scans, at a seeded moment between two planned scans: it says so of that change in that look and nothing \
+     of other places, and it is no proof that the images were fresh; it shows nothing of another window, and \
+     a trial whose scans went blind behind the last control reads as a trial with no landing",
+    "a landing on the plant's own blocks between the issuer's read of them ahead of the plant and the plant's \
+     write is overwritten by the plant and read as the plant",
+    "a control takes no closing scan, since the trial behind it writes the control's region, and no plant \
+     stands ahead of a closing scan: nothing shows that a closing scan would have seen a change, so a landing \
+     that only a closing scan could show is not claimed as excluded",
+    "a write that lands ahead of a unit's first read stands in the first image already, in a control as in a \
+     trial, and neither excludes such a write: the boundary is the unit's first read and not the scan's start",
+    "a control works on the region of the trial behind it: a write of the control's holder that lands behind \
+     the control's last scan and ahead of that trial's first read of its unit is looked at by nobody and is \
+     written over, and from that first read on the trial's scans read such a late write as a landing of \
+     their own trial, which it is",
+];
+
 /// The realtime clock in nanoseconds since 1970; `None` where the host's clock reads earlier.
 pub(super) fn realtime() -> Option<u64> {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -316,11 +453,14 @@ impl<'p> Side<'p> {
             let (key, host) = named(*pair);
             json!({"role": role, "key": key, "host": host})
         };
-        let limits = match form {
-            Form::OtherKeys => LIMITS.to_vec(),
+        let mut limits = match form {
+            Form::OtherKeys | Form::Plant => LIMITS.to_vec(),
             Form::Restart => [&LIMITS[..], &RESTART_LIMITS[..]].concat(),
             Form::OwnKey => [&LIMITS[..], &OWN_KEY_LIMITS[..]].concat(),
         };
+        if inputs.controls > 0 {
+            limits.extend(CONTROL_LIMITS);
+        }
         let mut header = json!({
             "record": "fence-premise",
             "form": form.name(),
@@ -347,6 +487,12 @@ impl<'p> Side<'p> {
         // that name it; the other forms' headers keep theirs.
         if form == Form::OwnKey {
             header["stamp"] = json!(super::stamp::OWN_KEY_LAYOUT);
+        }
+        // A run with controls states their count, which both sides read from the same inputs, and how the
+        // stamp of a control's plant reads.
+        if inputs.controls > 0 {
+            header["controls"] = json!(inputs.controls);
+            header["stamp"] = json!(super::stamp::PLANT_LAYOUT);
         }
         let record = Record::create(&inputs.record, (form, name, nonce), &header, lines);
         Self {
@@ -517,7 +663,9 @@ pub(super) fn hold<'a, D: Disk>(
     trial
 }
 
-/// The holder's trials, one behind the other: each is recorded at its end, the next starts no sooner than the
+/// The holder's trials, one behind the other in the order of the run's plan, which both sides read from the
+/// same inputs: a control stands in it as a trial does, under its own number, and the holder's steps in a
+/// control are those of any trial. Each is recorded at its end, the next starts no sooner than the
 /// window and five seconds behind the fence's meeting and only behind the issuer's word on the trial just ended,
 /// as [`admitted`] reads it, and none follows a landing, a failure or a line the record refused. Behind its last
 /// trial the loop waits and looks for the issuer's word the same way, and returns only behind that word or the
@@ -547,7 +695,7 @@ pub(super) fn holding<'a, D: Disk>(
     in_flight: usize,
     issuer: Pair,
 ) -> Option<Trial> {
-    for number in 0..side.inputs.trials {
+    for number in side.inputs.plan() {
         let trial = hold(side, table, arena, (number, in_flight), issuer);
         let met = trial.writes.as_ref().and_then(|writer| writer.met);
         // Ahead of this time no step of the side follows the trial, on any leave of the loop: a trial with no
@@ -587,7 +735,11 @@ const LOOK_GAP: u64 = 10_000_000;
 ///
 /// With a word the record takes a line with the word whole: an `admitted` line ahead of the next trial's first
 /// Report, or, behind the last trial, a `word_ahead_of_stop` line, which admits no trial and shows that the
-/// issuer's window had ended ahead of the holder's stop. The word counts only where the record's file took that
+/// issuer's window had ended ahead of the holder's stop. The word on a control states the issuer's plan, its
+/// counts of trials and of controls and the bytes of a region. The two sides read their own environments, so
+/// the holder compares that plan with its own: where they differ, or where the word on a control states
+/// none, the record takes an `unadmitted` line that names the variable with both values, and the side starts
+/// no trial. The word counts only where the record's file took that
 /// line: a word whose line the file refused starts no trial, and the side then ends at a status other than 0
 /// by the record's refusal. Without a word the record takes an `unadmitted` line with the trial the holder does
 /// not start, behind the last trial the one past the plan's last, and why: the side starts no further trial and
@@ -597,13 +749,28 @@ pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
     let pace = side.steps.pace;
     let margin = side.inputs.window.saturating_add(side.inputs.word);
     let (deadline, own) = (met.saturating_add(margin), (side.inputs.seed, side.nonce));
+    let next = side.inputs.behind(number);
     loop {
         let looked = handoff::look(&side.inputs.record, own, number);
         let at = clocks(pace, realtime());
         if let Some((file, word)) = looked.word {
+            // The two sides read their own environments. The word on a control states the issuer's plan, and
+            // a holder whose plan differs starts no trial: its stamps, its regions and its count of trials
+            // would be another run's.
+            let differs = match (control(number), word.plan) {
+                (Some(_), None) => Some("the issuer's word on a control states no plan".to_owned()),
+                (_, Some(stated)) => stated.differs(&side.inputs.stated()),
+                (None, None) => None,
+            };
+            if let Some(differs) = differs {
+                let why = format!("the issuer's plan is not this side's: {differs}");
+                side.record
+                    .unadmitted(next.unwrap_or(number + 1), &why, &at);
+                return false;
+            }
             let word = word.line();
-            if number + 1 < side.inputs.trials {
-                side.record.admitted(number + 1, (&file, &word), &at);
+            if let Some(next) = next {
+                side.record.admitted(next, (&file, &word), &at);
             } else {
                 side.record.word_ahead_of_stop(number, (&file, &word), &at);
             }
@@ -612,11 +779,13 @@ pub(super) fn admitted(side: &mut Side<'_>, number: u32, met: u64) -> bool {
         if pace.now() > deadline {
             let margin = side.inputs.word / 1_000_000;
             let why = format!(
-                "no word of the issuer on trial {number} for this run stood in the record directory {margin} \
+                "no word of the issuer on trial {} for this run stood in the record directory {margin} \
                  ms behind the window's end; {} files under that trial's name held none",
+                label(number),
                 looked.others
             );
-            side.record.unadmitted(number + 1, &why, &at);
+            side.record
+                .unadmitted(next.unwrap_or(number + 1), &why, &at);
             return false;
         }
         pace.until(pace.now() + LOOK_GAP);

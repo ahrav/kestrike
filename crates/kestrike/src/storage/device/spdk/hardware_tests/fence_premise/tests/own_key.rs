@@ -72,6 +72,7 @@ fn inputs(rig: &Rig, seed: u64, trials: u32) -> Inputs {
         window: PLAN.0,
         interval: PLAN.1,
         word: 60_000 * MS,
+        controls: 0,
     }
 }
 
@@ -281,7 +282,14 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
     assert_eq!(closing["word"], json!("counted"));
     assert_eq!(
         end["counts"],
-        json!(["counted=1", "apart=0", "landing=0", "failure=0"])
+        json!([
+            "counted=1",
+            "apart=0",
+            "landing=0",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     // The region's first unit is the volume's second: its first block holds a stamp of the form's value, 2.
     let device = &rig.pace.devices[0];
@@ -299,7 +307,7 @@ fn a_write_of_the_owners_that_its_own_fence_aborted_is_the_trials_witness() {
     );
     let digest = hex(&Sha256::digest(text.as_bytes()));
     let result = format!(
-        "\nRESULT own-key counted=1 apart=0 landing=0 failure=0 unclosed=0 record-sha256={digest}\n"
+        "\nRESULT own-key counted=1 apart=0 landing=0 failure=0 mixed=0 counted-here=0 unclosed=0 record-sha256={digest}\n"
     );
     assert!(said.ends_with(&result), "{said}");
 }
@@ -722,10 +730,12 @@ fn beside_an_abort(success: Success, later: bool) -> Value {
     line
 }
 
-/// A success taken no sooner than the fence's end takes the trial's credit, and one taken ahead of it does
-/// not. The fence aborts one of two writes in flight, which is a witness, and the other ends with success.
-/// Taken in the poll ahead of the one that returned the fence's terminal, the success leaves the trial
-/// `counted` and the veto empty. Taken in the poll that returned the fence's terminal, or in the poll behind
+/// A success taken no sooner than the fence's end takes the trial's credit, and one taken ahead of it leaves
+/// the trial uncounted as well. The fence aborts one of two writes in flight, which is a witness, and the
+/// other ends with success. Taken in the poll ahead of the one that returned the fence's terminal, the success
+/// leaves the veto empty and the trial `mixed`: the fence did not end each write of its meeting, where a
+/// reading that counted a trial on its one abort reads `counted`. Taken in the poll that returned the
+/// fence's terminal, or in the poll behind
 /// it, the success is named in the veto and the trial reads `apart`: the side is not shown to have taken that
 /// completion ahead of the fence's end. In each of the three the meeting counts both writes in flight, one
 /// under `aborted` and one under `success`: the veto takes a write out of no count. The three hold on the
@@ -737,7 +747,7 @@ fn a_success_taken_no_sooner_than_the_fences_end_takes_the_own_keys_credit() {
     let endings =
         json!({"aborted": 1, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 1});
     let rows = [
-        (Success::Ahead, "counted", false),
+        (Success::Ahead, "mixed", false),
         (Success::Beside, "apart", true),
         (Success::Behind, "apart", true),
     ];
@@ -997,7 +1007,9 @@ fn a_trial_of_the_own_key_that_took_no_scans_reads_failure() {
     let said = rig.said();
     assert!(said.contains("TRIAL own-key 0 failure writes="), "{said}");
     assert!(
-        said.contains("\nRESULT own-key counted=0 apart=0 landing=0 failure=1 record-sha256="),
+        said.contains(
+            "\nRESULT own-key counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 record-sha256="
+        ),
         "{said}"
     );
 }
@@ -1069,7 +1081,14 @@ fn the_own_keys_fence_follows_no_controller_disable() {
     assert_eq!(reports, [true, false, true, true, false, true]);
     assert_eq!(
         end["counts"],
-        json!(["counted=2", "apart=0", "landing=0", "failure=0"])
+        json!([
+            "counted=2",
+            "apart=0",
+            "landing=0",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
 }
 
@@ -1140,7 +1159,14 @@ fn no_trial_and_no_closing_scan_follow_a_failed_trial_of_the_own_key() {
     );
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=0", "landing=0", "failure=1"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=0",
+            "failure=1",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
 }
 

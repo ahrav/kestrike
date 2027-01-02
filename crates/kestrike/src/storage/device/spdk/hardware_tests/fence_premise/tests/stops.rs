@@ -161,9 +161,9 @@ fn a_write_the_device_serves_only_inside_the_stop_reads_landing_and_a_stop_witho
         };
         assert_eq!(noted.iter().any(unproven), !proven, "{noted:?}");
         let counts = if serves {
-            "counted=0 apart=0 landing=1 failure=0"
+            "counted=0 apart=0 landing=1 failure=0 mixed=0 counted-here=0"
         } else {
-            "counted=0 apart=0 landing=0 failure=1"
+            "counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0"
         };
         let counted: Vec<&str> = counts.split(' ').collect();
         assert_eq!(end["counts"], json!(counted), "{stop:?}");
@@ -237,7 +237,8 @@ fn last_trial(worded: bool, margin: u64) -> (Vec<Value>, bool, usize) {
         seed: 9,
         holders: vec![side.nonce],
         issuer: 0x15,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     };
     let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, mut fenced) = (rig.pace.devices[0].clone(), false);

@@ -72,12 +72,12 @@ fn looped(between: Option<Vec<Registrant>>, script: impl FnOnce(&Rig)) -> Looped
 }
 
 /// The lines of `record` that hold the member `name`, each as that member.
-fn lines<'r>(record: &'r [Value], name: &str) -> Vec<&'r Value> {
+pub(super) fn lines<'r>(record: &'r [Value], name: &str) -> Vec<&'r Value> {
     let held = record.iter().map(|line| &line[name]);
     held.filter(|member| !member.is_null()).collect()
 }
 
-fn row(pair: crate::failover::evidence::Pair, holder: bool) -> Registrant {
+pub(super) fn row(pair: crate::failover::evidence::Pair, holder: bool) -> Registrant {
     Registrant {
         cntlid: 9,
         pair,
@@ -154,7 +154,14 @@ fn behind_a_counted_trial_the_issuer_fences_again_and_closes_every_trials_region
     );
     assert_eq!(
         end["counts"],
-        json!(["counted=2", "apart=0", "landing=0", "failure=0"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=0",
+            "failure=0",
+            "mixed=0",
+            "counted-here=2"
+        ])
     );
     assert!(looped.clean, "two counted trials end the side at status 0");
 }
@@ -172,15 +179,14 @@ fn behind_a_last_trial_that_took_no_scans_the_issuer_takes_no_closing_scan() {
     assert_eq!(lines(record, "trial"), [&json!(0), &json!(1)]);
     let words: Vec<&Value> = record.iter().map(|line| &line["word"]).collect();
     let words: Vec<&Value> = words.into_iter().filter(|word| !word.is_null()).collect();
-    assert_eq!(words, [&json!("counted"), &json!("failure")]);
+    assert_eq!(words, [&json!("counted-here"), &json!("failure")]);
     assert!(lines(record, "closing_scan").is_empty(), "{record:?}");
     let end = record.last().expect("the end line");
     assert_eq!(
         (&end["end"]["closing_scans"], &end["end"]["unclosed"]),
         (&json!(0), &json!([0]))
     );
-    let result =
-        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=1 record-sha256=";
+    let result = "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 unclosed=1 record-sha256=";
     assert!(looped.said.contains(result), "{}", looped.said);
     assert!(!looped.clean);
 }
@@ -228,7 +234,7 @@ fn behind_a_word_it_did_not_hand_the_issuer_fences_no_further_trial_and_takes_it
             &handoff["handoff"]["word"],
             &handoff["handoff"]["withheld"],
         );
-        assert_eq!(held, (&json!("counted"), &json!(null), &json!(none)));
+        assert_eq!(held, (&json!("counted-here"), &json!(null), &json!(none)));
         let why =
             "the issuer handed no word on trial 0, and the holder starts no trial without one";
         let stopped = &unadmitted["unadmitted"];
@@ -239,11 +245,25 @@ fn behind_a_word_it_did_not_hand_the_issuer_fences_no_further_trial_and_takes_it
         let (word, counts) = match changed {
             true => (
                 "landing",
-                ["counted=0", "apart=0", "landing=1", "failure=0"],
+                [
+                    "counted=0",
+                    "apart=0",
+                    "landing=1",
+                    "failure=0",
+                    "mixed=0",
+                    "counted-here=0",
+                ],
             ),
             false => (
-                "counted",
-                ["counted=1", "apart=0", "landing=0", "failure=0"],
+                "counted-here",
+                [
+                    "counted=0",
+                    "apart=0",
+                    "landing=0",
+                    "failure=0",
+                    "mixed=0",
+                    "counted-here=1",
+                ],
             ),
         };
         assert_eq!(

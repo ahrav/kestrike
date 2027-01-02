@@ -13,9 +13,18 @@ use super::super::cell::tools::hex;
 use super::handoff::HOLDERS_MOST;
 use super::pace::Pace;
 use super::stamp::{BLOCK, Form, Stamp, UNIT};
+use crate::storage::device::disk_contract::PICKS;
 use crate::storage::device::persistence_contract::{first_difference, read_units};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, DeviceRange, Disk};
+use crate::storage::{
+    BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, Disk, PoolKind,
+};
+
+/// The token of the one write an issuer plants in a control. No read of a scan carries it: the reader's
+/// tokens stand under another phase.
+pub(super) const PLANT: CommandToken = CommandToken::from_raw(0x5a << 32);
+/// The token of the issuer's read of the plant's unit immediately ahead of the plant.
+pub(super) const AHEAD: CommandToken = CommandToken::from_raw(0x5b << 32);
 
 /// One read of the whole region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +156,48 @@ struct Imaged {
     file: Option<PathBuf>,
 }
 
+/// The one stamped write an issuer plants in a control, into a unit of the control's region, through the driver
+/// that scans: where it goes, when it is due, how its write ended, and whether the scans showed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Plant {
+    /// The nanoseconds behind the fence's end at which the plant is due; it is written behind the scan that
+    /// ends at or behind that time and ahead of the next slot.
+    pub(super) due: u64,
+    /// The unit of the region the plant goes to, counted from the region's first.
+    pub(super) unit: usize,
+    /// The stamp of the unit's first block, which holds that block's number on the device; each later block
+    /// of the unit holds its own. Its form is the plant's, which no writer stamps.
+    pub(super) stamp: Stamp,
+    /// The start and the end of the plant's write on the side's clock, where it ended with success.
+    pub(super) written: Option<(u64, u64)>,
+    /// Why no plant stands, in words: the write failed, had no end, or was withheld.
+    pub(super) unwritten: Option<String>,
+    /// Whether the trial's landing is this plant: the first unit that differs between the two scans around
+    /// the write is the plant's unit, and the later scan holds the plant's bytes there whole.
+    pub(super) shown: bool,
+}
+
+impl Plant {
+    /// The bytes of the plant's unit: each block stamped with the plant's stamp and its own number.
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![0; UNIT as usize];
+        self.stamp.fill(&mut bytes);
+        bytes
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "due_ns": self.due,
+            "unit": self.unit,
+            "block": self.stamp.block,
+            "stamp": self.stamp.json(),
+            "written": self.written.map(|(start, end)| [start, end]),
+            "unwritten": self.unwritten,
+            "shown": self.shown,
+        })
+    }
+}
+
 /// What the scans of one trial's region showed.
 #[derive(Debug, Default)]
 pub(super) struct Scans {
@@ -156,6 +207,11 @@ pub(super) struct Scans {
     /// The nanoseconds from the fence's start to the first scan's end, which no scan covers.
     pub(super) blind: Option<u64>,
     pub(super) landing: Option<Landing>,
+    /// A control's plant, from the start of its watch. A trial has none.
+    pub(super) plant: Option<Plant>,
+    /// In a control whose scans showed its plant, the first unit beside the plant's that differed between two
+    /// ordered scans, in the plant's gap or in a later one: a landing that is not the plant's.
+    pub(super) beside: Option<Landing>,
     /// Why a scan gave no image; no further scan of these scans follows it.
     pub(super) failure: Option<String>,
     /// Whether the failure is a read's: the driver may then hold that read, and takes no further command.
@@ -176,6 +232,9 @@ pub(super) struct View<'v> {
     pub(super) region_bytes: u64,
     pub(super) window: u64,
     pub(super) interval: u64,
+    /// For a control, the unit of the region its plant goes to, the nanoseconds behind the fence's end at
+    /// which it is due, and the nonce its stamp carries, the side's own.
+    pub(super) plant: Option<(u64, u64, u64)>,
 }
 
 /// What one call of [`Scans::scan`] did.
@@ -190,7 +249,9 @@ enum Scanned {
 
 impl Scans {
     /// One scan: reads the region whole, records the scan, and compares its image with the scan before it for the
-    /// trial's first landing. A read that gave no image halts the scans.
+    /// trial's first landing. A read that gave no image halts the scans. In a control the first landing is the
+    /// plant's where it is the plant's unit and this scan holds the plant's bytes there whole; the scan then
+    /// reads on for the first other unit that differs, in this pair of scans and in each later one.
     ///
     /// `fence_end` is the fence's end for a scan of the window, and `None` for a closing scan, which has no slot.
     /// A window's scan prepares its ranges, reads the clock once, immediately ahead of its read, and is admitted,
@@ -254,33 +315,120 @@ impl Scans {
             end,
             digest: digest.finalize().into(),
         };
-        if let Some(earlier) = &self.newest
-            && self.landing.is_none()
-            && let Some(unit) = first_difference(&earlier.image, &image)
-        {
-            let differs = earlier.image[unit].iter().zip(&image[unit]);
-            let at = differs
-                .take_while(|(before, after)| before == after)
-                .count();
-            let save = |scan: &Scan, image| view.images.save(view.trial, &scan.name(), image);
-            // The earlier side of a closing scan is the file that already holds its image, so a closing landing
+        // The file that holds this scan's image, where a landing saved it.
+        let mut kept = None;
+        if let Some(earlier) = &self.newest {
+            // Each side of a landing of this scan is saved once, whatever count of landings names it. The
+            // earlier side of a closing scan is the file that already holds its image, so a closing landing
             // saves that image no second time. A window's landing on the trial's last scan leaves that scan's
             // image in two files, the slot's and the window's last, which the watch saves whatever landed.
-            let before = earlier.file.clone();
-            let before = before.map_or_else(|| save(&earlier.scan, &earlier.image), Ok);
-            self.landing = Some(Landing {
-                block: (region + unit as u64 * u64::from(UNIT) + at as u64) / BLOCK as u64,
-                stamp: Stamp::at(&image[unit], at),
-                scans: [(earlier.scan, before), (scan, save(&scan, &image))],
-            });
+            let mut before: Option<Saved> = earlier.file.clone().map(Ok);
+            let mut after: Option<Saved> = None;
+            let mut landing = |unit: usize| {
+                let save = |scan: &Scan, image| view.images.save(view.trial, &scan.name(), image);
+                let before = before.get_or_insert_with(|| save(&earlier.scan, &earlier.image));
+                let after = after.get_or_insert_with(|| save(&scan, &image));
+                let differs = earlier.image[unit].iter().zip(&image[unit]);
+                let at = differs
+                    .take_while(|(before, after)| before == after)
+                    .count();
+                Landing {
+                    block: (region + unit as u64 * u64::from(UNIT) + at as u64) / BLOCK as u64,
+                    stamp: Stamp::at(&image[unit], at),
+                    scans: [(earlier.scan, before.clone()), (scan, after.clone())],
+                }
+            };
+            // The first unit from `from` on that differs between the two scans.
+            let differs = |from: usize| {
+                let unit = first_difference(&earlier.image[from..], &image[from..]);
+                unit.map(|unit| from + unit)
+            };
+            if self.landing.is_none() {
+                if let Some(unit) = differs(0) {
+                    self.landing = Some(landing(unit));
+                    // A control's landing is its plant only where it is the plant's unit and this scan holds
+                    // the plant's bytes there whole. The units behind it are then read on, so that a second
+                    // change in the plant's gap is no part of the plant.
+                    let plant = self.plant.as_mut().filter(|plant| {
+                        let written = plant.written.is_some() && plant.unit == unit;
+                        written && image[unit] == plant.bytes()
+                    });
+                    if let Some(plant) = plant {
+                        plant.shown = true;
+                        self.beside = differs(unit + 1).map(&mut landing);
+                    }
+                }
+            } else if self.sighted() && self.beside.is_none() {
+                // Behind a control's plant every later pair of scans is compared as well: a unit that
+                // differs there is a landing that is not the plant's.
+                self.beside = differs(0).map(&mut landing);
+            }
+            kept = after.and_then(Result::ok);
         }
         self.scans.push(scan);
         self.newest = Some(Imaged {
             scan,
             image,
-            file: None,
+            file: kept,
         });
         Scanned::Taken(slot)
+    }
+
+    /// Whether the scans showed the control's plant as the trial's landing.
+    pub(super) fn sighted(&self) -> bool {
+        self.plant.as_ref().is_some_and(|plant| plant.shown)
+    }
+
+    /// Plants the control's write, behind the newest scan and ahead of the next: one stamped write of the
+    /// plant's unit through `disk`, the driver that scans. Immediately ahead of it the unit is read: where it
+    /// differs from the newest scan's image, a change came behind that scan, and the plant is withheld, so
+    /// that the next scan reads that change as the landing it is and no plant lies over it. A landing on the
+    /// plant's unit between that read's return and the plant's write is overwritten and read as the plant,
+    /// which the header's limits state. A read or a write that did not end with success fails the scans, and
+    /// one with no terminal within its picks halts them, as a scan's failed read does.
+    ///
+    /// # Safety
+    ///
+    /// As for [`scan`](Self::scan), with a plant's command that stayed out as the failed read.
+    unsafe fn planted<D: Disk>(
+        &mut self,
+        disk: &mut D,
+        arena: &BufferArena<TestPlatform>,
+        view: &View<'_>,
+    ) {
+        let (Some(plant), Some(newest)) = (self.plant.as_mut(), self.newest.as_ref()) else {
+            return;
+        };
+        let start = view.region + plant.unit as u64 * u64::from(UNIT);
+        let range = DeviceRange::new(start, UNIT).expect("a unit of the region");
+        // SAFETY: the caller's contract is `command`'s: the scans' reads have ended, so the driver holds no command.
+        let ahead = unsafe { command(disk, arena, view.pace, (AHEAD, range), None) };
+        let ahead = match ahead {
+            Ok(ahead) => ahead,
+            Err((why, out)) => {
+                let why = format!("the read ahead of the plant {why}");
+                plant.unwritten = Some(why.clone());
+                (self.failure, self.halted) = (Some(why), out);
+                return;
+            }
+        };
+        if ahead != newest.image[plant.unit] {
+            let why = "withheld: the plant's unit differs from the newest scan's image";
+            plant.unwritten = Some(why.to_owned());
+            return;
+        }
+        let begun = view.pace.now();
+        // SAFETY: as above; the read ahead of the plant ended.
+        let written =
+            unsafe { command(disk, arena, view.pace, (PLANT, range), Some(&plant.bytes())) };
+        match written {
+            Ok(_) => plant.written = Some((begun, view.pace.now())),
+            Err((why, out)) => {
+                let why = format!("the plant's write {why}");
+                plant.unwritten = Some(why.clone());
+                (self.failure, self.halted) = (Some(why), out);
+            }
+        }
     }
 
     /// Watches the region through the view's window behind a fence that started at `fence.start` and ended at
@@ -303,6 +451,14 @@ impl Scans {
     /// is taken and reads bytes other than the saved image's, and a trial with no closing scan is counted apart
     /// as unclosed.
     ///
+    /// A control's view holds its plant, and the watch writes it once ([`planted`](Self::planted)): behind a
+    /// scan, so never ahead of the first, and ahead of the first slot that has not passed, where the plant is
+    /// due ahead of that slot. It waits for the plant's seeded time, or plants at once where a scan ran over
+    /// that time. A window that ends ahead of the plant, or in which no scan follows it, leaves a control whose
+    /// scans did not show its plant. Behind a plant that the scans showed, every later pair of scans is compared
+    /// as the first pairs are, so a unit beside the plant's that differs is read as the landing it is. A plant
+    /// that failed ends the watch as a failed scan does.
+    ///
     /// # Safety
     ///
     /// As for [`scan`](Self::scan), with a returned `halted` as the failed read.
@@ -312,7 +468,24 @@ impl Scans {
         view: &View<'_>,
         fence: std::ops::Range<u64>,
     ) -> Self {
-        let mut scans = Self::default();
+        let plant = view.plant.map(|(unit, due, nonce)| Plant {
+            due,
+            unit: unit as usize,
+            stamp: Stamp {
+                form: Form::Plant,
+                nonce,
+                trial: view.trial,
+                sequence: 0,
+                block: (view.region + unit * u64::from(UNIT)) / BLOCK as u64,
+            },
+            written: None,
+            unwritten: None,
+            shown: false,
+        });
+        let mut scans = Self {
+            plant,
+            ..Self::default()
+        };
         let behind = || view.pace.now().saturating_sub(fence.end);
         // `due` is the lowest planned slot that no scan is credited to and that is not recorded as missed.
         let (last, mut due) = (view.window / view.interval, 0);
@@ -331,9 +504,28 @@ impl Scans {
             scans.missed.extend(due..slot);
             due = slot + 1;
             // The first slot that has not passed, where one is left.
-            let next = behind().div_ceil(view.interval).max(due);
+            let mut next = behind().div_ceil(view.interval).max(due);
             if next > last {
                 break;
+            }
+            // A control's plant goes behind this scan and ahead of that slot, where it is due ahead of it: at
+            // its seeded time, or at once where a scan ran over that time. The slots that pass while it is
+            // written are missed as any other.
+            let due_at = scans.plant.as_ref().and_then(|plant| {
+                let open = plant.written.is_none() && plant.unwritten.is_none();
+                (open && plant.due < next * view.interval).then_some(plant.due)
+            });
+            if let Some(due_at) = due_at {
+                view.pace.until(fence.end + due_at);
+                // SAFETY: the caller's contract is this function's, and the loop ends at a plant that failed.
+                unsafe { scans.planted(disk, arena, view) };
+                if scans.failure.is_some() {
+                    break;
+                }
+                next = behind().div_ceil(view.interval).max(due);
+                if next > last {
+                    break;
+                }
             }
             view.pace.until(fence.end + next * view.interval);
         }
@@ -447,9 +639,10 @@ impl Scans {
         format!(" scans={} missed={}", self.scans.len(), self.missed.len())
     }
 
-    /// The scans' part of a record line: every scan as one row.
+    /// The scans' part of a record line: every scan as one row, and in a control the plant and the first
+    /// landing beside it.
     pub(super) fn json(&self) -> Value {
-        json!({
+        let mut scans = json!({
             "columns": ["slot", "start", "end", "sha256"],
             "rows": self.scans.iter().map(Scan::json).collect::<Vec<_>>(),
             "missed": self.missed,
@@ -457,6 +650,74 @@ impl Scans {
             "failure": self.failure,
             "last_image": self.last.as_ref().map(|(_, image)| saved(image)),
             "landing": self.landing.as_ref().map(Landing::json),
-        })
+        });
+        if let Some(plant) = &self.plant {
+            scans["plant"] = plant.json();
+            scans["beside"] = json!(self.beside.as_ref().map(Landing::json));
+        }
+        scans
+    }
+}
+
+/// Runs one command of a control's plant through `disk` and waits for its terminal, with a turn of `pace`
+/// ahead of each pick: the read of `range` under `token` where `bytes` is `None`, and else the write of `bytes`
+/// to it. Returns the range's bytes as the command's buffer holds them behind its terminal.
+///
+/// # Errors
+///
+/// In words, how the command ended where it did not end with success, and whether it is still out: a command
+/// with no terminal within the reader's bound of picks stays with the driver, and its buffer is kept out of
+/// the arena's pools for the rest of the process.
+///
+/// # Safety
+///
+/// As for [`Scans::scan`], with a command that is still out as the failed read.
+///
+/// # Panics
+///
+/// When the arena lacks a free buffer of the range's length for the command.
+unsafe fn command<D: Disk>(
+    disk: &mut D,
+    arena: &BufferArena<TestPlatform>,
+    pace: &dyn Pace,
+    (token, range): (CommandToken, DeviceRange),
+    bytes: Option<&[u8]>,
+) -> Result<Vec<u8>, (String, bool)> {
+    let pool = match bytes {
+        Some(_) => PoolKind::ReceiveWrite,
+        None => PoolKind::ReadResponse,
+    };
+    let mut buffer = arena.acquire(pool).expect("a buffer for the plant");
+    if let Some(bytes) = bytes {
+        buffer.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+    }
+    let memory = buffer
+        .range(range.byte_len())
+        .expect("a buffer of the range's length");
+    // SAFETY: the buffer stays held, with no view of it formed, until the command's terminal is picked below; a command that stays out keeps it for good, a refusal ends the obligation at once, and the caller's unwind duty covers an unwind.
+    let submitted = unsafe {
+        match bytes {
+            Some(_) => disk.submit_write(token, range, memory),
+            None => disk.submit_read(token, range, memory),
+        }
+    };
+    if let Err(refusal) = submitted {
+        return Err((format!("was refused: {refusal:?}"), false));
+    }
+    let mut done = Vec::with_capacity(1);
+    for _ in 0..PICKS {
+        if !done.is_empty() {
+            break;
+        }
+        pace.turn();
+        disk.pick_completions(&mut CompletionSink::new(&mut done, 1));
+    }
+    let Some(ended) = done.iter().find(|done| done.token == token) else {
+        std::mem::forget(buffer);
+        return Err(("had no terminal within its picks".to_owned(), true));
+    };
+    match ended.status.classify(range.byte_len()) {
+        Classification::Success => Ok(buffer.bytes()[..range.byte_len() as usize].to_vec()),
+        _ => Err((format!("ended with {:?}", ended.status), false)),
     }
 }

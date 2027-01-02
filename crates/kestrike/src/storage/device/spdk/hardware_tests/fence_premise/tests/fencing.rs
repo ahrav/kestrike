@@ -135,7 +135,7 @@ fn a_kept_write_that_lands_between_two_scans_behind_a_completed_preempt_reads_la
         "{said}"
     );
     assert!(said.contains(
-        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 unclosed=0 record-sha256="
+        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 mixed=0 counted-here=0 unclosed=0 record-sha256="
     ));
 }
 
@@ -171,7 +171,7 @@ fn refused_behind_the_fence(refusal: u16) -> (Trial, [Word; 2], String) {
     };
     assert_eq!(
         (&closing["closing_scan"], &closing["word"]),
-        (&json!(0), &json!("counted"))
+        (&json!(0), &json!("counted-here"))
     );
     // The closing scan alone, with no slot and the last image's bytes.
     let rows = closing["scans"]["rows"]
@@ -199,10 +199,10 @@ fn a_kept_write_the_preempt_aborts_reads_counted() {
     let met = writer.met.expect("the abort status deposes");
     assert_eq!((met.in_flight, met.ready), (1, true));
     assert_eq!(writer.writes.last().unwrap().class(), Class::InFlight);
-    assert_eq!(words, [Word::Counted, Word::Counted]);
+    assert_eq!(words, [Word::Counted, Word::Here]);
     assert!(said.starts_with("READY other-keys 0\n"), "{said}");
     assert!(said.contains(
-        "\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 unclosed=0 record-sha256="
+        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=0 mixed=0 counted-here=1 unclosed=0 record-sha256="
     ));
 }
 
@@ -218,7 +218,7 @@ fn a_trial_whose_every_completion_came_ahead_of_the_fence_reads_apart() {
         Some((0, true))
     );
     assert_eq!(writer.writes.last().unwrap().class(), Class::Failed);
-    assert_eq!(words, [Word::Apart, Word::Counted]);
+    assert_eq!(words, [Word::Apart, Word::Here]);
 }
 
 /// What the issuer's trial 0 left over a table in which the holder holds: the trial, the commands its table
@@ -380,7 +380,9 @@ fn a_report_with_another_holder_fails_and_a_further_registrant_is_recorded_apart
         (&fence.ended, fence.sole_registrant),
         (&Ok(()), Some(false))
     );
-    assert_eq!((beside.trial.word(), beside.clean), (Word::Counted, true));
+    // The case takes no closing scan, so its counted trial stands unclosed and under no word: the run holds
+    // no counted trial, says `no answer` and ends at a status other than 0.
+    assert_eq!((beside.trial.word(), beside.clean), (Word::Here, false));
     let (_, _, confirming) = beside.trial.reports.last().unwrap();
     assert_eq!(confirming.others(pair(2)), [third(false).pair]);
     let recorded = &beside.record[1]["fence"];
@@ -443,13 +445,14 @@ fn a_slot_that_passed_is_recorded_as_missed_and_none_is_made_up() {
         );
     }
     assert_eq!(scans.blind, Some(7 * MS));
-    assert_eq!((trial.word(), issued.clean), (Word::Counted, true));
+    // The case takes no closing scan, so its counted trial stands unclosed and its run holds no answer.
+    assert_eq!((trial.word(), issued.clean), (Word::Here, false));
     assert_eq!(
         issued.record[1]["scans"]["missed"],
         json!([0, 1, 3, 5, 7, 9])
     );
     assert_eq!(issued.record[1]["scans"]["blind_ns"], json!(7 * MS));
-    let counts = "TRIAL other-keys 0 counted scans=5 missed=6\n";
+    let counts = "TRIAL other-keys 0 counted-here scans=5 missed=6\n";
     assert!(issued.said.starts_with(counts), "{}", issued.said);
 }
 
@@ -463,7 +466,7 @@ fn the_hand_back_returns_the_reservation_to_the_holder_for_the_next_trial() {
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
     let (driver, first) = fenced(&rig, &mut issuing, issuer, 0);
-    assert_eq!(first.word(), Word::Counted);
+    assert_eq!(first.word(), Word::Here);
     let mut second = Trial::new(1, holding.inputs.region_of(1));
     take(&mut holding, &mut table, &mut second, pair(2)).unwrap();
     let bounds = holding.steps.bounds;
@@ -485,7 +488,7 @@ fn the_hand_back_returns_the_reservation_to_the_holder_for_the_next_trial() {
     let (_, again) = fenced(&rig, &mut issuing, issuer, 1);
     assert_eq!(
         (again.word(), again.region),
-        (Word::Counted, 9 * u64::from(UNIT))
+        (Word::Here, 9 * u64::from(UNIT))
     );
 }
 
@@ -541,7 +544,7 @@ fn a_failed_scan_reads_failure_and_the_side_still_closes_its_record() {
         "{said}"
     );
     assert!(said.contains(
-        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256="
+        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 unclosed=0 record-sha256="
     ));
     // The device refuses the first scan's first read, of a region that lies whole on the volume. The issuer's
     // reservation commands end in the rig's double, so the next submit its device takes is that read.
@@ -724,7 +727,7 @@ fn a_scan_whose_read_is_still_out_at_its_waits_bound_reads_failure_as_a_value() 
     );
     let said = rig.said();
     let lines = "TRIAL other-keys 0 failure scans=0 missed=0\n\
-                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=0 record-sha256=";
+                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 unclosed=0 record-sha256=";
     assert!(said.starts_with(lines), "{said}");
 }
 
@@ -738,7 +741,7 @@ fn a_failed_closing_scan_turns_a_counted_trial_to_failure() {
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
     let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
     let mut disk = driver.expect("the issuer's idle table released its driver");
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    assert_eq!(issuing.record.trial(&trial), Word::Here);
     // Every read behind the window ends with an internal error.
     let device = rig.pace.devices[1].clone();
     *rig.pace.script.borrow_mut() = Box::new(move |_| {
@@ -813,7 +816,7 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
     let (_, writer, tokens) = kept(&rig, &mut holding, &mut table, (0, 1));
     let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
     let mut disk = driver.expect("the issuer's idle table released its driver");
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    assert_eq!(issuing.record.trial(&trial), Word::Here);
     rig.pace.devices[0].release(tokens[0]);
     rig.pace.turn();
     closed(
@@ -833,7 +836,7 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
     };
     assert_eq!(
         (&line["word"], &closing["word"]),
-        (&json!("counted"), &json!("landing"))
+        (&json!("counted-here"), &json!("landing"))
     );
     // The holder's second write, kept on the region's first unit: block 4 of the volume, between the window's
     // last scan and the closing scan.
@@ -849,7 +852,14 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
     assert_eq!(slots, (&json!(8), &json!(null)));
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=0", "landing=1", "failure=0"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=1",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     let said = rig.said();
     let line = said
@@ -865,7 +875,7 @@ fn a_write_that_lands_behind_the_window_is_found_by_the_closing_scan() {
         "{line}"
     );
     assert!(said.contains(
-        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 unclosed=0 record-sha256="
+        "\nRESULT other-keys counted=0 apart=0 landing=1 failure=0 mixed=0 counted-here=0 unclosed=0 record-sha256="
     ));
 }
 
@@ -883,7 +893,7 @@ fn an_output_that_refused_a_line_ahead_of_a_closing_landing_leaves_the_file_its_
     let (driver, mut trial) = fenced(&rig, &mut issuing, issuer, 0);
     let mut disk = driver.expect("the issuer's idle table released its driver");
     rig.lines.1.set(Some("TRIAL"));
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    assert_eq!(issuing.record.trial(&trial), Word::Here);
     rig.pace.devices[0].release(tokens[0]);
     rig.pace.turn();
     closed(
@@ -908,11 +918,18 @@ fn an_output_that_refused_a_line_ahead_of_a_closing_landing_leaves_the_file_its_
     let landing = &closing["scans"]["landing"];
     assert_eq!(
         (&line["word"], &closing["word"], &landing["block"]),
-        (&json!("counted"), &json!("landing"), &json!(4))
+        (&json!("counted-here"), &json!("landing"), &json!(4))
     );
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=0", "landing=1", "failure=0"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=1",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     let said = rig.said();
     let says = |line: &str| said.lines().any(|said| said.starts_with(line));
@@ -995,7 +1012,8 @@ fn a_late_wake_starts_its_scan_on_the_slot_it_woke_in() {
         .filter(|slot| ![0, 10, 20].contains(slot))
         .collect();
     assert_eq!(scans.missed, missed);
-    assert_eq!((trial.word(), issued.clean), (Word::Counted, true));
+    // The case takes no closing scan, so its counted trial stands unclosed and its run holds no answer.
+    assert_eq!((trial.word(), issued.clean), (Word::Here, false));
 }
 
 /// The watch lasts to the window's end where the interval does not divide the window: the last slot of a window
@@ -1013,7 +1031,7 @@ fn the_watch_lasts_to_the_windows_end_behind_its_last_slot() {
     );
     assert_eq!(scans.scans[2].end, fence.end + 12 * MS);
     assert_eq!(issued.at, fence.end + 14 * MS);
-    assert_eq!(trial.word(), Word::Counted);
+    assert_eq!(trial.word(), Word::Here);
 }
 
 /// A stamp no holder writes, which a case plants on the device as a change that persists.
@@ -1357,7 +1375,7 @@ fn a_wait_that_returns_behind_the_windows_end_submits_no_window_read() {
     assert_eq!((slots(line), &scans["missed"]), (vec![0], &json!([1])));
     assert_eq!(
         (&line["word"], &scans["landing"], &scans["failure"]),
-        (&json!("counted"), &json!(null), &json!(null))
+        (&json!("counted-here"), &json!(null), &json!(null))
     );
     let landing = &closing["scans"]["landing"];
     assert_eq!(
@@ -1389,7 +1407,7 @@ fn an_interval_longer_than_the_window_takes_the_baseline_alone_and_leaves_a_chan
     assert_eq!((slots(line), &scans["missed"]), (vec![0], &json!([])));
     assert_eq!(
         (&line["word"], &scans["landing"], &scans["failure"]),
-        (&json!("counted"), &json!(null), &json!(null))
+        (&json!("counted-here"), &json!(null), &json!(null))
     );
     let landing = &closing["scans"]["landing"];
     assert_eq!(
@@ -1424,7 +1442,7 @@ fn a_scan_is_credited_by_its_sampled_start_and_a_start_behind_the_window_is_no_s
         (slots(line), &line["scans"]["missed"]),
         (vec![0, 2], &json!([1, 3]))
     );
-    assert_eq!(line["word"], json!("counted"));
+    assert_eq!(line["word"], json!("counted-here"));
 }
 
 /// A watched trial whose scans take time to prepare behind the waits `prepares` names: the slot and the start
@@ -1482,7 +1500,7 @@ fn time_between_a_wake_and_the_sampled_start_credits_the_slot_the_start_falls_on
         rows: vec![(0, 0), (2, 210), (3, 300), (4, 400)],
         woke: 100,
         missed: json!([1]),
-        word: json!("counted"),
+        word: json!("counted-here"),
     };
     assert_eq!(crossed, expected);
     assert!(crossed.by_its_start(400));
@@ -1500,7 +1518,7 @@ fn time_between_a_wake_and_a_start_behind_the_window_credits_no_slot_and_reads_n
         rows: vec![(0, 0), (1, 100)],
         woke: 200,
         missed: json!([2, 3]),
-        word: json!("counted"),
+        word: json!("counted-here"),
     };
     assert_eq!(expired, expected);
     assert!(expired.by_its_start(300));
@@ -1513,7 +1531,7 @@ fn counted(rig: &Rig, [holder, issuer]: [Reserving; 2]) -> Counted<'_> {
     let mut table = rig.table(holder, 1);
     take(&mut holding, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
     let (driver, trial) = fenced(rig, &mut issuing, issuer, 0);
-    assert_eq!(issuing.record.trial(&trial), Word::Counted);
+    assert_eq!(issuing.record.trial(&trial), Word::Here);
     let disk = driver.expect("the issuer's idle table released its driver");
     (holding, issuing, table, disk, trial)
 }
@@ -1570,7 +1588,7 @@ fn a_last_image_that_does_not_read_back_leaves_the_later_trials_their_closing_sc
     let mut second = Trial::new(1, holding.inputs.region_of(1));
     take(&mut holding, &mut table, &mut second, pair(2)).unwrap();
     let (driver, mut second) = fenced(&rig, &mut issuing, disk, 1);
-    assert_eq!(issuing.record.trial(&second), Word::Counted);
+    assert_eq!(issuing.record.trial(&second), Word::Here);
     let mut disk = driver.expect("the issuer's idle table released its driver");
     let scans = [first.scans.take().unwrap(), second.scans.take().unwrap()];
     std::fs::remove_file(last_image(&scans[0])).unwrap();
@@ -1601,12 +1619,19 @@ fn a_last_image_that_does_not_read_back_leaves_the_later_trials_their_closing_sc
     let rows = taken["scans"]["rows"].as_array().map(Vec::len);
     assert_eq!(
         (&taken["closing_scan"], &taken["word"], rows),
-        (&json!(1), &json!("counted"), Some(1))
+        (&json!(1), &json!("counted-here"), Some(1))
     );
     assert_eq!(end["end"]["closing_scans"], json!(1));
     assert_eq!(
         end["counts"],
-        json!(["counted=1", "apart=0", "landing=0", "failure=1"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=0",
+            "failure=1",
+            "mixed=0",
+            "counted-here=1"
+        ])
     );
 }
 
@@ -1617,19 +1642,27 @@ fn a_last_image_that_does_not_read_back_leaves_the_later_trials_their_closing_sc
 #[test]
 fn a_trial_with_no_closing_scan_is_counted_as_unclosed_and_under_no_word() {
     let issued = issued_after(PLAN, |_| {});
-    assert_eq!((issued.trial.word(), issued.clean), (Word::Counted, true));
-    let result =
-        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=0 unclosed=1 record-sha256=";
+    // An unclosed trial stands under no word, so this run holds no counted trial: it says `no answer` and
+    // ends at a status other than 0, where a reading of the words alone would end it at 0.
+    assert_eq!((issued.trial.word(), issued.clean), (Word::Here, false));
+    let result = "\nRESULT other-keys counted=0 apart=0 landing=0 failure=0 mixed=0 counted-here=0 unclosed=1 record-sha256=";
     assert!(issued.said.contains(result), "{}", issued.said);
     let [_, line, end] = issued.record.as_slice() else {
         panic!("a header, a trial and an end");
     };
-    assert_eq!(line["word"], json!("counted"));
+    assert_eq!(line["word"], json!("counted-here"));
     assert_eq!(
         (&end["end"]["unclosed"], &end["end"]["closing_scans"]),
         (&json!([0]), &json!(0))
     );
-    let none = json!(["counted=0", "apart=0", "landing=0", "failure=0"]);
+    let none = json!([
+        "counted=0",
+        "apart=0",
+        "landing=0",
+        "failure=0",
+        "mixed=0",
+        "counted-here=0"
+    ]);
     assert_eq!(end["counts"], none);
 
     let (rig, doubles) = Rig::new();
@@ -1637,7 +1670,7 @@ fn a_trial_with_no_closing_scan_is_counted_as_unclosed_and_under_no_word() {
     let mut second = Trial::new(1, holding.inputs.region_of(1));
     take(&mut holding, &mut table, &mut second, pair(2)).unwrap();
     let (driver, mut second) = fenced(&rig, &mut issuing, disk, 1);
-    assert_eq!(issuing.record.trial(&second), Word::Counted);
+    assert_eq!(issuing.record.trial(&second), Word::Here);
     let mut disk = driver.expect("the issuer's idle table released its driver");
     // Every read behind the windows ends with an internal error, so trial 0's closing scan halts the close.
     let device = rig.pace.devices[1].clone();
@@ -1663,15 +1696,21 @@ fn a_trial_with_no_closing_scan_is_counted_as_unclosed_and_under_no_word() {
     );
     assert_eq!(
         (&later["trial"], &later["word"]),
-        (&json!(1), &json!("counted"))
+        (&json!(1), &json!("counted-here"))
     );
     assert_eq!(end["end"]["unclosed"], json!([1]));
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=0", "landing=0", "failure=1"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=0",
+            "failure=1",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
-    let result =
-        "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=1 record-sha256=";
+    let result = "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 unclosed=1 record-sha256=";
     assert!(rig.said().contains(result), "{}", rig.said());
 }
 
@@ -1882,8 +1921,9 @@ fn a_block_that_differs_and_holds_no_stamp_is_a_landing_with_no_stamp() {
 
 /// The figures the bound on a scanning side's history counts, held against this side's own types and code. A
 /// scan's row is 64 bytes, so a slot in a vector at twice its rows costs the 128 bytes the bound counts. A kept
-/// trial's record is 544 bytes: twice that, with its two vectors' least capacity of four entries, its last
-/// image's path at twice 4,096 bytes and its word of 24 bytes, is 9,592 bytes, within the 32,768 a trial counts
+/// trial's record is 880 bytes, with the room of a control's plant and of the landing beside it: twice that,
+/// with its two vectors' least capacity of four entries, its last
+/// image's path at twice 4,096 bytes and its word of 24 bytes, is 10,264 bytes, within the 32,768 a trial counts
 /// for. A trial's line of 4,096 rows asks the allocator for no more than 448 bytes a row while its value is
 /// built, and for more than 447: the value is built once as a list and once more as the member of the line.
 #[test]
@@ -1894,7 +1934,7 @@ fn the_bounds_figures_hold_for_a_row_a_kept_trial_and_a_line() {
     assert_eq!((row, 2 * row), (64, SLOT_KEPT));
     let record = size_of::<(u32, Scans)>() as u64;
     let kept = 2 * record + 4 * (row + 8) + 2 * 4_096 + 24;
-    assert_eq!((record, kept), (544, 9_592));
+    assert_eq!((record, kept), (880, 10_264));
     assert!(kept <= TRIAL_AS_SLOTS * SLOT_KEPT);
 
     const ROWS: u64 = 4_096;

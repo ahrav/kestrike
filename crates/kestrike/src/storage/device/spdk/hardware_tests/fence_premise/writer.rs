@@ -414,7 +414,8 @@ impl Writer {
             let places = match (self.met, self.form) {
                 (Some(_), Form::OtherKeys) => served,
                 (None, _) if took > 0 => (0..self.units.len()).collect(),
-                (Some(_), Form::Restart) | (None, _) => Vec::new(),
+                // No writer is of the plant's form, which marks the issuer's one write in a control.
+                (Some(_), Form::Restart | Form::Plant) | (None, _) => Vec::new(),
                 // A writer of the own key's form reaches this arm only where a refused completion met it
                 // ahead of its own fence, which closes it first. The side sent no fence and read no Report
                 // behind that completion, so a success of a write set up behind it would read as a landing
@@ -513,9 +514,28 @@ impl Writer {
             Form::OtherKeys => endings.aborted,
             // The own key's witness is the other keys': a write of the owner's that its own fence aborted.
             Form::OwnKey => endings.aborted,
+            // No writer is of the plant's form.
+            Form::Plant => 0,
         };
         let beside = endings.event + endings.other > 0 || !self.veto.is_empty();
         !met.ready || witnesses == 0 || beside
+    }
+
+    /// Whether a trial the fence met, which holds its witness and nothing that takes its credit, is counted
+    /// with none all the same: a trial counts only where the fence alone ended the writes of its meeting, and
+    /// in this one a write in flight there ended with success, ended with a reservation conflict, or had no
+    /// end. A success may stand behind a completion that came ahead of the fence. A reservation conflict is
+    /// the device's answer to a command it checked against the reservation and did not run, which is no abort
+    /// of an attempt in progress. A write with no end shows no end by the fence. Such a trial reads `mixed`, a
+    /// word of its own. It is read for the two forms whose witness is a write that the fence aborted, the
+    /// other keys' and the own key's. In the restart's form the meeting is the controller's disable and the
+    /// witness a write with no end there, so no ending of that meeting is the fence's, and that form reads no
+    /// trial so.
+    pub(super) fn mixed(&self) -> bool {
+        let aborts = matches!(self.form, Form::OtherKeys | Form::OwnKey);
+        let endings = self.endings();
+        let others = endings.success + endings.conflict + endings.none;
+        aborts && self.met.is_some() && !self.apart() && others > 0
     }
 
     /// The first write set up behind the fence that ended with success: the device served a deposed pair.

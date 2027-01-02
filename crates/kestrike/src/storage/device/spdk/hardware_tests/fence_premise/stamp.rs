@@ -22,6 +22,16 @@ pub(super) const OWN_KEY_LAYOUT: &str = "every 32-byte cell of a 4096-byte block
                                          the block's number (8), the trial (4), the form (1; 0 other-keys, 1 \
                                          restart, 2 own-key), the bytes 'kfp'; the nonce, the trial and the \
                                          sequence number together name one write";
+/// The bytes of a stamped block in words, as the header of a record states them whose run holds a control: the
+/// words of [`LAYOUT`] with the value of the form's byte that the issuer's plant carries and no writer stamps.
+pub(super) const PLANT_LAYOUT: &str = "every 32-byte cell of a 4096-byte block, little-endian: the nonce (8 bytes), \
+                                       the write's sequence number (8), which counts from zero in each trial, \
+                                       the block's number (8), the trial (4), the form (1; 0 other-keys, 1 \
+                                       restart, 3 the issuer's plant in a control, which no write of a holder \
+                                       carries), the bytes 'kfp'; the nonce, the trial and the sequence number \
+                                       together name one write; a control is numbered 2147483648 and up in \
+                                       the trial's place, and its plant carries the issuer's nonce and the \
+                                       sequence number 0";
 
 /// The forms of the case, each run and recorded apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +43,9 @@ pub(super) enum Form {
     /// One incarnation's writes in flight at its own Preempt-and-Abort of its own key, sent over the attach that
     /// carries them with no controller disable ahead.
     OwnKey,
+    /// No form of a case: the mark of the one write an issuer plants in a control of the other keys' form.
+    /// No writer is of this form, so no write of a holder carries it.
+    Plant,
 }
 
 impl Form {
@@ -42,6 +55,7 @@ impl Form {
             Self::OtherKeys => "other-keys",
             Self::Restart => "restart",
             Self::OwnKey => "own-key",
+            Self::Plant => "plant",
         }
     }
 }
@@ -103,6 +117,7 @@ impl Stamp {
             0 => Form::OtherKeys,
             1 => Form::Restart,
             2 => Form::OwnKey,
+            3 => Form::Plant,
             _ => return None,
         };
         (cell[29..] == MARK).then(|| Self {

@@ -39,6 +39,7 @@ const MS: u64 = 1_000_000;
 const PLAN: (u64, u64) = (40 * MS, 5 * MS);
 
 mod bringup;
+mod control;
 mod custody;
 mod handoff;
 mod issuing;
@@ -173,11 +174,23 @@ impl Rig {
         &self,
         role: u8,
         seed: u64,
-        (window, interval): (u64, u64),
+        plan: (u64, u64),
         lines: Box<dyn std::io::Write>,
     ) -> Side<'_> {
-        let name = ["holder", "issuer"][usize::from(role) - 1];
-        let inputs = Inputs {
+        self.opened(role, self.inputs(seed, plan, 0), lines)
+    }
+
+    /// The side that [`side`](Self::side) opens, over a plan of one control ahead of its one trial, as a
+    /// start of the other keys' form reads it where `KESTRIKE_FENCE_CONTROLS` is unset.
+    fn controlled(&self, role: u8, seed: u64, plan: (u64, u64)) -> Side<'_> {
+        let lines = Box::new(self.lines.clone());
+        self.opened(role, self.inputs(seed, plan, 1), lines)
+    }
+
+    /// The inputs of a side of the rig: one trial on the four units behind the volume's first, with
+    /// `controls` controls.
+    fn inputs(&self, seed: u64, (window, interval): (u64, u64), controls: u32) -> Inputs {
+        Inputs {
             record: self.dir.clone(),
             region: u64::from(UNIT),
             seed,
@@ -186,7 +199,13 @@ impl Rig {
             window,
             interval,
             word: 60_000 * MS,
-        };
+            controls,
+        }
+    }
+
+    /// The side of `role` over `inputs`, with its lines on `lines`.
+    fn opened(&self, role: u8, inputs: Inputs, lines: Box<dyn std::io::Write>) -> Side<'_> {
+        let name = ["holder", "issuer"][usize::from(role) - 1];
         let steps = Steps::new(pair(role), limits(), &self.pace);
         let about = ("boot", &[(name, pair(role))][..]);
         Side::open((Form::OtherKeys, name), inputs, steps, about, lines)
@@ -522,7 +541,14 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     assert_eq!(registry.admissions, [(4, false)]);
     assert_eq!(
         end["counts"],
-        json!(["counted=1", "apart=0", "landing=0", "failure=0"])
+        json!([
+            "counted=1",
+            "apart=0",
+            "landing=0",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     let said = rig.said();
     assert!(
@@ -531,7 +557,7 @@ fn the_holders_trial_ends_at_its_first_refused_completion_with_every_terminal_co
     );
     let digest = hex(&Sha256::digest(text.as_bytes()));
     let result = format!(
-        " failed=0 in-flight=2\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256={digest}\n"
+        " failed=0 in-flight=2\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 mixed=0 counted-here=0 record-sha256={digest}\n"
     );
     assert!(said.ends_with(&result), "{said}");
 }
@@ -579,7 +605,7 @@ fn a_holder_that_meets_another_table_reads_failure() {
     );
     let said = rig.said();
     let lines = "TRIAL other-keys 0 failure writes=0 not-submitted=0 success=0 failed=0 in-flight=0\n\
-                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 record-sha256=";
+                 RESULT other-keys counted=0 apart=0 landing=0 failure=1 mixed=0 counted-here=0 record-sha256=";
     assert!(said.starts_with(lines), "{said}");
 }
 

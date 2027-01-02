@@ -158,7 +158,7 @@ fn a_success_ahead_of_a_reservation_conflict_in_one_poll_leaves_no_write_in_flig
     assert_eq!(writer.served_behind(), None);
     trial.writes = Some(writer);
     assert_eq!(side.record.trial(&trial), Word::Apart);
-    assert!(side.end(), "an apart trial ends the side at status 0");
+    assert!(!side.end(), "a run with no counted trial has no answer");
     let said = rig.said();
     let counts =
         "TRIAL other-keys 0 apart writes=5 not-submitted=0 success=3 failed=2 in-flight=0\n";
@@ -241,9 +241,13 @@ fn a_meeting_whose_writes_in_flight_all_end_with_a_reservation_conflict_reads_ap
     );
 }
 
-/// One witness among the writes in flight keeps the trial counted, and the meeting holds how each of them ended:
-/// of three writes behind the side's `READY`, the first ends with a reservation conflict, where the fence meets
-/// the writer, the second with the preempt's abort status and the third with a reservation conflict.
+/// One witness among the writes in flight does not make the trial counted where the fence did not end each of
+/// them, and the meeting holds how each of them ended: of three writes behind the side's `READY`, the first
+/// ends with a reservation conflict, where the fence meets the writer, the second with the preempt's abort
+/// status and the third with a reservation conflict. The meeting holds two writes in flight, one that the
+/// fence aborted and one that a reservation conflict ended, so the trial reads `mixed`: it is counted with
+/// none, the record's end names it by its number, and a run that holds no counted trial says `no answer` and
+/// ends at a status other than 0. A reading that counted a trial on its one witness reads `counted` here.
 #[test]
 fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endings() {
     let (rig, [holder, _]) = Rig::new();
@@ -258,9 +262,20 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
     round(&rig, &mut writer, &mut table);
     assert!(writer.tokens().is_empty(), "every terminal is collected");
     trial.writes = Some(writer);
-    assert_eq!(side.record.trial(&trial), Word::Counted);
-    assert!(side.end(), "a counted trial ends the side at status 0");
+    assert_eq!(side.record.trial(&trial), Word::Mixed);
+    assert!(!side.end(), "a run with no counted trial has no answer");
+    let said = rig.said();
+    let result = "\nRESULT other-keys counted=0 apart=0 landing=0 failure=0 mixed=1 counted-here=0 record-sha256=";
+    assert!(
+        said.contains("\nTRIAL other-keys 0 mixed writes=") && said.contains(result),
+        "{said}"
+    );
+    assert!(said.ends_with(" no answer\n"), "{said}");
     let (_, lines) = rig.record("holder");
+    assert_eq!(
+        (&lines[1]["word"], &lines[2]["end"]["mixed"]),
+        (&json!("mixed"), &json!([0]))
+    );
     let met = &lines[1]["writes"]["fence_met"];
     let endings =
         json!({"aborted": 1, "conflict": 1, "event": 0, "none": 0, "other": 0, "success": 0});
@@ -273,6 +288,38 @@ fn a_meeting_with_one_aborted_write_among_conflicts_reads_counted_with_its_endin
     let aborted = format!("{:?}", status(PREEMPT_ABORTED));
     let held = rows.iter().filter(|row| row[5] == json!(aborted)).count();
     assert_eq!((held, aborted.as_str()), (1, "Nvme(54)"));
+}
+
+/// A trial counts only where the fence alone ended the writes of its meeting: of three writes behind the side's
+/// `READY`, each ends with the preempt's abort status in one poll. The meeting holds the three in flight and
+/// each under `aborted`, the trial reads `counted`, and `RESULT` says no `no answer`.
+#[test]
+fn a_meeting_whose_every_write_in_flight_the_fence_aborted_reads_counted() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, device) = (rig.table(holder, 3), &rig.pace.devices[0]);
+    let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 3));
+    for token in &tokens {
+        device.fault(*token, Fault::Status(status(PREEMPT_ABORTED)));
+        device.release(*token);
+    }
+    round(&rig, &mut writer, &mut table);
+    assert!(writer.tokens().is_empty(), "every terminal is collected");
+    trial.writes = Some(writer);
+    assert_eq!(side.record.trial(&trial), Word::Counted);
+    assert!(side.end(), "a counted trial ends the side at status 0");
+    let (_, lines) = rig.record("holder");
+    let met = &lines[1]["writes"]["fence_met"];
+    let endings =
+        json!({"aborted": 3, "conflict": 0, "event": 0, "none": 0, "other": 0, "success": 0});
+    assert_eq!((&met["in_flight"], &met["endings"]), (&json!(3), &endings));
+    assert_eq!(lines[2]["end"]["mixed"], json!([]));
+    let said = rig.said();
+    let result = "\nRESULT other-keys counted=1 apart=0 landing=0 failure=0 mixed=0 counted-here=0 record-sha256=";
+    assert!(
+        said.contains(result) && !said.contains("no answer"),
+        "{said}"
+    );
 }
 
 /// A write in flight at the meeting that ended with success is no witness: its end on this clock may lie behind
@@ -322,7 +369,7 @@ fn a_meeting_whose_writes_in_flight_end_with_success_or_another_abort_reads_apar
         );
         trial.writes = Some(writer);
         assert_eq!(side.record.trial(&trial), Word::Apart, "{endings:?}");
-        assert!(side.end(), "an apart trial ends the side at status 0");
+        assert!(!side.end(), "a run with no counted trial has no answer");
         let (_, lines) = rig.record("holder");
         let held = &lines[1]["writes"]["fence_met"]["endings"];
         assert_eq!(

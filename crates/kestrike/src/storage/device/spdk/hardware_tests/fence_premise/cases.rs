@@ -123,7 +123,15 @@ fn open<'p>(
     let steps = Steps::new(own, limits, pace);
     let lines = standard_output().expect("the side duplicates descriptor 1 ahead of its attach");
     let lines = Box::new(lines);
-    Side::open((form, name), inputs(), steps, (&boot, pairs), lines)
+    // The other keys' form alone reads its controls: its run begins with one, and no value leaves it out.
+    let inputs = match form {
+        Form::OtherKeys => {
+            let controlled = inputs().controlled(|name| std::env::var_os(name));
+            controlled.unwrap_or_else(|refusal| panic!("{refusal}"))
+        }
+        Form::Restart | Form::OwnKey | Form::Plant => inputs(),
+    };
+    Side::open((form, name), inputs, steps, (&boot, pairs), lines)
 }
 
 /// The start of a case that attaches under the recorded pair, behind its owner lock: `check`, and only behind
@@ -305,7 +313,8 @@ pub(super) fn finish(env: Environment, watchdog: Watchdog, guard: AbortOnUnwind,
     drop(guard);
     assert!(
         clean,
-        "the side ends with a landing, a failure, a refused line or a word that did not come or was not handed"
+        "the side ends with a landing, a failure, a control that did not read seen, no answer, a refused line \
+         or a word that did not come or was not handed"
     );
 }
 

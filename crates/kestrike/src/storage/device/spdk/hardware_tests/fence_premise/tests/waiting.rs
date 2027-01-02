@@ -55,10 +55,7 @@ fn the_issuer_waits_past_every_other_table_for_the_holders_pair_to_hold_alone() 
         driver.is_some(),
         "the issuer's idle table released its driver"
     );
-    assert_eq!(
-        (trial.fault.as_deref(), trial.word()),
-        (None, Word::Counted)
-    );
+    assert_eq!((trial.fault.as_deref(), trial.word()), (None, Word::Here));
     let [(step, shown, kept), (confirming, ..)] = trial.reports.as_slice() else {
         panic!("the Report that showed the holder holding, and the confirming Report");
     };
@@ -169,7 +166,8 @@ fn the_issuers_fence_follows_its_seeded_wait_and_its_register_and_its_medium_the
         });
     });
     let trial = &issued.trial;
-    assert_eq!((trial.word(), issued.clean), (Word::Counted, true));
+    // The case takes no closing scan, so its counted trial stands unclosed and its run holds no answer.
+    assert_eq!((trial.word(), issued.clean), (Word::Here, false));
     assert!(
         (1_000 * MS..=3_000 * MS).contains(&issued.wait),
         "a wait of {} ns",
@@ -207,6 +205,7 @@ fn the_count_of_waiting_reports_holds_the_reports_of_the_widest_wait() {
         window,
         interval: PLAN.1,
         word,
+        controls: 0,
     };
     let default = of(120_000 * MS, 60_000 * MS);
     let waits = (default.holder_wait(0), default.holder_wait(1));
@@ -238,6 +237,7 @@ fn the_seeded_wait_lies_between_one_and_three_seconds_and_differs_by_seed_and_by
         window: PLAN.0,
         interval: PLAN.1,
         word: 60_000 * MS,
+        controls: 0,
     };
     let waits = |seed: u64| -> Vec<u64> { (0..64).map(|trial| of(seed).wait(trial)).collect() };
     // Seeds that differ above a trial's bits, so no two of the 4,096 waits share their seed's mix.

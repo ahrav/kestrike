@@ -611,13 +611,14 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
     crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
         use std::os::fd::AsFd;
         let (rig, _) = Rig::new();
-        // A side of `seed` whose output is opened with descriptor 1 as it stands, and one trial that reads
-        // `counted`: the record's refusal, whether the side ends at status 0, and the lines its file holds.
+        // A side of `seed` whose output is opened with descriptor 1 as it stands, and one trial that holds
+        // neither a write nor a scan and so reads `counted-here`, the word of a side that wrote nothing: the
+        // record's refusal, whether the side ends at status 0, and the lines its file holds.
         let ended = |seed: u64| {
             let output = standard_output().expect("descriptor 1 is duplicated");
             let mut side = rig.side_saying(1, seed, PLAN, Box::new(output));
             let trial = Trial::new(0, side.inputs.region_of(0));
-            assert_eq!(side.record.trial(&trial), Word::Counted);
+            assert_eq!(side.record.trial(&trial), Word::Here);
             let clean = side.end();
             let record = format!("fence-premise.holder.{:016x}.jsonl", side.nonce);
             let written = std::fs::read_to_string(rig.dir.join(record)).unwrap();
@@ -632,8 +633,8 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         let [trial, result] = taken.lines().collect::<Vec<_>>()[..] else {
             panic!("a TRIAL and a RESULT: {taken}");
         };
-        let counts = "RESULT other-keys counted=1 apart=0 landing=0 failure=0 record-sha256=";
-        assert_eq!(trial, "TRIAL other-keys 0 counted");
+        let counts = "RESULT other-keys counted=0 apart=0 landing=0 failure=0 mixed=0 counted-here=1 record-sha256=";
+        assert_eq!(trial, "TRIAL other-keys 0 counted-here");
         assert!(result.starts_with(counts), "{result}");
         let reading = std::fs::File::open(&said).unwrap();
         let (refused, clean, written) = at_descriptor_1(Some(reading.as_fd()), || ended(2));
@@ -757,7 +758,11 @@ fn the_results_digest_names_the_bytes_the_side_wrote_whatever_stands_at_the_reco
     );
     let written = std::fs::read(&moved).unwrap();
     assert_eq!(written.iter().filter(|byte| **byte == b'\n').count(), 3);
-    let digest = format!(" record-sha256={}\n", hex(&Sha256::digest(&written)));
+    // A run whose one trial failed holds no answer, which `RESULT` says behind the digest.
+    let digest = format!(
+        " record-sha256={} no answer\n",
+        hex(&Sha256::digest(&written))
+    );
     assert!(rig.said().ends_with(&digest), "{}", rig.said());
     assert_eq!(std::fs::read(&record).unwrap(), b"another file\n");
 }
@@ -781,7 +786,8 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
         seed: 9,
         holders: vec![side.nonce],
         issuer: 0x15,
-        read: Word::Counted,
+        read: Word::Here,
+        plan: None,
     };
     let words = [0, 1].map(|trial| Handoff {
         trial,
@@ -907,7 +913,14 @@ fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
     assert!(line["writes"]["fence_met"].is_object(), "{line}");
     assert_eq!(
         end["counts"],
-        json!(["counted=0", "apart=0", "landing=1", "failure=0"])
+        json!([
+            "counted=0",
+            "apart=0",
+            "landing=1",
+            "failure=0",
+            "mixed=0",
+            "counted-here=0"
+        ])
     );
     let sent = rig.registry.borrow().log.len();
     assert_eq!(sent, 4, "no command of a second trial was sent");
