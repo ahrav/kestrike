@@ -191,7 +191,10 @@ Five rows stay open behind this entry:
   system's error for each of the eight programs that call it.
 - The lab cases read the standard library's buffer of standard output
   behind an answer and not the C library's, so a byte that native code
-  left in the C library's buffer of that stream is read by no case.
+  left in the C library's buffer of that stream is read by no case; in
+  the part of the short write, and where a refusing stream stands in
+  standard output's place, the standard library's buffer is not read
+  either.
 - Five lab cases remove their file at its size limit at their end
   alone, so a failing run of one leaves that file under the scratch
   root.

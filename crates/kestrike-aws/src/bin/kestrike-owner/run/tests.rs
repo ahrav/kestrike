@@ -3435,8 +3435,8 @@ fn printed_by<T>(act: impl FnOnce() -> T) -> (T, String) {
 }
 
 /// What `act` returns, and what it writes to standard output and to standard error while a pipe of the
-/// child's own stands in the place of each: the return, standard output whole ([`printed_by`]) and standard
-/// error whole.
+/// child's own stands in the place of each: the return, standard output as far as the standard library's
+/// buffer ([`printed_by`]) and standard error whole.
 fn over_pipes(act: impl FnOnce() -> Option<u8>) -> (Option<u8>, String, String) {
     let (said, saying) = io::pipe().expect("a pipe");
     let (answer, printed) = printed_by(|| {
@@ -3447,8 +3447,8 @@ fn over_pipes(act: impl FnOnce() -> Option<u8>) -> (Option<u8>, String, String) 
     (answer, printed, heard(said))
 }
 
-/// What the binary's entry answers for `line`, with its standard output whole and its standard error whole
-/// ([`over_pipes`]).
+/// What the binary's entry answers for `line`, with its standard output as far as the standard library's
+/// buffer and its standard error whole ([`over_pipes`]).
 fn answered_over_pipes(line: &[OsString]) -> (Option<u8>, String, String) {
     over_pipes(|| crate::answered(line))
 }
