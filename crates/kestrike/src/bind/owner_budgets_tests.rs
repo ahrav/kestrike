@@ -1531,45 +1531,55 @@ fn a_killed_owner_s_entry_weighs_on_no_node_at_its_own_next_start_or_at_another_
     );
 }
 
-/// Rejects a spread in which an ended owner's entry makes a tie or breaks one. Each budget is one byte, and
-/// the one ended entry names a processor of node 1. Beside one running owner on node 0 the next start takes
-/// node 1, which is not its controller's. Beside one running owner on each node a start takes the node its
-/// controller states, node 1 as well as node 0.
+/// Rejects a spread in which an ended owner's entry makes a tie or breaks one, and one that leaves its processor
+/// out and counts its bytes for the running owner behind it. Each running owner's budget is one byte, and the
+/// ended one's is one byte or eight. The one ended entry names a processor of node 1. Beside one running owner on
+/// node 0 the next start takes node 1, which is not its controller's. Beside one running owner on each node a
+/// start takes the node its controller states, node 1 as well as node 0.
 #[test]
 fn beside_an_ended_entry_a_start_takes_its_controller_s_node_only_at_a_tie_of_the_running_owners() {
-    let (fixture, locks) = host("MemTotal: 8 kB\n");
-    let host = &fixture.host;
-    topology(host, &[(0, &[0, 1, 2]), (1, &[3, 4, 5])]);
-    let scratch = super::ScratchStart::new("budgets-tie");
-    let start = |owner: &str, stated: &str| {
-        controller(host, Some(stated));
-        let permitted = [0, 1, 2, 3, 4, 5];
-        let entry = seated(host, &locks, owner, &permitted, Some(CONTROLLER));
-        entry.expect("two free processors or more")
-    };
-    let first = start(A, "0\n");
-    let killed = start(B, "0\n");
-    assert_eq!(
-        [first.seat().node(), killed.seat().node()],
-        [Some(0), Some(1)],
-        "one owner a node"
-    );
-    let held = scratch.lock.held_start(scratch.pool()).unwrap();
-    let dir = held.directory().unwrap();
-    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
-    drop(killed);
-    let second = start(C, "0\n");
-    assert_eq!(
-        second.seat().node(),
-        Some(1),
-        "the running owners hold one byte on node 0 and none on node 1"
-    );
-    let at_a_tie = ["1\n", "0\n"].map(|stated| start(D, stated).seat().node());
-    assert_eq!(
-        at_a_tie,
-        [Some(1), Some(0)],
-        "the running owners hold one byte on each node"
-    );
+    for (ended, place) in [(1, "budgets-tie"), (8, "budgets-tie-of-eight")] {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let host = &fixture.host;
+        topology(host, &[(0, &[0, 1, 2]), (1, &[3, 4, 5])]);
+        let scratch = super::ScratchStart::new(place);
+        let start = |owner: &str, stated: &str, bytes: u64| {
+            controller(host, Some(stated));
+            let seating = Seating {
+                permitted: &[0, 1, 2, 3, 4, 5],
+                standing: AWAY,
+                controller: Some(CONTROLLER),
+                arena: ARENA,
+                checks: 0,
+                bind: &unbound,
+            };
+            let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), bytes, &seating);
+            entry.expect("two free processors or more")
+        };
+        let first = start(A, "0\n", 1);
+        let killed = start(B, "0\n", ended);
+        assert_eq!(
+            [first.seat().node(), killed.seat().node()],
+            [Some(0), Some(1)],
+            "one owner a node, {ended} bytes ended"
+        );
+        let held = scratch.lock.held_start(scratch.pool()).unwrap();
+        let dir = held.directory().unwrap();
+        dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+        drop(killed);
+        let second = start(C, "0\n", 1);
+        assert_eq!(
+            second.seat().node(),
+            Some(1),
+            "the running owners hold one byte on node 0 and none on node 1, {ended} bytes ended"
+        );
+        let at_a_tie = ["1\n", "0\n"].map(|stated| start(D, stated, 1).seat().node());
+        assert_eq!(
+            at_a_tie,
+            [Some(1), Some(0)],
+            "the running owners hold one byte on each node, {ended} bytes ended"
+        );
+    }
 }
 
 /// Rejects a start that fails on a file beside another owner's entry whose bytes are no UTF-8: the scan
