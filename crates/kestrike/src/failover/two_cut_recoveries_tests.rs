@@ -21,12 +21,12 @@
 //! volume, no payload, no process that dies and no race of real threads: a cut is a command that fails, and a sleep
 //! is a step that runs inside a command or a read.
 //!
-//! Two cases lay C's registration into the start scene by hand, ahead of A's row, so that Report #1 lists a
-//! registrant that does not hold ahead of the holder. No writer of the product registers a named standby ahead of
-//! its takeover: the takeover sends its Register behind its own compare-and-swap (CAS-BEFORE-DEVICE), and the fresh
-//! path and the restart's lineage arm send theirs behind their own bump, each under a tenure of the registering
-//! host. The two cases are there for a takeover that reads the shard record, or uses what it read, only where it has
-//! just registered, which passes every case in which C registers itself.
+//! Two cases lay C's registration into the start scene by hand, ahead of A's row in the controller's table. No
+//! writer of the product registers a named standby ahead of its takeover: the takeover sends its Register behind its
+//! own compare-and-swap (CAS-BEFORE-DEVICE), and the fresh path and the restart's lineage arm send theirs behind
+//! their own bump, each under a tenure of the registering host. The two cases are there for a takeover that reads
+//! the shard record, or uses what it read, only where it has just registered, which passes every case in which C
+//! registers itself.
 //!
 //! C's late preempt names A's key while no registrant carries it: D's lineage preempt has removed A's registration,
 //! and D holds. The cases end that command in two ways, each a double's: [`Card`] ends it with success and changes
@@ -36,10 +36,10 @@
 //!
 //! The cases leave three things untold. No case reaches the takeover's last read of the shard record, the one ahead
 //! of its capability, so they show no capability in these schedules and not that read's refusal. The same-owner bump
-//! is played behind the Register alone. Where C registers itself its Report #1 lists the holder alone, so for C's
-//! takeover only the two cases with the laid registration tell a holder taken from the Report's first row from the
-//! one the Report marks. The reconciler's requests go to the store direct and stand outside the recorded trace, and
-//! the cases assert their results from the records.
+//! is played behind the Register alone. The product reads a Report's rows in the order of their keys, whatever order
+//! the controller gives them, and in every schedule here the holder carries the lowest key, so no case tells a
+//! holder taken from the Report's first row from the one the Report marks. The reconciler's requests go to the store
+//! direct and stand outside the recorded trace, and the cases assert their results from the records.
 
 use std::cell::RefCell;
 use std::rc::Rc;
