@@ -2804,7 +2804,8 @@ impl Host {
     /// The trimmed text of the regular file `entry`, read through the descriptor that
     /// [`held`](Self::held) hands out: the file is held ahead of the mount table's read, every object on
     /// the way to it stands on the mount the table's judgment accepted, and the read opens the entry by
-    /// name no second time. The instance ID and the boot ID are read this way.
+    /// name no second time. The boot ID, the kernel's release and the IPv6 switch for new devices, which
+    /// rest on the layout [`procfs_answering`](Self::procfs_answering) admits, are read this way.
     ///
     /// # Errors
     ///

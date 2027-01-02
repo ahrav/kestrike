@@ -9,7 +9,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::fixture::{BOOT, Fixture, INSTANCE};
+use super::fixture::{BOOT, Fixture, INSTANCE, RELEASE, Slots, hold_ring, ring_info_listing};
 use super::held_way::{End, KEPT, STOOD};
 use super::host::{ATTRIBUTE_BYTES, Host};
 use super::identity::{JUDGED, Mounts, PLANTED_BASE, TABLE_READ, opened_by};
@@ -295,7 +295,8 @@ impl Drop for Swap {
 
 /// The boot ID is held ahead of the table's read and read through the kept file: a file put in its place
 /// between the hold and the table's read, or between the verdict and the read, is not the one the pair's
-/// reader gives.
+/// reader gives. The kernel's release and the IPv6 switch, the two other reads that rest on the admitted
+/// bind, have the cases below and the one of a bind's capture in `round_trip_tests`.
 #[test]
 fn a_file_put_in_the_boot_id_s_place_behind_its_hold_is_not_the_one_read() {
     for behind in [Behind::Hold, Behind::Verdict] {
@@ -312,6 +313,65 @@ fn a_file_put_in_the_boot_id_s_place_behind_its_hold_is_not_the_one_read() {
         );
         drop(swap);
         assert_eq!(shown, recorded, "the boot ID behind {behind:?}");
+    }
+}
+
+/// The check of the running kernel reads the release through a file held ahead of the table's read: a file
+/// of another release put in its place between the hold and the table's read, or between the verdict and the
+/// read, is not the one the check compares with the manifest.
+#[test]
+fn a_file_put_in_the_release_s_place_behind_its_hold_is_not_the_one_the_kernel_s_check_reads() {
+    for behind in [Behind::Hold, Behind::Verdict] {
+        let fixture = Fixture::new(4096);
+        let host = &fixture.host;
+        let manifest = Fixture::manifest_of(host);
+        let swap = Swap::of(&host.proc.join(RELEASED), "6.1.0-other\n", behind);
+        let checked = host.check_wc_running(&manifest);
+        assert!(
+            swap.ran(),
+            "the check's read of the release passed no hold and no verdict of a held read: nothing \
+             stood in its place behind {behind:?}"
+        );
+        drop(swap);
+        assert!(
+            checked.is_ok(),
+            "the running kernel's check read the release {RELEASE} through the held file behind {behind:?}"
+        );
+    }
+}
+
+/// The ring reading chooses its version by the release that a held read gave. It takes a count alone as a
+/// whole table only on a release that counts under the ring's lock: with such a release held, a file of an
+/// older release put in its place between the hold and the table's read, or between the verdict and the
+/// read, leaves the count read as a whole table.
+#[test]
+fn a_file_put_in_the_release_s_place_behind_its_hold_is_not_the_one_the_ring_reading_chooses_by() {
+    for behind in [Behind::Hold, Behind::Verdict] {
+        let fixture = Fixture::new(4096);
+        let host = &fixture.host;
+        let release = host.proc.join(RELEASED);
+        let empty = ring_info_listing(Slots::Filled, &["<none>", "<none>"]);
+        hold_ring(&fixture, "4242", 5, &empty);
+        fs::write(&release, "6.14.9\n").unwrap();
+        assert_eq!(
+            host.registered(|_| true),
+            None,
+            "premise: the older release reads a count alone as a short table"
+        );
+        fs::write(&release, "6.16.1\n").unwrap();
+        let swap = Swap::of(&release, "6.14.9\n", behind);
+        let registered = host.registered(|_| true);
+        assert!(
+            swap.ran(),
+            "the ring reading's read of the release passed no hold and no verdict of a held read: \
+             nothing stood in its place behind {behind:?}"
+        );
+        drop(swap);
+        assert_eq!(
+            registered,
+            Some(Vec::new()),
+            "the ring reading chose by the release it held, which counts under the lock, behind {behind:?}"
+        );
     }
 }
 

@@ -380,7 +380,7 @@ fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, 
         }
         name == HELD
     };
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let mut names = BTreeSet::new();
     let reported = (fixture.host)
         .ring_runs(kernel, &matches, &mut names)

@@ -252,7 +252,7 @@ fn a_closing_pass_reads_a_table_of_many_processes_on_the_calling_thread() {
         hold_ring(&fixture, &pid.to_string(), 5, &ring_info(&[&file]));
         expected.insert(file);
     }
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let threads = || fs::read_dir("/proc/self/task").unwrap().count();
     let most = AtomicUsize::new(0);
     let counting = |_: &str| {
@@ -378,7 +378,7 @@ impl Planted {
 /// ahead of the process's threads and behind them, in two passes each, and
 /// each other thread's table once between them, in two passes.
 fn closing_pass_held(fixture: &Fixture) -> (usize, usize, usize) {
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let slots = AtomicUsize::new(0);
     let counting = |_: &str| {
         slots.fetch_add(1, Ordering::SeqCst);
@@ -501,7 +501,7 @@ fn the_closing_passes_of_one_try_hold_at_once_what_one_pass_holds() {
         one >= RECORDS + CHUNK + CARRY + 4 * row.processes,
         "premise: the {one} bytes of one pass hold its buffers and its list of IDs"
     );
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let mut names = BTreeSet::new();
     let (passes, entered) = (AtomicUsize::new(0), AtomicU64::new(0));
     let before = live_bytes();

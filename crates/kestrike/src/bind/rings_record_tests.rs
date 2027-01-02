@@ -25,7 +25,7 @@ use crate::bind::fixture::{
     Fixture, RELEASE, Slots, hold_ring, listened_behind_opens, make_fifo, ring_info,
     ring_info_listing,
 };
-use crate::bind::host::CHUNK;
+use crate::bind::host::{CHUNK, Host};
 use crate::bind::identity::ring_label;
 use crate::bind::reading_label_tests::printed;
 use crate::bind::walk::{RECORDS, Unanswered};
@@ -70,7 +70,7 @@ fn read(record: &[u8], wanted: &str) -> (Result<Option<()>, Unanswered>, Vec<Str
     let info = task.join("fdinfo/5");
     fs::write(&info, record).unwrap();
     let matches = |name: &str| name == wanted;
-    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+    let mut reader = Reader::new(Kernel::read(&fixture.host), &matches);
     let before = live_bytes();
     reset_peak();
     let read = reader.ring_names(&task, &info);
@@ -569,7 +569,7 @@ fn table(record: &str, release: &str) -> (Table, Vec<String>) {
     hold_ring(&fixture, "4242", 5, record);
     let info = fixture.host.proc.join("4242/fdinfo/5");
     let matches = |name: &str| name == "nvme1n1";
-    let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+    let mut reader = Reader::new(Kernel::read(&fixture.host), &matches);
     let read = reader.table(&info);
     let read = read.expect("premise: the fixture's record is read to its end");
     (read, reader.names.into_iter().collect())
@@ -1037,7 +1037,7 @@ fn the_eighth_interrupt_in_a_row_is_the_error_of_a_record_s_read() {
             let info = fixture.host.proc.join("4242/fdinfo/5");
             let record = fs::canonicalize(&info).unwrap();
             let matches = |name: &str| name == "nvme1n1";
-            let mut reader = Reader::new(Kernel::read(&fixture.host.proc), &matches);
+            let mut reader = Reader::new(Kernel::read(&fixture.host), &matches);
             let mut reads = 0;
             let read = listened_behind_opens(
                 || reader.table(&info),
@@ -1181,7 +1181,7 @@ fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
                 handed.borrow_mut().push(name.to_owned());
                 false
             };
-            let mut reader = Reader::new(Kernel::read(Path::new("/proc")), &matches);
+            let mut reader = Reader::new(Kernel::read(&Host::system()), &matches);
             let info = PathBuf::from(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
             let mut read = reader.ring_names(Path::new("/proc/self"), &info);
             for _ in 0..AGAIN {

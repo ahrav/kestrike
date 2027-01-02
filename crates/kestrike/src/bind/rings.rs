@@ -212,7 +212,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use super::host::{CHUNK, Host};
+use super::host::{ATTRIBUTE_BYTES, CHUNK, Host};
 use super::walk::{
     Directory, Listed, RECORDS, TASK_LINKS, Unanswered, WALKERS, closed, entry_guard,
     leader_start_tick, numbers_tasks_as_kcmp, settled, shares_leader_table, unlisted,
@@ -256,7 +256,9 @@ impl Host {
     /// placeholder included where the kernel prints one. The list can hold
     /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
-    /// [`Scan`]; an unreadable or unparsable release, and a release of
+    /// [`Scan`], through a file it [holds](Host::held) ahead of the mount
+    /// table's read, so the release is the kernel's own text; an unreadable
+    /// or unparsable release, one a mount covers, and a release of
     /// Linux 6.15 whose patch level does not read as above 0 or that names
     /// a release candidate, reads as one that prints the `UserFiles` count
     /// outside the ring's lock, as [`counts_under_lock`] states.
@@ -336,7 +338,7 @@ impl Host {
         matches: impl Fn(&str) -> bool + Sync,
         closing: bool,
     ) -> Result<Vec<String>, Unanswered> {
-        let kernel = Kernel::read(&self.proc);
+        let kernel = Kernel::read(self);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
         if closing {
@@ -856,11 +858,15 @@ pub(super) struct Kernel {
 }
 
 impl Kernel {
-    pub(super) fn read(proc: &Path) -> Self {
+    /// The facts of `host`'s kernel. The release is read as
+    /// [`Host::shown_text`] reads a file: held ahead of the mount table's
+    /// read and on the mount the table's judgment accepted.
+    pub(super) fn read(host: &Host) -> Self {
+        let release = host.proc.join("sys/kernel/osrelease");
         Self {
-            kcmp: numbers_tasks_as_kcmp(proc),
-            counts_under_lock: Host::read(&proc.join("sys/kernel/osrelease"))
-                .is_some_and(|release| counts_under_lock(&release)),
+            kcmp: numbers_tasks_as_kcmp(&host.proc),
+            counts_under_lock: (host.shown_text(&release, ATTRIBUTE_BYTES))
+                .is_ok_and(|release| counts_under_lock(&release)),
         }
     }
 }

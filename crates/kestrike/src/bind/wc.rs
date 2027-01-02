@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use super::host::Host;
+use super::host::{ATTRIBUTE_BYTES, Host};
 use super::identity::Mounts;
 use super::joined_threads::joined;
 
@@ -641,14 +641,17 @@ impl Host {
 
     /// Checks the running kernel's release and the digest of its `/boot`
     /// configuration file against `manifest`, then the VFIO interface and
-    /// backend. One read feeds each chunk to both the digest and the parse,
+    /// backend. The release is read through a file [held](Host::held)
+    /// ahead of the mount table's read, so a mount placed behind the
+    /// table's judgment does not supply it. One read feeds each chunk to both the digest and the parse,
     /// so the settings checked come from the bytes the digest covers.
     ///
     /// # Errors
     ///
     /// - `Kernel`: the release is unreadable or differs from the manifest's,
-    ///   a mount of the mount table [covers](Self::procfs_covered) the
-    ///   release, which then prints the mount's text, or the mount table
+    ///   a mount of the mount table [covers](Self::procfs_answering) the
+    ///   release or an object on the way to it stands on another mount than
+    ///   the one that table accepts, or the mount table
     ///   cannot be read or fails its check, or the configuration file is
     ///   unreadable or its digest differs.
     /// - `Interface` with the symbol: the configuration assigns
@@ -661,7 +664,7 @@ impl Host {
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.
     fn check_wc_kernel(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let printed = self.proc.join("sys/kernel/osrelease");
-        let release = (self.kernel_text(&printed)).ok_or_else(|| {
+        let release = (self.shown_text(&printed, ATTRIBUTE_BYTES).ok()).ok_or_else(|| {
             WcError::Kernel(KernelFault::ReleaseUnread {
                 approved: manifest.kernel.clone(),
             })

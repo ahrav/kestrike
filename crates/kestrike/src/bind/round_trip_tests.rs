@@ -1908,6 +1908,31 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
     );
 }
 
+/// The capture reads the IPv6 switch for new devices through a file it holds ahead of the mount table's read.
+/// A file put in the switch's place between the hold and the table's read, or between the verdict and the
+/// read, is not the one read: a route through an IPv6 gateway binds on the switch that stood, though the name
+/// reads as disabled for that stretch.
+#[test]
+fn a_file_put_in_the_ipv6_switch_s_place_behind_its_hold_is_not_the_one_the_capture_reads() {
+    use super::held_tie_tests::{Behind, Swap};
+    for behind in [Behind::Hold, Behind::Verdict] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let switch = (fixture.host.proc).join("sys/net/ipv6/conf/default/disable_ipv6");
+        let state = State::listed(format!("{PREFIX_ROUTE}{} \n", IPV6_GATEWAYS[0]));
+        install(&binder.kernel, &state, primary());
+        let swap = Swap::of(&switch, "1\n", behind);
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        assert!(
+            swap.ran(),
+            "the capture's read of the switch passed no hold and no verdict of a held read: nothing \
+             stood in its place behind {behind:?}"
+        );
+        drop(swap);
+        bound.expect("the bind read the switch through the file it held");
+    }
+}
+
 /// Release replays the addresses in listed order: `ip` lists a prefix's
 /// primary address before its secondaries, and the address assigned first
 /// becomes the primary, whichever is the lower number.

@@ -460,7 +460,7 @@ fn a_round_keeps_each_matching_name_once_and_no_other_name() {
     for fd in 5..10 {
         hold_ring(&fixture, "4242", fd, &info);
     }
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let mut kept = BTreeSet::new();
     let round = fixture.host.ring_round(
         kernel,
@@ -770,7 +770,7 @@ fn a_table_s_rings_change_numbers_in_every_pass() {
 #[test]
 fn a_ring_of_a_process_under_a_reused_id_is_read() {
     let fixture = Fixture::new(4096);
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let namespace = |name: &str| name == "nvme1n1";
     let (mut seen, mut kept) = (BTreeSet::new(), BTreeSet::new());
     fixture.thread_started(4242, 4242, 5);
@@ -803,7 +803,7 @@ fn a_ring_of_a_process_under_a_reused_id_is_read() {
 #[test]
 fn a_process_without_a_start_tick_under_an_id_listed_without_one_fails_the_pass() {
     let fixture = Fixture::new(4096);
-    let kernel = Kernel::read(&fixture.host.proc);
+    let kernel = Kernel::read(&fixture.host);
     let namespace = |name: &str| name == "nvme1n1";
     let round = |seen: &mut BTreeSet<_>| {
         let mut kept = BTreeSet::new();

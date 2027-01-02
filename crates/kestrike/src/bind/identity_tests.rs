@@ -2636,7 +2636,7 @@ fn a_ring_pass_beside_exiting_threads_completes() {
                 }
             });
         }
-        let kernel = Kernel::read(&fixture.host.proc);
+        let kernel = Kernel::read(&fixture.host);
         let every = |_: &str| true;
         let reads = || {
             let mut names = BTreeSet::new();
@@ -6278,7 +6278,7 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
             fs::write(marks.join("moved"), "").unwrap();
             seen
         });
-        let kernel = Kernel::read(&fixture.host.proc);
+        let kernel = Kernel::read(&fixture.host);
         let mut names = BTreeSet::new();
         let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();

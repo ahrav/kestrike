@@ -331,7 +331,9 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Census, Host, Kernel, MOUNT_TABLE_BYTES, Started, SysfsKernel, batch};
+use super::host::{
+    ATTRIBUTE_BYTES, Census, Host, Kernel, MOUNT_TABLE_BYTES, Started, SysfsKernel, batch,
+};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -2313,11 +2315,11 @@ impl Host {
         // the recorded route behind it, in an order no record holds. The kernel takes each gateway only
         // through a route release has replayed by then, and an IPv6 gateway only on a device with IPv6
         // enabled: one at the recorded MTU, which release restores before the routes, on a host whose new
-        // devices start with IPv6 enabled, as the returned device does.
+        // devices start with IPv6 enabled, as the returned device does. The switch is read through a file held
+        // ahead of the mount table's read, so a mount placed behind the table's judgment does not supply it.
         let ipv6_by_default = || {
-            self.kernel_text(&self.proc.join("sys/net/ipv6/conf/default/disable_ipv6"))
-                .as_deref()
-                == Some("0")
+            let switch = self.proc.join("sys/net/ipv6/conf/default/disable_ipv6");
+            self.shown_text(&switch, ATTRIBUTE_BYTES).ok().as_deref() == Some("0")
         };
         let reached = || {
             let reach = Reach::of(&admitted, &addresses, &host_routes, &rules);
