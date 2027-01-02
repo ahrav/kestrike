@@ -410,8 +410,17 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
             planted("another user"),
         ),
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
-            Slip::of(refused_type(&at, *kind), ruled)
+        StateDirFault::Untrusted(fault @ (PathFault::FileSystem(_) | PathFault::Proc)) => {
+            // The walk refuses a process file system as such, ahead of its type, and its cause stands where
+            // the type's cause stood.
+            let cause = match fault {
+                PathFault::FileSystem(kind) => refused_type(&at, *kind),
+                _ => format!(
+                    "{at} is an entry of a process file system, or is named at or below /proc, \
+                     where a path leads to another directory for another process"
+                ),
+            };
+            Slip::of(cause, ruled)
         }
         StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
@@ -442,13 +451,6 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         StateDirFault::Create(made) if made.kind() == io::ErrorKind::AlreadyExists => {
             Slip::of(format!("{at} exists and is no directory"), named)
         }
-        StateDirFault::Untrusted(PathFault::Proc) => Slip::of(
-            format!(
-                "{at} is an entry of a process file system, or is named at or below /proc, where \
-                 a path leads to another directory for another process"
-            ),
-            ruled,
-        ),
         StateDirFault::Untrusted(PathFault::Unread) | StateDirFault::Create(_) => None,
     }
 }
