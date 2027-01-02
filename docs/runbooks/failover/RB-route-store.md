@@ -102,10 +102,12 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   a start, issue it only where the `Log` branch's three conditions hold in full over the time from the start of the
   run that withdrew to this reading. With one of them open or failed, issue no start and leave the unit stopped.
   The start waits for two things more: the journal's `ClientWithdrawn` line of the run that withdrew, which has to read
-  `Log`, and the recorded answer of `{escalation_store}` to the record that you escalated. Keep that line in
+  `Log`, and the recorded answer of `{escalation_store}` to the record that you escalated, which has to confirm `Log`
+  for that run and permit this start. Keep that line in
   `{evidence_store}` once it is read, with its run's `InvocationID`: the kept line counts where the journal no longer
-  holds it. Where neither holds it, the same answer takes its place if it names the cause of the withdrawal, the table,
-  the last watermark that was read and the mounts of the watermark file. With no answer, or with no line and an answer
+  holds it. Where neither holds it, the same answer takes its place if it names, beside that confirmation and that
+  permission, the cause of the withdrawal, the table, the last watermark that was read and the mounts of the watermark
+  file. With no answer, with one that lacks the confirmation or the permission, or with no line and an answer
   that lacks one of the four, issue no start and leave the unit stopped. A
   lost or replaced watermark file, or a cause of the failed write that you cannot confirm, goes to the step that the
   `Log` branch names for it. Every other case goes to `{escalation_owner}` with the reason, the journal's line and the

@@ -952,19 +952,24 @@
   documented return skipped for an unknown disposition once the records identify the acting run and resolve that
   disposition, and a refused return, including a boot setting recorded as withheld. Count as well a return that R1's
   Rollback showed and referred to this step with no start, behind a `hold` line that reads `deactivating`: it is due
-  until this step records a checked start for it or names its refusal, and behind a named refusal it counts as a refused
-  return. Count as well a return whose `end`
-  line reads `returned` behind a start, while neither R1's evidence nor this step's holds the `opened, TableId` line of
-  that start's run with the recorded `TableId`: such an `end` line shows that the start was sent, and no table. A read
-  of that line from the journal, tied to that start as stated below, ends this case where it names that `TableId`. Each
-  stays outstanding until a
-  later checked start of this unit on this host is recorded for that run. A refusal does not establish a written
+  with the boot setting of that line until this step records a checked start for it or names its refusal, and behind a
+  named refusal it counts as a refused return. Count as well a return whose `end` line reads `returned` behind a start
+  where R1's evidence of that run holds the sentence that the run's `opened, TableId` line is owed, while neither that
+  evidence nor this step's holds that line with the recorded `TableId`: such an `end` line shows that the start was
+  sent, and no table. A read of that line from the journal, tied to that start as stated below, ends this case where it
+  names that `TableId`. Each stays outstanding until a later checked start of this unit on this host is recorded for
+  that run. A refusal does not establish a written
   `end`; a standing hold still blocks the start. A run shown to have written no `hold` made no act on the unit. An
   unread file stands as a hold. If the records cannot resolve a skipped return, including the prior state needed for
   it, leave the unit stopped, record what is unknown and escalate to `{escalation_owner}`; do not treat it as a
   cleared return. If the records show no such run, a unit under no hold takes this step by exit status without the
   table check. That sentence does not speak of a run whose checked start stands in the R1 Rollback's evidence alone: the
-  table is read for that run once more, as stated below. Keep each such line unchanged. A checked start has, in this
+  table is read for that run once more, as stated below. It does speak of a `returned` that an earlier revision of step
+  R1 wrote. Where R1's evidence of that run was read and holds neither the `opened, TableId` line nor a sentence that it
+  is owed, that return is not outstanding: the unit goes by its exit status without the table check for it, also where
+  its start stands in that evidence alone. Record that no table was shown for that start. For a skipped return, and for
+  a `returned` whose evidence is lost, the rules here on records that cannot resolve, show or identify a return hold as
+  they stand. Keep each such line unchanged. A checked start has, in this
   step's evidence or the R1 Rollback's
   evidence, the matching table reply for that skipped run and this unit on this host, the subsequent start time and
   that start's `status_schema=` or first status line. A matching reply without the corresponding start does not
@@ -987,18 +992,21 @@
   `TableId` identifies the table at the time of that read. The unit's lock does not hold the provider's name binding:
   a change between the reply and the service's own open at start is not seen by this check.
   The run's own line shows which table it opened. Tie the line to the start by the run's `InvocationID`. Directly ahead
-  of the start command take `date +%s`. Behind the command take the `InvocationID` from the Action's `systemctl show`
+  of the start command take the time and the journal's cursor, which `journalctl -n 0 --show-cursor --no-pager` prints
+  behind `-- cursor: `: an earlier run's `Started` line stands ahead of it, also one of the same second. Behind the
+  command take the `InvocationID` from the Action's `systemctl show`
   read of the unit: `systemctl is-active` prints none. Two reads of the service manager's records then find the run's
   `Started` line, and neither asks for an ending, since a run that goes on has none:
-  `journalctl _PID=1 UNIT=kestrike-reconciler.service --since=@<seconds> --no-pager -o short-iso-precise; echo "journal=$?"`,
+  `journalctl _PID=1 UNIT=kestrike-reconciler.service --after-cursor='<cursor>' --no-pager -o short-iso-precise; echo "journal=$?"`,
   and the same command with `INVOCATION_ID=<InvocationID>` behind the unit's name. Each counts only where it prints
   `journal=0` and a `Started` line. The first `Started` line of the first read has to be the one that the second read
   prints. Once the run has printed its first status line, ahead of which it prints its table,
   `{ journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager; echo "journal=$?"; } | grep -e '^journal=' -e 'opened, TableId'`
   prints the line of that run alone and the exit of `journalctl` behind it, and counts as a read only where it prints
   `journal=0`. Record both lines with the `InvocationID`. Where the line is missing or was not
-  read, where it cannot be tied to the start, and behind a build that prints none, the return stays outstanding: record
-  which of these it was and escalate to `{escalation_owner}`, as for an unread check. Where the line names another
+  read, where it cannot be tied to the start, as where no cursor was read, and behind a build that prints none, the
+  return stays outstanding: record which of these it was and escalate to `{escalation_owner}`, as for an unread check.
+  Where the line names another
   `TableId` than the recorded one, the return stays outstanding as well: record both and escalate to
   `{escalation_store}`, which rules on the running unit.
   If a usable reply names a different `TableId`, do not start; record the run, the recorded and returned IDs and the
@@ -1138,7 +1146,10 @@
     exit does not clear that exit: start only where the branches of both permit it. If R1 recorded a boot setting
     withheld on refusal, include that run
     in the table check while its return for this unit on this host is outstanding. For that return, keep the setting
-    deferred through the hold, table, other-reconciler and branch checks. If the saved setting is unknown, do not
+    deferred through the hold, table, other-reconciler and branch checks. The boot setting that R1's referral carries
+    for a unit whose `hold` line read `deactivating` is deferred in the same way, and this rule gives it back with the
+    start and not without it. Where a check or a branch refuses that start, record a refusal, with the setting still
+    withheld, and no return. If the saved setting is unknown, do not
     enable or start; record this and escalate to `{escalation_owner}`. A saved `disabled` stays disabled. Restore a
     saved `enabled` only for a start this Action permits, under the unit's lock, by R1's enable, sync and read-back of
     `enabled`. Then make the unit read below, with its required journal read, directly ahead of the start under that
@@ -1170,8 +1181,11 @@
     made. Give no second try. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
     escalate to `{escalation_owner}`. A command that has not returned has no exit status: record in its place the words
-    that it had not returned, with the time and the unit's reply to the Action's read. Call its job pending only where
-    that reply's `Job` shows the job, else unknown, and in neither case failed. Behind an exit 2, 4 or 126 that such a
+    that it had not returned, with the time. Its client can still hold the shell, so take the unit's reply to the
+    Action's read by a second call under `timeout 10`, from another shell there, with a time of its own, and beside it
+    the unit's row of `timeout 10 systemctl list-jobs --no-legend --full kestrike-reconciler.service`. Call the
+    command's job pending only where that reply's `Job` names the job of a row that reads `start`, or `restart` behind a
+    restart, else unknown, and in neither case failed. Behind an exit 2, 4 or 126 that such a
     reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
@@ -1708,9 +1722,10 @@
     finds the unit `inactive` or `failed`, the command does nothing and can still report success. It compares no
     `InvocationID`, and a unit that waits for its automatic restart is not stopped. Keep the unit's lock. Time the
     command and record its exit status, then at once read and time
-    `systemctl show --all -p ActiveState -p InvocationID kestrike-reconciler`, release the lock behind that read and
-    take one branch by its reply. A command that exited above 0, or that did not return in the time which the
-    paragraph on the restart of a running unit gives it, goes by that paragraph, whatever the reply reads. Another
+    `systemctl show --all -p ActiveState -p InvocationID -p Job kestrike-reconciler`, release the lock behind that read
+    and take one branch by its reply. A command that exited above 0, or that did not return in the time which the
+    paragraph on the restart of a running unit gives it, goes by that paragraph, whatever the reply reads, and for a
+    command that did not return the second call of the start rule makes this read. Another
     `InvocationID` than the selected one beside `active`: follow the Expected invariant, the Timeout and the Deviation
     for that invocation, which this command need not have started. The selected one beside `inactive` or `failed`: no
     restart was made. For that reply, for another nonempty `InvocationID` beside one of those two words and for a unit
@@ -2149,11 +2164,12 @@
   back. A removed name of the watermark file is taken again as a copy
   (`sudo cp -p {state_dir}/watermark <name>`), never as a link.
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a start subject to the
-  table check, the `InvocationID` of the run that it began with that run's `Started` line and its `opened, TableId`
-  line, or why one of them was not read; for the restart of a running unit, the command with its time, its exit status
-  and the reply behind it; for a start or a restart that had not returned at its limit, the words that say so in the
-  place of an exit status; for a repair, both persons and the error,
-  or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
+  table check, the cursor read ahead of it and the `InvocationID` of the run that it began with that run's `Started`
+  line and its `opened, TableId` line, or why one of them was not read; for a `returned` of an earlier revision of step
+  R1, that no table was shown for its start; for the restart of a running unit, the command with its time, its exit
+  status and the reply behind it; for a start or a restart that had not returned at its limit, the words that say so in
+  the place of an exit status, with the reply and the row of the second call and its time; for a repair, both persons
+  and the error, or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only

@@ -551,8 +551,11 @@
   in the copy: a start of it takes the directory's shard count. An unshown restore or a start that would change the
   cap clears no start: record that. Refer a pass that renamed a proposed file only after the shown restore, the
   releases and the record. Unless a hold stops it, refer every other stopped unit too, after the releases and the
-  record. Under a hold record the unit's exit status and the last lines of its ended run, or that they were not read,
-  and hand them to `{escalation_owner}` at once with the hold's lines. The referral follows once a locked read shows that
+  record. Under a hold record the unit's exit status and, of the last lines of its ended run, what
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry, or that they were
+  not read, and hand them to `{escalation_owner}` at once with the hold's lines. Of a `configuration file: ...` line
+  that it withholds, that is the opening words `configuration file:` and the label `diagnostic withheld` alone; the line
+  itself goes as that step rules. The referral follows once a locked read shows that
   the hold has ended. `{oncall}` of this pass makes that read, at the word of `{escalation_owner}` that the hold has
   ended or at this step's next read of the unit's holds, whichever comes first, and refers a unit that is still stopped
   with those readings to [RB-control-plane](RB-control-plane.md) step 3, which decides by that exit status.
