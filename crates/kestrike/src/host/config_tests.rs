@@ -1744,9 +1744,11 @@ fn a_file_under_a_directory_another_user_can_write_is_refused_with_that_path() {
     }
 }
 
-/// The loader reads the file of the directory its walk judged. An act at the walk's end renames the file's
-/// parent away and gives its name to another directory, which holds a file of the same name, owner and mode:
-/// a loader that named the file by its path behind the walk would return the planted directory's bytes.
+/// The loader reads the file of the directory its walk judged. An act behind the hold of the file's parent,
+/// where the kernel's answer for the parent's spelling and the walk's end are held to be one directory,
+/// renames the parent away and gives its name to another directory, which holds a file of the same name,
+/// owner and mode: a loader that named the file by its path behind the hold would return the planted
+/// directory's bytes.
 #[test]
 fn the_loader_reads_the_judged_parent() {
     let scratch = Scratch::new("owner-config");
@@ -1759,7 +1761,7 @@ fn the_loader_reads_the_judged_parent() {
     }
     let file = judged.join("owner.conf");
     assert_eq!(read(&file), Ok(b"judged\n".to_vec()), "the premise");
-    let swapped = crate::bind::ahead_of("walkEnd", {
+    let swapped = crate::bind::ahead_of("held", {
         let judged = judged.clone();
         move || {
             fs::rename(&judged, &aside).unwrap();
@@ -1774,6 +1776,96 @@ fn the_loader_reads_the_judged_parent() {
         "the premise: the act ran, so the file's path leads into the planted directory"
     );
     assert_eq!(loaded, Ok(b"judged\n".to_vec()));
+}
+
+/// The directory the loader holds is the one the kernel resolves the parent's spelling to. An act at the
+/// walk's end, ahead of the kernel's lookup, renames the file's parent away and gives its name to another
+/// directory, whose file of the same name is open to others: an open of the whole path refuses that file by
+/// its mode. A loader that took the lookup's success for the walk's directory would load the first
+/// directory's file, under a path that names a file the rules refuse.
+#[test]
+fn a_parent_that_the_kernel_resolves_to_another_directory_is_no_file_s() {
+    let scratch = Scratch::new("owner-config");
+    let [judged, planted, aside] = ["judged", "planted", "aside"].map(|name| scratch.path(name));
+    for (directory, text, mode) in [(&judged, "judged\n", 0o600), (&planted, "planted\n", 0o644)] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+        let file = directory.join("owner.conf");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let file = judged.join("owner.conf");
+    assert_eq!(read(&file), Ok(b"judged\n".to_vec()), "the premise");
+    let swapped = crate::bind::ahead_of("walkEnd", {
+        let judged = judged.clone();
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let loaded = read(&file);
+    drop(swapped);
+    assert_eq!(
+        (fs::read(&file).unwrap(), read(&file)),
+        (b"planted\n".to_vec(), Err(FileError::Mode)),
+        "the premise: the act ran, so the file's path leads to the planted directory's file, which the \
+         rules refuse"
+    );
+    assert_eq!(loaded, Err(FileError::Open));
+}
+
+/// A load holds no directory twice. Under a bound that leaves three descriptor numbers free, a plain private
+/// file loads, as it did when the loader opened the whole path. A loader that kept the walk's descriptor
+/// beside a duplicate of it would hold two for the parent and one for the file, and its open that reads
+/// would find no number free.
+#[test]
+fn a_load_under_a_bound_of_three_free_descriptors_reads_its_file() {
+    let id = "host::config::tests::a_load_under_a_bound_of_three_free_descriptors_reads_its_file";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let scratch = Scratch::new("owner-config");
+        let file = scratch.file("owner.conf", b"kept\n", 0o600);
+        let kept = Ok(b"kept\n".to_vec());
+        assert_eq!(read(&file), kept, "the premise: the file loads");
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is writable for one record.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+            0
+        );
+        let numbers = fs::read_dir("/proc/self/fd").unwrap();
+        let numbers = numbers.map(|entry| entry.unwrap().file_name());
+        let top = numbers
+            .filter_map(|number| number.to_str()?.parse::<i32>().ok())
+            .max()
+            .unwrap();
+        // An open takes the lowest free number, so once one answers a number above every descriptor that
+        // stood open, no number below it is free.
+        let mut filled: Vec<fs::File> = Vec::new();
+        while filled.last().is_none_or(|last| last.as_raw_fd() <= top) {
+            filled.push(fs::File::open("/dev/null").unwrap());
+        }
+        let last = filled.last().unwrap().as_raw_fd();
+        let bound = libc::rlimit {
+            rlim_cur: libc::rlim_t::try_from(last + 4).unwrap(),
+            ..limit
+        };
+        // SAFETY: `bound` is one initialized record; the lowered limit stays inside this one-case child.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &bound) }, 0);
+        let loaded = read(&file);
+        // SAFETY: `limit` is one initialized record.
+        let restored = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+        assert_eq!(restored, 0, "{}", io::Error::last_os_error());
+        assert_eq!(
+            loaded,
+            kept,
+            "with the numbers {}, {} and {} free",
+            last + 1,
+            last + 2,
+            last + 3
+        );
+    });
 }
 
 /// The kernel resolves the file's path once, as the open of the whole path did, and a path it declines is no

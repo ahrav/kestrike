@@ -125,6 +125,11 @@ thread_local! {
     /// A case scripts the errno of the calling thread's next [`HeldDirectory::exchange`]: the exchange fails with
     /// it ahead of its `renameat2` call, as on a file system that refuses `RENAME_EXCHANGE`.
     pub(crate) static EXCHANGE_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case scripts the errno of the calling thread's next [`HeldDirectory::make_directory`] of the name it
+    /// gives: that creation fails with it ahead of its `mkdirat` call, as on a file system that answers a
+    /// creation otherwise than the kernel's own lookup would.
+    pub(crate) static UNMADE: std::cell::RefCell<Option<(OsString, i32)>> =
+        const { std::cell::RefCell::new(None) };
     /// On the calling thread, the next successful `pin` call runs the action stored in `PINNED` once before returning.
     pub(crate) static PINNED: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
@@ -457,6 +462,12 @@ impl HeldDirectory {
     /// `make_directory` propagates the name-validation errors of [`component`] and the errors of `mkdirat`, including
     /// `AlreadyExists` when `name` identifies an entry of any type.
     pub(crate) fn make_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some((_, errno)) =
+            UNMADE.with_borrow_mut(|unmade| unmade.take_if(|(scripted, _)| *scripted == *name))
+        {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
         let name = component(name)?;
         // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
         // descriptor open through it.

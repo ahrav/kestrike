@@ -4395,8 +4395,9 @@ fn a_path_through_procfs_is_refused_at_proc() {
 }
 
 /// A preparation makes each missing level as an entry of the directory it judged and holds, so the level
-/// stands in the judged directory whatever its path names by then. An act at the end of the walk of the
-/// nearest existing ancestor renames that ancestor away and gives its name to another private directory: a
+/// stands in the judged directory whatever its path names by then. An act behind the hold of the nearest
+/// existing ancestor, where the kernel's answer for its spelling and the walk's end are held to be one
+/// directory, renames that ancestor away and gives its name to another private directory: a
 /// preparation that made the levels by their paths would make them in the planted directory. The path leads
 /// into the planted directory by then, where no state directory stands, so the preparation is refused.
 #[test]
@@ -4409,7 +4410,7 @@ fn a_preparation_makes_each_missing_level_below_the_directory_it_judged() {
         fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
     }
     let state = judged.join("missing").join("state");
-    let swapped = super::replay_control::ahead_of("walkEnd", {
+    let swapped = super::replay_control::ahead_of("held", {
         let (judged, aside) = (judged.clone(), aside.clone());
         move || {
             fs::rename(&judged, &aside).unwrap();
@@ -4431,7 +4432,8 @@ fn a_preparation_makes_each_missing_level_below_the_directory_it_judged() {
     );
 }
 
-/// The closing walk of a preparation ends at a directory. The act is the one of the case above, and the
+/// The closing walk of a preparation ends at a directory. The act is the one of the case above, behind the
+/// hold of the nearest existing ancestor, and the
 /// planted directory holds `missing/state` as a private regular file: the closing walk admits the file's
 /// owner and mode, and a preparation that dropped the entry's kind there would answer success over a state
 /// directory that is a file.
@@ -4446,7 +4448,7 @@ fn a_preparation_whose_path_ends_at_a_file_by_its_close_is_refused() {
     }
     record_at(planted.join("missing").join("state"), b"").unwrap();
     let state = judged.join("missing").join("state");
-    let swapped = super::replay_control::ahead_of("walkEnd", {
+    let swapped = super::replay_control::ahead_of("held", {
         let (judged, aside) = (judged.clone(), aside.clone());
         move || {
             fs::rename(&judged, &aside).unwrap();
@@ -4543,6 +4545,276 @@ fn a_level_the_kernel_would_not_make_fails_as_its_creation_does() {
         ),
         "(a preparation whose level became a dangling link, a making over that link, the link's target \
          stands afterwards)"
+    );
+}
+
+/// The entry a refused call names, the kind of its fault and the errno of the fault's cause.
+fn told(error: &io::Error) -> (std::path::PathBuf, &'static str, Option<i32>) {
+    use super::binder::{StateDirFault, StateDirRefusal};
+    let refusal = StateDirRefusal::of(error).expect("the error carries its refusal");
+    let (fault, errno) = match refusal.fault() {
+        StateDirFault::Create(made) => ("create", made.raw_os_error()),
+        StateDirFault::Unexamined(_, cause) => ("unexamined", cause.raw_os_error()),
+        StateDirFault::Untrusted(_) => ("untrusted", None),
+    };
+    (refusal.path().to_owned(), fault, errno)
+}
+
+/// A level is made in no directory that the kernel does not resolve the level's spelling to. Over
+/// `new/../n1/child`, with `new` missing and `n1` a link to a private directory, the lookups ahead of the
+/// first level stop at the missing `new`, so the kernel is asked of the base alone, and behind `new` the
+/// creation of `n1` finds the link standing. The stand-in answers as a mount that follows no link does: it
+/// declines each spelling through `n1` and resolves every other as it stands. A preparation that took the
+/// standing `n1` by its own walk, which reads the link's text itself, would make `child` in the link's
+/// target and refuse only at its close. The kernel's own creation by the path stops at `n1` with `EEXIST`,
+/// and the target holds no `child`; `new`, which stands ahead of the link, is made. In the twin, where the
+/// kernel follows the link, `child` is made in the target.
+#[test]
+fn a_level_is_made_in_no_directory_the_kernel_declines_to_reach() {
+    use super::binder::DECLINED;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("declined-detour");
+    let (base, target) = (scratch.path().join("base"), scratch.path().join("target"));
+    for directory in [&base, &target] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    symlink(&target, base.join("n1")).unwrap();
+    let through = base.join("new").join("..").join("n1");
+    let state = through.join("child");
+    DECLINED.set(vec![
+        (through.clone(), libc::ELOOP),
+        (state.clone(), libc::ELOOP),
+    ]);
+    let refused = prepare_state_dir(&state, euid());
+    DECLINED.take();
+    assert_eq!(
+        (
+            fs::read_dir(&target).unwrap().count(),
+            refused.map_err(|error| told(&error)),
+            base.join("new").is_dir(),
+        ),
+        (0, Err((through, "create", Some(libc::EEXIST))), true),
+        "(the entries of the link's target, the preparation, `new` stands afterwards)"
+    );
+    let followed = prepare_state_dir(&state, euid()).map_err(|error| error.to_string());
+    assert_eq!(
+        (followed, target.join("child").is_dir()),
+        (Ok(()), true),
+        "the twin: (the preparation, `child` stands in the link's target)"
+    );
+}
+
+/// A preparation closes at the directory it prepared. The act of the cases above runs behind the hold of the
+/// nearest existing ancestor, and the planted directory holds `missing/state` as a private directory that
+/// stands already: the levels are made in the held directory, and the closing walk and the kernel's lookup
+/// both end at the planted directory's `state`, which the call neither made nor took. A close that held the
+/// two ends together by their kind alone would answer success over it.
+#[test]
+fn a_preparation_closes_at_the_directory_it_prepared() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("closing-place");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    let stood = planted.join("missing").join("state");
+    for directory in [&judged, &planted, &planted.join("missing"), &stood] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let state = judged.join("missing").join("state");
+    let swapped = super::replay_control::ahead_of("held", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let prepared = prepare_state_dir(&state, euid());
+    drop(swapped);
+    assert!(
+        aside.is_dir() && state.is_dir(),
+        "the premise: the act ran, so the path ends at the planted directory's `state`"
+    );
+    assert_eq!(
+        (
+            aside.join("missing").join("state").is_dir(),
+            fs::read_dir(&state).unwrap().count(),
+            prepared.map_err(|error| told(&error)),
+        ),
+        (
+            true,
+            0,
+            Err((state.clone(), "unexamined", Some(libc::ESTALE)))
+        ),
+        "(the levels made in the held directory, the entries of the planted `state`, the preparation)"
+    );
+}
+
+/// An admission closes at the directory its walk judged. The walk ends at a private directory, and an act at
+/// its end, ahead of the kernel's lookup, renames the directory's parent away and gives its name to a
+/// directory that holds a directory of the same name: an admission that held the two ends together by their
+/// kind alone would admit a directory that no walk judged.
+#[test]
+fn an_admission_closes_at_the_directory_its_walk_judged() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("admit-place");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    let state = judged.join("state");
+    for directory in [&judged, &state, &planted, &planted.join("state")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let swapped = super::replay_control::ahead_of("walkEnd", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let admitted = super::binder::admit_state_dir(&state, euid());
+    drop(swapped);
+    assert!(
+        aside.join("state").is_dir() && state.is_dir(),
+        "the premise: the act ran, so the path ends at the planted directory's `state`"
+    );
+    assert_eq!(
+        admitted.map_err(|error| told(&error)),
+        Err((state.clone(), "unexamined", Some(libc::ESTALE)))
+    );
+}
+
+/// A relative path's level is made below the kernel's working directory or nowhere. The working directory
+/// holds `state`. The walk of a relative path starts from the text of the working directory, for which the
+/// stand-in answers the name of another private directory, which holds no `state`, as a directory mounted
+/// over the working directory's name gives it. The kernel's own creation of `state` finds it standing and
+/// makes nothing: a maker that made the level below the directory its walk started in would make `state`
+/// in the other directory and answer success. The second row prepares two missing levels, and makes none in
+/// the other directory.
+#[test]
+fn a_relative_level_is_made_in_no_other_directory_than_the_kernel_s() {
+    use super::binder::{WORKING, make_state_dir};
+    use std::ffi::OsString;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("covered");
+    let [working, cover] = ["working", "cover"].map(|name| scratch.path().join(name));
+    for directory in [&working, &cover, &working.join("state")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let names = |directory: &Path| {
+        let entries = fs::read_dir(directory).unwrap();
+        let mut names: Vec<OsString> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let owner = euid();
+    type Call = fn(&Path, u32) -> io::Result<()>;
+    let rows: [(&str, Call, &str); 2] = [
+        ("state", make_state_dir as Call, "a making of `state`"),
+        (
+            "new/state",
+            prepare_state_dir as Call,
+            "a preparation of `new/state`",
+        ),
+    ];
+    super::fixture::in_own_working_directory(|| {
+        std::env::set_current_dir(&working).unwrap();
+        for (relative, call, row) in rows {
+            WORKING.set(Some(cover.clone()));
+            let refused = call(Path::new(relative), owner);
+            WORKING.take();
+            assert_eq!(
+                (
+                    refused.map_err(|error| told(&error)),
+                    names(&working),
+                    names(&cover),
+                ),
+                (
+                    Err((".".into(), "unexamined", Some(libc::ESTALE))),
+                    vec![OsString::from("state")],
+                    Vec::new(),
+                ),
+                "{row}: (the call, the working directory's entries, the other directory's entries)"
+            );
+        }
+    });
+}
+
+/// A level that stands where a creation is asked is taken as the kernel's own creation by the path takes it,
+/// whatever the creation answers, and keeps the error of its inspection. The lookups find `kept` missing
+/// behind the missing `new`, and the creation of `kept` finds the directory standing. Each call of a
+/// preparation is failed in turn: a run whose failed call belongs to the walk of the standing `kept` is
+/// refused with that call's error, and a maker that answered the creation's `EEXIST` there would say that
+/// `kept` is no directory. The stand-in then answers the creation of `kept` with `EPERM`, as a file system
+/// may where a directory stands: the level is taken. Where no entry stands, the creation's error is the
+/// call's.
+#[test]
+fn a_standing_level_keeps_its_inspection_s_error_and_is_taken_whatever_its_creation_answers() {
+    use super::binder::{EIO_AFTER, make_state_dir};
+    use super::held_directory::UNMADE;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("standing-level");
+    let base = scratch.path().join("base");
+    let kept = base.join("kept");
+    for directory in [&base, &kept] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let level = base.join("new").join("..").join("kept");
+    let state = level.join("made");
+    let unmake = || {
+        for made in [kept.join("made"), base.join("new")] {
+            let _ = fs::remove_dir(made);
+        }
+    };
+    let mut named = 0;
+    for call in 0.. {
+        unmake();
+        EIO_AFTER.set(Some(call));
+        let prepared = prepare_state_dir(&state, euid());
+        if EIO_AFTER.take().is_some() {
+            prepared.expect("a run whose every call answers passes");
+            break;
+        }
+        let (at, fault, errno) = told(&prepared.expect_err("a run with a failed call is refused"));
+        assert_eq!(
+            (fault, errno),
+            ("unexamined", Some(libc::EIO)),
+            "call {call}, whose refusal names {at:?}"
+        );
+        named += usize::from(at == level);
+    }
+    assert!(
+        named > 1,
+        "{named} runs name the standing level: the run that failed its lookup, and each that failed a call \
+         of its walk"
+    );
+
+    type Call = fn(&Path, u32) -> io::Result<()>;
+    let rows: [(&Path, Call, &str); 2] = [
+        (kept.as_path(), make_state_dir as Call, "a making"),
+        (
+            level.as_path(),
+            prepare_state_dir as Call,
+            "a preparation through a detour",
+        ),
+    ];
+    for (path, call, row) in rows {
+        unmake();
+        UNMADE.set(Some(("kept".into(), libc::EPERM)));
+        let taken = call(path, euid());
+        assert_eq!(
+            (taken.map_err(|error| told(&error)), UNMADE.take()),
+            (Ok(()), None),
+            "{row}: (the call over a directory that stands, the creation left unasked)"
+        );
+    }
+    let absent = base.join("absent");
+    UNMADE.set(Some(("absent".into(), libc::EPERM)));
+    let refused = make_state_dir(&absent, euid());
+    assert_eq!(
+        (
+            refused.map_err(|error| told(&error)),
+            fs::symlink_metadata(&absent).is_ok()
+        ),
+        (Err((absent.clone(), "create", Some(libc::EPERM))), false),
+        "(a making where no entry stands, an entry stands afterwards)"
     );
 }
 

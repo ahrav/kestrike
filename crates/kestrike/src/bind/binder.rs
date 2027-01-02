@@ -1198,6 +1198,24 @@ thread_local! {
     /// The errno that the kernel's next resolution of a spelling behind the walk answers on this test thread,
     /// in the kernel's place. A mount that follows no link answers `ELOOP` for a spelling through a link.
     pub(crate) static UNFOLLOWED: Cell<Option<i32>> = const { Cell::new(None) };
+    /// The spellings that the kernel's resolution declines on this test thread, each with the errno it
+    /// answers, in the kernel's place. Every other spelling is resolved as it stands, so a case names each
+    /// spelling through one link, as a mount that follows no link declines them.
+    pub(crate) static DECLINED: RefCell<Vec<(PathBuf, i32)>> = const { RefCell::new(Vec::new()) };
+    /// The text that the walk of a relative path takes for the working directory on this test thread, in the
+    /// place of the kernel's answer: the name of a directory that covers the working directory's name, as a
+    /// mount over that name gives it.
+    pub(crate) static WORKING: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// The text of the working directory, from which the walk of a relative path starts. On a test thread with
+/// [`WORKING`] set, the stand-in answers in the kernel's place.
+fn working() -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(text) = WORKING.with_borrow(Clone::clone) {
+        return Ok(text);
+    }
+    std::env::current_dir()
 }
 
 /// What [`followed`] has the kernel do with a link at the end of its spelling.
@@ -1221,10 +1239,20 @@ pub(crate) fn followed(spelled: &Path, last: Last) -> io::Result<fs::Metadata> {
     if let Some(errno) = UNFOLLOWED.take() {
         return Err(io::Error::from_raw_os_error(errno));
     }
-    match last {
+    #[cfg(test)]
+    if let Some(errno) = DECLINED.with_borrow(|declined| {
+        let named = declined.iter().find(|(named, _)| named == spelled);
+        named.map(|(_, errno)| *errno)
+    }) {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    let reached = match last {
         Last::Followed => fs::metadata(spelled),
         Last::Unfollowed => fs::symlink_metadata(spelled),
-    }
+    }?;
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("held");
+    Ok(reached)
 }
 
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
@@ -1377,8 +1405,8 @@ fn judged_walk(
     pending.extend(trailing.then(|| (OsString::from("."), true)));
     pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
     if state_dir.is_relative() {
-        let start = examined(std::env::current_dir())
-            .map_err(|error| unexamined(PathFault::Unresolved, error))?;
+        let start =
+            examined(working()).map_err(|error| unexamined(PathFault::Unresolved, error))?;
         pending.extend(unfollowed(&start));
     }
     let count = spelled.len() + usize::from(trailing);
