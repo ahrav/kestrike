@@ -830,6 +830,7 @@ mod formats {
     //! bound and the command line bound, and writes each capture's verdict as it decides it. A report that
     //! cannot be written can end 2 behind the lines that were.
 
+    use std::collections::BTreeMap;
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
     use std::io::{self, BufWriter, Read, Write};
@@ -984,18 +985,46 @@ mod formats {
         printed: &[Entry],
         out: &mut dyn Write,
     ) -> io::Result<Vec<[u8; 32]>> {
+        verdicts_by(difference, listed, printed, out)
+    }
+
+    /// [`verdicts`] with `differ` as the comparison of a listed entry with a printed one, which it calls at
+    /// most twice for each printed entry and once more for each listed entry.
+    ///
+    /// A build is held first to the first listed entry of its digest, whose difference is the verdict where
+    /// the two differ. Where they hold equal rows, the build holds every family of the set with that
+    /// entry's rows, so a further listed entry of the digest holds other rows than the build exactly where
+    /// it holds other rows than the first entry. The first such entry in the file's order is found once for
+    /// the digest, and the build's verdict is its difference from that entry. The verdict is therefore
+    /// that of the first listed entry of the digest, in the file's order, that holds other rows than the
+    /// build, with no comparison of every listed entry of a digest with every printed entry of it.
+    fn verdicts_by(
+        mut differ: impl FnMut(&Entry, &Entry) -> Option<String>,
+        listed: &[Entry],
+        printed: &[Entry],
+        out: &mut dyn Write,
+    ) -> io::Result<Vec<[u8; 32]>> {
         if printed.is_empty() {
             out.write_all(b"absent: the printed file states no build\n")?;
         }
         let mut equal = Vec::new();
+        // For each digest whose first listed entry a build held the rows of: the first listed entry of
+        // that digest that holds other rows than the first, where one does.
+        let mut unequal: BTreeMap<[u8; 32], Option<&Entry>> = BTreeMap::new();
         for build in printed {
-            let named = |entry: &&Entry| entry.digest == build.digest;
-            let same: Vec<&Entry> = listed.iter().filter(named).collect();
+            let mut same = listed.iter().filter(|entry| entry.digest == build.digest);
             // The verdict other than `equal`, where the build has one.
-            let other = if same.is_empty() {
-                Some("absent".to_owned())
-            } else {
-                same.iter().find_map(|entry| difference(entry, build))
+            let other = match same.next() {
+                None => Some("absent".to_owned()),
+                Some(first) => differ(first, build).or_else(|| {
+                    let found = unequal.get(&build.digest).copied();
+                    let further = found.unwrap_or_else(|| {
+                        let found = same.find(|entry| differ(entry, first).is_some());
+                        unequal.insert(build.digest, found);
+                        found
+                    });
+                    further.and_then(|entry| differ(entry, build))
+                }),
             };
             if other.is_none() {
                 equal.push(build.digest);
@@ -1382,6 +1411,134 @@ mod formats {
                 // A diagnostic that cannot be written changes no exit status.
                 let _ = writeln!(io::stderr(), "kestrike-inspect: formats: {sentence}");
                 ExitCode::from(2)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        //! The calls `verdicts_by` makes of its comparison, counted by a comparison the cases hand it, and the
+        //! report it writes, held to the report of a comparison of each printed entry with every listed
+        //! entry of its digest, which the cases write out themselves.
+
+        use kestrike::failover::rollout::{Family, Versions};
+
+        use super::{Entry, difference, verdicts_by};
+
+        /// An entry of the digest whose every byte is `digest`, with a row of each family of the set at
+        /// version 1 and then each row of `further`, a name with its version.
+        fn entry(digest: u8, further: &[(&str, u32)]) -> Entry {
+            let known = Family::ALL.map(|family| (format!("{family:?}"), Versions::one(1)));
+            let further = further
+                .iter()
+                .map(|(name, version)| ((*name).to_owned(), Versions::one(*version)));
+            Entry {
+                digest: [digest; 32],
+                rows: known.into_iter().chain(further).collect(),
+            }
+        }
+
+        /// The report of `verdicts_by` over the two lists, with the count of its calls of the comparison.
+        fn reported(listed: &[Entry], printed: &[Entry]) -> (String, usize) {
+            let mut calls = 0;
+            let counted = |listed: &Entry, printed: &Entry| {
+                calls += 1;
+                difference(listed, printed)
+            };
+            let mut report = Vec::new();
+            verdicts_by(counted, listed, printed, &mut report).unwrap();
+            (String::from_utf8(report).unwrap(), calls)
+        }
+
+        /// The report that compares each printed entry with every listed entry of its digest, in the file's
+        /// order, and takes the first difference: the verdict the word states, with no entry passed over.
+        fn by_every_entry(listed: &[Entry], printed: &[Entry]) -> String {
+            let mut report = String::new();
+            for build in printed {
+                let mut same = listed.iter().filter(|entry| entry.digest == build.digest);
+                let verdict = match same.clone().next() {
+                    None => "absent".to_owned(),
+                    Some(_) => same
+                        .find_map(|entry| difference(entry, build))
+                        .unwrap_or_else(|| "equal".to_owned()),
+                };
+                report.push_str(&format!("{} {verdict}\n", build.digest_line()));
+            }
+            report
+        }
+
+        /// 64 listed entries and 64 printed entries of one digest, each with the same rows, read `equal` 64
+        /// times in at most 192 calls of the comparison: a `compare` that held every listed entry of a
+        /// digest to every printed entry of it would call it 4,096 times. With one listed entry of other
+        /// rows at the end of the 64, each printed entry gets that entry's difference, again in at most 192
+        /// calls.
+        #[test]
+        fn entries_of_one_digest_are_compared_in_at_most_three_calls_for_each_entry_of_a_side() {
+            let equal = vec![entry(0xaa, &[]); 64];
+            let (report, calls) = reported(&equal, &equal);
+            assert_eq!(report, by_every_entry(&equal, &equal));
+            assert_eq!(report.matches(" equal\n").count(), 64, "{report}");
+            assert!(calls <= 192, "{calls} calls for 64 equal entries a side");
+            let mut listed = equal.clone();
+            listed[63] = entry(0xaa, &[("Status", 1)]);
+            let (report, calls) = reported(&listed, &equal);
+            assert_eq!(report, by_every_entry(&listed, &equal));
+            assert_eq!(
+                report
+                    .matches(" differs family=Status held=listed\n")
+                    .count(),
+                64,
+                "{report}"
+            );
+            assert!(
+                calls <= 192,
+                "{calls} calls where the last listed entry differs"
+            );
+        }
+
+        /// The report is that of the comparison with every listed entry, over lists that hold entries of
+        /// one digest with the set's rows in another order, with a family beyond the set, in two orders of
+        /// two such families, with a family of the set taken out, and entries of a second digest between
+        /// them, each list as the listed side and as the printed side: the first listed entry of other
+        /// rows keeps its verdict wherever equal entries stand around it.
+        #[test]
+        fn the_report_is_that_of_a_comparison_with_every_listed_entry_of_the_digest() {
+            let whole = entry(0xaa, &[]);
+            let mut turned = whole.clone();
+            turned.rows.reverse();
+            let mut lacking = whole.clone();
+            lacking.rows.remove(3);
+            let entries = [
+                whole.clone(),
+                turned,
+                entry(0xaa, &[("Status", 1)]),
+                entry(0xaa, &[("Status", 2)]),
+                entry(0xaa, &[("Status", 1), ("Other", 1)]),
+                entry(0xaa, &[("Other", 1), ("Status", 1)]),
+                lacking,
+                entry(0xbb, &[]),
+                entry(0xbb, &[("Status", 1)]),
+                whole,
+            ];
+            let mut lists: Vec<Vec<Entry>> = vec![entries.to_vec()];
+            for skipped in 0..entries.len() {
+                let mut list = entries.to_vec();
+                list.remove(skipped);
+                lists.push(list.clone());
+                list.reverse();
+                lists.push(list);
+            }
+            for listed in &lists {
+                for printed in &lists {
+                    let (report, calls) = reported(listed, printed);
+                    assert_eq!(report, by_every_entry(listed, printed), "{listed:?}");
+                    assert!(
+                        calls <= 2 * printed.len() + listed.len(),
+                        "{calls} calls for {} listed and {} printed entries",
+                        listed.len(),
+                        printed.len()
+                    );
+                }
             }
         }
     }
