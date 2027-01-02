@@ -77,19 +77,15 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
-A takeover refusal reads `next = hold` in one case: the record of its last shard read broke a successor rule against
-the record its own write committed (`takeover::Next::Hold`, check `records` with the store class `successor`). The
-incarnation then ends held at the tenure of the takeover's own write and hands its host a final status with the
-diagnostic entry of that hold ([A restart held on a store error](#a-restart-held-on-a-store-error)). Every other
-takeover refusal reads `next = restart` if its check is `Check::Restart` or the refusal carries a recovery target.
-Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
+A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
+refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
 attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status of the
 wait's next role read carries that attempt's recovery part at the tenure of the nomination's target (`standing` in
 `host/recover.rs`) where that read returns `Standby`, `Unnamed` or `Retired`: a role read that fails publishes no
 new status, and one that returns `Restart` or `Fresh` ends the wait as a rerun (`Rerun::RoleChanged`) with no
 standby status. Where the publication sees three or more completed checks of the host-local record in a row refused, a recorded standby's status carries that refusal in the attempt's place, with check `local`, a null tenure and no count ([a host-local refusal](#a-record-read-failed-or-a-host-local-refusal)). The attempt counts toward `entries.recovery.attempts` if a later host report includes a
-tenure's owner entry or a final held entry (a held restart's or a held takeover's diagnostic entry or the entry from a
-held load's final status), in either case built from the same process's recovery status for this volume.
+tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
+status), in either case built from the same process's recovery status for this volume.
 
 A serving owner's entry carries three counts of its tenure beside `entries.tenure`: `entries.served`, the reads
 that completed; `entries.missed`, the answers of missing it sent; and `entries.evicted`, the objects that its
@@ -826,9 +822,12 @@ gate still holds, a rerun that bumps from the next `E` leaves the gate no releas
 of the gate made the reading of condition 6 before the committed bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 
-Three holds of this section name a record and no fault of the store, each with the class `successor` and next
-`hold`: kind `takeover` with check `records`, the lineage arm's check `recorded-holder`, and kind `restart` with
-check `records`. The first two are a sequence's own turn-down. The last shard
+Two holds of this section name a record and no fault of the store, each with the class `successor` and next
+`hold`: the lineage arm's check `recorded-holder`, and kind `restart` with check `records`. The first is the
+arm's own turn-down. The second is the start of the host behind a turn-down, a takeover's or the arm's. A
+takeover's own turn-down is no hold: a takeover ends in the restart or in the stop, so its refusal reads check
+`records`, class `successor` and next `restart`, and its incarnation ends as a rerun with no held entry. The
+last shard
 read of the sequence returned a record that breaks a successor rule against the record the sequence's own write
 committed: the ancestry's, the checkpoint's, the page count's or the page cap's rule, or the tenure's rule for a
 record that still names the sequence's own `(g, owner, E)` and active volume
@@ -837,7 +836,7 @@ record over the committed one. The sequence kept the committed record beside its
 of the log's name with `.turned` (TURN-DOWN-KEPT in `storage/store/watermark.rs`), and the host's next starts are
 held by it: the incarnation ends, the supervisor starts the next one, and that start is a restart that reads the
 shard record, finds it at the kept record's tenure and no successor of it, and ends held ahead of its device and its
-bump. That is the third hold, and it repeats at the supervisor's backoff with no write and no device command. The
+bump. That is the second hold, and it repeats at the supervisor's backoff with no write and no device command. The
 hold ends by itself, at the first start that reads a record which is a successor of the kept one again, or a record of
 a tenure above the kept one's: a higher generation, or the same generation with a higher `E`, which a flip or
 another host's takeover writes. A record at the kept `(g, E)` that names another owner or another active volume
@@ -846,7 +845,7 @@ holds as well, and a record of a tenure below the kept one is refused at the sta
 names the host its standby again, is refused the same way ahead of its compare-and-swap, with check `records`, the
 class `successor` or `regression` and next `stop`: the standby's wait goes on, and `hold-store` does not read that
 entry. No operator step releases the hold, and a new process, a later version
-of the stored item and the passing of time do not. Each of the three holds hands its host a final status
+of the stored item and the passing of time do not. Each of the two holds hands its host a final status
 (`held_status` in `host/recover.rs`), which the agent latches and the reports seal as the paragraph on the latch
 below states, so `hold-store` reads the entry of each, and an entry that is missing here shows
 nothing.

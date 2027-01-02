@@ -130,27 +130,28 @@ fn a_stale_takeover_stops() {
 
 /// A replay and a refusal naming a recovery tenure read `Restart`, as `Takeover::next` returns the restart for them,
 /// and a refusal before the compare-and-swap reads `Stop`. A refusal of the last read's record over a successor
-/// rule reads `Hold` at the own tenure, as `Takeover::next` returns it, with the store class `successor`, for
-/// every rule: the sequence kept the record its own write committed, and the host's next start is held by it.
+/// rule names the own tenure as its recovery tenure and reads `Restart` as every such refusal does, with the
+/// store class `successor`, for every rule: a takeover's next step is the restart or the stop and never a hold.
+/// The sequence kept the record its own write committed, and the restart that follows is held by it.
 ///
-/// A mapping that reads every refusal with a recovery tenure as `Restart` fails each row of the hold. One that
-/// holds only over the rules that no first read of a restart judges fails the tenure's, the namespace's and the
-/// identity's rows.
+/// A mapping that reads a refusal over a successor rule as `Hold` fails each row. One that holds only over the
+/// rules that no first read of a restart judges fails the ancestry's, the checkpoint's, the count's and the
+/// cap's rows.
 #[test]
 fn takeover_next_steps_follow_the_restart_rule() {
     use crate::failover::records::SuccessorRule as Rule;
     let target = Target::of(&takeover_tests::shard_record());
     let path = takeover_tests::takeover(target, c_host());
     let judged = [
-        (Rule::Ancestry, RecoveryNext::Hold),
-        (Rule::Checkpoint, RecoveryNext::Hold),
-        (Rule::Pages, RecoveryNext::Hold),
-        (Rule::PageCap, RecoveryNext::Hold),
-        (Rule::Tenure, RecoveryNext::Hold),
-        (Rule::Namespace, RecoveryNext::Hold),
-        (Rule::Identity, RecoveryNext::Hold),
+        Rule::Ancestry,
+        Rule::Checkpoint,
+        Rule::Pages,
+        Rule::PageCap,
+        Rule::Tenure,
+        Rule::Namespace,
+        Rule::Identity,
     ];
-    for (rule, expected) in judged {
+    for rule in judged {
         let refused = takeover::Refused {
             check: takeover::Check::Records(StoreError::Successor(rule)),
             recovery: Some(target),
@@ -158,13 +159,13 @@ fn takeover_next_steps_follow_the_restart_rule() {
         let reported = reported_refusal(RecoveryKind::Takeover, RecoveryRefusal::from(&refused));
         assert_eq!(
             (reported.next, reported.store),
-            (Some(expected), Some(StoreClass::Successor)),
+            (Some(RecoveryNext::Restart), Some(StoreClass::Successor)),
             "{rule:?}"
         );
-        let held = matches!(path.next(&refused), takeover::Next::Hold(own) if own == target);
-        assert_eq!(held, expected == RecoveryNext::Hold, "{rule:?}");
-        let restarts = matches!(path.next(&refused), takeover::Next::Restart(_));
-        assert_eq!(restarts, expected == RecoveryNext::Restart, "{rule:?}");
+        assert!(
+            matches!(path.next(&refused), takeover::Next::Restart(_)),
+            "{rule:?}"
+        );
     }
     let rows = [
         (takeover::Check::Restart, None, RecoveryNext::Restart),

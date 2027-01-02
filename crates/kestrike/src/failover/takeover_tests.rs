@@ -4837,12 +4837,13 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 /// own tenure, with one that counts one page where the compare-and-swap's record counts two and keeps every other
 /// member. The second page stands above its first version, with a fence of the predecessor's session and one
 /// entry that one write laid. The takeover refuses `Records` of `Successor(Pages)` with its own tenure as the recovery hint
-/// and holds there: no first read of a restart reads a page count, so the turn-down names no restart. It follows
+/// and names the same-host restart as its next step, as every refusal behind the compare-and-swap does: the
+/// takeover kept the committed record, and the restart is held by it (`starts_tests`). It follows
 /// Report #2 with no further command and leaves both pages with the bytes they were seeded with.
 ///
-/// A last read that judges the layout and the cap alone goes on to its fence over the replaced record. It fails
-/// the check's assertion, which then reads `Coverage` where the fence refuses the count, and the `expect_err`
-/// where the fence sizes its coverage from whatever count it is handed.
+/// A last read that judges the layout and the cap alone goes on to its fence over the replaced record, fences
+/// the one page it counts and completes: it fails the `expect_err`. A turn-down that ends in a hold fails the
+/// assertion of the next step.
 #[test]
 fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap() {
     use crate::failover::records::SuccessorRule;
@@ -4871,8 +4872,8 @@ fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap
         )
     );
     assert!(
-        matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
-        "the turn-down holds at C's own tenure and names no restart"
+        matches!(path.next(&refused), Next::Restart(_)),
+        "the turn-down names the same-host restart, which the kept record holds"
     );
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(
@@ -4887,15 +4888,16 @@ fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap
 /// checkpoint and its cut among them. The record the compare-and-swap committed holds the predecessor's suffix,
 /// which ends above that cut, and a successor keeps such a suffix. The takeover refuses `Records` of
 /// `Successor(Ancestry)` with its own tenure as the recovery hint, follows Report #2 with no further command and
-/// fences no page. The turn-down holds at that tenure and names no restart: a same-host restart has the record
-/// of its first read alone and compares no suffix with an earlier record, so one that started here would find
-/// its own pair holding, bump and complete over the record the takeover turned down, with a warm source that
-/// replays no suffix. Behind Report #2 the takeover's requests are its read of the volume record and one read of
-/// the shard record: the hold reads no warm source, reads the shard record no second time and writes nothing.
+/// fences no page. The turn-down names the same-host restart as its next step: a same-host restart has the
+/// record of its first read and the record that this takeover kept, and the kept record holds it ahead of its
+/// bump, where a restart with its first read alone would find its own pair holding, bump and complete over the
+/// record the takeover turned down, with a warm source that replays no suffix (`starts_tests`). Behind Report #2
+/// the takeover's requests are its read of the volume record and one read of the shard record: the turn-down
+/// reads no warm source, reads the shard record no second time and writes nothing to the store.
 ///
 /// A last read that judges the layout and the cap alone completes on the record, with a warm source that replays
-/// no suffix, and fails the `expect_err`. A turn-down that names the same-host restart as its next step fails the
-/// assertion of the hold. One that reads the shard record once more behind the record it turned down fails the
+/// no suffix, and fails the `expect_err`. A turn-down that ends in a hold fails the assertion of the next step.
+/// One that reads the shard record once more behind the record it turned down fails the
 /// assertion of the requests behind Report #2, which a look at the last request alone passes.
 #[test]
 fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_compare_and_swap() {
@@ -4937,8 +4939,8 @@ fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_c
         )
     );
     assert!(
-        matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
-        "the turn-down holds at C's own tenure and names no restart"
+        matches!(path.next(&refused), Next::Restart(_)),
+        "the turn-down names the same-host restart, which the kept record holds"
     );
     let sent = recorder.take();
     let reports = sent.iter().enumerate();
@@ -4968,8 +4970,8 @@ fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_c
 /// Report #2, at the takeover's own tenure, with one that keeps every member, appends one suffix of the
 /// takeover's own session and names no checkpoint. A successor that names no checkpoint keeps the ancestry it
 /// found or holds no suffix, so the takeover refuses `Records` of `Successor(Ancestry)` with its own tenure as
-/// the recovery hint, holds there with no restart named, follows Report #2 with no further command and fences no
-/// page.
+/// the recovery hint, names the same-host restart as its next step, follows Report #2 with no further command and
+/// fences no page.
 ///
 /// A last read that judges the layout and the cap alone completes cold on the record, which step 1 refuses where
 /// it reads it first, and fails the `expect_err`.
@@ -5003,8 +5005,8 @@ fn a_takeover_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind_its_co
         )
     );
     assert!(
-        matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
-        "the turn-down holds at C's own tenure and names no restart"
+        matches!(path.next(&refused), Next::Restart(_)),
+        "the turn-down names the same-host restart, which the kept record holds"
     );
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(
@@ -5087,11 +5089,11 @@ fn not_kept_the_restart_behind_a_takeover_over_a_lowered_page_count_completes_ov
 /// Report #2, at the takeover's own tenure, in single-reach form, with every member the form admits as the
 /// compare-and-swap wrote it, breaks the tenure's rule at an unchanged tenure: the takeover refuses `Records` of
 /// `Successor(Tenure)`, as it refuses every break, with the own tenure as the recovery hint, behind Report #2
-/// with no further command and no page fenced, and it holds there with no restart named.
+/// with no further command and no page fenced, and it names the same-host restart as its next step.
 ///
 /// A last read that compares the page count alone completes on the single-reach record and fails the
 /// `expect_err`. A mapping that reads the break as another tenure, `Superseded`, fails the check's assertion,
-/// and one that names the same-host restart as the next step fails the assertion of the hold.
+/// and a turn-down that ends in a hold fails the assertion of the next step.
 #[test]
 fn a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_swap() {
     use crate::failover::records::SuccessorRule;
@@ -5108,8 +5110,8 @@ fn a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_s
         )
     );
     assert!(
-        matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
-        "the turn-down holds at C's own tenure and names no restart"
+        matches!(path.next(&refused), Next::Restart(_)),
+        "the turn-down names the same-host restart, which the kept record holds"
     );
     assert_eq!(card.log, FULL, "no command after Report #2");
     assert_eq!(

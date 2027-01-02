@@ -73,8 +73,8 @@ fn taken_over(
 }
 
 /// C's takeover turned down at its last read over `replace` of the record its own write committed: it refuses
-/// `Records` of the successor rule `rule`, holds at its own tenure and names no restart. `invalidated` is
-/// [`taken_over`]'s.
+/// `Records` of the successor rule `rule` with its own tenure as the recovery tenure, so its next step is the
+/// same-host restart. `invalidated` is [`taken_over`]'s.
 fn turned_down(
     replace: fn(ShardRecord) -> ShardRecord,
     rule: SuccessorRule,
@@ -87,7 +87,10 @@ fn turned_down(
         (refused.check.clone(), refused.recovery),
         (Check::Records(StoreError::Successor(rule)), Some(own))
     );
-    assert_eq!(refused.held(), Some(own), "the turn-down holds");
+    assert!(
+        refused.restarts(),
+        "the turn-down names the same-host restart"
+    );
     assert_eq!(
         shard_now(&host.store),
         replace(committed()),

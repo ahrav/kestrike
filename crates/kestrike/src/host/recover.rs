@@ -1042,9 +1042,7 @@ pub struct Signals<'w, W, N, T> {
 ///   [`ServingAuthority::restarted`], when `fencer` releases its driver, and otherwise ends [`Exit::Held`] at the
 ///   new session's `(g, owner, E)` with the released device in the caller's custody. A refusal whose
 ///   [`Takeover::next`] is `Stop` issued no device command and returns to the wait, where a later witness starts
-///   another takeover; `Restart` ends the incarnation with [`Rerun::Takeover`], and `Hold` ends it [`Exit::Held`]
-///   at the takeover's own tenure with no further request (LAST-READ-JUDGED in `failover::takeover`). Each
-///   takeover the arm runs is one
+///   another takeover; `Restart` ends the incarnation with [`Rerun::Takeover`]. Each takeover the arm runs is one
 ///   attempt of `signals.recovery` (STATUS-FOLLOWS-SEQUENCE).
 ///   Once the volume record holds the takeover fence's mark of the shard record's owner
 ///   (`VolumeRecord::deposed`), the enrolled standby the shard record names starts [`Takeover::at_mark`] regardless
@@ -1379,13 +1377,6 @@ where
                             };
                             let cause = Cause::Takeover(refused.check.clone());
                             Some(Ok(Err((Exit::Rerun(rerun), Some((class, cause))))))
-                        }
-                        // LAST-READ-JUDGED: no restart of this incarnation follows a record that its first read
-                        // would not judge. The hold makes no further request and issues no device command.
-                        Next::Hold(recovery) => {
-                            let class = RecoveryRefusal::from(&refused);
-                            let cause = Cause::Takeover(refused.check.clone());
-                            Some(Ok(Err((Exit::Held { recovery }, Some((class, cause))))))
                         }
                     },
                     Some((_, Err(_))) => Some(Err(Exit::Rerun(Rerun::Unwound))),
