@@ -964,7 +964,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Response => \"external-response-observation\","},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "Kind::Invalidated => match self.admit_response(frame)", "digest": "883580fb22d07533cba39d55562d4a6a8e61ab08a589e717ffa4b50bace9150e"},
         {"path": "crates/kestrike/src/net/client.rs", "quote": "fn admit_response(&mut self, frame: &Authenticated<'_, '_>) -> Option<Admitted>", "digest": "07b0c67e3d593e35a4f2f5ae925923bc7370808f1c616dd4d83ed6745ab276fd"},
-        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn routed(&mut self) -> bool", "digest": "ef558b6f9e8955d462b5dc8a2cf409e2656349db2f0939168c8805b0a5d5f028"},
+        {"path": "crates/kestrike/src/net/client.rs", "quote": "fn routed(&mut self) -> bool", "digest": "6a29a654ce6aa352aae881211648399e85c4084f65d852a9e1e8dd2a5bd17bb4"},
         {"path": "crates/kestrike/src/net/session.rs", "quote": "pub fn admit(&mut self, frame: &Authenticated<'_, '_>) -> Result<Admitted, SessionReject>", "digest": "379b0dea5eddf9cca25a323d3e0936acd99846c8da8af87eb59c8d477c253ee5"},
         {"path": "crates/kestrike/src/net/session.rs", "quote": "fn admit_from(&mut self, peer: PeerId, header: &Header) -> Result<Admitted, SessionReject>", "digest": "d54748bb2421d660ec2cea1b9c7509ae3bbf61d2acd2c81d345eed86b1a38adc"},
         {"path": "crates/kestrike/src/net/session.rs", "quote": "fn record(&mut self, peer: PeerId, sequence: u64) -> Result<Admitted, SessionReject>", "digest": "bd03a125cdf8c3b9e4a7ff78157e7c92612bd1adcda2d958d1cbad92c76b85c7"},

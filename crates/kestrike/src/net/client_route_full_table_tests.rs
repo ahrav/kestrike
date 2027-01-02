@@ -222,6 +222,12 @@ fn arrive(routes: &ShardRoutes) -> Arrived {
 /// counted again in its held place would read three. The control: with nothing held, a HOLDER that names no tenure
 /// leaves no route and takes no place, the same frames give shards 11 and 12 the two places, and shard 7's HOLDER and
 /// READY are refused.
+///
+/// The hold marks its shard as a declared one and no frame does: the table reads shard 7 as declared from the claim
+/// on, ahead of its first route and behind it, and reads shard 11, whose route a frame gave its place, and shard 12,
+/// which has none, as undeclared, also behind the hold that the full table refused shard 12. A hold of a shard that
+/// a frame gave its place marks that place and leaves its route. A table that marks each place it gives reads shard
+/// 11 as declared behind its HOLDER, and one that marks at the claim alone reads it as undeclared behind its hold.
 #[test]
 fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
     let (declared, own) = (shard(7), tenure(1, 1, 1));
@@ -237,6 +243,7 @@ fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
         "the held place counts once, from the claim"
     );
     assert_eq!(routes.route(declared), None, "a held place holds no route");
+    assert!(routes.declares(declared), "the hold marks its shard");
     assert!(!routes.binds(declared, own), "a held place binds no tenure");
     let at = routes.slot(declared).expect("the held place has its slot");
     assert!(
@@ -270,6 +277,12 @@ fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
         (2, 6),
         "a refused hold changes nothing and is no refused frame"
     );
+    let marked = [7, 11, 12].map(|number| routes.declares(shard(number)));
+    assert_eq!(
+        marked,
+        [true, false, false],
+        "the marks of the held shard, of the one a frame placed and of the one with no place"
+    );
 
     let unheld = table(2);
     // A frame that leaves no route claims nothing: a HOLDER that names no tenure reaches a vacant place and the
@@ -295,4 +308,17 @@ fn a_place_held_ahead_of_its_frames_is_kept_for_its_shard_and_counted_once() {
         "with nothing held"
     );
     assert_eq!(unheld.route(declared), None);
+    // A later build that declares a shard a frame placed: the hold finds the place, marks it and leaves its route.
+    let placed = unheld.route(shard(11));
+    assert!(!unheld.declares(shard(11)), "a frame marked its place");
+    assert!(unheld.hold([shard(11)]), "a placed shard has its place");
+    assert_eq!(
+        (
+            unheld.declares(shard(11)),
+            unheld.route(shard(11)),
+            unheld.held()
+        ),
+        (true, placed, 2),
+        "the mark, the route and the places behind the hold of a placed shard"
+    );
 }

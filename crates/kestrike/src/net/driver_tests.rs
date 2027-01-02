@@ -646,14 +646,15 @@ impl OwnerSide<'_, '_> {
 
     /// Queues toward the driver a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The driver's client takes it in its next poll, whether or not the owner takes a turn.
     pub(crate) fn holder(&mut self, number: u32) {
-        self.net.borrow_mut().inject(0, &sealed_holder(number));
+        self.net.borrow_mut().inject(0, &sealed_holder(number).0);
     }
 }
 
-/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
-pub(crate) fn sealed_holder(number: u32) -> Vec<u8> {
+/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key, beside the tenure it names: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
+pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
     let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
-    sealed_holder_of(shard, super::client::route::tests::tenure(1, 1, 1))
+    let tenure = super::client::route::tests::tenure(1, 1, 1);
+    (sealed_holder_of(shard, tenure), tenure)
 }
 
 pub(crate) fn sealed_holder_of(shard: super::ownership::Shard, tenure: Tenure) -> Vec<u8> {
@@ -4197,6 +4198,28 @@ fn refusal_and_table(
     budget: &mut EngineBudget,
     stand: Stand,
 ) -> (Option<DriverError>, u8, [(usize, u64); 2]) {
+    let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
+    let mut spare = EngineBudget::new(1 << 20);
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap());
+    // Shards from 21 up, which no slot of a case declares, each bound by a READY ahead of the build.
+    for other in 0..stand.taken {
+        use super::client::route::tests::{SESSION, tenure};
+        let shard = super::ownership::Shard::new(21 + other).expect("a nonzero shard number");
+        assert!(routes.ready(shard, tenure(1, 1, 1), Some(SESSION)));
+    }
+    let table = Arc::clone(&routes);
+    let ahead = (table.held(), table.refused());
+    let (refused, drawn) = refusal_on(config, budget, stand, routes);
+    (refused, drawn, [ahead, (table.held(), table.refused())])
+}
+
+/// Builds a driver from `config` over a link and memory of its own on `stand` and over the shard route table `routes`, which a case can hand a second build, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew. The driver is dropped behind its build, and what its claim left in the table stays. A refused build left the budget as it was.
+fn refusal_on(
+    config: DriverConfig<'_>,
+    budget: &mut EngineBudget,
+    stand: Stand,
+    routes: Arc<ShardRoutes>,
+) -> (Option<DriverError>, u8) {
     let endpoints = stand.boards.unwrap_or(config.clients.len());
     let (packets, sourcing) = (
         test_arena(stand.buffers, 16384),
@@ -4214,16 +4237,6 @@ fn refusal_and_table(
             sources: sources(&sourcing, 4, &mut spare).unwrap(),
         })
         .collect();
-    let capacity = std::num::NonZeroU32::new(stand.routes).unwrap();
-    let routes = Arc::new(ShardRoutes::new(capacity, &mut spare).unwrap());
-    // Shards from 21 up, which no slot of a case declares, each bound by a READY ahead of the build.
-    for other in 0..stand.taken {
-        use super::client::route::tests::{SESSION, tenure};
-        let shard = super::ownership::Shard::new(21 + other).expect("a nonzero shard number");
-        assert!(routes.ready(shard, tenure(1, 1, 1), Some(SESSION)));
-    }
-    let table = Arc::clone(&routes);
-    let ahead = (table.held(), table.refused());
     let memory = DriverMemory {
         receive: &receive,
         endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
@@ -4243,7 +4256,7 @@ fn refusal_and_table(
     if let Some(refused) = refused {
         assert_eq!(*budget, before, "{refused:?} left the budget charged");
     }
-    (refused, drawn, [ahead, (table.held(), table.refused())])
+    (refused, drawn)
 }
 
 /// [`refusal_and_table`] without the table's counts.

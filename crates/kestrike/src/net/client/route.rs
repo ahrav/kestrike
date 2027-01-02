@@ -26,7 +26,7 @@
 //! - Authentication admits ownership frames, and none needs the session table's epoch and replay checks to raise a
 //!   route. Each raises the route to the tenures it names, and a repeated frame merges to the route it
 //!   already produced. The table merges each frame it is handed: which frames a client hands it is the client's rule,
-//!   and a client of the request driver hands it the frames of its slot's declared shard alone (`Client::declare`). A tenure below the high-water leaves the route, an equal `(g, a)` naming another host is a
+//!   and a client of the request driver hands it no frame of a shard that another slot declares (`Client::declare`), which it reads in the table's own mark (`ShardRoutes::declares`). A tenure below the high-water leaves the route, an equal `(g, a)` naming another host is a
 //!   Conflict, and a higher tenure becomes the candidate. An active-volume frame for its responder's own tenure raises
 //!   the route as a candidate. One that clears the serving or liveness bit also withdraws a binding to that tenure,
 //!   until a READY or an admitted response at that tenure binds it again, under WITHDRAWAL-NEEDS-SESSION on
@@ -47,10 +47,12 @@
 //!   held place holds the shard's word and no route, counts against the table's capacity from the claim, and is counted
 //!   once: the first route there adds nothing. Every reader reads it as a shard with no route, and every merge finds it
 //!   as it finds a vacant place of a table with room, so a hold makes up no tenure, lowers no high-water and passes no
-//!   admission by tenure. A place is never given back.
+//!   admission by tenure. A place is never given back. `hold` marks each place it names as a declared shard's, the
+//!   place it finds as the one it gives, and a place that a frame's first route took carries no mark, so
+//!   `ShardRoutes::declares` tells a shard that a slot declares from one that no slot declares. A mark is never cleared.
 
 use std::num::{NonZeroU32, NonZeroU64};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::failover::identity::Exhid;
@@ -161,6 +163,9 @@ const _: () = assert!(size_of::<Entry>() == 64);
 struct Slot {
     /// The shard, or 0 while the slot is vacant.
     shard: AtomicU32,
+    /// Set once a [`hold`](ShardRoutes::hold) named the slot's shard, which is then one that a slot of a build over the
+    /// table declares, and never cleared. It stands in the padding behind `shard`, so a slot keeps its size.
+    declared: AtomicBool,
     binding: Binding,
 }
 
@@ -372,7 +377,8 @@ impl ShardRoutes {
     /// stands. The shards of the list that have none are counted, each once, against the vacant places. Where they fit,
     /// each takes a vacant place, which holds the shard's word and no route and counts in [`held`](Self::held) from
     /// this call. Where they do not, none takes one: the call returns `false`, changes nothing and counts no refused
-    /// frame. The count and the claim run under the table's one lock, so no frame takes a place between them.
+    /// frame. The count and the claim run under the table's one lock, so no frame takes a place between them. The claim
+    /// marks the place of each shard of the list as a declared shard's, which [`declares`](Self::declares) reads.
     pub(crate) fn hold(&self, shards: impl IntoIterator<Item = Shard, IntoIter: Clone>) -> bool {
         let shards = shards.into_iter();
         let mut table = self.lock();
@@ -386,12 +392,25 @@ impl ShardRoutes {
             return false;
         }
         for shard in shards {
-            if let Err(at) = self.find(shard) {
+            let found = self.find(shard);
+            let (Ok(at) | Err(at)) = found;
+            // The mark goes ahead of the shard's word, by which a reader finds the place.
+            self.slots[at].declared.store(true, Ordering::Relaxed);
+            if found.is_err() {
                 table.held += 1;
                 self.slots[at].shard.store(shard.get(), Ordering::Relaxed);
             }
         }
         true
+    }
+
+    /// Whether a [`hold`](Self::hold) named `shard`, which is whether a slot of a build over this table declares it.
+    /// A place that a frame's first route took carries no mark, so the answer tells a declared shard from one that no
+    /// slot declares. The mark is read without the lock, as the slot's shard is: a caller on the thread of the build,
+    /// or on one started behind it, reads each mark of that build, and a caller on another thread that races a build
+    /// reads the mark or reads none, as a caller ahead of that build reads none.
+    pub(crate) fn declares(&self, shard: Shard) -> bool {
+        (self.find(shard)).is_ok_and(|at| self.slots[at].declared.load(Ordering::Relaxed))
     }
 
     /// Runs `step` on the shard's route and the binder of its latest binding admission under the table's lock, and

@@ -48,7 +48,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
     SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, rows_kept, sealed_holder, sealed_holder_of, sealed_invalidated,
+    refusal_on, refusal_over, rows_kept, sealed_holder, sealed_holder_of, sealed_invalidated,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -463,10 +463,11 @@ impl Owners<'_> {
         self.end(id, 4_000)
     }
 
-    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
-    fn holder(&mut self, endpoint: usize, number: u32) {
-        let datagram = sealed_holder(number);
+    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it, and returns the tenure it names. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
+    fn holder(&mut self, endpoint: usize, number: u32) -> crate::net::ownership::Tenure {
+        let (datagram, tenure) = sealed_holder(number);
         self.cells[endpoint].net.borrow_mut().inject(0, &datagram);
+        tenure
     }
 }
 
@@ -2423,12 +2424,13 @@ fn a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_se
     }
 }
 
-/// An endpoint that stands in the wrong slot. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 11, which no slot declares; the owners at endpoints 1 and 2 announce their slots' shards. Endpoint 0's row holds its slot's fault, the shard its READY named, and reads not admitted, beside an active session; the other two rows read admitted with no fault. Slot 0's put is offered to endpoint 0 in no frame and ends `Published` by endpoint 1, and slot 1's put by endpoint 2: the undeclared shard takes no place and no route of the table, which counts the two places that the build held of its five and refuses no frame, and every declared shard has its own. A client that hands the routes the READY of any shard gives the undeclared shard a third place.
+/// An endpoint that stands in the wrong slot. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 11, which no slot declares; the owners at endpoints 1 and 2 announce their slots' shards. Endpoint 0's row holds its slot's fault, the shard its READY named, and reads not admitted, beside an active session; the other two rows read admitted with no fault. Slot 0's put is offered to endpoint 0 in no frame and ends `Published` by endpoint 1, and slot 1's put by endpoint 2: the undeclared shard took a route of the table, which holds slots plus endpoints, and every declared shard still has its own. The route of shard 11 is bound to the tenure its owner was launched under. The declared owner then returns at endpoint 0, one attempt above the slot's serving tenure: a put that passes the faulted endpoint over opens a session with it anew, its READY of the declared shard ends the fault and raises the slot's route, and the slot's next put is `Published` by endpoint 0, shard 11 keeping its place and its route. A client that turns away the frames of every shard but its slot's own counts two places of the table's five.
 #[test]
 fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves()
  {
-    owners(0x5107, &a_pair_and_one(), 3, 3, |mut scene| {
-        scene.launch(0, (11, 1, 0));
+    owners(0x5107, &a_pair_and_one(), 3, 4, |mut scene| {
+        let undeclared = (11, 1, 0);
+        scene.launch(0, undeclared);
         scene.launch(1, (SHARDS[0], 1, 0));
         scene.launch(2, (SHARDS[1], 1, 0));
         scene.until(4_000, "every owner's READY", |scene| {
@@ -2452,8 +2454,34 @@ fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_d
             "the endpoint under its slot's fault was sent a request"
         );
         let table = (scene.routes.held(), scene.routes.capacity());
-        assert_eq!(table, (2, 5), "routes held, of the table's");
-        assert_eq!(scene.routes.route(shard(11)), None);
+        assert_eq!(table, (3, 5), "routes held, of the table's");
+        let taken = Some(HighWater::Bound(named(0, undeclared)));
+        assert_eq!(
+            scene.routes.route(shard(11)),
+            taken,
+            "the route of the undeclared shard, in its spare place"
+        );
+        assert_eq!(scene.routes.refused(), 0);
+        // The declared owner comes back at the endpoint that announced shard 11, one attempt above the slot's serving tenure. A put that passes the faulted endpoint over opens a session with it anew, its READY of the declared shard ends the fault and raises the slot's route, and the slot's next put is its own.
+        scene.kill(0);
+        let back = (SHARDS[0], 1, 1);
+        scene.launch(0, back);
+        let passed = scene.put(key(102), 1, b"passed");
+        assert_eq!(passed.outcome, Outcome::Published);
+        let bound = 2 * OPEN_US / ROUND_US;
+        scene.until(bound, "endpoint 0's READY of the declared shard", |scene| {
+            scene.serves(0)
+        });
+        assert_eq!(
+            scene.routes.route(shard(SHARDS[0])),
+            Some(HighWater::Bound(named(0, back))),
+            "the route of the declared shard behind its owner's return"
+        );
+        let put = scene.put(key(104), 1, b"returned");
+        assert_eq!((put.outcome, put.endpoint), (Outcome::Published, Some(0)));
+        let table = (scene.routes.held(), scene.routes.capacity());
+        assert_eq!(table, (3, 5), "a place was counted twice");
+        assert_eq!(scene.routes.route(shard(11)), taken);
         assert_eq!(scene.routes.refused(), 0);
     });
 }
@@ -3332,9 +3360,9 @@ fn an_endpoint_that_names_another_shard_again_keeps_its_fault_and_is_opened_once
     });
 }
 
-/// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, is announced by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals while no session is bound and no owner stands, which the client drops and counts unrouted. Either way the driver's client gives shard 11 no place and no route. A frame of no session then brings shard 11 to the table from outside the driver, as a client that no driver built hands it one, and it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault and reaches no route, and its put ends `OwnerUnavailable`. The table has refused no frame until a frame of no session brings shard 12 from outside, which the full table refuses a route. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place counts none behind the build and leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`. A client that hands the routes the frame of any shard gives shard 11 the spare place itself.
+/// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, reaches the table by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals that the client takes while no session is bound and no owner stands; it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault, the table refuses it a route, and its put ends `OwnerUnavailable`. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`.
 fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
-    use crate::failover::route::{FrameKind, HolderFrame};
+    use crate::failover::route::HighWater;
     let slot = [Slot {
         shard: shard(SHARDS[0]),
         endpoints: &[0],
@@ -3355,23 +3383,11 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
             );
         };
         let bound = 2 * OPEN_US / ROUND_US;
-        // A frame of no session that reaches the table from outside the driver, as a client that no driver built hands it one: a candidate of shard `number`. `None` where the full table refuses it a route.
-        let outside = |scene: &Owners<'_>, number: u32| {
-            let frame = HolderFrame {
-                tenure: crate::net::client::route::tests::tenure(1, 1, 1),
-                kind: FrameKind::Candidate,
-            };
-            scene.routes.observe(shard(number), frame)
-        };
         if holder {
-            let before = scene.driver.unrouted();
-            scene.holder(0, 11);
-            scene.round();
-            assert_eq!(
-                scene.driver.unrouted() - before,
-                1,
-                "the frames the round that took the HOLDER counted as unrouted"
-            );
+            let named = scene.holder(0, 11);
+            scene.until(8, "the client takes the HOLDER", |scene| {
+                scene.routes.route(shard(11)) == Some(HighWater::Candidate(named))
+            });
             assert_eq!(scene.rows()[0].session.activations, 0);
         } else {
             scene.launch(0, (11, 1, 0));
@@ -3381,15 +3397,6 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
             unserved(&mut scene, 100);
             scene.kill(0);
         }
-        assert_eq!(
-            (table(&scene), scene.routes.route(shard(11))),
-            ((1, 2), None),
-            "the driver's client gave shard 11 a place"
-        );
-        assert!(
-            outside(&scene, 11).is_some(),
-            "the table refused shard 11 its spare place"
-        );
         assert_eq!(table(&scene), (2, 2), "shard 11 took the spare place");
         scene.launch(0, (12, 1, 0));
         scene.until(bound, "the READY of shard 12", |scene| {
@@ -3397,16 +3404,6 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
         });
         unserved(&mut scene, 102);
         scene.kill(0);
-        assert_eq!(
-            scene.routes.refused(),
-            0,
-            "the driver's client handed the table a frame of shard 12"
-        );
-        assert_eq!(
-            outside(&scene, 12),
-            None,
-            "the full table gave shard 12 a route"
-        );
         scene.launch(0, (SHARDS[0], 1, 0));
         scene.until(bound, "the READY of the declared shard", |scene| {
             scene.serves(0)
@@ -3442,6 +3439,268 @@ fn an_endpoint_that_announces_two_undeclared_shards_and_then_its_slots_shard_ser
 #[test]
 fn a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_declared_shard_its_route() {
     the_declared_shard_behind_two_others(0x0B22, true);
+}
+
+/// Shard 11, which no slot of [`two_slots`] declares, at generation 1 behind no earlier attempt.
+const UNDECLARED: Tenured = (11, 1, 0);
+
+/// Starts an owner of shard 11 at endpoint 0 of [`two_slots`], whose slot declares shard 7, and returns the session its READY activates. The READY takes a spare place and binds the route of shard 11 to the tenure of the launch, and endpoint 0 holds its slot's fault under the shard it announced.
+fn a_session_of_shard_11_at_endpoint_0(scene: &mut Owners<'_>) -> Session {
+    scene.launch(0, UNDECLARED);
+    scene.until(4_000, "endpoint 0's READY", |scene| {
+        scene.rows()[0].session.active.is_some()
+    });
+    let row = scene.rows()[0];
+    assert_eq!((row.admitted, row.fault), (false, Some(shard(11))));
+    let active = row.session.active.expect("an active session");
+    assert_eq!(
+        scene.routes.route(shard(11)),
+        Some(HighWater::Bound(named(0, UNDECLARED))),
+        "the route of the undeclared shard behind its READY"
+    );
+    let client = scene.driver.client_of(0);
+    let epoch = client.session_epoch().expect("an active session");
+    (active.owner_nonce, client.boot_nonce(), epoch)
+}
+
+/// A session whose READY named a shard that no slot declares is admitted by that shard's route, as the session of any shard is. Slot 0 declares shard 7 and lists endpoint 0; slot 1 declares shard 9 and lists endpoint 1, whose owner serves. The owner at endpoint 0 announces shard 11: its READY takes a spare place and binds the route of shard 11 to its tenure, and endpoint 0 holds its slot's fault. An INVALIDATED of that session, which no request asked for, then comes in: the client takes it, no frame counts as unrouted, the driver, which holds no invalidate of it, counts one late result, slot 1 serves and endpoint 0 was sent no request. A client that turns away the frames of every shard but its slot's own gives shard 11 no route, drops the response and counts it unrouted.
+#[test]
+fn a_response_under_a_session_of_an_undeclared_shard_is_admitted_by_that_shards_route() {
+    owners(0x8266, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        let session = a_session_of_shard_11_at_endpoint_0(&mut scene);
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        assert_eq!(
+            counted,
+            (0, 1),
+            "the unrouted frames and the late results of the round that took the response"
+        );
+        the_declared_owner_serves(&mut scene, "beside a session of an undeclared shard");
+        assert!(
+            scene.cells[0].keys.is_empty(),
+            "the endpoint under its slot's fault was sent a request"
+        );
+    });
+}
+
+/// The admission of such a session ends where the shard's route binds a later tenure. The owner at endpoint 0 announces shard 11, and the owner at endpoint 1, whose slot declares shard 9, then announces shard 11 one attempt above it: the route of shard 11 is bound to endpoint 1's tenure, in the one place the shard took. An INVALIDATED of endpoint 0's session is then dropped and counted unrouted, with no late result, and both endpoints hold their slots' faults. A client that admits a session by its own READY alone, and not by the route's tenure, takes the frame.
+#[test]
+fn a_session_of_an_undeclared_shard_is_refused_once_its_route_binds_a_later_tenure() {
+    owners(0x8286, &two_slots(), 2, 2, |mut scene| {
+        let session = a_session_of_shard_11_at_endpoint_0(&mut scene);
+        let later = (11, 1, 1);
+        scene.launch(1, later);
+        scene.until(4_000, "endpoint 1's READY", |scene| {
+            scene.rows()[1].session.active.is_some()
+        });
+        assert_eq!(
+            scene.routes.route(shard(11)),
+            Some(HighWater::Bound(named(1, later))),
+            "the route of shard 11 behind a READY one attempt above"
+        );
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        assert_eq!(
+            counted,
+            (1, 0),
+            "the unrouted frames and the late results of the round that took the response"
+        );
+        let faults = scene.rows().iter().map(|row| row.fault).collect::<Vec<_>>();
+        assert_eq!(faults, [Some(shard(11)); 2]);
+        let table = (scene.routes.held(), scene.routes.capacity());
+        assert_eq!(table, (3, 4), "shard 11 holds one place");
+    });
+}
+
+/// The admission of such a session ends where the slot's own shard comes back at its endpoint. The owner at endpoint 0 announces shard 11; a put of slot 0 passes the faulted endpoint over, ends `OwnerUnavailable` and opens a session with it anew, and an owner of shard 7, which slot 0 declares, answers there. Its READY replaces the session of shard 11: an INVALIDATED of that former session is refused by the session table, so it counts as no unrouted frame and as no late result, the route of shard 7 is bound to the returned owner's tenure, the slot's next put is `Published` by endpoint 0, and shard 11 keeps its place and its route. A client that keeps the former session beside the new one takes the frame as a late result.
+#[test]
+fn a_session_of_an_undeclared_shard_ends_where_its_slots_own_shard_comes_back_at_its_endpoint() {
+    owners(0x8296, &two_slots(), 2, 2, |mut scene| {
+        let session = a_session_of_shard_11_at_endpoint_0(&mut scene);
+        let passed = scene.put(key(100), 1, b"passed");
+        assert_eq!(
+            (passed.outcome, passed.endpoint),
+            (Outcome::OwnerUnavailable, None)
+        );
+        scene.kill(0);
+        let own = (SHARDS[0], 1, 0);
+        scene.launch(0, own);
+        let bound = 2 * OPEN_US / ROUND_US;
+        scene.until(bound, "the READY of slot 0's shard", |scene| {
+            scene.serves(0)
+        });
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        assert_eq!(
+            counted,
+            (0, 0),
+            "the unrouted frames and the late results of the round that took the former session's response"
+        );
+        let routes = [SHARDS[0], 11].map(|number| scene.routes.route(shard(number)));
+        let expected =
+            [named(0, own), named(0, UNDECLARED)].map(|tenure| Some(HighWater::Bound(tenure)));
+        assert_eq!(
+            routes, expected,
+            "the routes of slot 0's shard and of shard 11"
+        );
+        let put = scene.put(key(102), 1, b"declared");
+        assert_eq!((put.outcome, put.endpoint), (Outcome::Published, Some(0)));
+        assert_eq!(scene.cells[0].keys, BTreeSet::from([key(102)]));
+    });
+}
+
+/// The admission of such a session ends where a later build over the same table declares its shard. The owner at endpoint 0 announces shard 11, and a second driver is then built over the scene's table with one slot that declares shard 11: its claim finds the shard's place, marks it and leaves the route as it stands. From that claim on shard 11 is another slot's shard for endpoint 0, whose slot declares shard 7. An INVALIDATED of its session is dropped and counted unrouted, with no late result; a HOLDER of shard 11 on its link, of another host one attempt above, is dropped and counted unrouted; and an owner of shard 11 that starts there one attempt above is answered, holds the slot's fault and raises nothing. The route of shard 11 stands throughout as the first READY bound it, in the place it took. A client that reads the claim at a READY alone takes the response, and the route then stays bound; one that reads it nowhere gives the HOLDER's tenure the route as a candidate.
+#[test]
+fn a_session_of_an_undeclared_shard_is_refused_once_a_later_build_over_the_table_declares_its_shard()
+ {
+    owners(0x82A6, &two_slots(), 2, 2, |mut scene| {
+        let session = a_session_of_shard_11_at_endpoint_0(&mut scene);
+        let standing = Some(HighWater::Bound(named(0, UNDECLARED)));
+        let read = |scene: &Owners<'_>| {
+            let (table, row) = (&scene.routes, scene.rows()[0]);
+            (table.route(shard(11)), table.held(), row.fault)
+        };
+        let expected = (standing, 3, Some(shard(11)));
+        let slot = [Slot {
+            shard: shard(11),
+            endpoints: &[0],
+        }];
+        let later = DriverConfig {
+            slots: &slot,
+            ..config()
+        };
+        let table = Arc::clone(&scene.routes);
+        let (refused, _) = refusal_on(later, &mut EngineBudget::new(1 << 24), STAND, table);
+        assert_eq!(refused, None, "the later build over the scene's table");
+        assert!(scene.routes.declares(shard(11)), "the later build's claim");
+        assert_eq!(read(&scene), expected, "behind the later build");
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        assert_eq!(
+            counted,
+            (1, 0),
+            "the unrouted frames and the late results of the round that took the response"
+        );
+        let before = scene.driver.unrouted();
+        let above = crate::net::client::route::tests::tenure(1, 2, 0x5A);
+        let holder = sealed_holder_of(shard(11), above);
+        scene.cells[0].net.borrow_mut().inject(0, &holder);
+        scene.round();
+        assert_eq!(
+            scene.driver.unrouted() - before,
+            1,
+            "the frames the round that took the HOLDER counted as unrouted"
+        );
+        assert_eq!(read(&scene), expected, "behind the HOLDER");
+        let passed = scene.put(key(100), 1, b"passed");
+        assert_eq!(
+            (passed.outcome, passed.endpoint),
+            (Outcome::OwnerUnavailable, None)
+        );
+        scene.kill(0);
+        let activations = scene.rows()[0].session.activations;
+        let again = (11, 1, 1);
+        scene.launch(0, again);
+        scene.until(
+            2 * OPEN_US / ROUND_US,
+            "the READY of shard 11 one attempt above",
+            |scene| scene.rows()[0].session.activations > activations,
+        );
+        let active = scene.rows()[0].session.active.map(|active| active.tenure);
+        assert_eq!(
+            active,
+            Some(named(0, again)),
+            "the premise: the READY names the later tenure"
+        );
+        assert_eq!(read(&scene), expected, "behind the READY one attempt above");
+    });
+}
+
+/// A declared shard keeps the place that the build held for it while it is dark and every spare place is taken, and serves where it comes back last. Slot 0 declares shard 7 and lists endpoint 0, slot 1 declares shard 9 and lists endpoint 1, over a table of four routes: the two places that the build held and two spare ones. No owner stands at endpoint 1. Owners of shards 11 and 12 announce themselves at endpoint 0 in turn: each READY takes a spare place and binds its shard's route, and the put behind it ends `OwnerUnavailable` by no endpoint. An owner of shard 13 then announces itself: the full table refuses it a route and counts the refusal, endpoint 0 holds its slot's fault as behind the other two, and the driver turns on. A HOLDER of shard 14 on endpoint 1's link, where no session is bound, is dropped and counted unrouted by the poll that takes it, and the table counts its refusal. The owner of slot 0's shard then starts at endpoint 0 and is admitted within twice the opening time, and slot 1's owner starts last: its READY finds the held place, the route of shard 9 is bound to its tenure, and its put, get and invalidate end by endpoint 1. Of the keys, no frame of a put that ended `OwnerUnavailable` stood on a link. A build that held no place for shard 9 leaves shards 11 and 12 the table's last two places, and slot 1's put ends `OwnerUnavailable`; a client that turns away the frames of every shard but its slot's own counts two places behind the READY of shard 11.
+#[test]
+fn a_dark_slots_declared_shard_keeps_its_place_behind_every_spare_one_and_serves_last() {
+    owners(0x8276, &two_slots(), 2, 5, |mut scene| {
+        let table = |scene: &Owners<'_>| (scene.routes.held(), scene.routes.capacity());
+        assert_eq!(table(&scene), (2, 4), "places held behind the build");
+        let verdict = |scene: &Owners<'_>| {
+            let row = scene.rows()[0];
+            (row.admitted, row.fault)
+        };
+        let unserved = |scene: &mut Owners<'_>, first: u8| {
+            let passed = scene.put(key(first), 1, b"undeclared");
+            assert_eq!(
+                (passed.outcome, passed.endpoint),
+                (Outcome::OwnerUnavailable, None),
+                "the put of key {first}"
+            );
+        };
+        let bound = 2 * OPEN_US / ROUND_US;
+        for (number, places, first) in [(11, 3, 100), (12, 4, 102)] {
+            let undeclared = (number, 1, 0);
+            scene.launch(0, undeclared);
+            scene.until(bound, "the READY of an undeclared shard", |scene| {
+                verdict(scene) == (false, Some(shard(number)))
+            });
+            assert_eq!(
+                (table(&scene), scene.routes.route(shard(number))),
+                ((places, 4), Some(HighWater::Bound(named(0, undeclared)))),
+                "shard {number} took a spare place"
+            );
+            unserved(&mut scene, first);
+            scene.kill(0);
+        }
+        assert_eq!(
+            scene.routes.refused(),
+            0,
+            "a frame refused ahead of shard 13"
+        );
+        scene.launch(0, (13, 1, 0));
+        scene.until(bound, "the READY of shard 13", |scene| {
+            verdict(scene) == (false, Some(shard(13)))
+        });
+        assert!(
+            scene.routes.refused() >= 1,
+            "the table refused shard 13 no frame"
+        );
+        assert_eq!(
+            (table(&scene), scene.routes.route(shard(13))),
+            ((4, 4), None),
+            "the full table gave shard 13 a place"
+        );
+        let before = (scene.driver.unrouted(), scene.routes.refused());
+        scene.holder(1, 14);
+        scene.round();
+        assert_eq!(
+            scene.driver.unrouted() - before.0,
+            1,
+            "the frames the round that took the HOLDER of shard 14 counted as unrouted"
+        );
+        assert!(
+            scene.routes.refused() > before.1,
+            "the table refused shard 14 no frame"
+        );
+        assert_eq!(
+            (table(&scene), scene.routes.route(shard(14))),
+            ((4, 4), None)
+        );
+        unserved(&mut scene, 104);
+        unserved(&mut scene, 101);
+        scene.kill(0);
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.until(bound, "the READY of slot 0's shard", |scene| {
+            scene.serves(0)
+        });
+        assert_eq!(verdict(&scene), (true, None));
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        the_declared_owner_serves(&mut scene, "behind four undeclared shards");
+        let put = scene.put(key(106), 1, b"declared");
+        assert_eq!((put.outcome, put.endpoint), (Outcome::Published, Some(0)));
+        assert_eq!(
+            (&scene.cells[0].keys, &scene.cells[1].keys),
+            (&BTreeSet::from([key(106)]), &BTreeSet::from([key(101)])),
+            "the keys each owner was asked"
+        );
+        assert_eq!(table(&scene), (4, 4), "a place was counted twice");
+    });
 }
 
 /// A faulted endpoint's openings hasten no one. Slot 0 lists endpoints 0 and 1: the owner at endpoint 0 announces shard 11 and holds the slot's fault, and no owner stands at endpoint 1. A get of the slot is submitted in every round, so endpoint 0's record leaves up once an opening time; the standby's record still counts its failed openings up to three and reads down behind them, as it does beside an owner that serves. A reset of the slot's other peers at each of those leavings would hold the standby's count below three and open it every other opening time for as long as the fault stands.
@@ -4015,6 +4274,49 @@ fn a_build_refused_at_its_claim_leaves_the_route_table_as_it_was() {
         behind, ahead,
         "a build refused at its claim held a place of the table"
     );
+}
+
+/// A build's claim marks each place it names as a declared shard's, the claim of a later build over a table that already stands among them, and no mark is lost. A READY of shard 21 holds a route in a table of eight ahead of any build, and the table reads no shard as declared. A first build declares shards 7 and 9 for its two endpoints: the table reads both as declared and shard 21, whose place a frame gave, as undeclared, and counts three places. A second build over the same table declares shard 9, under an endpoint of its own, and shard 21: it finds both places, so the table still counts three, reads shards 7, 9 and 21 as declared, and holds the route of shard 21 as the READY left it. A claim that marks only the places it gives leaves shard 21 undeclared behind the second build, and one that writes its own list over the standing marks loses shard 7's.
+#[test]
+fn a_later_builds_claim_marks_the_places_it_finds_and_loses_no_mark() {
+    use crate::net::client::route::tests::{SESSION, tenure};
+    let (stand, slots) = a_table_of_four_for_two_slots();
+    let capacity = std::num::NonZeroU32::new(8).unwrap();
+    let routes = Arc::new(ShardRoutes::new(capacity, &mut EngineBudget::new(1 << 20)).unwrap());
+    let placed = tenure(1, 1, 1);
+    assert!(routes.ready(shard(21), placed, Some(SESSION)));
+    let marks = |routes: &ShardRoutes| [7, 9, 21].map(|number| routes.declares(shard(number)));
+    assert_eq!(marks(&routes), [false; 3], "a mark ahead of any build");
+    let later = [
+        Slot {
+            shard: shard(9),
+            endpoints: &[0],
+        },
+        Slot {
+            shard: shard(21),
+            endpoints: &[1],
+        },
+    ];
+    let builds = [
+        (&slots, [true, true, false], "the first build"),
+        (&later, [true; 3], "the second build"),
+    ];
+    for (slots, marked, what) in builds {
+        let config = DriverConfig {
+            clients: &[client_config(0); 2],
+            slots,
+            key_function: key_number,
+            ..config()
+        };
+        let table = Arc::clone(&routes);
+        let (refused, _) = refusal_on(config, &mut EngineBudget::new(1 << 24), stand, table);
+        assert_eq!(refused, None, "{what}");
+        assert_eq!(
+            (marks(&routes), routes.held(), routes.route(shard(21))),
+            (marked, 3, Some(HighWater::Bound(placed))),
+            "the marks, the places and the route of shard 21 behind {what}"
+        );
+    }
 }
 
 /// A build that a client's own check or the nonce fill refuses leaves the route table as it was, since the claim is the build's last refusal. Over a table of four with no place taken, a build whose second client's window cap is zero is refused by that client's own check, and a build whose fill hands both clients one nonce is refused as `Nonce`: behind each the table holds no place. A claim ahead of the first client would leave the two declared shards' places held behind each refusal.

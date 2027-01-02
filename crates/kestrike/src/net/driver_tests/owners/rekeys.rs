@@ -385,18 +385,11 @@ fn committed(owners_first: bool) {
         }
         let from: BTreeSet<usize> = late.iter().map(|(at, _)| *at).collect();
         assert_eq!(from.len(), 3, "premise: a reply of every endpoint");
-        // The old key authenticates a HOLDER ahead of the commit. No slot declares shard 21, so the client turns the frame down at its declared shard, and the poll counts it unrouted, as it counts only a frame the key authenticated; the table holds no route of the shard.
-        let unrouted = scene.driver.unrouted();
-        scene.holder(1, 21);
-        scene.round();
-        assert_eq!(
-            (
-                scene.driver.unrouted() - unrouted,
-                scene.routes.route(shard(21))
-            ),
-            (1, None),
-            "the old key's HOLDER ahead of the commit"
-        );
+        // The old key's HOLDER is taken ahead of the commit, by the route it names.
+        let named = scene.holder(1, 21);
+        scene.until(8, "the client takes the HOLDER", |scene| {
+            scene.routes.route(shard(21)) == Some(HighWater::Candidate(named))
+        });
         idle(&mut scene, QUIET);
         let rekey_owners = |scene: &mut Owners<'_>| {
             for at in 0..3 {
@@ -418,6 +411,12 @@ fn committed(owners_first: bool) {
             let read = (row.session.state, row.session.active);
             assert_eq!(read, (SessionState::Idle, None), "client {at}");
         }
+        // A place is its shard's for the table's life and no session's: the commit ended every session, and the route that the HOLDER named ahead of it stands as it stood.
+        assert_eq!(
+            scene.routes.route(shard(21)),
+            Some(HighWater::Candidate(named)),
+            "the route of the HOLDER taken ahead of the commit"
+        );
         // THE ROWS' WORD: the commit wrote what each client's observer reads.
         let word = scene.driver.peers_changed();
         assert!(word, "a commit that sets no word");
@@ -428,12 +427,12 @@ fn committed(owners_first: bool) {
             cell.keys.clear();
         }
         if !owners_first {
-            // Behind the commit the old key authenticates nothing: the HOLDER of shard 23 is dropped ahead of the client's declared shard, so no poll of the gap counts an unrouted frame, and the table holds no route of the shard.
+            // Behind the commit the old key authenticates nothing: the HOLDER of shard 23 is dropped ahead of the shard routes, so no poll of the gap counts an unrouted frame, as a poll counts one that the full table refuses, and the table holds no route of the shard.
             let unrouted = scene.driver.unrouted();
             for (at, datagram) in &late {
                 scene.cells[*at].net.borrow_mut().inject(0, datagram);
             }
-            scene.holder(1, 23);
+            let _named = scene.holder(1, 23);
             let gap = scene.submit(key_of(0), Request::Get, &[], 400_000);
             assert_eq!(scene.end(gap, 4).outcome, Outcome::OwnerUnavailable);
             idle(&mut scene, 2 * OPEN_US / ROUND_US);
@@ -473,7 +472,7 @@ fn committed(owners_first: bool) {
     });
 }
 
-/// BEHIND A COMMIT THE OLD EPOCH IS GONE: every session ended, each frame toward an owner names the new key epoch and each HELLO its client's drawn nonce, and what arrives under the old one is rejected: a HOLDER of the kind the key authenticated ahead of the commit, which the poll then counted unrouted at the client's declared shard, is counted no more behind it and names no route, and the replies of an ended session open nothing. While the owners hold the old key a request ends `OwnerUnavailable` unsent; once they hold the new one each endpoint serves the object put under the old key and takes another.
+/// BEHIND A COMMIT THE OLD EPOCH IS GONE: every session ended, each frame toward an owner names the new key epoch and each HELLO its client's drawn nonce, and what arrives under the old one is rejected: a HOLDER of the kind the client took ahead of the commit names no route behind it, and the replies of an ended session open nothing. While the owners hold the old key a request ends `OwnerUnavailable` unsent; once they hold the new one each endpoint serves the object put under the old key and takes another. The route that the HOLDER taken ahead of the commit named stands behind the commit as it stood, beside clients that read no session, and no poll behind the commit counts the old key's HOLDER as unrouted.
 #[test]
 fn behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key() {
     committed(false);
