@@ -312,6 +312,113 @@ fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_
     assert_eq!(uploads_at_once(&one, 4), (vec![(258_048, 8)], 8));
 }
 
+/// One client puts a body of each of `lengths` bytes and reads it back. Returns the write and the read commands that
+/// each body took of the payload.
+fn commands_of<const N: usize>(config: &Config, lengths: [usize; N]) -> [(usize, usize); N] {
+    let plan = planned(config).expect("the configuration plans");
+    LIMITS.set(Some(config.limits));
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let payload = plan.layout().units * crate::storage::IO_UNIT as u64;
+    let object = vec![0xC3_u8; LARGE];
+    let mut commands = [(0, 0); N];
+    let (mut lane, mut upload, mut end, mut fetch) = (0, None, None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let Some(&len) = lengths.get(lane) else {
+            return;
+        };
+        for event in &round.control.capture().events {
+            match event {
+                Captured::Submitted {
+                    operation, device, ..
+                } if device.start() >= payload => match operation {
+                    Operation::Write => commands[lane].0 += 1,
+                    Operation::Read => commands[lane].1 += 1,
+                },
+                _ => {}
+            }
+        }
+        round.control.clear_capture();
+        let (client, key) = (&mut round.clients[0], object_key(lane as u8 + 1));
+        if end.is_none() {
+            end = put(client, &mut upload, (key, 0), &object[..len], round.now).0;
+        } else if let Some(got) = get(client, &mut fetch, key, round.now) {
+            assert!(
+                got == (Fetched::Complete, object[..len].to_vec()),
+                "{len} bytes"
+            );
+            assert_eq!(end, Some(UploadOutcome::Published), "{len} bytes");
+            (lane, upload, end, fetch) = (lane + 1, None, None, None);
+            round.stop.store(lane == N, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    commands
+}
+
+/// An operator counts a volume's commands by the lengths of the sizing page. By hand: a record is its body behind 108
+/// bytes, 4 for each 8,192 bytes of the body begun and 4 more, so bodies of 65,392, 130,896 and 196,400 bytes fill records
+/// of 65,536, 131,072 and 196,608, and each next one goes past that length. A count of one read a hit holds at the first
+/// rate alone.
+#[test]
+fn a_body_of_each_length_takes_the_commands_that_the_sizing_page_counts_at_the_stated_rates() {
+    let lengths = [
+        20_000, 65_392, 66_000, 130_896, 131_500, 196_400, 197_000, LARGE,
+    ];
+    let rows = [
+        (16_000, [(1, 1); 8]),
+        (
+            32_000,
+            [
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (1, 1),
+                (2, 2),
+                (2, 2),
+                (2, 2),
+                (2, 2),
+            ],
+        ),
+        (
+            64_000,
+            [
+                (1, 1),
+                (1, 1),
+                (1, 2),
+                (1, 2),
+                (3, 3),
+                (3, 3),
+                (4, 4),
+                (4, 4),
+            ],
+        ),
+        (
+            256_000,
+            [
+                (1, 1),
+                (1, 1),
+                (1, 2),
+                (1, 2),
+                (5, 3),
+                (6, 3),
+                (7, 7),
+                (8, 8),
+            ],
+        ),
+    ];
+    for (operations, counted) in rows {
+        let config = stated(operations, 4_194_304_000);
+        assert_eq!(
+            commands_of(&config, lengths),
+            counted,
+            "{operations} operations a second"
+        );
+    }
+}
+
 /// The hits of [`hits_at_nine_tenths`]: what was offered, the outcomes other than the whole object, the most hits
 /// open at once, and the bytes and the longest wait of the volume's commands.
 #[derive(Debug, Default)]

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -50,8 +50,12 @@
   `PutCore::reserve_status`). A PUT that meets that end first at its publication, one whose PREPARE lost its
   one try of the capture mutex or one behind whose grant the log filled, keeps its place with its bytes
   written: the report counts it once under `record_waits` and, while it waits, under `record_waiters`. It
-  publishes once the journal has room for its record, and where none came by its deadline it ends with
-  status 5 (`ObjectPressure`) as well, counted under `failed_publish` and `record_refused`. The
+  tries its publication again once the owner observes room for its record, and where the owner observed none
+  before it ended the wait, the PUT ends refused, counted under `failed_publish` and `record_refused`. The host's
+  report adds that count to `refused_journal` in `entries.put_refusals.journal`. Its status names the last
+  observed reason of the wait: 5 (`ObjectPressure`) for too little room, and 3 (`Contended`) for a required log
+  that had not opened. The end of a wait reads the log no further, so the log can have gained room or opened by
+  then. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
   denial withdraws the tenure (`Owner::cover_commit` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
@@ -1303,9 +1307,13 @@ ends the process `Rerun::Records` (`Rerun` in `host/exit.rs`). The next incarnat
 client over the watermark the log then holds, and where the log reloads that client starts admitted
 (`Client::open` in `storage/store/client.rs`). After a failed write the log holds each raised mark at its value
 from before the raise or at the raised one (`raise` in `storage/store/watermark.rs`), so that watermark can lack
-the raise the client did not record. A log whose file another writer cut or lengthened can hold a raised
-mark at neither value. The alarm shows a fault of the host's own log. It shows no change of the
-store, so it is no ground for the steps of [a store restore](#store-restore).
+the raise the client did not record. A log can hold a raised mark at neither value where another writer cut or
+lengthened its file, or where the file system ended a write call of the raise short and left a slot half written,
+as where a limit on the size of a file is lowered behind the log's open. The next start can refuse such a file. A
+start that refuses it writes nothing to it (`reload` in `storage/store/watermark.rs`), so a restart meets the same
+file again: restart nothing for a log that does not load, and escalate as
+[step L2](#step-l2-repair-the-hosts-watermark-log) states. The alarm shows a fault of the host's own log. It shows
+no change of the store, so it is no ground for the steps of [a store restore](#store-restore).
 
 ### Step L1: Read the withdrawal
 

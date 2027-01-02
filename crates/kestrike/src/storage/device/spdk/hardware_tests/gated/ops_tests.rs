@@ -801,8 +801,11 @@ fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
         fills: keys + refills,
         invalidations: 0,
     };
+    // Each act has a wait of 500 ms, and a pause of the owner's thread takes none of it under this clock.
+    let ticks = paced();
     let first = Run {
         pattern,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let (plant, log) = logged(lossy(Op::Get, 3));
@@ -2226,12 +2229,12 @@ fn an_invalidation_is_acknowledged_by_a_resend_and_by_the_first_send_answered_be
         let mut doubled = Doubled::new();
         let (plant, log) = logged(plant);
         let requests = [fill(9, 1, 0), invalidate(9, 1), get(9, 0)];
-        let (tenured, replies) = served(
-            (&mut rig, &mut doubled, &setup),
-            Run::of(1),
-            plant,
-            &requests,
-        );
+        let ticks = paced();
+        let run = Run {
+            ticks_ns: &ticks,
+            ..Run::of(1)
+        };
+        let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
         assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
         let seen = seen(&log);
         assert_eq!(
@@ -2300,12 +2303,14 @@ fn a_get_that_took_fragments_and_ended_short_of_complete_reads_error_with_no_byt
     let class = largest_class();
     let (plant, log) = logged(lossy(Op::Get, 3));
     let requests = [fill(10, 1, class), get(10, class)];
-    let (tenured, replies) = served(
-        (&mut rig, &mut doubled, &setup),
-        Run::of(1),
-        plant,
-        &requests,
-    );
+    // The client ends the get at its wait, and the wire cancels one that stands a backstop past it. This clock moves
+    // by a millisecond a reading at most, so a turn that comes late still meets the client's end first.
+    let ticks = paced();
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let seen = seen(&log);
     assert_eq!(
@@ -2324,9 +2329,14 @@ fn an_upload_that_ends_unknown_reads_error() {
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (plant, log) = logged(lossy(Op::Fill, 0));
+    let ticks = paced();
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(1),
+        run,
         plant,
         &[fill(8, 1, 0)],
     );

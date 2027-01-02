@@ -861,7 +861,7 @@ const WRITERS: [Writer; 33] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 40,
+        count: 42,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -896,6 +896,8 @@ const WRITERS: [Writer; 33] = [
             "wholeBehindDamage",
             "damagedTail",
             "appenderWrap",
+            "refillTombLanded",
+            "refillNeitherLanded",
             "handoffCutExact",
             "handoffCutDamageReported",
             "handoffLostDuringDrain",
@@ -925,7 +927,7 @@ const WRITERS: [Writer; 33] = [
     Writer {
         tool: "coverage_fixtures",
         style: Style::Record,
-        count: 17,
+        count: 21,
         recipes: &[
             "successorRefusesAckedFill",
             "successorRefusesAckedFillsOnBothPages",
@@ -944,6 +946,10 @@ const WRITERS: [Writer; 33] = [
             "fencedBeforeFirstFill",
             "heldEntriesShareOneWrite",
             "heldBesideAWriteLeavesWithTheNext",
+            "invalidateOverAConditionReread",
+            "invalidateOverARejectionReread",
+            "secondEntryBehindAnUnknownWrite",
+            "secondEntryAloneBehindAnUnknownWrite",
         ],
         model: "coverage",
         fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",
@@ -1021,7 +1027,7 @@ const WRITERS: [Writer; 33] = [
     Writer {
         tool: "displaced_fixtures",
         style: Style::Record,
-        count: 14,
+        count: 15,
         recipes: &[
             "room-at-the-late-success",
             "resend-beside-its-first-attempt",
@@ -1035,6 +1041,7 @@ const WRITERS: [Writer; 33] = [
             "granted-room-behind-the-bad-end-of-a-slot",
             "granted-room-over-an-earlier-tenure-s-place",
             "bound-and-roll",
+            "block-again-behind-a-takeover",
             "hole-ahead-of-a-whole-block",
             "hole-at-the-tail",
         ],
