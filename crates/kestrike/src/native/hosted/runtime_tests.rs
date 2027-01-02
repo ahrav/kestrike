@@ -263,6 +263,15 @@ impl Held<'_> {
         self.gate.step();
     }
 
+    /// `turns` turns of the polling thread on the held clock ([`turn`](Self::turn)) under one bound of the host's clock, as one [`Gate::passed`] holds a group of passes: [`PROMPT`] from ahead of the first turn, asked behind each turn, the last among them, so a group that ends past the bound fails as one that stands still does.
+    fn turns(&self, turns: u32) {
+        let began = Instant::now();
+        for _ in 0..turns {
+            self.turn();
+            assert!(began.elapsed() < PROMPT, "the polling thread turns");
+        }
+    }
+
     /// The completion of `ticket`'s request, read through a wait on the held clock. A waiter of its own thread waits for it at the held reading, and the polling thread makes no turn until that caller is parked on the ticket's entry ([`parked_waiter`]); the case then turns the polling thread until the waiter says that it read its completion.
     ///
     /// A WAKE AND NOT A TIMEOUT: the request's deadline stands [`FAR_US`] behind a held reading, and the timer counts a park on the host's clock, so a waiter that no publication woke stays parked that long. [`PROMPT`] is shorter, and it is counted here, outside the waiting thread, from a reading of the host's clock ahead of the park: a return inside it is a wake's. The bound is asked at each turn and once more where the waiter has returned.
@@ -4196,11 +4205,11 @@ fn keyed_get(plant: Option<Plant>) -> Keyed {
 
 /// One get over the link under `plant`, read behind `refusals` refused reports. The runtime is stopped behind the read, whether the read failed or not ([`probed`]).
 ///
-/// Two bounds of the host's clock stand over the get, and neither is the other's. The submission's bound is [`FAR_US`]: the get's deadline stands that far behind the read of the clock that forms it, and a host that stalls longer between that read and the table's taking of the get has the get refused `Invalid`, which fails the case at the submit. The progress bound is [`PROMPT`]: a wait on the polling thread that passes it, for a pass, for a refused report or for the stop, fails the case there, and so does the waiter's return below.
+/// Two bounds of the host's clock stand over the get, and neither is the other's. The submission's bound is [`FAR_US`]: the get's deadline stands that far behind the read of the clock that forms it, and a host that stalls longer between that read and the table's taking of the get has the get refused `Invalid`, which fails the case at the submit. The progress bound is [`PROMPT`]: a wait on the polling thread that passes it, for a pass, for a refused report or for the stop, fails the case there, and so does the waiter's return below. ONE BOUND A GROUP: the wait for the refused reports, the wait for the free entry and each group of turns stand under one reading of the host's clock each, asked also where the wait has succeeded, so a group of turns that each stay inside the bound and together pass it fails.
 ///
 /// With no report to refuse, the get is waited for to the driver's terminal, and the waiter's return is held to [`PROMPT`] by a reading of the host's clock of its own: a terminal whose publication woke no waiter is read at the get's deadline, past that bound. Behind the completion's drop the entry is free again inside the same bound, with the runtime still serving: the polling side reported the retirement and the table took it, which the stop's discharge would hide. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there, on the clock the gate holds.
 ///
-/// THE DROP, THEN FOUR TURNS, THEN THE COUNTS: the get's completion goes back to the table first, with the clock still held where the gate holds it; the polling thread then makes four turns, behind the deadline where the get ended there, each at a later reading ([`Held::turn`]); and the counts are read behind those. So a report the polling side makes behind the get's end, or behind the return of its completion, stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, whose completion is returned or whose deadline has passed, which a right polling side does not make.
+/// THE DROP, THEN FOUR TURNS, THEN THE COUNTS: the get's completion goes back to the table first, with the clock still held where the gate holds it; the polling thread then makes four turns, behind the deadline where the get ended there, each at a later reading and the four under one bound ([`Held::turns`]); and the counts are read behind those. So a report the polling side makes behind the get's end, or behind the return of its completion, stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, whose completion is returned or whose deadline has passed, which a right polling side does not make.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
@@ -4223,6 +4232,10 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
                 );
                 gate.passed(1);
             }
+            assert!(
+                began.elapsed() < PROMPT,
+                "the entry was read free inside the progress bound"
+            );
             gate.passed(4);
             (outcome, None)
         } else {
@@ -4230,9 +4243,7 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
             let outcome = expired.outcome();
             // THE DROP, THEN THE TURNS: the completion goes back to the table with the clock still held, and the four turns follow that return.
             drop(expired);
-            for _ in 0..4 {
-                held.turn();
-            }
+            held.turns(4);
             (outcome, Some(held))
         };
         Keyed {
@@ -4264,6 +4275,10 @@ fn expired_behind<'g>(
         assert!(began.elapsed() < PROMPT, "the polling side reports");
         gate.passed(1);
     }
+    assert!(
+        began.elapsed() < PROMPT,
+        "the polling side reported inside the progress bound"
+    );
     gate.passed(4);
     let ahead = handle.take(ticket);
     assert!(
@@ -4331,9 +4346,7 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
         assert_eq!(expired.decided_us(), expired.end_us());
         drop(expired);
         // The four turns behind the deadline follow the completion's return, and the counts follow them.
-        for _ in 0..4 {
-            held.turn();
-        }
+        held.turns(4);
         assert_eq!(runtime.refused_reports(), 1);
         assert_eq!(
             handle.counters().entries_in_use,
@@ -4348,10 +4361,12 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
                 "the runtime serves its other entries"
             );
         }
+        assert!(
+            began.elapsed() < PROMPT,
+            "the owner's answer came inside the progress bound"
+        );
         // The turns behind the last get retire it.
-        for _ in 0..8 {
-            held.turn();
-        }
+        held.turns(8);
         assert_eq!(
             handle.counters().entries_in_use,
             1,
