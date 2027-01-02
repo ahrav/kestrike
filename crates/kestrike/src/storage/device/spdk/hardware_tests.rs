@@ -138,8 +138,8 @@ use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, MappingsError, OwnerLock, SerialRule, identity_row};
 #[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep, Reserved,
-    Watchdog, registration_tests,
+    ArenaRegistration, Disarm, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationStep,
+    Reserved, Watchdog, registration_tests,
 };
 use crate::native::{PciAddress, Supervisor};
 use crate::storage::TickConfig;
@@ -394,7 +394,9 @@ struct Unready {
     /// that failed behind its proven disable. That stop's
     /// failure is of its own kind. The controller is disabled, and proven so, so no stop is unproven and
     /// nothing parks. It is no detach either: the controller can still be attached and the arena registered
-    /// for the process's life. A case that ends on a failure of this kind ends by the abort of
+    /// for the process's life. A deadline of a teardown that passed is of this kind as well: its supervisor was
+    /// asked to contain the host, and no later step of a case runs behind that request. A case that ends on a
+    /// failure of this kind ends by the abort of
     /// [`Unready::end`], so no later step of the case runs over what the failure kept.
     kept: bool,
 }
@@ -409,15 +411,17 @@ impl Unready {
     /// The failure `reason` of an attach that was refused and left no controller attached. `registration` is
     /// the one the attach was to lease from: it still holds the arena and counts in the environment, and a
     /// drop of it would keep both for the process's life, so it is undone here, under the teardown's own
-    /// watchdog. Where the undo ran to its end the failure is the attach's own and kept nothing. Where the
-    /// undo failed, the words hold both failures and the failure kept the arena registered.
+    /// watchdog. Where the undo ran to its end inside that watchdog's deadline the failure is the attach's own
+    /// and kept nothing. Where the undo failed, or its deadline passed ([`last_look`]), the words hold both
+    /// failures and the failure is kept.
     fn unattached(reason: String, registration: ArenaRegistration<'_>) -> Self {
         let undone = super::connect::unregistered(registration, super::connect::teardown_watchdog);
+        let undone = undone.and_then(|(watchdog, undone)| {
+            drop(undone);
+            last_look(watchdog)
+        });
         match undone {
-            Ok((watchdog, undone)) => {
-                drop((undone, watchdog));
-                Self::ended(reason)
-            }
+            Ok(()) => Self::ended(reason),
             Err(undo) => Self {
                 words: format!("{reason}; {undo}"),
                 kept: true,
@@ -517,22 +521,35 @@ fn proven_stop<N: Native>(
     stop_ended(super::connect::stop(disk, registration, patience))
 }
 
-/// What a shared proven stop returned, of a driver or of a table, as a case reads it.
+/// What a shared proven stop returned, of a driver or of a table, as a case reads it. The stop's watchdog
+/// bounds no later step of the case, so its work ends here, at its last look ([`last_look`]).
 ///
 /// # Errors
 ///
-/// As [`proven_stop`].
+/// As [`proven_stop`], and in the same words a stop that ran to its end behind its watchdog's deadline.
 #[cfg(test)]
 fn stop_ended(stopped: Result<Watchdog, String>) -> Result<(), Unready> {
-    match stopped {
-        Ok(watchdog) => {
-            drop(watchdog);
-            Ok(())
-        }
-        Err(teardown) => Err(Unready {
-            words: format!("behind the proven disable, {teardown}"),
-            kept: true,
-        }),
+    stopped.and_then(last_look).map_err(|teardown| Unready {
+        words: format!("behind the proven disable, {teardown}"),
+        kept: true,
+    })
+}
+
+/// The last look at `watchdog`, a stop's or a teardown's, where the work its deadline bounds has ended and no
+/// later step of the case runs under it: the final checkpoint, which reads the clock. A drop alone ends a
+/// deadline with no reading of the clock, so a deadline that passed with no decision of the watchdog's worker
+/// would read as kept. The watchdog is dropped here. Behind an expiry that drop waits for the supervisor's
+/// containment, which for a stop's own watchdog is a park, so such a stop returns from here only over a
+/// supervisor whose containment returns.
+///
+/// # Errors
+///
+/// In words: the deadline had passed, by this look's reading or by an earlier decision.
+#[cfg(test)]
+fn last_look(watchdog: Watchdog) -> Result<(), String> {
+    match watchdog.disarm() {
+        Disarm::Ended => Ok(()),
+        Disarm::Expired => Err("the teardown outlived its watchdog's deadline".to_owned()),
     }
 }
 

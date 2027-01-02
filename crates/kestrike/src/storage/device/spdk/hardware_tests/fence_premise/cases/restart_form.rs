@@ -14,8 +14,8 @@ use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::{Native, Spdk};
 use super::super::super::{
     AbortOnUnwind, Enrolled, PATIENCE, StopFailure, Unready, arena_on, cell::tools::hex,
-    check_stopped, enrolled, locked, restart_through_the_fencer, started, stop_outstanding,
-    stop_released,
+    check_stopped, enrolled, last_look, locked, restart_through_the_fencer, started,
+    stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -175,6 +175,9 @@ const LOST: &str =
 /// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
 /// consumes both of the driver's handles, with the controller attached or the arena registered for the
 /// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end.
+/// Each stop takes its watchdog's last look where it returned ([`last_look`]), since no later step of the trial
+/// runs under that watchdog: a stop that ran to its end behind its deadline returns that as its error, in the
+/// same place.
 pub(in super::super) fn ended<'a, N: Native>(
     side: &mut Side<'_>,
     (registration, mut table): (ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'_, N>>),
@@ -191,7 +194,7 @@ pub(in super::super) fn ended<'a, N: Native>(
     let (mut unclean, mut lost) = (None, false);
     let note = if tokens.is_empty() {
         // The table may still own a reservation command that passed its deadline, which the shared stop ends.
-        if let Err(error) = connect::stop_table(table, registration, STOP).map(drop) {
+        if let Err(error) = connect::stop_table(table, registration, STOP).and_then(last_look) {
             unclean = Some(format!("{failed}: {error}"));
         }
         "no write was outstanding at the stop".to_owned()
@@ -235,7 +238,7 @@ pub(in super::super) fn ended<'a, N: Native>(
         // The shared stop proves the disable, which the stop above wrote unless its first poll returned every
         // write, and returns what failed behind it as a value: an unwind here would end the case ahead of
         // the trial's line and the record's end.
-        if let Err(error) = connect::stop(disk, registration, STOP).map(drop) {
+        if let Err(error) = connect::stop(disk, registration, STOP).and_then(last_look) {
             unclean = Some(format!("{failed}: {error}"));
         }
         note
@@ -386,10 +389,11 @@ pub(in super::super) unsafe fn trials<'a, 'l, N: Native>(
     let mut retained = None;
     for number in 0..side.inputs.trials {
         let mut trial = Trial::new(number, side.inputs.region_of(number));
-        // The stop of the trial before's successor. Its error follows the proven disable and stands on this
+        // The stop of the trial before's successor, with its watchdog's last look: no later step runs under that
+        // watchdog. Its error follows the proven disable and stands on this
         // trial, which takes no step.
         if let Some((disk, registration)) = successor.take()
-            && let Err(error) = connect::stop(disk, registration, STOP)
+            && let Err(error) = connect::stop(disk, registration, STOP).and_then(last_look)
         {
             let stop =
                 "the successor of the trial before failed its stop behind its proven disable";

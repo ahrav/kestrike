@@ -40,8 +40,8 @@ use crate::native::{Environment, Supervisor, Watchdog, registration_tests};
 use crate::storage::device::sim::{Event, Fault, QuiesceMode, Stage};
 use crate::storage::device::spdk::disk_tests::Scripted;
 use crate::storage::device::spdk::hardware_tests::{
-    AbortOnUnwind, READS, StopFailure, WRITES, arena_on, census, check_stopped, masks,
-    script_disable, scripted, stop_outstanding, stop_over, witness,
+    AbortOnUnwind, READS, StopFailure, WRITES, arena_on, census, check_stopped, last_look, masks,
+    script_disable, scripted, stop_ended, stop_outstanding, stop_over, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -1547,4 +1547,46 @@ fn a_controllers_event_of_an_earlier_poll_of_the_stop_is_not_in_a_meeting_at_the
     let event = json!(format!("{:?}", status(0x07)));
     let earlier = |row: &&serde_json::Value| row[4] == json!("failed") && row[5] == event;
     assert_eq!(rows.iter().filter(earlier).count(), 1, "{rows:?}");
+}
+
+/// The last look at a stop's watchdog reads the clock, and a stop that ran to its end behind its deadline reads
+/// as a failure that is kept. Each watchdog stands on a scripted clock that crossed its deadline while its worker
+/// decided nothing, as where the deadline passes inside a stop's last native call. The last look latches that
+/// expiry and returns it, and the supervisor is asked to contain once. A stop that returned such a watchdog
+/// reads as a failure behind its proven disable, which is kept, and the supervisor is asked once more. The
+/// control is a watchdog whose clock did not cross: the look ends it clean, a stop that returned it reads as
+/// clean, and neither asks a containment. A drop in the look's place ends a crossed deadline with no reading
+/// of the clock: no failure is returned and no containment is asked.
+#[test]
+fn a_stops_watchdog_takes_a_last_look_that_reads_a_deadline_passed_with_no_decision() {
+    use crate::native::Asked;
+    use crate::native::watchdog_tests::scripted as on_a_scripted_clock;
+    let asked = Arc::new(Asked::default());
+    let crossed = || {
+        let (watchdog, clock) = on_a_scripted_clock(asked.clone());
+        clock.cross();
+        assert!(
+            !watchdog.expired(),
+            "the premise: the worker decided nothing"
+        );
+        watchdog
+    };
+    let expired = "the teardown outlived its watchdog's deadline";
+    assert_eq!(last_look(crossed()), Err(expired.to_owned()));
+    assert_eq!(asked.requests(), 1, "the look's expiry is contained");
+    let Err(stopped) = stop_ended(Ok(crossed())) else {
+        panic!("a stop that ran to its end behind its deadline is a failure");
+    };
+    let behind = "behind the proven disable, the teardown outlived its watchdog's deadline";
+    assert_eq!((stopped.words.as_str(), stopped.kept), (behind, true));
+    assert_eq!(asked.requests(), 2, "the stop's expiry is contained");
+    let (inside, _clock) = on_a_scripted_clock(asked.clone());
+    assert_eq!(last_look(inside), Ok(()));
+    let (inside, _clock) = on_a_scripted_clock(asked.clone());
+    assert!(stop_ended(Ok(inside)).is_ok());
+    assert_eq!(
+        asked.requests(),
+        2,
+        "a deadline that did not pass asks no containment"
+    );
 }
