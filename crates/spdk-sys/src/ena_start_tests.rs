@@ -118,7 +118,7 @@ const ROWS: [Row; 4] = [
 #[test]
 fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
     let out = crate::generators_tests::judged_output();
-    let dir = crate::generators_tests::scratch("ena-start");
+    let dir = crate::generators_tests::fresh("ena-start");
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);
     for row in ROWS {

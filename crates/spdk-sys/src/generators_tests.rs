@@ -30,25 +30,55 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The line ahead of the refusal where [`judged_output`] refuses. [`scratch`] and [`fresh`] refuse
+/// with the refusal alone, so the text of a failure tells which of them refused.
+const LOOK_REFUSED: &str = "stage: `judged_output` refused";
+
 /// `judged_output` is the resolved output directory of the build, from which a case reads what the
-/// build made and below which it writes where it takes no directory of [`scratch`]. The process's
-/// first call passes `OUT_DIR` to [`judgment`], and every call panics with a refusal of that
-/// judgment. [`scratch`] keeps a judgment of its own: a case that only reads the build's files can
-/// run long ahead of the process's first scratch directory, and a lineage that turned shared in
-/// between is refused there.
+/// build made and below which it writes where it takes no directory of [`scratch`] or [`fresh`].
+/// It is one call of [`looked`] with the process's cell and `OUT_DIR`.
 pub(crate) fn judged_output() -> &'static Path {
-    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    held(&JUDGED, Path::new(env!("OUT_DIR")))
+    static FIRST: OnceLock<PathBuf> = OnceLock::new();
+    looked(&FIRST, Path::new(env!("OUT_DIR")))
+}
+
+/// `looked` passes `root` to [`judgment`] at each call, so no caller rests on the answer of an
+/// earlier one, and returns the resolved root. The first root that passes stays in `first`.
+///
+/// # Panics
+///
+/// `looked` panics with the line [`LOOK_REFUSED`] and the refusal where [`judgment`] refuses, and
+/// with both paths where `root` resolves to another path than the one in `first`: a case would
+/// then read the build's objects from another directory than the one that it looked at first.
+fn looked<'f>(first: &'f OnceLock<PathBuf>, root: &Path) -> &'f Path {
+    let now = judgment(root).unwrap_or_else(|refusal| panic!("{LOOK_REFUSED}\n{refusal}"));
+    let first = first.get_or_init(|| now.clone());
+    assert!(
+        *first == now,
+        "the output directory {} resolved to {} at the first look and resolves to {} now",
+        root.display(),
+        first.display(),
+        now.display()
+    );
+    first
+}
+
+/// `fresh` is a new directory for `case` as [`scratch`] makes one, behind a judgment of this call
+/// alone. The cases whose output had a fixed name below `OUT_DIR` take it: a call of [`scratch`]
+/// there would settle that helper's one judgment ahead of the cases that are refused by it.
+pub(crate) fn fresh(case: &str) -> PathBuf {
+    scratch_under(&OnceLock::new(), Path::new(env!("OUT_DIR")), case)
 }
 
 /// `scratch` requests mode 0700 for a new directory for `case` in the resolved `OUT_DIR` and
-/// returns it: it is one call of [`scratch_under`] with a cell of its own and `OUT_DIR`. The
+/// returns it: it is one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The
 /// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
 /// call panics with a refusal that result holds, so no case takes a directory from this helper
 /// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
-/// helper or of [`judged_output`] stands under no judgment. This helper judges the output
-/// directory once a process: a directory whose owner or mode changes behind its first call is not
-/// judged again. `case` is one fragment of a file's name: [`made`] refuses one that holds `/`.
+/// helper, of [`fresh`] or of [`judged_output`] stands under no judgment. This helper judges the
+/// output directory once a process: a directory whose owner or mode changes while the process runs
+/// is not judged again by it. `case` is one fragment of a file's name: [`made`] refuses one that
+/// holds `/`.
 ///
 /// A case of this crate that takes a tree or a scratch directory therefore runs only where every
 /// directory from `/` to the resolved output directory belongs to the run's user or to root and
@@ -64,33 +94,28 @@ pub(crate) fn scratch(case: &str) -> PathBuf {
 
 /// `scratch_under` is the helper on the cell `judged` and the root `root`. The first call on a
 /// cell passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a
-/// resolved root. Every call hands [`made`] the root that the cell holds, so a later call on the
-/// same cell reads no root again. A case passes a cell of its own with a stand-in lineage.
+/// resolved root. Every call hands [`made`] what the cell holds, so a later call on the same cell
+/// reads no root again. A case passes a cell of its own with a stand-in lineage.
 fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: &str) -> PathBuf {
-    made(held(judged, root), case)
+    made(judged.get_or_init(|| judgment(root)), case)
 }
 
-/// `held` is the resolved root that the cell `judged` holds, behind the judgment of `root` where
-/// the cell is empty. It panics with the refusal where the cell holds one.
-fn held<'j>(judged: &'j OnceLock<Result<PathBuf, String>>, root: &Path) -> &'j Path {
-    match judged.get_or_init(|| judgment(root)) {
-        Ok(root) => root,
-        Err(refusal) => panic!("{refusal}"),
-    }
-}
-
-/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in `root`, a
-/// judged root, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
+/// that `judged` holds, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
 /// of a file's name.
 ///
 /// # Panics
 ///
-/// `made` panics, ahead of any directory, where `case` holds `/`: the lookup of the directory
-/// would then pass through a directory below the
+/// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
+/// `case` holds `/`: the lookup of the directory would then pass through a directory below the
 /// root that no judgment read, so the directory can lie elsewhere than in the root. It also
 /// panics where the directory cannot be made.
-fn made(root: &Path, case: &str) -> PathBuf {
+fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
+    let root = match judged {
+        Ok(root) => root,
+        Err(refusal) => panic!("{refusal}"),
+    };
     assert!(
         !case.contains('/'),
         "the scratch label {case:?} holds '/', so its directory would not lie in {} itself; pass \
@@ -461,6 +486,40 @@ fn a_root_that_is_gone_behind_the_walk_is_named_by_its_resolved_path() {
     fs::remove_dir_all(&tree).unwrap();
 }
 
+/// A call of [`looked`] rests on no earlier answer. Over a link to a private leaf the first look
+/// passes, the second refuses the leaf, which its group can write by then, and the third, over a
+/// link that now leads to another private leaf, ends with both paths.
+#[test]
+fn each_look_judges_the_output_directory_and_refuses_another_place_than_the_first_one() {
+    let [tree, _, _, leaf] = lineage("looks");
+    let (link, other) = (tree.join("link"), tree.join("other/leaf"));
+    symlink(&leaf, &link).unwrap();
+    let first = OnceLock::new();
+    let look = || {
+        let looked = std::panic::catch_unwind(|| looked(&first, &link).to_path_buf());
+        looked.map_err(|refusal| *refusal.downcast::<String>().unwrap())
+    };
+    assert_eq!(look(), Ok(leaf.clone()));
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o770)).unwrap();
+    let refused = format!(
+        "{LOOK_REFUSED}\nanother user owns or can write {:?}; build under a target directory of \
+         your own and a umask that clears 022",
+        [&leaf]
+    );
+    assert_eq!(look(), Err(refused));
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    let moved = format!(
+        "the output directory {} resolved to {} at the first look and resolves to {} now",
+        link.display(),
+        leaf.display(),
+        other.display()
+    );
+    assert_eq!(look(), Err(moved));
+    fs::remove_dir_all(&tree).unwrap();
+}
+
 /// The walk hands each directory's owner to [`shared`]. Judged as another user id than the
 /// process's, a private lineage is refused by the first directory, from `/` down, that neither
 /// that id nor root owns. Where every directory of the lineage is root's or that id's, as in a
@@ -526,6 +585,12 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
 /// with the kind of the body as its value.
 const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 
+/// The variable that names the file by which such a body turns `/`, as [`ANSWERED`] reads it.
+const SCRATCH_TURN: &str = "SPDK_SYS_SCRATCH_TURN";
+
+/// The line that such a body writes where its first helper passed, ahead of the turn.
+const PASSED: &str = "stage: the first helper passed";
+
 /// The full name of [`a_scratch_child_takes_a_directory_and_prints_it`].
 const CHILD_CASE: &str = "generators_tests::a_scratch_child_takes_a_directory_and_prints_it";
 
@@ -534,7 +599,9 @@ const CHILD_CASE: &str = "generators_tests::a_scratch_child_takes_a_directory_an
 /// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
 /// plus one, under `user` its owner is the answered user id, and under `root` its owner is 0 and
 /// it has the sticky bit and a write bit for
-/// others, as a shared temporary directory has. `fs::metadata` reads a status through the C
+/// others, as a shared temporary directory has. The text of the file that `SPDK_SYS_SCRATCH_TURN`
+/// names, where that file stands, takes the place of that variable, so a process can turn `/` by a
+/// write of the file. `fs::metadata` reads a status through the C
 /// library's `statx`, so a walk in a process under this library reads `/` as changed. The
 /// process needs a loader that takes `LD_PRELOAD` and a C library with a `statx` of its own, as
 /// glibc has from 2.28: the library calls the next `statx` and has no other read. `stx_uid` and
@@ -545,7 +612,9 @@ const CHILD_CASE: &str = "generators_tests::a_scratch_child_takes_a_directory_an
 /// `SPDK_SYS_SCRATCH_STARTS` names and then call the C library's. A start by another function of
 /// the C library leaves no line; the case of a child that is refused behind a compile and a run
 /// shows that the starts of `Command` leave one. A started program that keeps the environment and
-/// the working directory loads the library too, so the file then holds its starts as well.
+/// the working directory loads the library too, so the file then holds its starts as well. Its
+/// `getuid` makes the file that `SPDK_SYS_SCRATCH_LOADED` names, as the mark that a process runs
+/// under the library.
 const ANSWERED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::io::Write;
@@ -589,6 +658,7 @@ pub unsafe extern "C" fn execvp(program: *const c_char, args: *const *const c_ch
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn getuid() -> u32 {
+    std::fs::write(std::env::var_os("SPDK_SYS_SCRATCH_LOADED").unwrap(), "").unwrap();
     std::env::var("SPDK_SYS_SCRATCH_USER").unwrap().parse().unwrap()
 }
 #[unsafe(no_mangle)]
@@ -604,7 +674,9 @@ pub unsafe extern "C" fn statx(
         unsafe { std::mem::transmute(next) };
     let read = unsafe { next(dir, path, flags, mask, status) };
     if read == 0 && !path.is_null() && unsafe { CStr::from_ptr(path) }.to_bytes() == b"/" {
-        match std::env::var("SPDK_SYS_SCRATCH_SLASH").as_deref() {
+        let turned = std::env::var_os("SPDK_SYS_SCRATCH_TURN").unwrap();
+        let slash = std::env::var("SPDK_SYS_SCRATCH_SLASH");
+        match std::fs::read_to_string(turned).or(slash).as_deref() {
             Ok("group") => unsafe { *status.add(6) = getuid() + 1 },
             Ok("user") => unsafe { *status.add(5) = getuid() },
             Ok("root") => unsafe {
@@ -627,15 +699,20 @@ pub unsafe extern "C" fn statx(
 /// script does. Under `tree` and `warm` it makes that fixture of the cases on the install. Under
 /// `taken` directories with a file in each stand at the three names that [`made`] tries next, and
 /// an empty one at the fourth: the directory it then takes is empty and neither that one nor the
-/// first, and each of the three keeps its file. Under `turned` the process reads `/` as it stands
-/// through a call of [`judged_output`], and as the changed `/` of `root` from then on, and takes
-/// its first directory from [`scratch`]. Under `late` it compiles a program in its working
-/// directory and runs it ahead of its first call of [`judged_output`].
+/// first, and each of the three keeps its file.
+///
+/// The other bodies read `/` as it stands at first, and as the changed `/` of `root` once they
+/// have turned it. `look-look` turns it between two calls of [`judged_output`], `look-scratch`
+/// between such a call and its first of [`scratch`], and `fresh-scratch` between a directory of
+/// [`fresh`] and its first of [`scratch`]; each writes the line [`PASSED`] ahead of the turn.
+/// `late` compiles a program in a directory of [`scratch`], runs it, turns `/` and then calls
+/// [`judged_output`].
 #[test]
 fn a_scratch_child_takes_a_directory_and_prints_it() {
     let Some(kind) = std::env::var_os(SCRATCH_CHILD) else {
         return;
     };
+    let turn = || fs::write(std::env::var_os(SCRATCH_TURN).unwrap(), "root").unwrap();
     match kind.to_str() {
         Some("scratch") => {
             let dir = scratch("child");
@@ -646,18 +723,24 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
         Some("tree") => drop(crate::select_tests::Tree::new("child")),
         #[cfg(not(spdk_sys_asan))]
         Some("warm") => drop(crate::select_tests::Warm::new("child")),
-        Some("turned") => {
-            // SAFETY: the process runs this case alone, and its other thread, the harness's, waits
-            // for the case to end: no thread reads or writes the environment beside this call.
-            let slash = |read| unsafe { std::env::set_var("SPDK_SYS_SCRATCH_SLASH", read) };
-            slash("");
-            judged_output();
-            slash("root");
-            fs::remove_dir(scratch("child")).unwrap();
+        Some(kind @ ("look-look" | "look-scratch" | "fresh-scratch")) => {
+            match kind {
+                "fresh-scratch" => fs::remove_dir(fresh("child")).unwrap(),
+                _ => drop(judged_output()),
+            }
+            std::eprintln!("{PASSED}");
+            turn();
+            match kind {
+                "look-look" => drop(judged_output()),
+                _ => fs::remove_dir(scratch("child")).unwrap(),
+            }
         }
         Some("late") => {
-            let late = built(Path::new("."), "bin", "late", "fn main() {}");
+            let dir = scratch("child");
+            let late = built(&dir, "bin", "late", "fn main() {}");
             assert!(Command::new(late).status().unwrap().success());
+            fs::remove_dir_all(&dir).unwrap();
+            turn();
             judged_output();
         }
         Some("taken") => {
@@ -694,7 +777,8 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
 /// [`ANSWERED`] that `dir` holds: the child reads `id` as its real user id and `/` as `slash`
 /// names it, [`SCRATCH_CHILD`] is `kind`, and the library notes each start of a program in the file
 /// `starts` of `dir`. Returns the child's process id, whether the run passed and what it wrote,
-/// standard output ahead of standard error.
+/// standard output ahead of standard error. It panics where no judgment ran in the child under the
+/// library, as in a run of no case.
 fn answered_child(dir: &Path, case: &str, kind: &str, id: u32, slash: &str) -> (u32, bool, String) {
     use std::process::Stdio;
     let child = Command::new(std::env::current_exe().unwrap())
@@ -705,6 +789,8 @@ fn answered_child(dir: &Path, case: &str, kind: &str, id: u32, slash: &str) -> (
         .env("SPDK_SYS_SCRATCH_USER", id.to_string())
         .env("SPDK_SYS_SCRATCH_SLASH", slash)
         .env("SPDK_SYS_SCRATCH_STARTS", dir.join("starts"))
+        .env("SPDK_SYS_SCRATCH_LOADED", dir.join("loaded"))
+        .env(SCRATCH_TURN, dir.join("turn"))
         .env("LD_PRELOAD", "./libanswered.so")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -714,7 +800,11 @@ fn answered_child(dir: &Path, case: &str, kind: &str, id: u32, slash: &str) -> (
     let process = child.id();
     let output = child.wait_with_output().unwrap();
     let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
-    (process, output.status.success(), said.join("\n"))
+    let said = said.join("\n");
+    let loaded = fs::remove_file(dir.join("loaded"));
+    assert!(loaded.is_ok(), "no judgment under the library: {said}");
+    let _ = fs::remove_file(dir.join("turn"));
+    (process, output.status.success(), said)
 }
 
 /// [`scratch`] judges the lineage of `OUT_DIR`, which passes for the run's user in every case of
@@ -757,7 +847,11 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         (other, "", first),
     ];
     let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").ok();
-    match overflow.and_then(|text| text.strip_suffix('\n')?.parse().ok()) {
+    let overflow = overflow.and_then(|text| {
+        let id: u32 = text.strip_suffix('\n')?.parse().ok()?;
+        (id < u32::MAX && format!("{id}\n") == text).then_some(id)
+    });
+    match overflow {
         Some(id) => rows.push((id, "user", Some(Path::new("/")))),
         None => std::eprintln!("no row of the overflow id: this host gives none to read"),
     }
@@ -792,18 +886,21 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The children of `rows`, each a case by its full name and the kind of its body, that the helper
-/// does not refuse by `/` where they read `/` as a sticky directory of root that others can
-/// write, that start a program, or that leave an entry of their process in the output directory,
-/// each with the programs that it started and with what it wrote.
-fn unrefused(rows: &[(&str, &str)]) -> Vec<String> {
+/// A child that `/` has to refuse: a case by its full name, the kind of its body, how it reads `/`
+/// at its start, and the lines on its stages that it has to write, [`PASSED`] and [`LOOK_REFUSED`].
+type Refused<'r> = (&'r str, &'r str, &'r str, &'r [&'r str]);
+
+/// The children of `rows` that are not refused by `/`, that write other lines on their stages than
+/// their row's, whose start of a program the library noted, or that leave an entry of their process
+/// in the output directory, each with the programs that it started and with what it wrote.
+fn unrefused(rows: &[Refused]) -> Vec<String> {
     let dir = scratch("unrefused");
     built(&dir, "cdylib", "answered", ANSWERED);
     let refusal = "another user owns or can write [\"/\"]; build under a target directory of your \
                    own and a umask that clears 022";
     let mut unrefused = Vec::new();
-    for (case, kind) in rows {
-        let (process, passed, said) = answered_child(&dir, case, kind, real_user(), "root");
+    for (case, kind, slash, stages) in rows {
+        let (process, passed, said) = answered_child(&dir, case, kind, real_user(), slash);
         let starts = bytes_at(&dir.join("starts")).map(|starts| {
             fs::remove_file(dir.join("starts")).unwrap();
             String::from_utf8(starts).unwrap()
@@ -813,7 +910,9 @@ fn unrefused(rows: &[(&str, &str)]) -> Vec<String> {
             let entry = entry.unwrap().file_name();
             entry.to_string_lossy().contains(&own)
         });
-        if passed || left || starts.is_some() || !said.lines().any(|line| line == refusal) {
+        let wrote = said.lines().filter(|line| line.starts_with("stage: "));
+        let refused = !passed && said.lines().any(|line| line == refusal);
+        if !refused || left || starts.is_some() || !wrote.eq(stages.iter().copied()) {
             let starts = starts.unwrap_or_default();
             unrefused.push(format!(
                 "{case} {kind} started:\n{starts}and wrote:\n{said}"
@@ -825,23 +924,28 @@ fn unrefused(rows: &[(&str, &str)]) -> Vec<String> {
 }
 
 /// What a case compiles and runs stands below the judged output directory: each child that
-/// compiles a program there and runs it is refused by `/` and starts neither the compiler nor the
-/// program. The children are the compile of the build script and, where the install's driver holds
-/// their marks, the cases of the ENA driver's probe and start as they stand. A place that read
-/// `OUT_DIR` itself would compile and pass.
+/// compiles a program there is refused by `/` at its look at the output directory, with no start of
+/// a program noted. The children are the compile of the build script and, where the install's
+/// driver holds their marks, the cases of the ENA driver's probe and start as they stand, which
+/// also run what they compile. A place that read `OUT_DIR` itself would compile, or be refused at
+/// its directory of [`fresh`] and not at the look.
 #[test]
 fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
-    let mut rows = vec![(CHILD_CASE, "build-script")];
+    let mut rows: Vec<Refused> = vec![(CHILD_CASE, "build-script", "root", &[LOOK_REFUSED])];
     if cfg!(spdk_sys_ena_probe_marked) {
         rows.push((
             "ena_probe_tests::a_failed_probe_frees_no_memory_whose_address_the_device_holds",
             "",
+            "root",
+            &[LOOK_REFUSED],
         ));
     }
     if cfg!(spdk_sys_ena_start_marked) {
         rows.push((
             "ena_start_tests::a_failed_start_keeps_what_the_device_may_hold_until_the_stop",
             "",
+            "root",
+            &[LOOK_REFUSED],
         ));
     }
     assert_eq!(unrefused(&rows), [] as [String; 0]);
@@ -852,33 +956,38 @@ fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
 /// constructor that made its directory below the output directory itself would pass.
 #[test]
 fn no_fixture_of_the_install_s_cases_stands_below_an_output_lineage_that_the_judgment_refuses() {
-    let mut rows = vec![(CHILD_CASE, "tree")];
+    let mut rows: Vec<Refused> = vec![(CHILD_CASE, "tree", "root", &[])];
     if cfg!(not(spdk_sys_asan)) {
-        rows.push((CHILD_CASE, "warm"));
+        rows.push((CHILD_CASE, "warm", "root", &[]));
     }
     assert_eq!(unrefused(&rows), [] as [String; 0]);
 }
 
 /// A refusal behind the work is none: a child that compiles a program, runs it and is then refused
-/// by `/` is told apart by its two starts, as the library recorded them.
+/// by `/` as its row says is told apart by its two starts, as the library noted them.
 #[test]
 fn a_child_that_is_refused_behind_a_compile_and_a_run_is_told_by_its_starts() {
-    let told = unrefused(&[(CHILD_CASE, "late")]).join("");
+    let told = unrefused(&[(CHILD_CASE, "late", "", &[LOOK_REFUSED])]).join("");
     let (starts, said) = told.split_once("and wrote:\n").expect("the child is told");
-    for program in [env!("SPDK_SYS_RUSTC"), "./late"] {
-        assert!(starts.lines().any(|line| line == program), "{told}");
+    for program in [env!("SPDK_SYS_RUSTC"), "/late"] {
+        assert!(starts.lines().any(|line| line.ends_with(program)), "{told}");
     }
-    let refusal = "another user owns or can write [\"/\"]; ";
-    assert!(said.lines().any(|line| line.starts_with(refusal)), "{told}");
+    let refusal = format!("{LOOK_REFUSED}\nanother user owns or can write [\"/\"]; ");
+    assert!(said.contains(&refusal), "{told}");
 }
 
-/// The first call of [`scratch`] judges the output directory itself. The child reads the directory
-/// through [`judged_output`] while every directory of its lineage passes, `/` then turns to one
-/// that others can write, and the child is refused by it with no directory made. A helper that took
-/// the judgment of the read would make one.
+/// A helper that passed settles nothing for a later call. In each child the first helper passes
+/// and `/` then turns to one that others can write. The second call of [`judged_output`] refuses,
+/// and so does the first of [`scratch`], behind a look as well as behind a directory of [`fresh`],
+/// with no directory made: a helper that took an earlier judgment would pass.
 #[test]
-fn a_directory_that_turns_shared_behind_a_read_is_refused_at_the_first_scratch_directory() {
-    assert_eq!(unrefused(&[(CHILD_CASE, "turned")]), [] as [String; 0]);
+fn a_directory_that_turns_shared_behind_a_helper_that_passed_is_refused_by_the_next_one() {
+    let rows: [Refused; 3] = [
+        (CHILD_CASE, "look-look", "", &[PASSED, LOOK_REFUSED]),
+        (CHILD_CASE, "look-scratch", "", &[PASSED]),
+        (CHILD_CASE, "fresh-scratch", "", &[PASSED]),
+    ];
+    assert_eq!(unrefused(&rows), [] as [String; 0]);
 }
 
 /// A name that stands is no new directory: [`made`] passes over each one, leaves what it holds
@@ -893,13 +1002,13 @@ fn a_scratch_name_that_stands_is_passed_over_with_what_it_holds() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The reads of the output directory's variable in the Rust files below `dir`, at any depth, each
-/// as its file's path below `dir` and the function whose `fn` stands last ahead of it. A read is
-/// `env!`, `option_env!`, `var` or `var_os` on that name as a plain or a raw literal, with any
-/// white space between its words; a line that sets the variable for a child or takes it away is
-/// none.
-fn output_reads(dir: &Path) -> Vec<String> {
-    let (mut reads, mut pending) = (Vec::new(), vec![dir.to_path_buf()]);
+/// The places in the Rust files below `dir`, at any depth, whose text holds the output directory's
+/// variable as a literal, each as its file's path below `dir` and the function whose `fn` stands
+/// last ahead of it. It asks nothing of what stands around the literal, so a read behind a comment
+/// or by a constant is a place as well, and so is a line that sets the variable for a child. A name
+/// that is put together from parts is none.
+fn output_names(dir: &Path) -> Vec<String> {
+    let (mut names, mut pending) = (Vec::new(), vec![dir.to_path_buf()]);
     while let Some(next) = pending.pop() {
         for entry in fs::read_dir(next).unwrap() {
             let file = entry.unwrap().path();
@@ -912,65 +1021,58 @@ fn output_reads(dir: &Path) -> Vec<String> {
             }
             let text = fs::read_to_string(&file).unwrap();
             for (at, _) in text.match_indices("\"OUT_DIR\"") {
-                let ahead: String = text[..at].split_whitespace().collect();
-                let call = ahead.trim_end_matches('#');
-                let call = call.strip_suffix('r').unwrap_or(call);
-                let call = call.strip_suffix(['(', '[', '{']).unwrap_or_default();
-                if ["env!", "var", "var_os"]
-                    .iter()
-                    .any(|form| call.ends_with(form))
-                {
-                    let function = text[..at].rsplit_once("fn ").map_or("", |(_, name)| name);
-                    let function = function.split(['(', '<']).next().unwrap();
-                    let file = file.strip_prefix(dir).unwrap().display();
-                    reads.push(format!("{file} {function}"));
-                }
+                let function = text[..at].rsplit_once("fn ").map_or("", |(_, name)| name);
+                let function = function.split(['(', '<']).next().unwrap();
+                let file = file.strip_prefix(dir).unwrap().display();
+                names.push(format!("{file} {function}"));
             }
         }
     }
-    reads.sort();
-    reads
+    names.sort();
+    names
 }
 
-/// The two functions that judge `OUT_DIR` read it once each, and no other line below `src` holds a
-/// read that [`output_reads`] finds. A read in another form, as one by a constant that holds the
-/// variable's name, passes unseen.
+/// The three helpers of this file name `OUT_DIR` once each, and each hands it to the judgment. The
+/// four other places set the variable for a start of the build script or take it away, and a new
+/// place fails here until it is named.
 #[test]
 fn the_helper_s_file_alone_reads_the_output_directory() {
     assert_eq!(
-        output_reads(&crate_dir().join("src")),
+        output_names(&crate_dir().join("src")),
         [
+            "generators_tests.rs fresh",
             "generators_tests.rs judged_output",
-            "generators_tests.rs scratch"
+            "generators_tests.rs scratch",
+            "select_tests.rs bindings_only_run",
+            "select_tests.rs build_refusal_under",
+            "select_tests.rs the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environment",
+            "select_tests.rs the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_script",
         ]
     );
 }
 
-/// A file of a nested module is read like one at the top, and each form of a read is found by its
-/// function; the two lines that write a child's variable are not.
+/// A file of a nested module is read like one at the top, and the variable's name is found in each
+/// form of a literal and whatever stands ahead of it.
 #[test]
 fn each_form_of_a_read_of_the_output_directory_is_found_in_a_nested_module() {
     let dir = scratch("reads");
     fs::create_dir(dir.join("nested")).unwrap();
     let name = "\"OUT_DIR\"";
-    let text: String = [
-        ("plain", format!("env!({name})")),
-        ("raw", format!("env!(r{name})")),
-        ("hashed", format!("option_env!(r#{name}#)")),
-        ("broken", format!("env![\n        {name}\n    ]")),
-        ("at_run", format!("std::env::var({name})")),
-        ("at_run_raw", format!("std::env::var_os(r{name})")),
-        ("set", format!("child.env({name}, out)")),
-        ("removed", format!("child.env_remove({name})")),
-    ]
-    .map(|(function, line)| format!("fn {function}() {{\n    {line};\n}}\n"))
-    .concat();
-    fs::write(dir.join("nested/mod.rs"), text).unwrap();
-    let found = ["at_run", "at_run_raw", "broken", "hashed", "plain", "raw"];
-    assert_eq!(
-        output_reads(&dir),
-        found.map(|function| format!("nested/mod.rs {function}"))
-    );
+    let forms = [
+        ("a_plain", format!("env!({name})")),
+        ("b_raw", format!("env!(r{name})")),
+        ("c_hashed", format!("option_env!(r#{name}#)")),
+        ("d_broken", format!("env![\n        {name}\n    ]")),
+        ("e_commented", format!("env!(/* the output */ {name})")),
+        ("f_at_run", format!("std::env::var_os(r{name})")),
+        ("g_constant", format!("const NAME: &str = {name}")),
+    ];
+    let text = forms
+        .each_ref()
+        .map(|(function, line)| format!("fn {function}() {{\n    {line};\n}}\n"));
+    fs::write(dir.join("nested/mod.rs"), text.concat()).unwrap();
+    let found = forms.map(|(function, _)| format!("nested/mod.rs {function}"));
+    assert_eq!(output_names(&dir), found);
     fs::remove_dir_all(&dir).unwrap();
 }
 

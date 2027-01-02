@@ -168,9 +168,11 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
     }
 }
 
-/// The build script, compiled as cargo compiles it.
+/// The build script, compiled as cargo compiles it. Each call judges the output directory, where
+/// the script stands, ahead of its caller's start.
 fn build_script() -> PathBuf {
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    crate::generators_tests::judged_output();
     BUILT.get_or_init(compiled_build_script).clone()
 }
 
