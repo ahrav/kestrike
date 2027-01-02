@@ -3,7 +3,9 @@
 //! default and run on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
-//! The module also holds the exercise's two cases of the owner host, which its last section states.
+//! The module also holds the exercise's two cases of the owner host, which its last section states. The
+//! child module `observer` holds the same client over an ordinary kernel UDP socket, with its own entry
+//! points, and its text states what a run through it does not show.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
 //! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
@@ -309,6 +311,7 @@
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
 
+mod observer;
 use std::io::Write as _;
 
 use serde_json::{Value, json};
@@ -503,33 +506,55 @@ fn put_result(outcome: UploadOutcome, sent: u32, count: u64) -> Result<(), Strin
     Ok(())
 }
 
+/// What the error of a PUT shows of its publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unpublished {
+    /// The PUT did not end `Published` at its client: it was refused, was supplied no further, ended
+    /// otherwise or had no outcome inside the patience. The client holds no confirmation of it, and
+    /// the owner may hold it published all the same where the outcome is unknown.
+    Unconfirmed,
+    /// The PUT ended `Published` with another count of fragments supplied than its object has: the
+    /// publication is not the object's.
+    Broken,
+}
+
+/// [`put_result`], with what its error shows of the publication: a broken one where the PUT ended
+/// `Published`, and otherwise one that is not confirmed.
+fn put_shown(outcome: UploadOutcome, sent: u32, count: u64) -> Result<(), (Unpublished, String)> {
+    put_result(outcome, sent, count).map_err(|words| match outcome {
+        UploadOutcome::Published => (Unpublished::Broken, words),
+        _ => (Unpublished::Unconfirmed, words),
+    })
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
 /// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
 /// The refusal's words for a PUT that was refused or supplied no further, and behind its end as
-/// [`put_result`].
+/// [`put_result`], each with what it shows of the publication ([`put_shown`]).
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
     (key, version): ([u8; 32], CacheVersion),
     body: &[u8],
     wait_us: u64,
-) -> Result<(), String> {
+) -> Result<(), (Unpublished, String)> {
+    let unconfirmed = |words: String| (Unpublished::Unconfirmed, words);
     let id = client
         .put(key, version, pump.now_us(), wait_us)
-        .map_err(|refused| format!("{refused:?}"))?;
+        .map_err(|refused| unconfirmed(format!("{refused:?}")))?;
     let begun = pump.now_us();
     while let Err(refused) = client.prepare(id, 0, body.len() as u32, PUT_TTL_MS) {
         if let Some(outcome) = client.put_outcome(id) {
-            return Err(format!("{outcome:?}"));
+            return Err(unconfirmed(format!("{outcome:?}")));
         }
         if !matches!(refused, PrepareRefused::Phase) {
-            return Err(format!("{refused:?}"));
+            return Err(unconfirmed(format!("{refused:?}")));
         }
         if pump.now_us() - begun >= PATIENCE_US {
-            return Err("no authority inside the patience".to_owned());
+            return Err(unconfirmed("no authority inside the patience".to_owned()));
         }
         pump.turn(client);
     }
@@ -541,19 +566,20 @@ fn put<'m, D: Datagrams<'m>>(
             break outcome;
         }
         if pump.now_us() - begun >= PATIENCE_US {
-            return Err(format!(
+            return Err(unconfirmed(format!(
                 "no outcome inside the patience, {next} of {count} fragments supplied"
-            ));
+            )));
         }
         if let Some(first) = client.put_first(id) {
             count = FragmentGeometry::cut_fragments(first, body.len() as u64);
             next = supplied(body, first, next, |index, piece| {
                 client.supply(id, index, piece)
-            })?;
+            })
+            .map_err(unconfirmed)?;
         }
         pump.turn(client);
     };
-    put_result(outcome, next, count)?;
+    put_shown(outcome, next, count)?;
     retire_put(client, id, pump);
     Ok(())
 }
@@ -589,10 +615,22 @@ fn loaded<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
     load: &Load,
+    waits: (u64, u64),
+    asked: impl Fn() -> bool,
+    passed: impl FnMut(u32, u64),
+) -> Result<Ended, String> {
+    loaded_shown(client, pump, load, waits, asked, passed).map_err(|(_, line)| line)
+}
+
+/// [`loaded`], whose error holds beside its line what that PUT's error shows of the publication.
+fn loaded_shown<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
     (wait_us, settle_us): (u64, u64),
     asked: impl Fn() -> bool,
     mut passed: impl FnMut(u32, u64),
-) -> Result<Ended, String> {
+) -> Result<Ended, (Unpublished, String)> {
     let mut last = None;
     for pass in 0..load.passes {
         let generation = load.generation.wrapping_add(u64::from(pass));
@@ -604,8 +642,10 @@ fn loaded<'m, D: Datagrams<'m>>(
             if asked() {
                 return Ok(Ended::Asked { last });
             }
-            put(client, pump, named, &body, wait_us)
-                .map_err(|outcome| format!("fill: key {n} generation {generation}: {outcome}"))?;
+            put(client, pump, named, &body, wait_us).map_err(|(shows, outcome)| {
+                let line = format!("fill: key {n} generation {generation}: {outcome}");
+                (shows, line)
+            })?;
             last = Some((pass, n, generation));
         }
         passed(pass, pump.now_us());
