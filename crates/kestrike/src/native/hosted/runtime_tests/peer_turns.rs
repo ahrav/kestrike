@@ -11,11 +11,11 @@ use super::super::handle::{Handle, Shell};
 use super::super::lock::SIMULATED_US;
 use super::port_counts::{SIX, over_endpoints};
 use super::{
-    Custody, Gate, PROMPT, admission_closed, handed, link_config, link_start, one_row, settled,
-    stop_returned,
+    Custody, FAR_US, Gate, KEY, PROMPT, closed_then, handed, link_config, link_start, one_row,
+    settled, stop_returned,
 };
 use crate::native::mock::{self, Counted};
-use crate::net::driver::Outcome;
+use crate::net::driver::{Outcome, Refusal};
 
 /// The count of turns is the polling thread's own: at each stalled pass it equals the passes the fixture counted at the gate, one behind each turn that ended. With no request submitted it stands above zero; a second read, through a clone and behind a pause, with no turn between, gives the same number; and each step adds exactly one, the step whose turn activates the session and the step behind it among them. Behind the stop and the thread's join a kept handle reads the fixture's last count, which holds every turn that reported and not the pass that found admission closed, and reads it again.
 ///
@@ -114,7 +114,13 @@ fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait(
     );
 
     let stopper = handed(runtime, |runtime| runtime.stop());
-    admission_closed(&handle, "the stop closes admission");
+    // The close refuses a get as it refuses a lend, while the polling thread still waits at the shut gate: the thread that asks for the close asks one get behind the refused lend, and the gate opens behind that get's refusal alone. On a runtime whose close holds, neither question starts a request.
+    let refused = closed_then(&handle, "the stop closes admission", |asking| {
+        let refused = asking.get(KEY, 0, asking.now_us() + FAR_US);
+        refused.err().map(|refused| refused.cause)
+    });
+    let stopped = Some(Some(Refusal::Stopped));
+    assert_eq!(refused, stopped, "the stop refuses a get as stopped");
     gate.open();
     assert_eq!(stop_returned(&gate, stopper).outcome, Outcome::Stopped);
     let ended = handle.counters();

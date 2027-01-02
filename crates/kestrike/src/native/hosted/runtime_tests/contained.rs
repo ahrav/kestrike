@@ -58,11 +58,13 @@ impl Holding {
 
     /// The note of each asking so far, once the supervisor was asked. A supervisor that is not asked within [`PROMPT`] fails the case.
     fn asked(&self) -> Vec<Option<Refusal>> {
-        let began = Instant::now();
+        let until = Instant::now() + PROMPT;
         let mut state = self.state();
         while state.0.is_empty() {
-            assert!(began.elapsed() < PROMPT, "the supervisor is asked");
-            let waited = self.changed.wait_timeout(state, PROMPT);
+            // One deadline stands for the whole wait: a wake that finds no asking waits on for what is left of it.
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the supervisor is asked");
+            let waited = self.changed.wait_timeout(state, left);
             state = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
         state.0.clone()
@@ -132,11 +134,11 @@ fn released(scene: &Scripted) -> (usize, usize, usize) {
     (steps.undone(), memory.calls(Op::Unmap).len(), memory.live())
 }
 
-/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose first get reads `Expired` parked or not, asserts no park. The case's two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
+/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once a thread of its own read each waiter counted as parked, asserts that reading behind the stop's start, where its thread no longer owns the runtime, and reads `Contained` from each waiter within the cases' bound. WHAT ENDED A WAIT IS NOT READ: a wait ends at a signal and at the requests' deadline alike, and a waiter that its deadline woke reads the terminal the containment wrote. So the case rejects a containment that ends each request and signals nobody only where that deadline lies behind the bound of the case's reads, and a case whose thread stalled between its submits and its stop for the difference of the two passes one. The control asserts no park, since its first get reads `Expired` parked or not, and its expected words tell an expired get alone: a host that stalls the control past its deadline between the submits and the gate's opening passes it over a containment that wakes. The case's two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
 fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
     let wakes = plant.is_none();
-    // Each waiter's thread is made ahead of the runtime and is given its handle and its ticket by a channel: a thread the system refused behind the start would unwind this thread through the runtime, whose drop parks it under the holding supervisor. A waiter that is given nothing ends where its channel closes.
+    // Each waiter's thread is made ahead of the runtime and is given its handle and its ticket by a channel, so the system refuses it while no runtime stands: behind the start the refusal would fail the case over a runtime in its `ManuallyDrop`, which would stay behind with its polling thread. A waiter that is given nothing ends where its channel closes.
     let waiters = [(); 3].map(|()| {
         let (gives, given) = mpsc::channel::<(Handle, Ticket)>();
         let (ends, ended_as) = mpsc::channel();
@@ -165,6 +167,9 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let put = lent.put(KEY, 1, 0, 4, 1_000, 0, deadline_us);
     // The two gets and the put are kept as the table answered them and asserted behind the stop's start. A stall of the host ahead of one of them passes the requests' deadline, and the table then refuses it.
     let submitted = [queued(), queued(), put];
+    // The loan across the stop is taken here, behind the three submits and ahead of the waiters' tickets: from those tickets on, a waiter that kept the table's lock through its wait would hold a lend of this thread. The loan stands in a `ManuallyDrop` until it goes to the stopping thread with the runtime, since its drop takes the table's lock.
+    let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
+    assert!(lent.write(b"body"));
     let tickets = submitted.iter().flatten().map(|taken| taken.ticket);
     let tickets: Vec<_> = tickets.collect();
     let ended_as = (tickets.iter().zip(waiters)).map(|(&ticket, (gives, ended_as))| {
@@ -172,24 +177,35 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         ended_as
     });
     let ended_as: Vec<_> = ended_as.collect();
-    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: what it found is asserted behind the stop's start. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline; it reads the two times between completed probes alone, since `parked_on` takes the table's lock.
-    let began = Instant::now();
-    let parked = loop {
-        if tickets
-            .iter()
-            .all(|ticket| handle.parked_on(ticket.entry) > 0)
-        {
-            break true;
-        }
-        if began.elapsed() >= PROMPT || handle.now_us() >= deadline_us {
-            break false;
-        }
-        thread::yield_now();
-    };
-    // The loan stands in a `ManuallyDrop` until the stop has returned: its drop takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
-    let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
-    assert!(lent.write(b"body"));
-    let stopped = stopping(ManuallyDrop::into_inner(runtime));
+    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. A thread of its own looks: `parked_on` takes the table's lock, which a waiter that kept it through its wait never gives back. That thread ends its look once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline, and reads the two times between completed probes alone. This thread waits for its word up to that same bound, read ahead of the thread's start. With no word it fails here, with the runtime and the loan still in their `ManuallyDrop`, and asks the table nothing more; what the look found is asserted behind the stop's start.
+    let until = Instant::now() + PROMPT;
+    let entries = tickets.iter().map(|ticket| ticket.entry);
+    let (looking, entries): (_, Vec<_>) = (handle.clone(), entries.collect());
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let parked = loop {
+            if entries.iter().all(|&entry| looking.parked_on(entry) > 0) {
+                break true;
+            }
+            if Instant::now() >= until || looking.now_us() >= deadline_us {
+                break false;
+            }
+            thread::yield_now();
+        };
+        drop(looking);
+        let _ = tell.send(parked);
+    });
+    let parked = told.recv_timeout(until.saturating_duration_since(Instant::now()));
+    let parked = parked.expect("the look at the waiters' parks answers inside the prompt time");
+    // The stopping thread takes the runtime and the loan inside one guard and gives the loan back with the report. The channel holds no word: the send returns once this thread takes the two, or gives them back where this thread has let its end go, as the control does at its expected panic, and the loan then drops on the stopping thread, behind the stop's return.
+    let (tell, stopped) = mpsc::sync_channel(0);
+    let given = (
+        ManuallyDrop::into_inner(runtime),
+        ManuallyDrop::into_inner(lent),
+    );
+    handed(given, move |(runtime, lent)| {
+        drop(tell.send((runtime.stop(), lent)));
+    });
     let refused = submitted.map(|taken| taken.err().map(|refused| refused.cause));
     assert_eq!(
         refused, [None; 3],
@@ -215,9 +231,8 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         "the supervisor was asked once, behind the table's containment"
     );
     let report = stopped.recv_timeout(PROMPT);
-    let expected = Ok(on_the_notice());
-    assert_eq!(report, expected, "the stop joined no held thread");
-    let lent = ManuallyDrop::into_inner(lent);
+    let (report, lent) = report.expect("the stop joined no held thread");
+    assert_eq!(report, on_the_notice(), "the stop joined no held thread");
     let standing = scene.steps().function();
     assert_eq!(standing, None, "the polling thread stands in its release");
     let kept = (0, 0, 1);
@@ -599,7 +614,7 @@ fn the_parking_supervisor_holds_the_thread_that_asks_it() {
     std::mem::forget(asking);
 }
 
-/// A runtime dropped behind a contained stop holds its thread. The port's stop stays unproven under the holding supervisor, the drop's steps return on the containment's notice with no release, and the thread that drops the runtime parks with the client's contained notice, which the park's hook reads on that thread. The case rejects a drop that returns on every report. The dropping thread is left parked, as the drop leaves it.
+/// A runtime dropped behind a contained stop holds its thread. The port's stop stays unproven under the holding supervisor, the drop's steps return on the containment's notice with no release, and the thread that drops the runtime parks with the client's contained notice, which the park's hook reads on that thread. The case rejects a drop that returns on every report, and one that reaches the park's hook and then returns or unwinds: behind the supervisor's return and the polling thread's end it reads the dropping thread not ended and no second word of it. It observes the park up to that reading and no further. The dropping thread is left parked, as the drop leaves it.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -626,5 +641,9 @@ fn a_runtime_dropped_behind_a_contained_stop_parks_the_thread_that_drops_it() {
     assert_eq!(held.0.asked(), [None], "the port asked the supervisor once");
     held.0.let_go();
     ended(&scene);
+    assert!(!dropping.is_finished(), "the drop ended behind its park");
+    let further = heard.try_recv();
+    let none = Err(mpsc::TryRecvError::Empty);
+    assert_eq!(further, none, "the dropping thread says one word");
     std::mem::forget(dropping);
 }

@@ -488,13 +488,12 @@ impl Gate {
         &self,
         mut state: MutexGuard<'g, (bool, bool, u32)>,
     ) -> MutexGuard<'g, (bool, bool, u32)> {
-        let began = Instant::now();
+        let until = Instant::now() + PROMPT;
         while !state.1 {
-            assert!(
-                began.elapsed() < PROMPT,
-                "the polling thread reaches the gate"
-            );
-            state = (self.changed.wait_timeout(state, PROMPT).unwrap()).0;
+            // One deadline stands for the whole wait: a wake that finds the thread not yet at the gate waits on for what is left of it.
+            let left = until.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the polling thread reaches the gate");
+            state = (self.changed.wait_timeout(state, left).unwrap()).0;
         }
         state
     }
@@ -832,22 +831,46 @@ pub(super) fn handed<G: Send + 'static, T: Send + 'static>(
     thread::spawn(move || then(ManuallyDrop::into_inner(given)))
 }
 
-/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes: that wait is the bound. The asking thread reads its own time only between one completed lend, with the return of its loan, and the next, so it ends at that bound where each of the two returns, and a lend or a return that waits for a held lock keeps it for the life of the test program. It lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
-pub(super) fn admission_closed(handle: &Handle, unmet: &str) {
+/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`, and gives what `then` answers behind that close. A thread of its own asks both: a lend waits for the table's lock, and so may a call that `then` makes or a drop of what that call gave, and a stop that stalled with that lock held would hold the thread that asks. ONE DEADLINE STANDS FOR BOTH THREADS: it is read ahead of the asking thread's start, [`PROMPT`] from this call, the asking thread gives up where it reads it passed between two lends, and the calling thread waits for each of that thread's two words for what is left of it. The first word tells the refused lend, and the calling thread fails the case with `unmet` where it does not come. The second carries `then`'s answer, behind everything `then` took and dropped and behind the asking thread's handle, and is `None` where it does not come. The asking thread reads its own time only between one completed lend, with the return of its loan, and the next, so it ends at the deadline where each of the two returns; a lend, a return or a call of `then` that waits for a held lock keeps it for the life of the test program. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
+pub(super) fn closed_then<T: Send + 'static>(
+    handle: &Handle,
+    unmet: &str,
+    then: impl FnOnce(&Handle) -> T + Send + 'static,
+) -> Option<T> {
+    let until = Instant::now() + PROMPT;
     let (tell, told) = mpsc::channel();
     let asking = handle.clone();
     thread::spawn(move || {
-        let began = Instant::now();
         while asking.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-            if began.elapsed() >= PROMPT {
+            if Instant::now() >= until {
                 return;
             }
             thread::yield_now();
         }
+        let _ = tell.send(None);
+        let answer = then(&asking);
         drop(asking);
-        let _ = tell.send(());
+        let _ = tell.send(Some(answer));
     });
-    assert!(told.recv_timeout(PROMPT).is_ok(), "{unmet}");
+    let word = || told.recv_timeout(until.saturating_duration_since(Instant::now()));
+    assert!(word().is_ok(), "{unmet}");
+    word().ok().flatten()
+}
+
+/// Waits for the close of admission as [`closed_then`] does, with no further question, and fails the case with `unmet` where the asking thread has not let its handle go inside the deadline.
+pub(super) fn admission_closed(handle: &Handle, unmet: &str) {
+    let let_go = closed_then(handle, unmet, |_| ());
+    assert!(let_go.is_some(), "{unmet}");
+}
+
+/// Whether `ticket`'s request is pending, as a question for [`closed_then`]. The asking thread takes the ticket's answer, notes whether it was `Pending`, drops what it took and only then answers: a take that its entry's mark does not answer waits for the table's lock, and so does the drop of a completion it gave, and neither is the case's own thread's to wait for while its gate is shut.
+fn still_pending(ticket: Ticket) -> impl FnOnce(&Handle) -> bool + Send + 'static {
+    move |asking| {
+        let taken = asking.take(ticket);
+        let pending = matches!(taken, Taken::Pending);
+        drop(taken);
+        pending
+    }
 }
 
 /// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
@@ -2465,12 +2488,10 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
     let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     assert!(lent.write(b"body"));
     let stopper = handed(runtime, Runtime::stop);
-    // Admission closes ahead of everything else the stop does; a loan taken before that goes back.
-    admission_closed(&handle, "the stop closes admission");
-    assert!(
-        matches!(handle.take(pending[0]), Taken::Pending),
-        "the release is not through"
-    );
+    // Admission closes ahead of everything else the stop does; a loan taken before that goes back. The thread that asks for the close also asks whether the first pending request is pending still, and this thread reads its yes or no alone.
+    let asked = still_pending(pending[0]);
+    let pending_still = closed_then(&handle, "the stop closes admission", asked);
+    assert_eq!(pending_still, Some(true), "the release is not through");
     scene.gate.open();
     let report = stop_returned(&scene.gate, stopper);
     let (held, lent) = (
@@ -2526,11 +2547,10 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
     let _shut = scene.gate.stall();
     let pending = get(&handle, KEY);
     let dropper = handed(runtime, drop);
-    admission_closed(&handle, "the drop closes admission");
-    assert!(
-        matches!(handle.take(pending), Taken::Pending),
-        "the release is not through"
-    );
+    // The thread that asks for the close also asks whether the request is pending still, and this thread reads its yes or no alone.
+    let asked = still_pending(pending);
+    let pending_still = closed_then(&handle, "the drop closes admission", asked);
+    assert_eq!(pending_still, Some(true), "the release is not through");
     scene.gate.open();
     stop_returned(&scene.gate, dropper);
     let completion = done(handle.take(pending));
