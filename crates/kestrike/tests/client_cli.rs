@@ -3398,6 +3398,243 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Record `b-program-words`, the fill set under the event arms of `check requests`, over scripted statuses: under `restart` and `takeover` a get of a fill object that ended `Missing` passes where the status names the object in no `fill_exact`. A status with no such fact is read as before that fact was. A fact of another form than names of the fill set, in the set's order and each once, passes no miss of a fill object and fails nothing else. `control` does not read the fact.
+    ///
+    /// The rows, each by its name: a status that names the four objects and whose second object reads `Missing` fails with `check:get` under both arms, and passes with the object's bytes in the place of the miss; a status with no fact passes over a cold owner that misses the whole set, under both arms, and over one lost object, which is the verdict of before; a fill whose fourth object failed fails with `check:fill`, as before; three names and one name leave the misses of the objects they do not hold and fail on one they hold; a fill between two changes passes behind the second with no fact; each broken fact fails over one miss and passes where every get is whole; and a control passes over one owner whatever the fact holds and fails over a miss whatever it names.
+    ///
+    /// The case rejects a check that passes each miss of the fill set under an event arm, one that reads a status with no fact as one that names each object, one that takes a fact it cannot read whole for no fact, and one that reads a name anywhere in the fact's text.
+    #[test]
+    fn check_requests_passes_a_miss_of_a_fill_object_that_the_status_does_not_name() {
+        let dir = scratch("refilled");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let (first, second, third) = (
+            reading(100, 9, 30_000),
+            reading(101, 9, 30_000),
+            reading(102, 9, 30_000),
+        );
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let concurrent = format!("4/100;{}", counted.join(","));
+        // A walk: the fill set with the objects whose numbers `missing` holds missed, and the puts' readings behind it.
+        let walk = |missing: &[usize], puts: &[&str]| {
+            let read = |(at, whole): (usize, &String)| {
+                if missing.contains(&(at + 1)) {
+                    format!("{}.7:Missing:-", at + 1)
+                } else {
+                    whole.clone()
+                }
+            };
+            let fill = fill.iter().enumerate().map(read);
+            let puts = puts.iter().map(|put| (*put).to_owned());
+            fill.chain(puts).collect::<Vec<_>>().join(",")
+        };
+        // A status in the order of its keys: the fact `fill_exact` where the row states one, the get fact, the puts, and the owners of the last two puts.
+        let status = |get: &str, puts: &str, session: &str, exact: Option<&str>| {
+            let exact = exact.map_or(String::new(), |names| format!(" fill_exact={names}"));
+            format!(
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published{exact} get={get} miss=255.7:Missing put={puts} session={session}"
+            )
+        };
+        let (a, b, c) = ("a0".repeat(16), "a1".repeat(16), "a2".repeat(16));
+        let (was, restarted, taken) = (
+            format!("0:{a}:1.2"),
+            format!("0:{b}:2.2"),
+            format!("1:{b}:2.2"),
+        );
+        let two = "100.9:Published,101.9:Published";
+        let three = "100.9:Published,101.9:Published,102.9:Published";
+        let session = |later: &str| format!("100.9:{was},101.9:{later}");
+        let behind = |missing: &[usize]| walk(missing, &["100.9:Missing:-", &second]);
+        let (cold, lost, whole) = (behind(&[1, 2, 3, 4]), behind(&[2]), behind(&[]));
+        let (cold_open, warm_open) = ("\"cold\"", "\"warm\"");
+        let passed = |open: &str| stated(true, open, "null", "null");
+        let failed = |code: &str| stated(false, cold_open, &format!("\"{code}\""), "null");
+        let restart =
+            |get: &str, exact: Option<&str>| status(get, two, &session(&restarted), exact);
+        let takeover = |get: &str, exact: Option<&str>| status(get, two, &session(&taken), exact);
+        let (each, owned) = ("1.7,2.7,3.7,4.7", format!("1.7:{was}"));
+        let same = session(&was);
+        let rows: Vec<(&str, &str, String, String)> = vec![
+            (
+                "each object named, the second lost",
+                "restart",
+                restart(&lost, Some(each)),
+                failed("check:get"),
+            ),
+            (
+                "the same behind a takeover",
+                "takeover",
+                takeover(&lost, Some(each)),
+                failed("check:get"),
+            ),
+            (
+                "the object's bytes in the place of the miss",
+                "restart",
+                restart(&whole, Some(each)),
+                passed(warm_open),
+            ),
+            (
+                "no fact, over a cold owner",
+                "restart",
+                restart(&cold, None),
+                passed(cold_open),
+            ),
+            (
+                "the same behind a takeover",
+                "takeover",
+                takeover(&cold, None),
+                passed(cold_open),
+            ),
+            (
+                "no fact, the second object lost",
+                "restart",
+                restart(&lost, None),
+                passed(cold_open),
+            ),
+            (
+                "a fill whose fourth object failed",
+                "restart",
+                restart(&behind(&[2, 4]), Some("1.7,2.7,3.7")).replacen(
+                    "4.7:Published",
+                    "4.7:Failed",
+                    1,
+                ),
+                failed("check:fill"),
+            ),
+            (
+                "three names, the fourth object missed",
+                "restart",
+                restart(&behind(&[4]), Some("1.7,2.7,3.7")),
+                passed(cold_open),
+            ),
+            (
+                "three names, the second object missed",
+                "takeover",
+                takeover(&lost, Some("1.7,2.7,3.7")),
+                failed("check:get"),
+            ),
+            (
+                "one name, the three others missed",
+                "restart",
+                restart(&behind(&[2, 3, 4]), Some("1.7")),
+                passed(cold_open),
+            ),
+            (
+                "one name, its object missed",
+                "restart",
+                restart(&behind(&[1]), Some("1.7")),
+                failed("check:get"),
+            ),
+            (
+                "a fill between two changes, behind the second",
+                "restart",
+                status(
+                    &walk(
+                        &[1, 2, 3, 4],
+                        &["100.9:Missing:-", "101.9:Missing:-", &third],
+                    ),
+                    three,
+                    &format!("101.9:{restarted},102.9:0:{c}:3.2"),
+                    None,
+                ),
+                passed(cold_open),
+            ),
+            (
+                "an empty fact",
+                "restart",
+                restart(&behind(&[3]), Some("")),
+                failed("check:get"),
+            ),
+            (
+                "two names out of their order",
+                "restart",
+                restart(&behind(&[3]), Some("2.7,1.7")),
+                failed("check:get"),
+            ),
+            (
+                "a name twice",
+                "takeover",
+                takeover(&behind(&[3]), Some("1.7,1.7")),
+                failed("check:get"),
+            ),
+            (
+                "a name of another seed's set",
+                "restart",
+                restart(&behind(&[3]), Some("2.8")),
+                failed("check:get"),
+            ),
+            (
+                "a put's name",
+                "restart",
+                restart(&behind(&[3]), Some("100.9")),
+                failed("check:get"),
+            ),
+            (
+                "a name the set does not hold, whose text holds one it does",
+                "restart",
+                restart(&behind(&[3]), Some("11.7")),
+                failed("check:get"),
+            ),
+            (
+                "a name with an owner behind it",
+                "restart",
+                restart(&behind(&[3]), Some(&owned)),
+                failed("check:get"),
+            ),
+            (
+                "two names out of their order, every get whole",
+                "takeover",
+                takeover(&whole, Some("2.7,1.7")),
+                passed(warm_open),
+            ),
+            (
+                "a control over one owner and a fact that is none",
+                "control",
+                status(&walk(&[], &[&first, &second]), two, &same, Some("none")),
+                passed(warm_open),
+            ),
+            (
+                "a control over a miss that no fact names",
+                "control",
+                status(&walk(&[2], &[&first, &second]), two, &same, None),
+                failed("check:get"),
+            ),
+            (
+                "a control over a miss beside a fact that names another object",
+                "control",
+                status(&walk(&[2], &[&first, &second]), two, &same, Some("1.7")),
+                failed("check:get"),
+            ),
+        ];
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for (name, arm, status, line) in &rows {
+            let scripted = service(&dir, &[status.as_str()]);
+            let armed: Vec<&str> = words.into_iter().chain(["--arm", *arm]).collect();
+            let output = word(&dir, &armed);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(printed, *line, "{name}, under {arm} over {status}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm, where the status, the fill and the put facts hold, as they do in every row here. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
     ///
     /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at generation 4,294,967,294, the largest at which a session is activated, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value that no start states: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; the restart at the range's end one generation on, at 4,294,967,295; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.

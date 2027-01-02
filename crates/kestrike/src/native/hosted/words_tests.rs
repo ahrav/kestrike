@@ -982,9 +982,9 @@ fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal
     dropped(&gate, runtime);
 }
 
-/// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
+/// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two put objects, as a standby holds what was put behind its takeover. First the fixture of before, a fill set that nobody filled: a service that kept the first put under an owner read whole at endpoint 0 and then the second with no session read, at endpoint 1 or at endpoint 0, misses the whole set in its `get` and fails with `check:get`. While a service kept no fills, the `get` behind the put at endpoint 1 passed there. Then each service fills the set first, by its step `fill`, and the miss of the first put's object tells the two apart. A service that kept the second put at endpoint 1 passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit. The change that the first service saw leaves the fill set its miss: the set's first object is then taken away, and the `get` passes, since the session of its last put was not read and the order of the steps then decides, in which the fill stands ahead of that put.
 ///
-/// The case rejects a service that sees a change only between two owners read whole, whose `get` reads `check:get` behind a takeover whose session was not read; and one that takes any two owners that differ as a change.
+/// The case rejects a service that sees a change only between two owners read whole, whose `get` reads `check:get` behind a takeover whose session was not read; one that takes any two owners that differ as a change; one that passes a miss of a fill set that it never put; and one that holds a fill object to exact reads behind a put whose session it did not read.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1005,16 +1005,31 @@ fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its
         endpoint: Some(0),
         session: Some((0xa0, (1, 2))),
     };
-    for (endpoint, passes) in [(1, true), (0, false)] {
+    // A service that kept the two puts, the second at `endpoint` with no session read, behind its own `fill` where `filled` says so, with the reply of its `get` and its status.
+    let served = |filled: bool, endpoint: u32| {
         let unread = Publisher {
             endpoint: Some(endpoint),
             session: None,
         };
         let mut service = Service::default();
+        if filled {
+            let filled = step(&mut service, &handle, FILLS);
+            assert!(filled.starts_with("ok "), "endpoint {endpoint}: {filled}");
+        }
         service.kept(first, whole, handle.now_us());
         service.kept(second, unread, handle.now_us());
         let got = step(&mut service, &handle, "get --seed 7 --limit-ms 30000");
         let told = step(&mut service, &handle, "status");
+        (service, got, told)
+    };
+    // The fixture of before: a set that nobody filled.
+    for endpoint in [1, 0] {
+        let (_, got, _) = served(false, endpoint);
+        let unfilled = "failed code=check:get get=1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-,100.10:Missing:-,101.10:Complete:";
+        assert!(got.starts_with(unfilled), "endpoint {endpoint}: {got}");
+    }
+    for (endpoint, passes) in [(0, false), (1, true)] {
+        let (mut service, got, told) = served(true, endpoint);
         let code = if passes {
             "ok "
         } else {
@@ -1023,6 +1038,13 @@ fn a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its
         assert!(got.starts_with(code), "endpoint {endpoint}: {got}");
         let hit = pairs(&told).contains_key("first_hit_us");
         assert_eq!(hit, passes, "endpoint {endpoint}: {told}");
+        if passes {
+            // The put that shows the change states no session, so the order of the steps decides: the fill stands ahead of it.
+            lost(&handle, 1, SEED);
+            let got = step(&mut service, &handle, GETS);
+            let missed = "ok get=1.7:Missing:-,2.7:Complete:";
+            assert!(got.starts_with(missed), "a put not read: {got}");
+        }
     }
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
@@ -1041,6 +1063,586 @@ fn an_object_put_again_behind_an_owner_change_may_miss_at_no_place_of_the_walk()
     assert!(!spared(&[first, second, first], 2, 0));
     assert!(spared(&[first, second, first], 2, 1));
     assert!(!spared(&[first, second, first], 2, 2));
+}
+
+/// The steps `fill` and `get` of [`SEED`], and its `put` at a place.
+const FILLS: &str = "fill --seed 7 --limit-ms 30000";
+const GETS: &str = "get --seed 7 --limit-ms 30000";
+
+fn puts(place: u8) -> String {
+    format!("put --seed 7 --cycle 3 --place {place} --limit-ms 30000")
+}
+
+/// Ends the link's owner and starts another at its address over an empty store, at shard generation `generation`, and draws the successor's READY: gets of a key that nothing holds, until endpoint 0's row counts an activation beyond the one it counts at this call.
+fn relaunched(gate: &Gate, handle: &Handle, generation: u64) {
+    let row = handle.peer().expect("a turn has finished");
+    let active = row.session.active.expect("endpoint 0 holds a session");
+    ordered(gate, Order::Relaunch(active.shard.get(), generation));
+    let began = Instant::now();
+    while handle.peer().map(|row| row.session.activations) == Some(row.session.activations) {
+        assert!(began.elapsed() < PROMPT, "the successor's READY comes");
+        let deadline_us = handle.now_us() + 1_000_000;
+        if let Ok(get) = handle.get([0xEE; 32], handle.now_us(), deadline_us) {
+            drop(handle.wait(get.ticket));
+        }
+    }
+}
+
+/// Takes object `number` of the fill set of `seed` away from the link's owner, by an invalidate of the one version each put asks, which the owner acknowledges: a get of the object then ends `Missing`, and the owner refuses each later put of it.
+fn lost(handle: &Handle, number: u8, seed: u32) {
+    let (key, _) = derived(number, seed, BODIES[usize::from(number) - 1]);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let lost = handle.invalidate(key, 1, 1, handle.now_us(), deadline_us);
+    let Taken::Done(lost) = handle.wait(lost.expect("the table takes it").ticket) else {
+        panic!("the invalidate ends");
+    };
+    assert_eq!(lost.outcome(), Outcome::Acknowledged);
+}
+
+/// The get fact of a walk of [`SEED`] in which each fill object whose number `missing` holds ended `Missing` and each other returned its bytes, and behind them `puts`, each put's reading as written.
+fn walked(missing: &[u8], puts: &[&str]) -> String {
+    let read = |(number, whole): (u8, String)| {
+        if missing.contains(&number) {
+            format!("{number}.{SEED}:Missing:-")
+        } else {
+            whole
+        }
+    };
+    let fill = (1..).zip(filled()).map(read);
+    let puts = puts.iter().map(|put| (*put).to_owned());
+    fill.chain(puts).collect::<Vec<_>>().join(",")
+}
+
+/// WHAT A STEP PASSES ON, over two owner changes with a `fill` between them: an object of the fill set may end `Missing` where it was put ahead of the latest change the start saw, and must read exact where it was put from that change on. Each step runs through the service beside the link's owner, which is relaunched twice over an empty store, and the check reads the service's own status.
+///
+/// Behind the first change the one fill stands ahead of it: the cold owner misses the whole set, the word and the check under `restart` pass, and the status states no `fill_exact`, so it is the status of before that fact. A `fill` then publishes the set at that owner, the status names the four objects, and the set's second object is taken away: the `get` fails with `check:get`, and so does the check under `restart`, and under `takeover` over the same status with the last put at endpoint 1. The same status with the fact taken out passes the check, as a status of before does. Behind the second change a `put` shows it, that fill stands ahead of the latest change, the cold owner misses the whole set, both pass, and the fact is gone.
+///
+/// The case rejects a rule that passes each miss of the fill set once the start saw a change, in the word and in the check; a start that states the fact from its first fill on; and one that holds a fill set exact behind a later change than its fill.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_object_may_miss_ahead_of_the_latest_change_the_start_saw_and_not_from_it_on() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let checked = |told: &str, arm| check(Some(told), SEED, CYCLE, (4, 100), arm);
+    let (second_put, third_put) = (
+        reading(101, SEED + CYCLE, 30_000),
+        reading(102, SEED + CYCLE, 30_000),
+    );
+    let told = step(&mut service, &handle, "status");
+    assert!(!pairs(&told).contains_key("fill_exact"), "{told}");
+
+    relaunched(&gate, &handle, 2);
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let cold = step(&mut service, &handle, GETS);
+    let missed = walked(&[1, 2, 3, 4], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&cold)["get"], missed);
+    assert!(
+        cold.starts_with("ok "),
+        "a fill ahead of the change: {cold}"
+    );
+    let told = step(&mut service, &handle, "status");
+    assert!(!pairs(&told).contains_key("fill_exact"), "{told}");
+    assert_eq!(checked(&told, Arm::Restart), None, "{told}");
+
+    let refill = step(&mut service, &handle, FILLS);
+    assert!(refill.starts_with("ok "), "{refill}");
+    let warm = step(&mut service, &handle, GETS);
+    let whole = walked(&[], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&warm)["get"], whole);
+    assert!(warm.starts_with("ok "), "{warm}");
+    lost(&handle, 2, SEED);
+    let after = step(&mut service, &handle, GETS);
+    let lacking = walked(&[2], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&after)["get"], lacking);
+    assert!(
+        after.starts_with("failed code=check:get "),
+        "a fill behind the change: {after}"
+    );
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["fill_exact"], "1.7,2.7,3.7,4.7");
+    assert_eq!(checked(&told, Arm::Restart), Some("check:get"), "{told}");
+    let moved = told.replacen(",101.10:0:", ",101.10:1:", 1);
+    assert_ne!(moved, told);
+    assert_eq!(checked(&moved, Arm::Takeover), Some("check:get"), "{moved}");
+    assert_eq!(checked(&told, Arm::Control), Some("check:session"));
+    let unnamed = told.replacen(" fill_exact=1.7,2.7,3.7,4.7", "", 1);
+    assert_ne!(unnamed, told);
+    assert_eq!(checked(&unnamed, Arm::Restart), None, "{unnamed}");
+
+    relaunched(&gate, &handle, 3);
+    let put = step(&mut service, &handle, &puts(2));
+    assert!(put.starts_with("ok put=102.10:Published "), "{put}");
+    let again = step(&mut service, &handle, GETS);
+    let behind = ["100.10:Missing:-", "101.10:Missing:-", &third_put];
+    assert_eq!(pairs(&again)["get"], walked(&[1, 2, 3, 4], &behind));
+    assert!(again.starts_with("ok "), "behind a later change: {again}");
+    let told = step(&mut service, &handle, "status");
+    assert!(!pairs(&told).contains_key("fill_exact"), "{told}");
+    assert_eq!(checked(&told, Arm::Restart), None, "{told}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: a `fill` that ran at the new owner ahead of the `put` which shows the start the change stands ahead of that put in the order of the steps, and the word `get` passes a miss of its objects, as the program's text grants it. Both owners were read, and the fill's tenure is the put's, so the status names the four objects, and the check refuses the miss. The owner is relaunched, a `fill` publishes the set at its successor, and the status states no `fill_exact`, since the start has seen no change. A `put` there shows the change, and the status names the four objects. The `get` reads the set whole. The set's second object is then taken away: the `get` misses it and passes, and the check under `restart` answers `check:get`. A further `fill`, which the owner refuses the object that was taken away, puts the three others from the change on: the `get` still misses the second object and passes, the set's third object is taken away, and the `get` fails with `check:get`.
+///
+/// The case rejects a start that reads the order of its steps alone, which names no object of this fill; a word that refuses the miss of an object it put ahead of the put that shows the change; and a start whose `fill` leaves an object that it published as an earlier fill put it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_at_the_new_owner_ahead_of_the_put_that_shows_the_change_passes_the_word_and_is_named_for_the_check()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    relaunched(&gate, &handle, 2);
+    let refill = step(&mut service, &handle, FILLS);
+    assert!(refill.starts_with("ok "), "{refill}");
+    let told = step(&mut service, &handle, "status");
+    assert!(!pairs(&told).contains_key("fill_exact"), "{told}");
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let second_put = reading(101, SEED + CYCLE, 30_000);
+    let warm = step(&mut service, &handle, GETS);
+    let whole = walked(&[], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&warm)["get"], whole);
+    assert!(warm.starts_with("ok "), "{warm}");
+
+    lost(&handle, 2, SEED);
+    let after = step(&mut service, &handle, GETS);
+    let lacking = walked(&[2], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&after)["get"], lacking);
+    assert!(
+        after.starts_with("ok "),
+        "a fill ahead of the put that shows the change: {after}"
+    );
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["fill_exact"], "1.7,2.7,3.7,4.7");
+    let checked = check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart);
+    assert_eq!(checked, Some("check:get"), "{told}");
+
+    let refused = step(&mut service, &handle, FILLS);
+    let partly =
+        "failed code=check:fill fill=1.7:Published,2.7:Failed,3.7:Published,4.7:Published ";
+    assert!(refused.starts_with(partly), "{refused}");
+    let got = step(&mut service, &handle, GETS);
+    assert_eq!(pairs(&got)["get"], lacking);
+    assert!(got.starts_with("ok "), "behind a fill that failed: {got}");
+    lost(&handle, 3, SEED);
+    let got = step(&mut service, &handle, GETS);
+    let both = walked(&[2, 3], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], both);
+    assert!(
+        got.starts_with("failed code=check:get "),
+        "a fill from the change on: {got}"
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: a fill that was put from the change on stays held to exact reads through the steps behind it that show no change. Behind an owner change that a `put` showed, a `fill` publishes the set at the successor, and the set's second object is taken away: the `get` fails with `check:get`. It goes on failing behind a further `put` at the unchanged owner, behind a `fill` that fails on the object that was taken away, and behind a `fill` of another seed that fails.
+///
+/// The case rejects a start that keeps a mark of its last whole fill, and not each object: each of the three steps is one at which such a start changes its answer.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_from_the_change_on_stays_held_behind_a_put_a_fill_that_failed_and_another_seed_s_fill() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    relaunched(&gate, &handle, 2);
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let refill = step(&mut service, &handle, FILLS);
+    assert!(refill.starts_with("ok "), "{refill}");
+    lost(&handle, 2, SEED);
+    let (second_put, third_put) = (
+        reading(101, SEED + CYCLE, 30_000),
+        reading(102, SEED + CYCLE, 30_000),
+    );
+    let held = |behind: &str, service: &mut Service, puts: &[&str]| {
+        let after = step(service, &handle, GETS);
+        assert_eq!(pairs(&after)["get"], walked(&[2], puts), "{behind}");
+        assert!(
+            after.starts_with("failed code=check:get "),
+            "{behind}: {after}"
+        );
+    };
+    let two = ["100.10:Missing:-", second_put.as_str()];
+    let three = ["100.10:Missing:-", second_put.as_str(), third_put.as_str()];
+    held("behind the fill", &mut service, &two);
+    let unmoved = step(&mut service, &handle, &puts(2));
+    assert!(unmoved.starts_with("ok put=102.10:Published "), "{unmoved}");
+    held("behind a put at the unchanged owner", &mut service, &three);
+    let refused = step(&mut service, &handle, FILLS);
+    let partly = "failed code=check:fill fill=1.7:Published,2.7:Failed,";
+    assert!(refused.starts_with(partly), "{refused}");
+    held("behind a fill that failed", &mut service, &three);
+    lost(&handle, 1, SEED + 1);
+    let another = step(&mut service, &handle, "fill --seed 8 --limit-ms 30000");
+    let partly = "failed code=check:fill fill=1.8:Failed,2.8:Published,";
+    assert!(another.starts_with(partly), "{another}");
+    held(
+        "behind another seed's fill that failed",
+        &mut service,
+        &three,
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: an owner that was not read decides nothing, and the order of the steps does. The owner is relaunched between the read of the rows that a `fill` makes ahead of its first submit and that submit, so the fill publishes its four objects at the successor, the first under a session that its two reads of the row state unlike and the three behind it under the successor's. A `put` there shows the start the change. The status names the three objects whose owner was read, under the put's tenure, and not the first. The first object is taken away: the `get` passes, and so does the check under `restart`, which is the limit that one attempt of a fill leaves. The second is taken away: the `get` passes, since the fill stands ahead of the put that shows the change, and the check answers `check:get`, since the status names that object.
+///
+/// The case rejects a start that names an object whose owner it did not read, which asks more than its record says, and one that names no object of a fill ahead of the put that shows the change, whatever it read of the owners.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_owner_that_was_not_read_decides_nothing_and_the_order_of_the_steps_does() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let (relaunching, asking, mut first) = (Arc::clone(&gate), handle.clone(), true);
+    READ.set(Some(Box::new(move || {
+        if std::mem::take(&mut first) {
+            relaunched(&relaunching, &asking, 2);
+        }
+    })));
+    let refill = step(&mut service, &handle, FILLS);
+    drop(READ.take());
+    assert!(refill.starts_with("ok "), "{refill}");
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let second_put = reading(101, SEED + CYCLE, 30_000);
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["fill_exact"], "2.7,3.7,4.7", "{told}");
+
+    lost(&handle, 1, SEED);
+    let got = step(&mut service, &handle, GETS);
+    let first_missed = walked(&[1], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], first_missed);
+    assert!(got.starts_with("ok "), "an owner not read: {got}");
+    let told = step(&mut service, &handle, "status");
+    let checked = |told: &str| check(Some(told), SEED, CYCLE, (4, 100), Arm::Restart);
+    assert_eq!(checked(&told), None, "{told}");
+    lost(&handle, 2, SEED);
+    let got = step(&mut service, &handle, GETS);
+    let both = walked(&[1, 2], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], both);
+    assert!(got.starts_with("ok "), "an owner read: {got}");
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(checked(&told), Some("check:get"), "{told}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: a `fill` whose object failed leaves that object as the fill ahead of it put it, and one of its objects that published may not miss. Behind an owner change the successor refuses the set's fourth object, whose one version the case invalidates there, so the `fill` behind the change publishes three objects and fails. The `get` then misses the fourth object and passes: the first owner's fill put it ahead of the change. The status names the three that were published. The second object is taken away, and the `get` fails with `check:get`.
+///
+/// The case rejects a start whose failed `fill` forgets the fill ahead of it, which fails the first `get` on the fourth object; one that names each object of its last fill; and one that holds a fill whole or not at all, which passes the second `get`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_object_that_failed_stays_as_the_fill_ahead_of_it_put_it_and_one_that_published_may_not_miss()
+ {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    relaunched(&gate, &handle, 2);
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    lost(&handle, 4, SEED);
+    let refill = step(&mut service, &handle, FILLS);
+    let partly =
+        "failed code=check:fill fill=1.7:Published,2.7:Published,3.7:Published,4.7:Failed ";
+    assert!(refill.starts_with(partly), "{refill}");
+
+    let second_put = reading(101, SEED + CYCLE, 30_000);
+    let got = step(&mut service, &handle, GETS);
+    let fourth = walked(&[4], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], fourth);
+    assert!(got.starts_with("ok "), "the failed object: {got}");
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["fill_exact"], "1.7,2.7,3.7", "{told}");
+    lost(&handle, 2, SEED);
+    let got = step(&mut service, &handle, GETS);
+    let both = walked(&[2, 4], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], both);
+    assert!(
+        got.starts_with("failed code=check:get "),
+        "the published object: {got}"
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: a `get` of a seed that the start never filled passes no miss of a fill object, each seed it filled is kept, and a seed that fell out of the kept ones is read as before the start kept any. The first owner holds the fill sets of seeds 7 and 8, it is relaunched, and a `put` shows the change. The `get` of each of the two seeds misses its whole set and passes. The `get` of seed 9, which no step filled, fails with `check:get`. Six further seeds take a place each, by the service's own record of a `fill` that published nothing, and the three answers stand: eight seeds are kept. A ninth seed takes the place of seed 7, which falls out: its `get` passes as before, and from then on the `get` of seed 9 passes too, since the start cannot tell a seed it never filled from one that fell out.
+///
+/// The case rejects a start that passes a miss of a fill set it never put while it keeps every seed it filled, one that keeps the seed of its last fill alone, and one that refuses a seed that fell out.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_of_a_seed_the_start_never_filled_passes_no_miss_while_each_seed_it_filled_is_kept() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = warmed(&handle);
+    let of = |word: &str, seed: u32| format!("{word} --seed {seed} --limit-ms 30000");
+    let other = step(&mut service, &handle, &of("fill", SEED + 1));
+    assert!(other.starts_with("ok "), "{other}");
+    relaunched(&gate, &handle, 2);
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let missing = |seed: u32| {
+        let missing = (1..=4).map(|number| format!("{number}.{seed}:Missing:-,"));
+        format!(
+            "get={}100.10:Missing:-,101.10:Complete:",
+            missing.collect::<String>()
+        )
+    };
+    let passed = |service: &mut Service, seed: u32| {
+        let got = step(service, &handle, &of("get", seed));
+        let text = missing(seed);
+        assert!(got.contains(&text), "{got}");
+        got.starts_with("ok ")
+    };
+    let answers =
+        |service: &mut Service| [SEED, SEED + 1, SEED + 2].map(|seed| passed(service, seed));
+    assert_eq!(answers(&mut service), [true, true, false]);
+    for seed in 100..106 {
+        service.filled(seed, [None; 4]);
+    }
+    assert_eq!(answers(&mut service), [true, true, false], "eight seeds");
+    service.filled(106, [None; 4]);
+    assert_eq!(answers(&mut service), [true, true, true], "a ninth seed");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: an object of a fill set that no `fill` of the start published may not miss. The first owner refuses the set's first object, whose one version the case invalidates there ahead of the start's one `fill`, so that fill publishes three objects and fails. Behind an owner change the status names the first object alone, the cold owner misses the whole set, and the `get` fails with `check:get`. The case then puts the first object at the successor by its own put, and the `get` passes: it reads that object exact and misses the three that the first owner's fill put.
+///
+/// The case rejects a rule that takes an object that nobody put for one that was put ahead of the change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_object_that_no_fill_published_may_not_miss() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = roomy(&gate);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    // The first owner's session stands once a get of a key that nothing holds ended `Missing`.
+    let absent = step(&mut service, &handle, "miss --seed 7 --limit-ms 30000");
+    assert!(absent.starts_with("ok "), "{absent}");
+    lost(&handle, 1, SEED);
+    let partly = step(&mut service, &handle, FILLS);
+    let refused =
+        "failed code=check:fill fill=1.7:Failed,2.7:Published,3.7:Published,4.7:Published ";
+    assert!(partly.starts_with(refused), "{partly}");
+    let put = step(&mut service, &handle, &puts(0));
+    assert!(put.starts_with("ok put=100.10:Published "), "{put}");
+    relaunched(&gate, &handle, 2);
+    let put = step(&mut service, &handle, &puts(1));
+    assert!(put.starts_with("ok put=101.10:Published "), "{put}");
+    let told = step(&mut service, &handle, "status");
+    assert_eq!(pairs(&told)["fill_exact"], "1.7", "{told}");
+
+    let second_put = reading(101, SEED + CYCLE, 30_000);
+    let cold = step(&mut service, &handle, GETS);
+    let missed = walked(&[1, 2, 3, 4], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&cold)["get"], missed);
+    assert!(
+        cold.starts_with("failed code=check:get "),
+        "an object no fill published: {cold}"
+    );
+    let deadline_us = handle.now_us() + 30_000_000;
+    let [held, ..] = Object::fill(SEED);
+    let published = settled(&handle, deadline_us, || {
+        lend_put(&handle, held, deadline_us)
+    });
+    assert!(is(&published, Outcome::Published), "the successor holds it");
+    drop(published);
+    let got = step(&mut service, &handle, GETS);
+    let three = walked(&[2, 3, 4], &["100.10:Missing:-", &second_put]);
+    assert_eq!(pairs(&got)["get"], three);
+    assert!(got.starts_with("ok "), "{got}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON, by the service's own record alone and with no runtime: on which ground the status names an object of a fill set, and whether the word passes its miss, by the order of the steps and by the two owners. Each row gives a service one `fill` of seed 7 under an owner, ahead of its two puts or behind them, and two puts whose owners show a change, and asks the ground for the set's first object, whether its miss passes, and what the status names.
+///
+/// Ahead of the change the word passes the object's miss, whatever the owners. The status names the object there where both owners were read and its tenure is the put's, though the owner boot nonce is another, or a later one; it names none under an earlier tenure, generation first and then epoch, nor where its owner or the put's was not read. From the change on the word refuses the miss and the status names the object, whatever was read. An object that the `fill` did not publish may not miss, and neither may one of a seed that the service never filled. With no change seen no object may miss and no fact is stated.
+///
+/// The case rejects a status by the order alone, a word that refuses by the owners, a rule that compares two tenures as text or by their epochs first, one that takes two owners that differ for an earlier and a later one, and one that takes an object that nobody put for one put ahead of the change.
+#[test]
+fn the_order_of_the_steps_excuses_a_fill_object_and_two_owners_read_whole_can_end_the_excuse() {
+    let owner = |nonce: u128, tenure: (u64, u32)| Publisher {
+        endpoint: Some(0),
+        session: Some((nonce, tenure)),
+    };
+    let unread = Publisher {
+        endpoint: Some(0),
+        session: None,
+    };
+    let moved = Publisher {
+        endpoint: Some(1),
+        session: None,
+    };
+    let (first, second) = (Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1));
+    let (was, last) = (owner(0xa0, (1, 8)), owner(0xa1, (2, 2)));
+    let (tenure, since) = (Some(Held::Tenure), Some(Held::Since));
+    // The fill's owner, whether the fill stands ahead of the two puts, the last put's owner, the ground on which the status names the object, and whether the word passes its miss.
+    let rows = [
+        (was, true, last, None, true),
+        (owner(0xa0, (1, 4)), true, last, None, true),
+        (owner(0xa0, (1, 2)), true, owner(0xa1, (1, 10)), None, true),
+        (last, true, last, tenure, true),
+        (owner(0xa2, (2, 2)), true, last, tenure, true),
+        (owner(0xa2, (3, 2)), true, last, tenure, true),
+        (owner(0xa2, (10, 2)), true, last, tenure, true),
+        (owner(0xa2, (2, 4)), true, last, tenure, true),
+        (unread, true, last, None, true),
+        (was, true, moved, None, true),
+        (unread, true, moved, None, true),
+        (was, false, last, since, false),
+        (unread, false, last, since, false),
+        (was, false, moved, since, false),
+    ];
+    for (at, (filled, ahead, last, ground, may)) in rows.into_iter().enumerate() {
+        let mut service = Service::default();
+        if ahead {
+            service.filled(SEED, [Some(filled); 4]);
+        }
+        service.kept(first, was, 0);
+        assert!(!service.excused(SEED, 0), "row {at}: no change is seen");
+        assert!(!service.facts.contains_key("fill_exact"), "row {at}");
+        service.kept(second, last, 0);
+        if !ahead {
+            service.filled(SEED, [Some(filled); 4]);
+        }
+        assert_eq!(service.held(SEED, 0), ground, "row {at}");
+        assert_eq!(service.excused(SEED, 0), may, "row {at}");
+        let named = service.facts.get("fill_exact").map(String::as_str);
+        let names = ground.map(|_| "1.7,2.7,3.7,4.7");
+        assert_eq!(named, names, "row {at}");
+    }
+    // An object that the fill did not publish, beside three that it did, and a seed that was never filled.
+    let mut service = Service::default();
+    service.filled(SEED, [None, Some(was), Some(was), Some(was)]);
+    service.kept(first, was, 0);
+    service.kept(second, last, 0);
+    let unpublished = Some(Held::Unpublished);
+    assert_eq!(service.held(SEED, 0), unpublished);
+    assert_eq!(service.held(SEED, 1), None);
+    assert_eq!(service.held(SEED + 1, 0), unpublished);
+    assert!(!service.excused(SEED, 0) && service.excused(SEED, 1));
+    assert!(!service.excused(SEED + 1, 0));
+    assert_eq!(service.facts["fill_exact"], "1.7");
+}
+
+/// The check's rule for the get fact as it stood while no status named an object of the fill set, over a status of two puts whose every other fact holds: each object `Complete` with its digest, and under an event arm `Missing` with no object at a place of the fill set and at the first put's. `exact` is the walk with each object `Complete`.
+fn before(told: &str, arm: Arm, exact: &str) -> Option<&'static str> {
+    let names = ["1.7", "2.7", "3.7", "4.7", "100.10"];
+    let gets: Vec<&str> = pairs(told)["get"].split(',').collect();
+    let holds = |(at, (read, exact)): (usize, (&&str, &str))| {
+        let missed = |name: &&str| *read == format!("{name}:Missing:-");
+        *read == exact || (arm != Arm::Control && names.get(at).is_some_and(missed))
+    };
+    let mut walk = gets.iter().zip(exact.split(',')).enumerate();
+    let passed = gets.len() == 6 && walk.all(holds);
+    (!passed).then_some("check:get")
+}
+
+/// The check over a table of statuses, each read by the rule as it stood and by the rule as it is: under an event arm a `Missing` of a fill object passes where the status names the object in no `fill_exact`. A status with no such fact gets the verdict it got before, under each arm and over each walk. A fact of another form than names of the fill set, in the set's order and each once, passes no miss of a fill object. No status that the earlier rule refuses passes, and a control answers each status as before.
+///
+/// The statuses are formed here: two puts, the first owner at tenure 1.2 and the last put's at 2.2, under `restart` at endpoint 0 and under `takeover` at endpoint 1, and for `control` both puts under the first owner. Each form of the fact stands beside the objects whose miss it leaves: no fact; one name, two, three and four; and the broken forms, which are an empty fact, two names out of their order, a name twice, a name of another seed, a put's name, a fifth name, a name the set does not hold, and a name with an owner behind it. Each stands over seven walks of the fill set: whole, each one object missed, two missed, and all four.
+///
+/// The case rejects the rule as it stood, a reader that takes a fact it cannot read whole for no fact, and one that reads a name anywhere in the fact's text.
+#[cfg_attr(
+    miri,
+    ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
+)]
+#[test]
+fn the_check_passes_a_miss_of_a_fill_object_that_the_status_does_not_name_and_nothing_it_refused_before()
+ {
+    let (was, new) = ("a0".repeat(16), "a1".repeat(16));
+    let early = format!("0:{was}:1.2");
+    let (none, each) = ([false; 4], [true; 4]);
+    // The fact, and for each object of the set whether its miss passes under an event arm.
+    let forms: [(Option<&str>, [bool; 4]); 14] = [
+        (None, each),
+        (Some("2.7"), [true, false, true, true]),
+        (Some("1.7,4.7"), [false, true, true, false]),
+        (Some("1.7,2.7,3.7"), [false, false, false, true]),
+        (Some("1.7,2.7,3.7,4.7"), none),
+        (Some(""), none),
+        (Some("2.7,1.7"), none),
+        (Some("3.7,3.7"), none),
+        (Some("1.8"), none),
+        (Some("100.10"), none),
+        (Some("1.7,2.7,3.7,4.7,4.7"), none),
+        (Some("5.7"), none),
+        (Some("1.7:0:a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0:1.2"), none),
+        (Some("11.7"), none),
+    ];
+    let walks: [&[u8]; 7] = [&[], &[1], &[2], &[3], &[4], &[1, 3], &[1, 2, 3, 4]];
+    let (first, second) = (
+        reading(100, SEED + CYCLE, 30_000),
+        reading(101, SEED + CYCLE, 30_000),
+    );
+    let exact = walked(&[], &[&first, &second]);
+    let arms = [
+        (Arm::Restart, 0, &new, "2.2", "100.10:Missing:-"),
+        (Arm::Takeover, 1, &new, "2.2", "100.10:Missing:-"),
+        (Arm::Control, 0, &was, "1.2", first.as_str()),
+    ];
+    let (mut rows, mut narrowed) = (0, 0);
+    for (arm, endpoint, nonce, tenure, put) in arms {
+        for (form, excused) in &forms {
+            for missing in walks {
+                let mut status = status(4, 100);
+                status.insert("put", "100.10:Published,101.10:Published".to_owned());
+                status.insert("get", walked(missing, &[put, &second]));
+                let session = format!("100.10:{early},101.10:{endpoint}:{nonce}:{tenure}");
+                status.insert("session", session);
+                if let Some(form) = form {
+                    status.insert("fill_exact", (*form).to_owned());
+                }
+                let told = line(&status);
+                let earlier = before(&told, arm, &exact);
+                let passes = match arm {
+                    Arm::Control => missing.is_empty(),
+                    _ => (missing.iter()).all(|number| excused[usize::from(*number) - 1]),
+                };
+                let expected = (!passes).then_some("check:get");
+                let checked = check(Some(&told), SEED, CYCLE, (4, 100), arm);
+                assert_eq!(checked, expected, "{arm:?} over {told}");
+                assert!(
+                    earlier.is_none() || checked.is_some(),
+                    "a status refused before passes under {arm:?}: {told}"
+                );
+                if arm == Arm::Control || form.is_none() {
+                    assert_eq!(checked, earlier, "as before over {told}");
+                }
+                rows += 1;
+                narrowed += u32::from(earlier.is_none() && checked.is_some());
+            }
+        }
+    }
+    // Under an event arm the earlier rule passes each of the 98 statuses. The rule as it is refuses each whose walk misses an object that its fact names: the ten forms that leave no miss over six walks each, the form of one name over two, the form of two names over four, and the form of three names over five, which are 71 under each event arm.
+    assert_eq!(rows, 3 * 14 * 7);
+    assert_eq!(narrowed, 2 * 71);
 }
 
 /// WHAT A STEP PASSES ON: an ending the owner did not decide passes no step. Over a runtime whose owner goes silent, a `put` ends as `failed` with `check:put` and no `Published`, a `miss` ends by the engine's wait or at its limit as `failed` with `check:miss` and a fact that is no `Missing`, a second `put` behind the miss ends as the first, and the check of that status fails at its first fact.

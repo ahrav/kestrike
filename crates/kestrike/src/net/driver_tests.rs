@@ -778,8 +778,9 @@ pub(crate) fn linked_under(
 ) {
     let _sessions = crate::storage::restart_sessions();
     let (storage, buffers) = home(seed, LIMITS.body_cap.max(store_body) as usize);
-    // The storages of the owners a case starts behind the first, each with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
-    let spares = [seed + 1, seed + 2].map(|seed| home(seed, LIMITS.body_cap as usize));
+    // The storages of the owners a case starts behind the first, each of the first one's body cap and with the arena of its volume, and behind those arenas the controls of the devices over them, so each device's pending commands are dropped ahead of its arena.
+    let spare = |seed| home(seed, LIMITS.body_cap.max(store_body) as usize);
+    let spares = [seed + 1, seed + 2].map(spare);
     let controls = super::put_tests::Controls::default();
     let owner_receive = pool();
     let mut budget = EngineBudget::new(1 << 24);
