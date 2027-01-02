@@ -1542,6 +1542,43 @@ fn a_pass_counts_only_behind_a_control_build_that_fails_by_the_marker_of_its_mod
     turned_down("good\n", "(refused) | head -n 1\nexit 101\n", &cut, "", 2);
 }
 
+/// A signal recorded while a control build runs ends the row as it ends a pass. The stand-in
+/// for Cargo marks the start of the first pass's control build and runs on until a signal ends
+/// it; the case records SIGTERM then. The tool sends the build's supervisor SIGTERM, starts no
+/// further build, removes the row's directory with the marked tree in it, says on standard
+/// error that the supervisor's end confirms no stop, and exits 143 with no line of the row. A
+/// check that reads a control build's messages behind a signal and goes on to the second pass
+/// starts a third build.
+#[test]
+fn a_signal_in_a_control_build_ends_the_row_and_leaves_no_marked_tree() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    fixture.plan(
+        "control",
+        ": > \"$0.controlling\"\nn=0\n\
+         while [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done\n",
+    );
+    let [controlling, recorded] =
+        ["cargo.controlling", "cargo.recorded"].map(|name| fixture.root.join("bin").join(name));
+    let found = fixture.run_signalled(&rows, [&controlling, &recorded]);
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.lines().last().expect("the build started");
+    let said = format!(
+        "start-form-overlays: {tree}: the build's stop is not confirmed (signal 15 ended the \
+         supervisor), so a process of it can still run and write there\n\
+         start-form-overlays: signal 15\n"
+    );
+    assert_eq!(found, (143, String::new(), said));
+    assert_eq!(
+        fixture.recorded("cargo.args").lines().count(),
+        2,
+        "the first pass and its control build, and no build behind the signal"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1), "nothing is left");
+}
+
 /// The unit's record is opened as a regular file of a bounded size. A record that is a pipe
 /// gives the row `no verdict` by its path and ends the run: the tool's core runs in a second
 /// process of the test executable, and a read that opens the record as it stands waits at the

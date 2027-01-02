@@ -5276,7 +5276,8 @@ away and by a record that leaves out one laid
 file other than the exchanged one, a record that names each laid source
 file behind `./` or by its whole path, but for one that stands plain, and two lines of no unit of
 the row beside the row's own, which both pass, each answer with its count of Cargo starts, the
-control build of a pass, with the marker it appends and each answer to it that gives no verdict,
+control build of a pass, with the marker it appends, each answer to it that gives no verdict and
+a signal recorded while it runs,
 a record that is a pipe or passes the bound, a name of the record whose text is a laid file's
 and that reaches another file, a build directory whose name holds a tab, a file on the row's list of unread files that the record names, an entry of that list that names no laid source file and one that stands twice, messages that were not read behind a failed build, behind a good one and at the
 limit, a

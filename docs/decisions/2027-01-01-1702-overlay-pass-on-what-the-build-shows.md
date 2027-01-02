@@ -200,7 +200,8 @@ each pass builds, and twelve answers of a pass or of its control build
 that give `no
 verdict`. One holds a record that is a pipe, in a second process of the
 test executable, and a record above the bound; one a name of the record
-whose `..` stands behind a link; and one the listing, which a signal ends
+whose `..` stands behind a link; one a signal that is recorded while a
+control build runs; and one the listing, which a signal ends
 while its Git waits. Four cases build a package
 of their own with a real Cargo: the directory of the program that the
 variable `CARGO` names, or of the Cargo that built the cases where the run
