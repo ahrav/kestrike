@@ -178,6 +178,11 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether a plant of the rollout gate is set on the calling thread, whichever [`Plant`] it is.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+}
+
 /// Whether `plant` is armed, read by a branch that then returns the planted verdict in place of its rule's.
 /// `differs` tells whether the rule's own verdict is another than the planted one. It runs only for an armed plant,
 /// with the plant put aside, so it may call the rule itself. An armed plant whose rule's verdict differs sets
