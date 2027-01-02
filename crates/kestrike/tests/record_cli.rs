@@ -415,7 +415,9 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
 }
 
 /// The remedy of base64 text stands for the lines that `base64` writes by itself: 76 symbols in each but the last,
-/// and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other widths.
+/// and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other widths,
+/// a byte that is no line feed at a line's end, an empty last line, a last line it does not read, or padding at the
+/// end of an inner line.
 #[test]
 fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     let record = shard_record().encode();
@@ -425,15 +427,21 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     let emptied = [&ended[..], b"\n"].concat();
     let mut broken = written.clone();
     broken[77] = b'!';
+    let mut unfed = written.clone();
+    unfed[76] = b'!';
+    let full = lines(&record[..228], &[76; 4]);
+    let full_ended = [&full[..], b"\n"].concat();
+    let full_emptied = [&full_ended[..], b"\n"].concat();
+    let first = &written[..76];
+    let unread = [first, b"\nAAA!"].concat();
+    let padded = [&first[..72], b"QQ==\nAAAA"].concat();
     let remedy = [BASED_SHARD, DECODE_IT].concat();
     let cases = [
         ("lines of 76", written, &remedy[..]),
         ("a last line feed", ended, &remedy),
-        (
-            "a last line of 76",
-            lines(&record[..228], &[76; 4]),
-            &remedy,
-        ),
+        ("a last line of 76", full, &remedy),
+        ("a last line of 76 and a line feed", full_ended, &remedy),
+        ("two line feeds behind a last line of 76", full_emptied, ""),
         ("an empty line behind the text", emptied, ""),
         ("a last line of 120", lines(&record, &[76, 76, 76, 120]), ""),
         ("lines of 72", lines(&record, &[72, 72, 72, 72, 60]), ""),
@@ -447,6 +455,13 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
             broken,
             "",
         ),
+        (
+            "a symbol outside the alphabet in the first line feed's place",
+            unfed,
+            "",
+        ),
+        ("a symbol outside the alphabet in the last line", unread, ""),
+        ("padding at the end of an inner line", padded, ""),
     ];
     for (case, value, hint) in cases {
         let refusal = format!(

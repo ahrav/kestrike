@@ -1038,6 +1038,9 @@ mod tests {
         assert_eq!(unbased(b"U0hSRAA=\n"), Some(b"SHRD\0".to_vec()));
         assert_eq!(unbased(b"U0hSRAAA"), Some(b"SHRD\0\0".to_vec()));
         assert_eq!(unbased(b"+/+/"), Some(vec![0xfb, 0xff, 0xbf]));
+        let lines = [&[b'A'; 76][..], b"\nAQI="].concat();
+        let joined = [&[0; 57][..], &[1, 2]].concat();
+        assert_eq!(unbased(&lines), Some(joined));
         let refused: [&[u8]; 9] = [
             b"",
             b"\n",
