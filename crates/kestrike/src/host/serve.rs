@@ -1827,12 +1827,12 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     })
 }
 
-/// `refusal_line` formats the tenure's counts of the GETs its owner refused or left unserved, or returns `None`
-/// while every count is zero:
+/// `refusal_line` formats the tenure's counts of the GETs its owner refused, left unserved or read too late, or
+/// returns `None` while every count is zero:
 ///
 /// ```text
 /// get-refusals g <g> a <a> busy <n> peer <n> table <n> reads <n> deadline <n> followers <n> volume <volume>
-/// unserved <n>
+/// unserved <n> late <n>
 /// ```
 ///
 /// The two rows above are one line. `g` and `a` identify the tenure's generation and epoch. The first six counts
@@ -1840,6 +1840,7 @@ pub fn fills_wait<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 /// [`PressureRefusals`], `deadline` is [`ServeReport::refused_deadline`](crate::net::ServeReport), and
 /// `followers` is [`ParkedReport::refused`](crate::net::ParkedReport::refused). `unserved` is
 /// [`Owner::unserved_waits`], the waits for a place that ended with no place and no answer, under no cause.
+/// `late` is [`ServeReport::late`](crate::net::ServeReport), the GETs whose time ran out in their read.
 pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
 ) -> Option<String> {
@@ -1850,10 +1851,13 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         table,
         reads,
     } = report.refused_pressure;
-    let deadline = report.refused_deadline;
+    let (deadline, late) = (report.refused_deadline, report.late);
     let followers = owner.report().parked.refused();
     let unserved = owner.unserved_waits();
-    if [busy, peer, table, reads, deadline, followers, unserved] == [0; 7] {
+    let counts = [
+        busy, peer, table, reads, deadline, followers, unserved, late,
+    ];
+    if counts == [0; 8] {
         return None;
     }
     let (generation, epoch) = owner.authority_report().tenure;
@@ -1861,7 +1865,7 @@ pub fn refusal_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let volume = owner.tenure().active();
     Some(format!(
         "get-refusals g {generation} a {epoch} busy {busy} peer {peer} table {table} reads {reads} deadline \
-         {deadline} followers {followers} volume {} unserved {unserved}",
+         {deadline} followers {followers} volume {} unserved {unserved} late {late}",
         volume.as_str()
     ))
 }

@@ -560,6 +560,12 @@ impl<C: Chunk> Serve<C> {
 }
 
 impl<C> Serve<C> {
+    /// Whether the request's time ran out ahead of its read's end: the read has started, neither it nor the request has ended, and the deadline stands at or behind `passed_us`.
+    fn late(&self, passed_us: u64) -> bool {
+        let reads = self.ending && !self.ended && !self.read_complete;
+        reads && self.deadline_us <= passed_us
+    }
+
     /// The request as its frames name it.
     fn asked(&self) -> WireRequest {
         WireRequest {
@@ -760,6 +766,10 @@ pub struct ServeReport {
     pub woken: u64,
     /// `refused_deadline` counts one refusal per call to [`ServeCore::admit_bytes`] when the shaped backlog, including the proposed read, would drain less than `DEADLINE_MARGIN_US` ahead of the read's deadline, or the read has at most that much time left.
     pub refused_deadline: u64,
+    /// The GETs whose read had started and not finished when their time ran out, as this core sees them, each once. Their time ran out where the deadline that the core holds for the GET had passed when the GET ended, or where a CANCEL with the status `TimedOut` ended it. The second takes the client's word: a client sends that status also where its resends ran out ahead of its deadline, and such a GET counts too. The count names no cause of the delay: the read can have waited for the device or for the client's receipts.
+    ///
+    /// Ahead of that deadline a CANCEL of another status, a later request on the wire slot and the session's end count nothing here, and a GET whose read had finished counts nothing at any time. [`VolumeReport::timed_out`](crate::storage::VolumeReport::timed_out) is no source of this count: this core ends a GET whose deadline passed, and the owner then cancels its read.
+    pub late: u64,
 }
 
 /// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records and every common place is in use.
@@ -2473,22 +2483,24 @@ impl ServeCore {
         now_us: u64,
     ) {
         let id = RequestId::from_wire(header.request);
+        // A client whose time ran out says so, and that word passes the deadline here.
+        let timed_out = header.status == Status::TimedOut as u16;
+        let passed_us = if timed_out { u64::MAX } else { now_us };
         let active = match requests.route(session.peer, id, Operation::Get) {
             Route::Same { active, .. } => active,
             Route::Fresh => {
                 requests.settle(session.peer, id, None);
-                let timed_out = header.status == Status::TimedOut as u16;
-                let passed_us = if timed_out { u64::MAX } else { now_us };
                 self.leave(session.peer, id, Some(passed_us), now_us);
                 return;
             }
             Route::Outside | Route::Older | Route::WrongOperation => return,
         };
         if let Some(table) = active
-            && requests.serve(table).is_some_and(|serve| {
-                serve.epoch == session.epoch && serve.fingerprint.key == header.key
-            })
+            && let Some(serve) = requests
+                .serve(table)
+                .filter(|serve| serve.epoch == session.epoch && serve.fingerprint.key == header.key)
         {
+            self.report.late += u64::from(serve.late(passed_us));
             let status = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
             self.end_silently(requests, table, Terminal::Error(status), now_us);
             unbind_sent(requests, table);
@@ -2517,6 +2529,7 @@ impl ServeCore {
             .is_some_and(|manifest| manifest.count() > 0 && serve.next == manifest.count());
         self.report.superseded += u64::from(!serve.ended);
         self.report.superseded_whole += u64::from(!serve.ended && whole);
+        self.report.late += u64::from(serve.late(now_us));
         // `requests.supersede` releases the binding, so `end_silently` preserves the slot's row for the next admission.
         self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
         self.clear_replies(peer, epoch, request, &key);
@@ -2563,6 +2576,7 @@ impl ServeCore {
         if serve.ended {
             return;
         }
+        self.report.late += u64::from(serve.late(now_us));
         serve.error_due = status;
         let (peer, asked, key) = (serve.peer, serve.asked(), serve.fingerprint.key);
         self.clear_parked(peer, asked, &key);
@@ -2820,6 +2834,8 @@ impl ServeCore {
             if let Some(id) = requests.table().live_id(slot)
                 && requests.table().peer(id) == Some(peer)
             {
+                let late = requests.serve(id).is_some_and(|serve| serve.late(now_us));
+                self.report.late += u64::from(late);
                 self.end_silently(
                     requests,
                     id,
