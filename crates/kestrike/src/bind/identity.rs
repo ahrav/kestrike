@@ -4132,12 +4132,12 @@ impl Accepted {
     /// Whether the walk whose entries `looks` are, in the walk's order, is the one this judgment accepted.
     /// `from` is the entry at which the walk resolved the base as spelled. That entry's device, inode and
     /// mount, from one look, are those of the accepted [place](Self::base), and every entry the walk took
-    /// behind it stands on the mount that answers for the entry. Nothing searches the walk for the directory: an entry ahead of
-    /// `from` is no part of the comparison, whatever it is, and an entry behind it on another mount refuses
-    /// the walk. A directory that a mount covers is that mount's root, a link that a mount supplies is that
-    /// mount's object, whatever place its text leads to, and a text that leads above the base takes the walk
-    /// through a directory of another mount. An object of a test's fixture that its case states no mount for
-    /// stands where the rule accepted, since a fixture makes no mount.
+    /// behind it stands on the mount that answers for the entry. Nothing searches the walk for the
+    /// directory: an entry ahead of `from` is no part of the comparison, whatever it is, and an entry behind
+    /// it on another mount refuses the walk. A directory that a mount covers is that mount's root, a link
+    /// that a mount supplies is that mount's object, whatever place its text leads to, and a text that leads
+    /// above the base takes the walk through a directory of another mount. An object of a test's fixture
+    /// that its case states no mount for stands where the rule accepted, since a fixture makes no mount.
     fn holds(&self, looks: &[Look], from: usize) -> bool {
         let on = |mount: u64| move |stood: Option<u64>| stood.is_none_or(|stood| stood == mount);
         let (object, stood) = looks[from];

@@ -1420,8 +1420,9 @@ pub(super) struct Walk {
 /// # Errors
 ///
 /// The walk's own error, with `NotFound` as `Other`: a name of the path as spelled that its directory lacks
-/// is no error and stands in [`Walk::missed`], and a name of a link's text that its directory lacks is
-/// `Other`, since the entry's lookup then ends at no object. No other step of the walk looks up a name.
+/// is no error and stands in [`Walk::missed`], and a name of a link's text, or of the working directory's
+/// path under a path that is not absolute, that its directory lacks is `Other`, since the entry's lookup
+/// then ends at no object. No other step of the walk looks up a name.
 /// `Other` for a link of a `proc` file system whose text, as the walk read it, is absolute.
 pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
     let unnamed = || io::Error::other("the walk ended at no object");
