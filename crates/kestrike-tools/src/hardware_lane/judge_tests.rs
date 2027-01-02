@@ -5415,29 +5415,43 @@ fn the_end_event_behind_a_role_s_last_case_names_that_case_s_exit_event() {
         assert_eq!(judged(&args), unnamed(&at), "{what}, with the status 5");
     }
     // A fixture of numbers that no observer gives: every ordinal three lower, so that the last
-    // exit event stands at 1, the one ordinal that `true` equals by Python's `==`. The control
-    // shows only that the reads take those numbers, which are integers that rise.
-    let mut lower = Written::new();
+    // exit event stands at 1, the one ordinal that `true` equals by Python's `==`. It is held
+    // to the reads of the receipt's own files alone, below the judgment of a whole run, and
+    // the control shows only that those reads take the numbers.
+    let lower = Written::new();
     let numbered = retold(&ended(receipt("stopped-owner")), "ordinal", &|ordinal| {
         let ordinal: i64 = json::text(ordinal).parse().expect("an ordinal is a count");
         parsed(&(ordinal - 3).to_string())
     });
-    let args = stopped_args(&mut lower, &numbered);
+    let place = laid(&resolved(&lower.scratch.0), "owner.json", &numbered);
+    let manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let profiles = object(member(object(&manifest), "profiles"));
+    let roles = object(member(
+        object(member(profiles, "spdk-volume-stop")),
+        "roles",
+    ));
+    let own_files = || {
+        let section = object(member(object(&numbered), "hardware"));
+        let mut judgment = super::run_files::Judgment::default();
+        let found = super::run_files::defect(&place, Some(section), Some(roles), &mut judgment);
+        found.map(|defect| defect.to_string())
+    };
     let log = resolved(&lower.scratch.0).join(format!("../observer/{episode}.jsonl"));
     let whole = planted_log(&log);
     assert_eq!(
-        judged(&args),
-        credited,
+        own_files(),
+        None,
         "the exit events of the ordinals -1 and 1"
     );
     let truth = whole.replacen(r#""last_exit": 1, "#, r#""last_exit": true, "#, 1);
     assert_ne!(truth, whole, "the end event names the ordinal 1");
     fs::write(&log, truth).expect("the log is written");
-    assert_eq!(
-        judged(&args),
-        unnamed(&shown(&log)),
-        "true beside the ordinal 1"
+    let unlinked = format!(
+        "role owner uncredited by its run's files: the observer's log {} holds an end event of \
+         the role behind its last case's exit event that does not name that exit event",
+        shown(&log)
     );
+    assert_eq!(own_files(), Some(unlinked), "true beside the ordinal 1");
     let mut bare = Written::new();
     let unnumbered = unstamped(&ended(receipt("stopped-owner")), &["ordinal"]);
     let args = stopped_args(&mut bare, &unnumbered);
