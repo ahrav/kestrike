@@ -180,33 +180,49 @@ fn portable_advice(options: &str) -> String {
 
 const FALLBACK_ADVICE: &str = "install the pinned release or regenerate the bindings";
 
-/// The advice follows the record's target, its architecture option and its sanitizer. The last row's record is a
-/// local one of an Arm install made for the CPU of its host, for which the x86-64 option builds nothing.
+/// What the refusal of other headers says for the checkout's record `record`: each of the two records of an
+/// x86-64 install made for the CPU of its host names the portable install of its configuration, and every other
+/// record keeps the advice to regenerate.
+fn advice_of(record: &str) -> String {
+    match record {
+        NATIVE => portable_advice("--target-arch=x86-64-v2"),
+        NATIVE_ASAN => portable_advice("--target-arch=x86-64-v2 --enable-asan"),
+        _ => FALLBACK_ADVICE.to_string(),
+    }
+}
+
+/// The advice follows the record's target, its machine flags and its sanitizer. Behind the checkout's records stand
+/// made ones: an Arm install made for the CPU of its host, for which the x86-64 option builds nothing, an x86-64
+/// one whose last machine flag is another one than `-march=native`, and one that names its CPU by `-mcpu`.
 #[test]
 fn other_headers_than_a_native_record_s_call_for_the_portable_install() {
     let installs = installs();
-    let of = |record: &str| {
-        let held = installs.iter().find(|install| name(install) == record);
-        held.unwrap_or_else(|| std::panic!("the checkout records {record}"))
-            .clone()
-    };
-    let arm = Install {
-        target: of(NATIVE).target.replacen("x86_64-", "aarch64-", 1),
-        ..of(NATIVE)
-    };
-    for (install, advice) in [
-        (of(NATIVE), portable_advice("--target-arch=x86-64-v2")),
+    let recorded: Vec<String> = installs.iter().map(name).collect();
+    for record in [NATIVE, NATIVE_ASAN] {
+        assert!(recorded.iter().any(|held| held == record), "{recorded:?}");
+    }
+    for install in &installs {
+        let record = name(install);
+        assert_eq!(other_headers(install), advice_of(&record), "{record}");
+    }
+    let native = installs
+        .iter()
+        .find(|install| name(install) == NATIVE)
+        .unwrap();
+    for (from, to) in [
+        ("x86_64-", "aarch64-"),
         (
-            of(NATIVE_ASAN),
-            portable_advice("--target-arch=x86-64-v2 --enable-asan"),
+            "-march=native",
+            "-march=x86-64 -march=native -march=x86-64-v2",
         ),
-        (of(PORTABLE), FALLBACK_ADVICE.to_string()),
-        (of(PORTABLE_ASAN), FALLBACK_ADVICE.to_string()),
-        (of(GRAVITON3), FALLBACK_ADVICE.to_string()),
-        (of(GRAVITON4_ASAN), FALLBACK_ADVICE.to_string()),
-        (arm, FALLBACK_ADVICE.to_string()),
+        ("-march=native", "-mcpu=native"),
     ] {
-        assert_eq!(other_headers(&install), advice, "{}", install.target);
+        let made = Install {
+            target: native.target.replacen(from, to, 1),
+            ..native.clone()
+        };
+        assert_ne!(made.target, native.target);
+        assert_eq!(other_headers(&made), FALLBACK_ADVICE, "{}", made.target);
     }
 }
 
@@ -5086,7 +5102,7 @@ fn kept_line(status: i32, tree: &Path) -> String {
 /// A step can write its cause to a file of the build's tree alone and print that file's name, as the
 /// `configure` of the pinned SPDK does for ISA-L. The file can be read behind the build. The line names the
 /// tree, its size where `du` ends 0, and who removes it. It goes to standard output where standard error does
-/// not take it.
+/// not take it, there under a startup file that makes the names `failed` and `size` read-only.
 #[test]
 fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
     let tree = Tree::new("install-failed-log");
@@ -5110,14 +5126,16 @@ fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
         ),
         ("silent", "exit 0\n", "", ""),
         (
-            "full",
+            "closed",
             "printf '12\\t%s\\n' \"${@: -1}\"\n",
-            "exec 2> /dev/full\n",
+            "readonly failed=x size=x\nexec 2</dev/null\n",
             "12 MiB; ",
         ),
     ] {
         build_stubs(&stub, failing, HONORING_MAKE);
-        executable(&stub, "du", size);
+        let asked = root.join("du-asked");
+        let noting = std::format!("printf '%s\\n' \"$@\" > '{}'\n{size}", asked.display());
+        executable(&stub, "du", &noting);
         let startup = root.join("startup");
         std::fs::write(&startup, closing).unwrap();
         let dir = root.join(case);
@@ -5147,6 +5165,11 @@ fn the_log_that_a_failed_step_names_can_be_read_behind_the_build() {
         let left = scratch_left(root);
         assert_eq!(left.len(), 1, "{case}: {left:?}");
         let tree = root.join(&left[0]);
+        assert_eq!(
+            read_if_present(&asked),
+            Some(std::format!("-sm\n--\n{}\n", tree.display())),
+            "{case}: the size is asked for in MiB, of the tree that stays alone"
+        );
         let line = std::format!(
             "{}{said}remove it once you have read them",
             kept_line(5, &tree)
@@ -6612,11 +6635,11 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
     }
 }
 
-/// The build script's own refusal of other headers, on standard error, for a record of an install made for the
-/// CPU of its host, in either configuration, and for one of another install. Each run takes the archives of the
-/// install that this crate was built against, with the record's flags and target in the place of that install's.
-/// The digest script of the crate's copy answers one digest that no record holds, and a copy for another target
-/// needs no compiler for it: the refusal comes ahead of the shim's compile error.
+/// The build script's own refusal of other headers, on standard error, for each record of this host's target. Each
+/// run takes the archives of the install that the build metadata names, with the record's flags in the place of that
+/// install's. The digest script of the crate's copy answers one digest that no record holds. The records of the other
+/// target stand in the table of `other_headers` alone: a build for that target would read this host's archives in a
+/// format that they do not have.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
@@ -6632,26 +6655,24 @@ fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
     )
     .unwrap();
     let other = "1".repeat(64);
+    // The copy keeps the mode of the checkout's file, which need not be writable.
+    std::fs::remove_file(krate.join("native/header-digest.sh")).unwrap();
     executable(
         &krate.join("native"),
         "header-digest.sh",
         &std::format!("echo {other}\n"),
     );
     std::fs::create_dir(&stub).unwrap();
-    for (record, advice) in [
-        (NATIVE, portable_advice("--target-arch=x86-64-v2")),
-        (
-            NATIVE_ASAN,
-            portable_advice("--target-arch=x86-64-v2 --enable-asan"),
-        ),
-        (PORTABLE, FALLBACK_ADVICE.to_string()),
-        (GRAVITON3, FALLBACK_ADVICE.to_string()),
-    ] {
-        let installs = installs();
-        let install = installs.iter().find(|install| name(install) == record);
-        let install = install.unwrap_or_else(|| std::panic!("the checkout records {record}"));
-        let (target, rest) = install.target.split_once(". ").unwrap();
-        let target = target.strip_prefix("Target: ").unwrap_or(target);
+    let target = std::format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+    let installs = installs();
+    let own = std::format!("Target: {target}. ");
+    let mut ran = 0;
+    for install in installs
+        .iter()
+        .filter(|install| install.target.starts_with(&own))
+    {
+        let (record, advice) = (name(install), advice_of(&name(install)));
+        let (_, rest) = install.target.split_once(". ").unwrap();
         let (_, flags) = rest.split_once("Flags: ").unwrap();
         let (_, flags) = flags.split_once(' ').unwrap();
         let flags = flags.strip_suffix(" -Inative").unwrap();
@@ -6665,7 +6686,7 @@ fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
             if sanitized { " -lasan" } else { "" }
         );
         executable(&stub, "pkg-config", &answers);
-        let out = tree.0.join(record);
+        let out = tree.0.join(&record);
         std::fs::create_dir(&out).unwrap();
         let inherited = std::env::var_os("PATH").unwrap();
         let led = std::iter::once(stub.clone()).chain(std::env::split_paths(&inherited));
@@ -6674,8 +6695,8 @@ fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
             .env("CARGO_MANIFEST_DIR", &krate)
             .env("OUT_DIR", &out)
             .env("PROFILE", "debug")
-            .env("TARGET", target)
-            .env("HOST", target)
+            .env("TARGET", &target)
+            .env("HOST", &target)
             .env("RUSTC", env!("SPDK_SYS_RUSTC"))
             .env("SPDK_PKG_CONFIG_PATH", install_metadata())
             .env("PATH", std::env::join_paths(led).unwrap())
@@ -6683,6 +6704,8 @@ fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
                 "CARGO_ENCODED_RUSTFLAGS",
                 if sanitized { "-Zsanitizer=address" } else { "" },
             )
+            .env_remove("SPDK_SYS_ARCHIVES")
+            .env_remove("SPDK_SYS_ARCHIVE_ROWS")
             .env_remove("SPDK_SYS_BINDINGS_ONLY")
             .output()
             .unwrap();
@@ -6693,7 +6716,9 @@ fn the_build_script_s_refusal_of_other_headers_says_what_helps_its_record() {
              records; {advice}\n"
         );
         assert!(stderr.ends_with(&refusal), "{record}: {stderr}");
+        ran += 1;
     }
+    assert!(ran > 0, "the checkout holds no record of {target}");
 }
 
 /// A copy of the install under a second prefix whose metadata names another library directory

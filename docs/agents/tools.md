@@ -7552,12 +7552,15 @@ resolves PREFIX and the file, each link followed, and stops with
 where the file stands outside the resolved prefix, and with
 `install.sh: FILE holds more than 1048576 bytes; the controlled build writes about ten kilobytes`
 for a longer file. Both searches for the `Source` line read one snapshot of the file, of that
-bound and a byte at the most. The file's `Patches` line alone of the measurement is of the checkout. Behind the
-checks of the record and of the install's flags `record` compares it with the checkout's patch set. Where the two
-differ, it states both in the place of the advice to run `regenerate.sh`, and in the place of the refusal of a
-changed install where no other line of the measurement differs:
-`FILE records patch digest P; the checkout measures Q: build into another empty PREFIX`. So a pull that changed a
-patch names no fault of the install. Under `build` and called alone it requires that
+bound and a byte at the most. The file's `Patches` line alone of the measurement is of the checkout, and a patch
+discrepancy is stated as
+`FILE records patch digest P; the checkout measures Q: build into another empty PREFIX`.
+After validating the input install record's output, flags and header-digest field, a patch discrepancy replaces
+the header-mismatch remedy. If headers agree and measurement succeeds, `record` compares the full receipt under
+today's recipe. It reports just the patch discrepancy if substituting P makes the receipts equal; otherwise it
+reports the measurement difference and both patch digests. Earlier refusals retain their own diagnostics. Where
+the measurement reads P again, the first read still refuses.
+Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with
 `install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,

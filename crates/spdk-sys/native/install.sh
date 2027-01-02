@@ -118,7 +118,7 @@
 # and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
 # record without its lineage, so run it before `record` when the headers
 # change; `record` refuses a record whose header digest is other than the
-# install's. Where the install was made for x86-64 with `-march=native`, the refusal
+# install's. Where the install was made for x86-64 and `-march=native` is its one machine flag, the refusal
 # names `--target-arch=x86-64-v2` in its place, with `--enable-asan` for the
 # sanitized install: the digest of such an install follows the CPU it was built
 # on, and the one of the x86-64-v2 install does not.
@@ -389,7 +389,7 @@ normalize_include_root() {
 # it, and that shell's EXIT trap disposes of the build tree according to the job result.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built other=
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -483,28 +483,32 @@ record() (
   recorded=$("${TOOL[@]}" header-digest "$scratch/read") \
     || die "$install holds no header digest that the crate's build reads, so it stays as it is"
   # The headers of an x86-64 install made for `-march=native` name the features of the CPU it was built on, and so
-  # does the record of one: a regeneration would put this host's in the place of another's.
+  # does the record of one: a regeneration would put this host's in the place of another's. The install is made for
+  # it where that is the one machine flag of its flags: behind another one the last of them decides.
   advice="run regenerate.sh against this install, then install.sh record $prefix"
-  [[ $target != x86_64-* || " ${cflags[*]} " != *" -march=native "* ]] \
+  [[ $target != x86_64-* || $(printf '%s\n' "${cflags[@]}" | sed -n '/^-m\(cpu\|arch\)=/p') != -march=native ]] \
     || advice="an install made for -march=native holds the features of the CPU it was built on: build into another empty PREFIX with --target-arch=x86-64-v2${sanitizer:+ --enable-asan}"
   # `Patches` is of this checkout and every other line of the measurement is of the install. So where the two patch
-  # digests differ, `other` states both, in the place of an advice to regenerate the record, and in the place of a
-  # refusal that names a changed install where no other line of the measurement differs.
+  # digests differ, `answer` states both, in the place of an advice to regenerate the record, and in the place of a
+  # refusal that names a changed install where no other line of the measurement differs. The measurement reads the
+  # patches once more: where that read finds the recorded ones again, the first one still refuses.
   patchset=$("${TOOL[@]}" patches "$CRATE/native") || exit
   built=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
+  answer=
   [[ ! $built =~ ^[0123456789abcdef]{64}$ || $built = "$patchset" ]] \
-    || other="$build records patch digest $built; the checkout measures $patchset"
-  [ -z "$other" ] || advice="$other: build into another empty PREFIX"
+    || answer="$build records patch digest $built; the checkout measures $patchset"
+  [ -z "$answer" ] || advice="$answer: build into another empty PREFIX"
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest $recorded, and this install's headers digest $headers; $advice"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
   printf '%s\n%s' "$source" "$measured" | cmp -s - "$text" || {
-    [ -z "$other" ] || ! printf '%s\n%s' "$source" "${measured/#"Patches: $patchset"/"Patches: $built"}" | cmp -s - "$text" \
+    [ -z "$answer" ] || ! printf '%s\n%s' "$source" "${measured/#"Patches: $patchset"/"Patches: $built"}" | cmp -s - "$text" \
       || die "$advice"
-    die "$prefix measures other than its controlled build recorded in $build${other:+; $other}"
+    die "$prefix measures other than its controlled build recorded in $build${answer:+; $answer}"
   }
+  [ -z "$answer" ] || die "$advice"
   [[ $measured =~ ^(Patches:\ [0-9a-f]{64})$'\n'Build\ inputs:\ ([0-9a-f]{64}|unrecorded|stale)$'\n' ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
   patchset=${BASH_REMATCH[1]}
