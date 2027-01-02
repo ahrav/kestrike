@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use super::super::{Event, Left};
 use super::faults::{Action, Episode, Faults, Hostile, Kind, Trigger};
 use super::hosts::{self, HELD_RERUN_ROUNDS, Scenario};
 use super::oracles;
@@ -10280,70 +10279,6 @@ fn a_fill_joined_to_the_new_checkpoint_behind_its_publication_is_no_entry_of_it(
     assert_eq!(judged(|cell| lose(cell, 3, true)), ungrounded());
     let replaced = |cell: &mut Cell| cell.world.events.insert(0, super::super::Event::VolumeLost);
     assert_eq!(judged(replaced), ungrounded());
-}
-
-/// The omitted entries of the Publish at an open of a seeded cell's takeover that captures all eight entries it
-/// restored, with an INVALIDATE that no client read an acknowledgment of between its activation and its capture where
-/// `between` holds what that one left. `None` where the cell counts the capture as one behind a change.
-fn omitted_behind(between: Option<Option<Left>>) -> Option<u32> {
-    const NEXT: Tenure = Tenure { g: 3, a: 12 };
-    let config = Config::host_loss(1);
-    let mut draws = Draws::record(config.root);
-    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-    let mut cell = fleet.cells.into_iter().next().expect("a cell");
-    let (seeded, source) = cell.world.cuts[0];
-    cell.world.events.push(Event::Activate {
-        tenure: NEXT,
-        cut: Some(source),
-    });
-    cell.world
-        .events
-        .extend(between.map(|left| Event::Unanswered {
-            n: 1,
-            label: first(1),
-            tenure: NEXT,
-            left,
-        }));
-    let named = crate::failover::records::NamedCheckpoint {
-        session: degraded::fence_of(NEXT),
-        ..seeded
-    };
-    let cut = cell.world.cut_of(named);
-    cell.world.record_cut(named, cut);
-    let captured = (1..=8).map(|n| Event::Captured {
-        n,
-        label: first(n),
-        units: (0, 0),
-        cut,
-        version: 0,
-    });
-    cell.world.events.extend(captured);
-    let opened = cell.opened();
-    assert!(opened.iter().all(|row| row.named == named), "{opened:?}");
-    assert!(opened.len() <= 1, "{opened:?}");
-    opened.first().map(|row| row.omitted)
-}
-
-/// An INVALIDATE that left no exclusion on a coverage page takes no entry out, so a checkpoint that replaces the
-/// restored one behind it and omits nothing fails the checkpoint rule, as it does with no INVALIDATE ahead of it.
-/// Behind one that a page holds, the capture follows a change, and the rule asks nothing of it.
-#[test]
-fn an_invalidate_that_left_nothing_excuses_no_publish_at_an_open() {
-    let report = passing(&Config::host_loss(1));
-    let judged = |between| {
-        let mut altered = report.clone();
-        altered.evidence.captures[0][1].1 = 8;
-        match omitted_behind(between) {
-            Some(omitted) => altered.evidence.opened[0].omitted = omitted,
-            None => drop(altered.evidence.opened.remove(0)),
-        }
-        hosts::checkpoint_outcome(&altered)
-    };
-    let replaced = Some(Verdict::Fail(hosts::CHECKPOINT, "shard 1".to_owned()));
-    assert_eq!(judged(None), replaced, "no INVALIDATE");
-    assert_eq!(judged(Some(None)), replaced, "no evidence");
-    assert_eq!(judged(Some(Some(Left::Neither))), replaced, "neither");
-    assert_eq!(judged(Some(Some(Left::Covered))), None, "a page");
 }
 
 /// The limiter's control: under plant `IgnoredShare` (code 95) storage's limiter admits every charge, so H3's

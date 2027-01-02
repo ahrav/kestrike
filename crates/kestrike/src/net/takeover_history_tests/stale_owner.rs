@@ -413,10 +413,13 @@ pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     removed.then_some(captured.allocation)
 }
 
-/// Whether [`removal`] reads the whole suffix of `lost` for object `n`: the last suffix that the shard record names is
-/// that tenure's own and starts at or above the record's cut, and A's checkpoint captured an entry of the object. Where
-/// one of these fails, [`removal`] can give `None` with the removal's record whole on the media, so a case that takes
-/// its `None` for a media without that record asserts this first.
+/// Whether the read of [`removal`] of object `n` can start at the first block of `lost`'s own suffix: the last suffix
+/// that the shard record names is that tenure's own and starts at or above the record's cut, and A's checkpoint
+/// captured an entry of the object. It asks the bounds alone and reads no block: the read ends at the block that holds
+/// the record, at the first block that does not read whole or at the suffix's end, and no block behind that one is
+/// read. Where one of the bounds fails, [`removal`] can give `None` with the removal's record whole on the media.
+/// [`removal`] does not assert them, so a case that takes its `None` for a read that met no such record asserts this
+/// first.
 fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
     let record = restart_tests::shard_now(&world.records);
     let last = record.ancestry.as_slice().last();
@@ -425,10 +428,10 @@ fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
     }) && (world.a.entries.iter()).any(|entry| entry.key == object_key(n))
 }
 
-/// Whether any block of `lost`'s suffix on the media holds a whole record of the removal of A's captured entry of object
-/// `n`. Where [`removal`] ends at the first block that does not read whole, this reads every block that the shard record
-/// names for the suffix, each by itself, and classifies no hole. So a case that takes a `None` of [`removal`] for a media
-/// without the record asks this as well, behind [`reads_suffix`].
+/// Whether an independently decodable whole block of `lost`'s suffix on the media holds the record of the removal of
+/// A's captured entry of object `n`. Where [`removal`] ends at the first block that does not read whole, this reads
+/// every block that the shard record names for the suffix, each by itself, and classifies no hole. So a case that takes
+/// a `None` of [`removal`] for a media without the record asks this as well, behind [`reads_suffix`].
 fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
     assert!(reads_suffix(world, lost, n), "{lost:?}'s own suffix, last");
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));

@@ -4708,10 +4708,10 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
 /// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
-/// unsettled. The history records each excluded object's INVALIDATE as unanswered and covered, and none as acknowledged.
+/// unsettled. The history records each excluded object's INVALIDATE as `T`'s acknowledged one.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
-    use super::super::{Event, Left};
+    use super::super::Event;
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
@@ -4746,19 +4746,18 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
             !logged.is_empty(),
             "{row}: an invalidation is logged"
         );
-        let covered = |event: &Event| {
+        let acknowledged = |event: &Event| {
             matches!(
                 event,
-                Event::Unanswered {
-                    tenure: T,
-                    left: Some(Left::Covered),
+                Event::Invalidate {
+                    tenure: Some(T),
                     ..
                 }
             )
         };
         assert!(
-            logged.iter().all(covered),
-            "{row}: no client read an acknowledgment"
+            logged.iter().all(acknowledged),
+            "{row}: an INVALIDATE that no later hit may pass"
         );
         (invalidated, cell.unsettled.len(), cell.invalidated.len())
     };
@@ -4955,105 +4954,98 @@ fn a_removal_record_is_read_exactly_where_its_suffix_reads_whole_up_to_it() {
     assert!(!read(own, &[(0, 0, &[2])], 9), "for no captured object");
 }
 
-/// A page's cover takes out of a load the entry that the named checkpoint captured of its object, also one of a later
-/// FILL at version 0. So the history records the covered INVALIDATE under that entry's label, and it passes a successor
-/// that leaves the entry out and answers its GET with a miss, as it does where the same INVALIDATE was acknowledged.
-#[test]
-fn a_covered_invalidate_is_recorded_under_the_label_of_the_entry_that_the_checkpoint_captured() {
-    use super::super::{Answer, Event, Left, readmitted};
+/// The history oracle's verdict on object 1 of a cell whose tenure `T` restored and served it, held its INVALIDATE and
+/// was settled with the page of that INVALIDATE committed, or the rule that it breaks. A later tenure answers one GET
+/// of the object with `answer`.
+///
+/// - Not `late`: `T` closes first. The checkpoint that the record names was captured behind the INVALIDATE and lists no
+///   entry of the object, and the later tenure activates from it.
+/// - `late`: `T` is deposed and paused. The later tenure activates from the checkpoint that `T` loaded, restores the
+///   object where it answers with a hit, and answers, all ahead of the close of `T`.
+fn behind_a_cover(late: bool, answer: super::super::Answer) -> Result<(), Option<&'static str>> {
+    use super::super::{Answer, Event};
     use crate::failover::records::{CoveragePage, NamedCheckpoint};
     use crate::storage::page_coverage::encode_entries;
     const T: Tenure = Tenure { g: 3, a: 12 };
     const NEXT: Tenure = Tenure { g: 3, a: 14 };
+    let read = |tenure, answer| Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        answer,
+    };
+    let restore = |tenure, cut| Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut,
+    };
+    let activate = |tenure, cut| Event::Activate {
+        tenure,
+        cut: Some(cut),
+    };
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
-    let refill = readmitted::relabelled(1, 0);
-    let record = fleet.cells[0].record_read();
-    let seeded = record.checkpoint.expect("a seeded checkpoint");
-    let session = super::degraded::fence_of(T);
-    let named = NamedCheckpoint { session, ..seeded };
-    let checkpoint = Some(named);
-    commit_shard(
-        &fleet,
-        &ShardRecord {
-            checkpoint,
-            ..record
-        },
-    );
     let mut cell = fleet.cells.into_iter().next().expect("a cell");
     let world = &mut cell.world;
-    let (_, source) = world.cuts[0];
-    world.events.extend([
-        Event::Activate {
-            tenure: T,
-            cut: Some(source),
-        },
-        Event::Restore {
-            n: 1,
-            label: first(1),
-            tenure: T,
-            cut: source,
-        },
-        Event::Read {
-            n: 1,
-            tenure: T,
-            high_water: Some(T),
-            answer: Answer::Hit(first(1), content(1, first(1))),
-        },
-        Event::Evict {
-            n: 1,
-            label: first(1),
-            durable: true,
-        },
-        Event::Publish {
-            n: 1,
-            label: refill,
-            tenure: Some(T),
-        },
-    ]);
-    let cut = world.cut_of(named);
-    world.record_cut(named, cut);
-    world.events.push(Event::Captured {
-        n: 1,
-        label: refill,
-        units: (0, 0),
-        cut,
-        version: 0,
-    });
+    let (seeded, source) = world.cuts[0];
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let served = [activate(T, source), restore(T, source), read(T, old)];
+    world.events.extend(served);
+    let session = super::degraded::fence_of(T);
     let page = world.page_key(1);
     let mut client = crate::storage::store_tests::client(&world.records);
-    let read = client.read::<CoveragePage>(page).expect("a seeded page");
+    let stored = client.read::<CoveragePage>(page).expect("a seeded page");
     let value = CoveragePage {
         fence: session,
         entries: encode_entries(&[(object_key(1), super::super::interval())]),
         ..CoveragePage::default()
     };
-    client.replace(&read, value).expect("the page commits");
+    client.replace(&stored, value).expect("the page commits");
     cell.unsettled.push((1, page, T));
-    cell.settle_held(T);
-    let covered = cell.world.events.last();
-    let Some(Event::Unanswered {
-        n: 1, label, left, ..
-    }) = covered
-    else {
-        panic!("one covered INVALIDATE");
-    };
-    assert_eq!((*label, *left), (refill, Some(Left::Covered)));
-    cell.world.events.extend([
-        Event::Activate {
-            tenure: NEXT,
-            cut: Some(cut),
-        },
-        Event::Read {
-            n: 1,
-            tenure: NEXT,
-            high_water: Some(NEXT),
-            answer: Answer::Missing,
-        },
-    ]);
-    let judged = cell.world.judged_group(&[1]);
-    assert!(judged.is_ok(), "{judged:?}");
+    if late {
+        let hit = matches!(answer, Answer::Hit(..));
+        cell.world.events.push(activate(NEXT, source));
+        cell.world.events.extend(hit.then(|| restore(NEXT, source)));
+        cell.world.events.push(read(NEXT, answer));
+        cell.settle_held(T);
+    } else {
+        let named = NamedCheckpoint { session, ..seeded };
+        let cut = cell.world.cut_of(named);
+        cell.world.record_cut(named, cut);
+        cell.settle_held(T);
+        let later = [activate(NEXT, cut), read(NEXT, answer)];
+        cell.world.events.extend(later);
+    }
+    let judged = cell.world.judged_group(&[1]).map(drop);
+    judged.map_err(|verdict| verdict.violated().map(|(_, rule)| rule))
+}
+
+/// No tenure behind a committed cover may serve what stood ahead of it, also where its own checkpoint lists no entry of
+/// the object. So a GET that it answers with the old bytes fails, although it records no restore of them, and one that
+/// it answers with a miss passes.
+#[test]
+fn a_covered_invalidate_fails_a_later_hit_of_an_object_that_the_successor_s_checkpoint_does_not_list()
+ {
+    use super::super::Answer;
+    assert_eq!(behind_a_cover(false, Answer::Missing), Ok(()));
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let stale = "a hit of a version an acknowledged invalidation covered";
+    assert_eq!(behind_a_cover(false, old), Err(Some(stale)));
+}
+
+/// The cover binds a successor that took over ahead of the close of the tenure that held the INVALIDATE: the history
+/// records the INVALIDATE behind the successor's reads, and orders it in the tenure that held it. So a successor that
+/// restored and served the covered entry fails, and one that left it out passes.
+#[test]
+fn a_covered_invalidate_fails_a_successor_that_served_its_object_ahead_of_the_deposed_owner_s_close()
+ {
+    use super::super::Answer;
+    assert_eq!(behind_a_cover(true, Answer::Missing), Ok(()));
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let stale = "a recorded restore of a covered version";
+    assert_eq!(behind_a_cover(true, old), Err(Some(stale)));
 }
 
 #[test]

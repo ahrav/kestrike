@@ -1715,8 +1715,7 @@ pub(crate) struct ShardReport {
     pub(crate) neighbour: Neighbour,
     /// The object each GET offered to the shard during another shard's recovery named, in send order.
     pub(crate) requested: Vec<u8>,
-    /// The objects whose INVALIDATE a tenure of the shard acknowledged, and those whose unacknowledged one a coverage
-    /// page held when its tenure closed ([`Cell::settle_held`]).
+    /// The objects whose INVALIDATE a tenure of the shard acknowledged.
     pub(crate) invalidated: BTreeSet<u8>,
     pub(crate) unserved: Vec<(Tenure, u8)>,
     /// The Reservation Reports logged on the shard's reservation table while each of its tenures served, counted once
@@ -3740,16 +3739,15 @@ impl Cell {
         }
     }
 
-    /// Resolves each INVALIDATE `tenure` held and never acknowledged by the coverage pages. It took effect when a
-    /// committed version of its page, read with no store request, carries `tenure`'s own fence, is a value the warm
-    /// loader's coverage accepts for that page (its entries decode and each names a key of the page), and either holds
-    /// an entry of the object's key or is saturated: the warm loader excludes version 0 of a key while any interval of
-    /// the key is held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
+    /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
+    /// page, read with no store request, carries `tenure`'s own fence, is a value the warm loader's coverage accepts
+    /// for that page (its entries decode and each names a key of the page), and either holds an entry of the
+    /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
+    /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
-    /// such a version excludes leaves the retained set, and the history records its INVALIDATE as unanswered and covered
-    /// by the page, for the entry that the cover takes out ([`Cell::covered_label`]): the page shows the exclusion, and
-    /// no client read an acknowledgment. An INVALIDATE no version covers leaves its object retained, whatever the media
-    /// hold of its removal.
+    /// such a version excludes leaves the retained set, and the history records its invalidation, as an acknowledged
+    /// one: an unanswered one would let a later tenure serve the object. An INVALIDATE no version covers leaves its
+    /// object retained.
     fn settle_held(&mut self, tenure: Tenure) {
         use crate::failover::records::CoveragePage;
         use crate::storage::page_coverage::{decode_entries, page_of};
@@ -3799,41 +3797,13 @@ impl Cell {
             excluded.dedup();
             for m in excluded {
                 if self.invalidated.insert(m) {
-                    let label = self.covered_label(m);
-                    self.world.events.push(super::Event::Unanswered {
-                        n: m,
-                        label,
-                        tenure,
-                        left: Some(super::Left::Covered),
-                    });
+                    let tenure = Some(tenure);
+                    self.world
+                        .events
+                        .push(super::Event::Invalidate { n: m, tenure });
                 }
             }
         }
-    }
-
-    /// The label of the entry of object `n` that its page's cover takes out of a load: that of the history's last
-    /// `Captured` row of the object under the cut of the checkpoint that the shard's record names, where the cover
-    /// excludes that row's version ([`Cell::excludes`]), and the object's first label where no such row stands.
-    fn covered_label(&self, n: u8) -> crate::oracle::Label {
-        use super::Event;
-        let named = self.world.checkpoint_named();
-        let cut = (self.world.cuts.iter()).find(|(of, _)| Some(*of) == named);
-        let captured = |event: &Event| match event {
-            Event::Captured {
-                n: of,
-                label,
-                cut: under,
-                version,
-                ..
-            } if *of == n && cut.is_some_and(|(_, cut)| cut == under) => Some((*label, *version)),
-            _ => None,
-        };
-        let excluded = |&(_, version): &(_, u64)| {
-            let version = crate::storage::CacheVersion(version);
-            self.saturated.contains(&n) || super::interval().contains(version)
-        };
-        let row = self.world.events.iter().rev().find_map(captured);
-        row.filter(excluded).map_or(first(n), |(label, _)| label)
     }
 
     /// Each checkpoint whose capture the World recorded, with the count of `Captured` rows under its cut, one row an
@@ -3864,9 +3834,7 @@ impl Cell {
     }
 
     /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
-    /// capture precedes the first subsequent `Publish`, `Invalidate` or `Evict` event, or `Unanswered` one that a
-    /// coverage page holds, if any. An INVALIDATE that left no exclusion there takes no entry out, so the capture
-    /// behind it owes what it would owe without it. No event of a cell names a removal record.
+    /// capture precedes the first subsequent `Publish`, `Invalidate`, or `Evict` event, if any.
     ///
     /// An entry is an object under its label, with the version it was captured at. The restored checkpoint's entries are
     /// its own rows and each fill that the history joins to it, and the new one's are its own rows alone. These hold of
@@ -3912,10 +3880,11 @@ impl Cell {
             let Some(&(restored, _)) = self.world.cuts.iter().find(|(_, of)| *of == source) else {
                 continue;
             };
-            let change = |event: &Event| match event {
-                Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. } => true,
-                Event::Unanswered { left, .. } => *left == Some(super::Left::Covered),
-                _ => false,
+            let change = |event: &Event| {
+                matches!(
+                    event,
+                    Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. }
+                )
             };
             if events[activated..at].iter().any(change) {
                 continue;
@@ -3947,13 +3916,8 @@ impl Cell {
                 ahead.iter().rposition(row)
             };
             let ended = |rows: &[Event], n: u8| {
-                let row = |event: &Event| match event {
-                    Event::Invalidate { n: of, .. } => *of == n,
-                    Event::Unanswered { n: of, left, .. } => {
-                        *of == n && *left == Some(Left::Covered)
-                    }
-                    _ => false,
-                };
+                let row =
+                    |event: &Event| matches!(event, Event::Invalidate { n: of, .. } if *of == n);
                 rows.iter().any(row)
             };
             let left_out = |n: u8| ended(ahead, n) && self.excludes(publisher, n);
