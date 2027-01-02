@@ -12,12 +12,13 @@ it. The rule stands once, in
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
 Each other place that enables, starts or restarts the unit, or runs the
 program by hand, holds one sentence ahead of its act that points there:
-the Rollback of step R1 of RB-store-degraded, steps 4 and 11 of
+the Rollback of step R1 of RB-store-degraded, steps 2, 4 and 11 of
 RB-activation, step 3 of RB-census, the road of a first file with a
 wrong value in the runbooks' README, the way back of a zone taken out
-of service, and in the guide the list of commands, the enable, a
-takeover's enable, the restart behind an install and the second blocks
-of an upgrade and of its way back.
+of service, and in the guide the list of commands, the start that puts
+a run back under the warm-up hold, the enable, a takeover's enable, the
+restart behind an install and the second blocks of an upgrade and of
+its way back.
 
 Reason: one reconciler runs in a zone at a time, and nothing that is
 built refuses a second one. The state directory's lock refuses a second
@@ -46,6 +47,17 @@ What the rule states:
 - Ahead of the first word that the record holds for a zone,
   `{escalation_owner}` has the guide's census of six rows made on each
   host that the record names.
+- A stop that ends a harm never waits for the word. The put-back of
+  step 11 stops first, takes the word directly behind the stop, and
+  says in which state the unit stays where no word comes. Where a
+  place's first act is an install, a rename or a stop that nothing but
+  an exchange asks for, and a start must follow it, the word is taken
+  ahead of that act, and a refused word installs, renames and stops
+  nothing: the install of step 11, the rename of the cap raise, the
+  stops of step 2 of RB-activation, of the road of a first file with a
+  wrong value and of the guide's start under the warm-up hold, and the
+  install ahead of the guide's restart. The Rollback of step R1 names
+  a word that is not given among its own refusals.
 
 This replaces the rule that step 3 held alone: a read of the zone's
 other units by `LoadState` and `ActiveState`, made by each responder

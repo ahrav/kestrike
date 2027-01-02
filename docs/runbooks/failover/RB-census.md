@@ -419,7 +419,10 @@
   from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. The
   restart of this step, and each start and each restart of its put-back, is a start that a responder issues: it takes
   the word that gives its responder the zone's start, and the read of the zone's other units under that word, as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start. Where
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start. This
+  step takes that word and that read ahead of the rename over `{config}`: where no word is given, or that read
+  shows no answer, rename nothing over `{config}`, restart nothing and start nothing, and remove the proposed
+  file. Where
   that reply reads `inactive` or `failed`, with or without a rename, give no restart and no start here: take the
   Deviation's case that opens "The unit is inactive or failed before the restart", which holds the put-back, the
   releases, the record and the referral. Only behind the matching `active` reply, and a count that reads 0 with

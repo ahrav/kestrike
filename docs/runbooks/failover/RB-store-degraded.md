@@ -1009,9 +1009,9 @@ them.
   responder the zone's start, and the read of the zone's other units under that word, as
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules ahead of each start.
   Decide the return from the table, jobs, state and exit records before either act. If the
-  table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
+  table check refuses, if no word is given or the read of the zone's other units shows no answer, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
-  Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
+  Action's disable, sync and read-back if needed. Refer a table refusal, a word that is not given and a read with no answer as step 3 states, and a refused stop outcome to
   `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
   neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
   an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. For an

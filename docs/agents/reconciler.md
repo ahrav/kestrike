@@ -4953,7 +4953,14 @@ status turns `impaired`, raises no firing of its own. `host-silent`,
 `shard-silent` and `no-standby-past-target` fire where the hold kept them
 quiet, and a firing of one of those three that stands when the service
 starts again stays standing under the next run's hold, since a status
-under the hold ends nothing. A start over a directory that lists a host
+under the hold ends nothing. A start of the unit that a responder issues
+to put a run back under that hold takes the word that gives its responder
+the zone's start, and the read of the zone's other units under that word,
+as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start, and takes both ahead of its stop, which nothing
+but that hold asks for: where no word is given, or that read shows no
+answer, stop nothing. A start over a directory that lists a host
 in the zone puts the hold back for that run. So the zone's first
 directory lists the zone's hosts, and where the service started ahead of
 them, a stop and a start of the unit behind the first install that lists
@@ -6366,17 +6373,19 @@ file that no unit names as it reads the installed one. Where the two builds
 read one format of the configuration file, that run takes the installed
 file and the order goes on here. Where they read different formats, the
 file changes with the executable, and the next paragraph states the order
-from this run to the start. Place the
+from this run to the start. The restart that follows this install is a
+start that a responder issues: it takes the word that gives its responder
+the zone's start, and the read of the zone's other units under that word,
+as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules ahead of each start, and both are taken ahead of the install: where
+no word is given, or that read shows no answer, install nothing. Place the
 new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
 with the site's own settings carried over, and reload the service manager
-(`systemctl daemon-reload`). The restart below is a start that a
-responder issues: it takes the word that gives its responder the zone's
-start, and the read of the zone's other units under that word, as
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules ahead of each start. Ahead of the restart make the two
+(`systemctl daemon-reload`). Ahead of the restart make the two
 reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
