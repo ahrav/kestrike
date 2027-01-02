@@ -248,9 +248,9 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
-use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
+use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate, foreign};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, StandbyWord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -646,6 +646,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_unpublished: bool,
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
+    /// The last answer on a standby whose stated limits a view compared, kept through the views that compare none.
+    standby_word: Option<StandbyWord>,
+    /// The host of the last word that named a standby short, until a word says that the same host can hold the set.
+    standby_short: Option<Host>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
@@ -781,6 +785,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             delivered,
             roll_unpublished: false,
             rolling: None,
+            standby_word: None,
+            standby_short: None,
             composing: None,
             start_refused: None,
             start_words: None,
@@ -1468,19 +1474,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
+        // The enrollment and the stated limits of the standby a complete view names; `None` for an incomplete view.
+        let standby = volume.as_ref().zip(shard.as_ref()).map(|(volume, shard)| {
+            let (volume, shard) = (volume.value(), shard.value());
+            let named = shard.standby.filter(|_| volume.volume == shard.active);
+            let enrolled = named.is_some_and(|standby| volume.enrolled(standby).is_some());
+            let stated = named.and_then(|standby| Some((standby, volume.stated(standby)?)));
+            (enrolled, stated)
+        });
         if let Some(roll) = self.rolling.as_mut() {
             roll.viewed = shard.as_ref().filter(|_| names).map(|read| *read.value());
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
-            if let (Some(volume), Some(shard)) = (volume.as_ref(), shard.as_ref()) {
-                let (volume, shard) = (volume.value(), shard.value());
-                roll.standby_enrolled = volume.volume == shard.active
-                    && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
-                roll.stated = (shard.standby)
-                    .filter(|_| volume.volume == shard.active)
-                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
+            if let Some(standby) = standby {
+                (roll.standby_enrolled, roll.stated) = standby;
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
+        }
+        // A record of another tenure names that tenure's standby, and a volume record stamped for another shard states
+        // that shard's limits.
+        let own =
+            (volume.as_ref()).is_some_and(|read| !foreign(read.value(), owner.tenure().shard()));
+        let stated = standby.and_then(|(_, stated)| stated);
+        if let Some(stated) = stated.filter(|_| names && own) {
+            self.judge_standby(owner, stated);
         }
         match &shard {
             // A view that ends the turn preserves the record window even when its shard leg names the tenure.
