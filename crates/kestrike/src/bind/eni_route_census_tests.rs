@@ -1,4 +1,5 @@
-//! The reader of the kernel's IPv6 route counts, `route_census`, held to the text of `rt6_stats`.
+//! The reader of the kernel's IPv6 route counts, `route_census`, held to the text of `rt6_stats`, and the
+//! three answers of `settled_table`, each held by itself over scripted listings and readings.
 
 use std::io;
 
@@ -36,11 +37,6 @@ fn the_route_census_is_the_file_s_seven_counts_each_in_its_place() {
     }
 }
 
-/// A reading of the route census as the kernel prints `counts`, its seven counts in their places.
-fn reading(counts: [u32; 7]) -> String {
-    format!("{}\n", counts.map(|count| format!("{count:04x}")).join(" "))
-}
-
 /// `settled_table` answers with three values, and each row holds each of them by itself: the text of the
 /// later of the two listings that agree, as the kernel printed it; the census that listing stood under,
 /// all seven counts of the reading ahead of it; and whether the four counts that traffic leaves still
@@ -56,19 +52,29 @@ fn reading(counts: [u32; 7]) -> String {
 /// earlier counts, and the move is told. In the third the reading ahead of the first listing alone holds
 /// the fourth count one higher, so the call passes over that listing: the move is told all the same. In
 /// the fourth the two listings that agree stand under readings that differ in the third count alone, which
-/// traffic moves: the census is the later listing's, with its own third count, and no move is told.
+/// traffic moves: the census is the later listing's, with its own third count, and no move is told. In the
+/// fifth the two listings that agree stand under readings that differ in the seventh count, as a route
+/// discarded between the two moves it, and in the fifth, which reads above zero at the later listing: the
+/// census is the later listing's in all seven counts, that fifth among them, and the move is told. It is
+/// the one row where a move is told and the two listings that agree stand under different readings.
 ///
-/// The wrong builds this rejects: one that answers with the earlier listing's text or census; one that
-/// hands the four still counts back in the census's place; one that tells a move from the readings around
+/// The wrong builds this rejects: one that answers with the earlier listing's text or census, also one
+/// that does so only where it tells a move; one that hands the four still counts back in the census's
+/// place, or the census with its fifth count as zero; one that tells a move from the readings around
 /// the answering listing alone, or from the readings behind its listings alone; and one that holds all
 /// seven counts to each other.
+///
+/// Each script hands its reads out from a thread of its own, which ends once the script is drained
+/// (`TableReads::left`). Both are drained and joined ahead of the row's first assertion, so a row that
+/// fails leaves no thread behind.
 #[test]
 fn the_settled_table_answers_with_its_later_listing_that_listing_s_census_and_whether_a_still_count_moved()
  {
-    use crate::bind::eni_tests::table_reads;
+    use crate::bind::eni_tests::{census_line, table_reads};
     const STILL: [u32; 7] = [0x36, 0x1c, 0x01, 0x1d, 0x00, 0x02, 0x319];
     const ADDED: [u32; 7] = [0x36, 0x1c, 0x01, 0x1e, 0x00, 0x02, 0x319];
     const BUSY: [u32; 7] = [0x36, 0x1c, 0x02, 0x1d, 0x00, 0x02, 0x319];
+    const DISCARDED: [u32; 7] = [0x36, 0x1c, 0x01, 0x1d, 0x03, 0x02, 0x31a];
     let zero = "0".repeat(32);
     let line = |destination: &str, references: &str| {
         format!(
@@ -81,7 +87,7 @@ fn the_settled_table_answers_with_its_later_listing_that_listing_s_census_and_wh
         line("fe800000000000000000000000000000", "00000002"),
     );
     type Row<'a> = (&'a [&'a str], &'a [[u32; 7]], [u32; 7], bool, &'a str);
-    let rows: [Row<'_>; 4] = [
+    let rows: [Row<'_>; 5] = [
         (
             &[&earlier, &later],
             &[STILL, STILL, STILL, STILL],
@@ -110,15 +116,23 @@ fn the_settled_table_answers_with_its_later_listing_that_listing_s_census_and_wh
             false,
             "the two listings under readings that differ in the third count alone",
         ),
+        (
+            &[&earlier, &later],
+            &[STILL, STILL, DISCARDED, DISCARDED],
+            DISCARDED,
+            true,
+            "the two listings under readings that differ in the seventh count and in the fifth",
+        ),
     ];
     for (listings, readings, census, moved, row) in rows {
         let fixture = Fixture::new(512);
         let net = fixture.root.join("proc/thread-self/net");
-        let script: Vec<String> = readings.iter().copied().map(reading).collect();
+        let script: Vec<String> = readings.iter().map(census_line).collect();
         let script: Vec<&str> = script.iter().map(String::as_str).collect();
         let tables = table_reads(&fixture, "proc/thread-self/net/ipv6_route", listings);
         let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &script);
         let answer = super::settled_table(&net, "ipv6_route", || Ok(()));
+        let left = (tables.left(), stats.left());
         let (text, under, told) = answer.unwrap_or_else(|error| panic!("{row}: {error}"));
         assert_eq!(text, later, "{row}: the text is the later listing's");
         assert_eq!(
@@ -130,7 +144,7 @@ fn the_settled_table_answers_with_its_later_listing_that_listing_s_census_and_wh
             "{row}: whether a still count differed between two readings"
         );
         assert_eq!(
-            (tables.left(), stats.left()),
+            left,
             (0, 0),
             "{row}: (the listings left untaken, the readings left untaken)"
         );

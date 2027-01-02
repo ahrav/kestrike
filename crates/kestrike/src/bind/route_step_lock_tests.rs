@@ -54,7 +54,7 @@ use super::binder_tests::{bind_eni, new_binder};
 use super::fake_links;
 use super::fixture::{
     Action, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, assert_exited_children_wait,
-    lock_requests, one_answer,
+    laid, lock_requests, one_answer,
 };
 use super::host::{Census, Kernel, Started, SysfsKernel};
 use super::lock::{
@@ -122,24 +122,40 @@ const UNSTATED: &str =
 /// A program that no directory of the tool path holds.
 const UNHELD: &str = "kestrike-bind-case-program-that-no-directory-holds";
 
+/// The file of a `flock` line as the kernel prints it there, in its three parts: the major and the minor
+/// number of the file's device and the file's inode number.
+type FlockKey = (u32, u32, u64);
+
 /// The keys of the `flock` lines in `printed`, the text of a descriptor's `fdinfo`: of each such line the
-/// word that names the lock's file, as the kernel prints it. A lock line reads
+/// word that names the lock's file, read in its three parts. A lock line reads
 /// `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`, and the key is its word
-/// `<major>:<minor>:<inode>`, the third from the line's end.
-fn flock_keys(printed: &str) -> Vec<&str> {
-    fn key(line: &str) -> Option<&str> {
+/// `<major>:<minor>:<inode>`, the third from the line's end: two numbers that the kernel prints in
+/// hexadecimal and one that it prints in decimal. A word of another form is no key, so a reader that took
+/// another word of the line, as the `0` behind the key, finds no key in a line that holds one.
+fn flock_keys(printed: &str) -> Vec<FlockKey> {
+    fn key(line: &str) -> Option<FlockKey> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let flock = words.first() == Some(&"lock:") && words.get(2) == Some(&"FLOCK");
-        words.iter().rev().nth(2).copied().filter(|_| flock)
+        if words.first() != Some(&"lock:") || words.get(2) != Some(&"FLOCK") {
+            return None;
+        }
+        let mut parts = words.iter().rev().nth(2)?.split(':');
+        let (major, minor, inode) = (parts.next()?, parts.next()?, parts.next()?);
+        let key = (
+            u32::from_str_radix(major, 16).ok()?,
+            u32::from_str_radix(minor, 16).ok()?,
+            inode.parse().ok()?,
+        );
+        parts.next().is_none().then_some(key)
     }
     printed.lines().filter_map(key).collect()
 }
 
 /// The key of the one `flock` that `held`, a descriptor of this process, lists in this process's own
 /// `fdinfo` of it ([`flock_keys`]). A case reads it ahead of a start and holds what a started program's
-/// descriptor lists to it, so both are the kernel's words for one file in one view: the numbers that a
-/// `stat` of the lock's entry gives need not be the ones the kernel prints there.
-fn own_flock_key(held: BorrowedFd<'_>) -> String {
+/// descriptor lists to it ([`flocks_of`]), so both are the kernel's words for one file in one view: the
+/// numbers that a `stat` of the lock's entry gives need not be the ones the kernel prints there. The key
+/// says nothing of which file the descriptor holds; [`holds_the_entry`] asks that.
+fn own_flock_key(held: BorrowedFd<'_>) -> FlockKey {
     let own = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()))
         .expect("premise: this process reads the `fdinfo` of its own descriptor");
     let keys = flock_keys(&own);
@@ -148,7 +164,25 @@ fn own_flock_key(held: BorrowedFd<'_>) -> String {
         1,
         "premise: the guard's own descriptor lists one `flock`: {own:?}"
     );
-    keys[0].to_owned()
+    keys[0]
+}
+
+/// How many `flock` lines of `printed`, the text of a started program's `fdinfo` of its descriptor, hold
+/// `key` ([`flock_keys`]).
+fn flocks_of(printed: &str, key: FlockKey) -> usize {
+    let listed = flock_keys(printed);
+    listed.iter().filter(|found| **found == key).count()
+}
+
+/// Whether the file that `held`, a guard's descriptor, holds is the one that stands at `entry`, the name
+/// of the lock's entry: by the device and the inode that a `stat` of the name and one of the descriptor
+/// give ([`laid`]). `None` where no entry stands at the name or a look fails. Both numbers are the file
+/// system's, so this look is held to no word of an `fdinfo`, whose device number can be another for the
+/// same file; a guard that held a second locked file, which a start would hand on as faithfully, is told
+/// here and by no key.
+fn holds_the_entry(held: BorrowedFd<'_>, entry: &Path) -> Option<bool> {
+    let held = fs::File::from(held.try_clone_to_owned().ok()?);
+    laid(entry, &held).map(|(same, _)| same)
 }
 
 /// The regular files of the fixture's state directory and device lock
@@ -921,6 +955,20 @@ fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_
 /// confirms that the descriptor
 /// still holds the route-step lock.
 ///
+/// The lock that the program lists is the one on the entry that is named.
+/// The case asks that in two looks and compares neither with the other.
+/// The file that the guard holds is the entry `route-step.lock` of the
+/// lock directory, by the device and the inode that a `stat` of the name
+/// and one of the guard's descriptor give ([`holds_the_entry`]). And the
+/// key that the program's descriptor lists is the key that the guard's
+/// descriptor lists, both as the kernel prints them in an `fdinfo`.
+///
+/// The wrong builds this rejects: a lock taken on another file than the
+/// named entry and handed on faithfully, where the two keys agree and the
+/// first look finds another file at the name, or none; and a start that
+/// hands the program no descriptor of the guard's file, where the
+/// program lists no line of the guard's key.
+///
 /// The test runs in its own process because a forked child inherits the
 /// test process's descriptors until exec.
 #[test]
@@ -931,6 +979,9 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
         let fixture = Fixture::new(4096);
         let locks = fixture.device_locks();
         let guard = RouteStepLock::acquire(&locks).map_err(|error| error.kind());
+        let entry = locks.join(ROUTE_STEP_LOCK);
+        let named = (guard.as_ref().map_err(|kind| *kind))
+            .map(|guard| holds_the_entry(guard.as_fd(), &entry));
         let key = guard.as_ref().map(|guard| own_flock_key(guard.as_fd()));
         let printed = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
             let held = guard.as_fd();
@@ -940,21 +991,14 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
             );
             (SysfsKernel.run_holding("sh", &["-c", &own], "", held)).map_err(|error| error.kind())
         });
-        let flocks = |printed: &String| {
-            let listed = flock_keys(printed);
-            key.as_ref().map_or(0, |key| {
-                listed
-                    .iter()
-                    .filter(|found| **found == key.as_str())
-                    .count()
-            })
-        };
+        let flocks = |printed: &String| key.as_ref().map_or(0, |key| flocks_of(printed, *key));
         let held = printed.as_ref().map(flocks).map_err(|kind| *kind);
         assert_eq!(
-            held,
-            Ok(1),
-            "(the `flock` lines of the guard's own key that the program's own descriptor lists): \
-             {printed:?} for the key {key:?}"
+            (named, held),
+            (Ok(Some(true)), Ok(1)),
+            "(whether the file that the guard holds is the entry named `route-step.lock`, by the device \
+             and the inode that a `stat` of each gives; the `flock` lines of the guard's own key that \
+             the program's own descriptor lists): {printed:?} for the key {key:?}"
         );
     });
 }
@@ -977,16 +1021,33 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
 /// start is run to its exit before the case looks for the mark. At 3 the
 /// case counts, in what the program printed, the `flock` lines whose key
 /// is the key that the guard's own descriptor lists ahead of the calls
-/// ([`own_flock_key`]), as the case of `run_holding` above does: one.
+/// ([`own_flock_key`]), as the case of `run_holding` above does: one. As
+/// that case does, it holds the guard's file to the entry that is named,
+/// by the device and the inode of a `stat` ([`holds_the_entry`]).
 ///
 /// Each row is asked twice: of the start itself, `SysfsKernel::spawn_holding`,
 /// and of the public entry that a release calls, `SysfsKernel::run_holding`,
-/// which has to answer each row as its start does. The missing program is
-/// asked under two spellings: a bare name that no directory of the tool
-/// path holds, and a path in the case's own directory at which the case
-/// shows that no file stands. At descriptor 3 each of the two answers
-/// `NotFound` and makes no mark, so the lookup that the refusal stands
-/// ahead of is one that fails, for the name and for the path.
+/// which has to answer each row as its start does. A row's answer has two
+/// levels. Outside stands what the entry itself returned: for the start,
+/// its refusal or that it returned a started program. Inside stands what
+/// the run of a program that the start returned gave. A file at a
+/// stream's number is turned down by the start: the row asks for the
+/// refusal outside, and a start that returned a program whose run then
+/// gave that refusal answers inside and fails the row. The case runs
+/// such a program to its end all the same, ahead of its look for the
+/// mark. The public entry has one answer for its start and its run, which
+/// stands outside.
+///
+/// The missing program is asked under two spellings: a bare name that no
+/// directory of the tool path holds, and a path in the case's own
+/// directory at which the case shows that no file stands, by a look that
+/// fails with `NotFound`. At descriptor 3 each of the two is answered
+/// with the kind `NotFound` and no mark, so the lookup that the refusal
+/// stands ahead of is one that fails, for the name and for the path. A
+/// failed lookup is held by its kind and the mark and not by its line: a
+/// line that names the missing program is as good an answer as one that
+/// names nothing. A refusal of the descriptor is held by its line as
+/// well, which names the descriptor and the least number.
 ///
 /// The wrong builds this rejects: one that starts the program at a
 /// stream's number, where the start answers `Ok`, the mark stands, and
@@ -996,8 +1057,10 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
 /// program at 3 as every other program, with no clearing of the flag,
 /// where the program holds no file at 3 and prints no line of the lock;
 /// one that looks the program up ahead of the refusal, which answers
-/// `NotFound` at descriptor 1 for a missing program; and a public entry
-/// that reaches its program by another start than the one that refuses.
+/// `NotFound` at descriptor 1 for a missing program; one whose start
+/// returns a program for a file at a stream's number and leaves the
+/// refusal to that program's run; and a public entry that reaches its
+/// program by another start than the one that refuses.
 ///
 /// The case runs in a process of its own: it changes its own standard
 /// streams, which every case of a shared process writes to, and a spawn
@@ -1011,19 +1074,22 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
         let locks = fixture.device_locks();
         let guard =
             RouteStepLock::acquire(&locks).expect("premise: the case takes the route-step lock");
+        assert_eq!(
+            holds_the_entry(guard.as_fd(), &locks.join(ROUTE_STEP_LOCK)),
+            Some(true),
+            "whether the file that the guard holds is the entry named `route-step.lock`, by the device \
+             and the inode that a `stat` of each gives"
+        );
         let key = own_flock_key(guard.as_fd());
-        let flocks = |printed: String| {
-            let listed = flock_keys(&printed);
-            listed
-                .iter()
-                .filter(|found| **found == key.as_str())
-                .count()
-        };
+        let flocks = |printed: String| flocks_of(&printed, key);
         let mark = fixture.root.join("started");
         let made = mark.to_str().expect("premise: the fixture's root is UTF-8");
         let absent = fixture.root.join("no-program-stands-here");
-        assert!(
-            fs::symlink_metadata(&absent).is_err(),
+        assert_eq!(
+            fs::symlink_metadata(&absent)
+                .map(drop)
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
             "premise: no file stands at the absent program's path in the case's directory"
         );
         let absent = (absent.to_str()).expect("premise: the fixture's root is UTF-8");
@@ -1050,17 +1116,25 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
             // open until what stood there is put back behind the call.
             let held = unsafe { BorrowedFd::borrow_raw(number) };
             let args = ["-c", own, made];
-            let told = |error: io::Error| (error.kind(), error.to_string());
-            let printed = match direct {
+            // A refusal as a row holds it: its kind, and its line where the kind is the descriptor's
+            // refusal, `InvalidInput`. A failed lookup's line is not held.
+            let told = |error: io::Error| {
+                let line = (error.kind() == io::ErrorKind::InvalidInput).then(|| error.to_string());
+                (error.kind(), line)
+            };
+            // Outside, what the entry returned; inside, what the run of a program that the start
+            // returned gave, which ends that program ahead of the look for the mark.
+            let answer = match direct {
                 true => SysfsKernel::spawn_holding(program, &args, held)
-                    .and_then(|mut running| {
+                    .map(|mut running| {
                         running.feed("");
-                        running.run()
+                        running.run().map(flocks).map_err(told)
                     })
                     .map_err(told),
-                false => (SysfsKernel.run_holding(program, &args, "", held)).map_err(told),
+                false => (SysfsKernel.run_holding(program, &args, "", held))
+                    .map(|printed| Ok(flocks(printed)))
+                    .map_err(told),
             };
-            let answer = printed.map(flocks);
             // SAFETY: `saved` is open and holds what stood at `number`, which goes back there with the
             // flags it stood with, or is -1 where nothing stood there and the copy of the lock's
             // descriptor at `number` is closed.
@@ -1085,15 +1159,9 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
                 "SysfsKernel::spawn_holding: the file to hold stands at descriptor {low}, which a started \
                  program's standard streams take: hold it at descriptor 3 or above"
             );
-            (Err((io::ErrorKind::InvalidInput, line)), false)
+            (Err((io::ErrorKind::InvalidInput, Some(line))), false)
         };
-        let missing = (
-            Err((
-                io::ErrorKind::NotFound,
-                io::Error::from(io::ErrorKind::NotFound).to_string(),
-            )),
-            false,
-        );
+        let missing = || (Err((io::ErrorKind::NotFound, None)), false);
         let rows = [
             (0, "sh"),
             (1, "sh"),
@@ -1114,13 +1182,14 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
                     refused(0),
                     refused(1),
                     refused(2),
-                    (Ok(1), true),
+                    (Ok(Ok(1)), true),
                     refused(1),
                     refused(1),
-                    missing.clone(),
-                    missing.clone(),
+                    missing(),
+                    missing(),
                 ],
-                "{entry}: (the answer, at 3 as the `flock` lines of the guard's own key that the \
+                "{entry}: (outside, what the entry returned, and inside what the run of a program that \
+                 the start returned gave, at 3 as the `flock` lines of the guard's own key that the \
                  program's descriptor 3 lists; whether the program made its mark), for the lock's file \
                  at descriptors 0, 1, 2 and 3 with `sh`, then at 1 and at 3 with a bare name that no \
                  directory of the tool path holds and with a path at which no file stands"

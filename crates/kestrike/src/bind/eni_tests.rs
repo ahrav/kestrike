@@ -6913,7 +6913,7 @@ fn census_script(behind: &[[u32; 7]]) -> Vec<String> {
 }
 
 /// A reading of the route census as the kernel prints `counts`, its seven counts in their places.
-fn census_line(counts: &[u32; 7]) -> String {
+pub(super) fn census_line(counts: &[u32; 7]) -> String {
     format!("{}\n", counts.map(|count| format!("{count:04x}")).join(" "))
 }
 
@@ -7021,10 +7021,12 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// the kernel's listing to the kept run's, and not the census the listing stood under, would return the
 /// record there: the line it admitted stood under counts that no run of `ip` stood under.
 ///
-/// The later of the kernel's two listings is the one whose census is compared. In the row of the two
-/// listings the first stands under the counts of the kept run and the second, of the same text, under a
-/// seventh count one higher, as a route discarded between the two moves it: the capture refuses. A capture
-/// that compared the census of the first of two listings that agree would return the record there.
+/// Counts that move between the kernel's two listings refuse as well. In the row of the two listings the
+/// first stands under the counts of the kept run and the second, of the same text, under a seventh count
+/// one higher, as a route discarded between the two moves it: the capture refuses. The row does not tell
+/// which of the two listings' census the capture held to the kept run's: the four counts differed between
+/// two readings of the one read, which refuses by itself. That the read answers with the later listing's
+/// own census is held by the case of `route_census_tests` that asks the read's three answers one by one.
 ///
 /// A census that moved and came back inside the read of the kernel's listing refuses as well. That read
 /// takes several listings, each between two readings of the census, and answers with the last. In the rows
@@ -7037,7 +7039,10 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// no more would return the record in each of those rows, and the bind would take the interface with the
 /// other table's route on it. A read that held the seventh count alone across its readings would return
 /// the record in the first three, the row of the fourth count among them, where a route is added and none
-/// deleted.
+/// deleted. One row more moves two of the four at once: its first listing stands under counts that count
+/// a deletion, the fourth one lower and the seventh one higher, and the two that agree under the counts of
+/// the kept run. A read that held the sum of the fourth and the seventh count across its readings, and
+/// not each of the two, would refuse in each row of one count and return the record there.
 ///
 /// A listing that the census moved across counts for that as a listing that the read discarded. In the
 /// rows of the listing passed over, the reading ahead of the kernel's first listing, and that one alone,
@@ -7045,7 +7050,11 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// third, of the same text, stand under the counts of the kept run: the capture refuses. In one row more
 /// the reading behind the first listing is the one that differs. A read that held to each other only the
 /// readings around the listings it counted, or only the readings behind its listings, would return the
-/// record there.
+/// record there. In the row of the middle listing the first and the third listing, of one text, stand
+/// under the counts of the kept run, and the reading ahead of the second alone holds the fourth count one
+/// higher: the read passes over the second and answers with the third, which agrees with the first. A
+/// read that held to each other the readings around its first listing and around the one that answers,
+/// and none between them, would return the record there.
 ///
 /// The capture stops where it refuses. In each row of the read that moved, one listing more, of the text
 /// that stands, and two readings more of the kept run's counts are scripted behind the listings the
@@ -7107,6 +7116,20 @@ fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_re
          under a seventh count one higher: (the capture, the readings of the census left untaken, the \
          listings of the kernel's left untaken)"
     );
+    assert_eq!(
+        captured_over(
+            one_entry_s_route(),
+            &[&left, &stands, &stands, &stands],
+            &[
+                deleted, deleted, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS
+            ]
+        ),
+        STOPPED,
+        "the kernel's first listing, with no line on the ENI, under counts that count a deletion, the \
+         fourth one lower and the seventh one higher, and its second and third, which agree, under the \
+         counts of the kept run: (the capture, the readings of the census left untaken, the listings \
+         of the kernel's left untaken)"
+    );
     for place in [0, 1, 3, 6] {
         let moved = census_moved_at(place);
         assert_eq!(
@@ -7147,6 +7170,19 @@ fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_re
         STOPPED,
         "the reading behind the kernel's first listing alone with the seventh count one higher, and \
          its second and third listings, of the same text, under the counts of the kept run: (the \
+         capture, the readings of the census left untaken, the listings of the kernel's left untaken)"
+    );
+    assert_eq!(
+        captured_over(
+            one_entry_s_route(),
+            &[&stands, &stands, &stands, &stands],
+            &[
+                CENSUS, CENSUS, added, CENSUS, CENSUS, CENSUS, CENSUS, CENSUS
+            ]
+        ),
+        STOPPED,
+        "the reading ahead of the kernel's second listing alone with the fourth count one higher, and \
+         its first and third listings, of the same text, under the counts of the kept run: (the \
          capture, the readings of the census left untaken, the listings of the kernel's left untaken)"
     );
     let mut failed: Vec<String> = std::iter::repeat_n(census_line(&CENSUS), 7).collect();
