@@ -97,6 +97,10 @@ impl<C: Clocks> Lane<'_, C> {
         record.insert("profile", Value::String(self.role.profile.clone()));
         record.insert("role", Value::String(self.role.name.clone()));
         record.insert("case", Value::String(case.id.clone()));
+        // The process that sends the kill: a sweep's read behind the end of a role takes the
+        // marker for that role's by it.
+        let own = Integer::from(u64::from(std::process::id()));
+        record.insert("supervisor", Value::Integer(own));
         record.insert(
             "custody",
             Value::String(Text::from(

@@ -766,6 +766,10 @@ pub(super) fn mark_host(
     record.insert("profile", Value::String(marks.profile.clone()));
     record.insert("role", Value::String(marks.role.clone()));
     record.insert("case", case.clone());
+    // The process that wrote the marker: a sweep's read behind the end of a role takes the
+    // file for that role's by it.
+    let own = crate::json::Integer::from(u64::from(std::process::id()));
+    record.insert("supervisor", Value::Integer(own));
     record.insert("custody", Value::String(custody.clone()));
     record.insert("release", Value::String(release));
     if let Some(processes) = processes {

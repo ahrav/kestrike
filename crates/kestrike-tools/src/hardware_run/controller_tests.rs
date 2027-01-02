@@ -179,6 +179,9 @@ fn expected_marker(custody: &str, command: &Text, processes: Object) -> Object {
         )),
     );
     marker.insert("role", Value::String(Text::from("owner")));
+    // The process that wrote the marker, which is this one.
+    let own = crate::json::Integer::from(u64::from(std::process::id()));
+    marker.insert("supervisor", Value::Integer(own));
     marker
 }
 

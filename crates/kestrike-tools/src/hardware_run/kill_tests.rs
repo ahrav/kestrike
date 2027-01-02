@@ -387,7 +387,8 @@ fn kill_marker() -> Object {
     parsed(&format!(
         r#"{{"boot":"{BOOT}","case":"the::case",
         "custody":"the killed owner's host awaits the deployment owner's containment",
-        "episode":"e1","pgid":null,"profile":"host-pair","role":"owner"}}"#
+        "episode":"e1","pgid":null,"profile":"host-pair","role":"owner","supervisor":{}}}"#,
+        std::process::id()
     ))
 }
 

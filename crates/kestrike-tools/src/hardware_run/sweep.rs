@@ -50,8 +50,8 @@ use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
 use crate::hardware_host::{
-    CustodyError, POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody_strict,
-    mark_dead_supervisor, reserve_host,
+    CustodyError, Holding, POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody_strict,
+    holding_custody, mark_dead_supervisor, reserve_host,
 };
 use crate::hardware_lane as hl;
 use crate::host_stop_controller::os_error_class;
@@ -574,6 +574,9 @@ struct Progress {
     forwarded: usize,
     worst: u8,
     killed: bool,
+    /// The names of the files of the custody directory that a read of the sweep has reported
+    /// as holding the host, so each is reported once.
+    reported: Vec<Text>,
 }
 
 fn unnamed(what: &'static str) -> io::Error {
@@ -799,8 +802,21 @@ impl Sweep<'_> {
             );
             answer(out, &text!("- ", &role.label, ": custody ", &custody))?;
             self.mark(plan, role, &custody, out);
+            // The marker that the sweep wrote is reported by the line above.
+            let marker = text!("supervisor-", role.child.id().to_string(), ".json");
+            progress.reported.push(marker);
             code = i32::from(hl::HELD);
         }
+        // A role counts as held whatever its exit where a file of the custody directory
+        // holds the host and names the role's process: the fence of a case whose ending
+        // step unwound, as one case. The read is told apart from the file of a role that
+        // still runs beside this one by the process that the file names.
+        let role = &progress.started[at];
+        let (label, supervisor) = (role.label.clone(), role.child.id());
+        if self.left_by(progress, &label, supervisor, out)? {
+            code = i32::from(hl::HELD);
+        }
+        let role = &progress.started[at];
         let code = u8::try_from(code).expect("an exit status is a byte");
         if code == hl::HELD {
             let term = |other: &Role| other.send(libc::SIGTERM);
@@ -813,6 +829,84 @@ impl Sweep<'_> {
         };
         progress.killed = progress.killed || (role.kills && sent_kill(&output));
         Ok(())
+    }
+
+    /// Reads the custody directory behind the end of the role `label`, whose process was
+    /// `supervisor`, by the judgment of the sweep's admission, and removes nothing. It writes
+    /// one line for each file that holds the host and names that process as its `supervisor`,
+    /// and returns whether there is one. The marker of the role's own kill is no such file:
+    /// it is the hold that the role's profile declares, by which the sweep ends with 4 behind
+    /// its last batch while the other roles of the profile run on. A directory that cannot be
+    /// read counts as a file that holds, with its line.
+    fn left_by(
+        &self,
+        progress: &mut Progress,
+        label: &Text,
+        supervisor: u32,
+        out: &mut dyn Write,
+    ) -> io::Result<bool> {
+        let holding = match self.holding() {
+            Ok(holding) => holding,
+            Err(error) => {
+                let line = text!(
+                    "- ",
+                    label,
+                    ": custody unknown; the custody directory could not be read behind its end: ",
+                    error.to_string()
+                );
+                answer(out, &line)?;
+                return Ok(true);
+            }
+        };
+        let own = crate::json::Integer::from(u64::from(supervisor));
+        let mut left = false;
+        for file in holding {
+            let names = file.supervisor().is_some_and(|(named, _)| named == own);
+            if !names || file.name.as_bytes().starts_with(b"killed-") {
+                continue;
+            }
+            left = true;
+            if !progress.reported.contains(&file.name) {
+                answer(out, &text!("- ", label, ": custody ", &file.line))?;
+                progress.reported.push(file.name);
+            }
+        }
+        Ok(left)
+    }
+
+    /// The files of the custody directory that hold the host, by the judgment of the sweep's
+    /// admission, with nothing removed.
+    fn holding(&self) -> Result<Vec<Holding>, CustodyError> {
+        let custody = Path::new(&self.args.custody);
+        holding_custody(custody, self.host.proc_root, self.host.boot)
+    }
+
+    /// Reads the custody directory behind a batch of roles, each of which has ended, by the
+    /// judgment of the sweep's admission, and removes nothing. Every file that holds the host
+    /// is a hold of this host then: the sweep writes its line where no read reported the file
+    /// before, starts no further role and ends with 4. A directory that cannot be read counts
+    /// as held. A line that cannot be written changes nothing of that.
+    fn held_behind(&self, progress: &mut Progress, out: &mut dyn Write) {
+        match self.holding() {
+            Ok(holding) => {
+                for file in holding {
+                    progress.worst = hl::HELD;
+                    if !progress.reported.contains(&file.name) {
+                        let _ = answer(out, &text!("- custody is held: ", &file.line));
+                        progress.reported.push(file.name);
+                    }
+                }
+            }
+            Err(error) => {
+                progress.worst = hl::HELD;
+                let line = text!(
+                    "- custody is unknown: the custody directory could not be read behind a \
+                     batch of roles: ",
+                    error.to_string()
+                );
+                let _ = answer(out, &line);
+            }
+        }
     }
 
     /// `failed` keeps custody when the start or the report of a role in `group` failed with
@@ -848,6 +942,9 @@ impl Sweep<'_> {
             " started roles were stopped and collected"
         );
         let mut held = Vec::new();
+        // The markers that the sweep writes here are reported by the line that names the
+        // roles with which custody stays.
+        let mut marked = Vec::new();
         for role in &mut progress.started {
             let held_as =
                 |custody: Text| Value::String(text!(&role.label, " (custody ", custody, ")"));
@@ -862,6 +959,8 @@ impl Sweep<'_> {
                 Exit::Unread(error) => {
                     let custody = text!("unknown; its supervisor's exit was not read: ", error);
                     self.mark(plan, role, &custody, out);
+                    let marker = text!("supervisor-", role.child.id().to_string(), ".json");
+                    marked.push(marker);
                     held.push(held_as(custody));
                     continue;
                 }
@@ -884,11 +983,14 @@ impl Sweep<'_> {
             if code < 0 {
                 let custody = text!("unknown; its supervisor died by signal ", -code);
                 self.mark(plan, role, &custody, out);
+                let marker = text!("supervisor-", role.child.id().to_string(), ".json");
+                marked.push(marker);
                 held.push(held_as(custody));
             } else if code == i32::from(hl::HELD) {
                 held.push(held_as(Text::from("held")));
             }
         }
+        progress.reported.append(&mut marked);
         if held.is_empty() {
             answer(out, &text!("rejected input: ", reason))?;
             return Ok(REJECTED);
@@ -906,9 +1008,35 @@ impl Sweep<'_> {
 
     /// Runs the profiles of `plan` group by group. Consecutive profiles the manifest keeps off the
     /// row are one group, and every other profile is a group of its own. A group error returns
-    /// `self.failed`'s result. After all groups complete, the sweep returns 4 when custody is held
+    /// `self.failed`'s result. Behind every group, the last among them and one that failed, the
+    /// sweep reads the custody directory ([`Sweep::held_behind`]). After all groups complete, the
+    /// sweep returns 4 when custody is held
     /// or a kill was sent, else 5 when a signal is recorded, else the largest exit of its roles.
+    /// A 4 that the sweep read once, from a role or from the custody directory, stays its
+    /// result: no later line that cannot be written and no later group turns it into another
+    /// number or into an error.
     fn swept(&self, plan: &Admitted, out: &mut dyn Write) -> io::Result<u8> {
+        let mut progress = Progress {
+            started: Vec::new(),
+            forwarded: 0,
+            worst: CREDITED,
+            killed: false,
+            reported: Vec::new(),
+        };
+        let ended = self.groups(plan, &mut progress, out);
+        if progress.worst == hl::HELD {
+            return Ok(hl::HELD);
+        }
+        ended
+    }
+
+    /// The groups of [`Sweep::swept`], with what they read of custody left in `progress`.
+    fn groups(
+        &self,
+        plan: &Admitted,
+        progress: &mut Progress,
+        out: &mut dyn Write,
+    ) -> io::Result<u8> {
         answer(out, &Text::from(OPERATORS_BIND))?;
         let mut groups: Vec<Vec<&Profile>> = Vec::new();
         for profile in &plan.profiles {
@@ -921,17 +1049,17 @@ impl Sweep<'_> {
                 _ => groups.push(vec![profile]),
             }
         }
-        let mut progress = Progress {
-            started: Vec::new(),
-            forwarded: 0,
-            worst: CREDITED,
-            killed: false,
-        };
         for group in &groups {
             progress.started.clear();
-            if let Err(error) = self.group(plan, &mut progress, group, out) {
-                return self.failed(plan, &mut progress, group, &error, out);
+            if let Err(error) = self.group(plan, progress, group, out) {
+                let failed = self.failed(plan, progress, group, &error, out);
+                if matches!(failed, Ok(hl::HELD)) {
+                    progress.worst = hl::HELD;
+                }
+                self.held_behind(progress, out);
+                return failed;
             }
+            self.held_behind(progress, out);
         }
         if progress.killed {
             let line = "- the killed owner's host awaits the deployment owner's containment";

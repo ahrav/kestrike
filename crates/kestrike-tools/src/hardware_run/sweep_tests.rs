@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::hardware_host::Kernel;
+use crate::hardware_run::case::tests::{Bench, profile, run};
 use crate::hardware_run::ending::tests::{
     Faults, Finished, RUNNING, Road, UNACKNOWLEDGED, ended_role, refused_proof, removal,
     survivor_refused, unread_at_the_close, unstopped, unwritten_at_a_clean_close,
@@ -170,8 +171,10 @@ fn awaited(path: &Path) {
 /// `term` it records SIGTERM and SIGINT, writes `.ready`, and later writes the line `signal <n>`
 /// for the first recorded signal, or `signal none` if the wait ends without a recorded signal. It
 /// waits for the `.ready` file of each role in `awaits` and the `.reported` file of each role in
-/// `after`. With `receipt` it writes that text to `.receipt` and names the file on standard
-/// error. It writes `says` to standard output, then raises `dies` if present. If execution
+/// `after`. With `lane` it then runs a case of the lane over its custody directory and ends as
+/// [`lane_role`] says. With `receipt` it writes that text to `.receipt` and names the file on standard
+/// error. It writes `says` to standard output, with `leaves` it leaves a file in its custody
+/// directory as [`leave`] says, then raises `dies` if present. If execution
 /// continues, the role exits with `exit`, defaulting to 0.
 fn stand_in(stand: &Path, role: &[OsString]) -> ! {
     let named = |at: usize| role[at].to_str().expect("a role's name is UTF-8");
@@ -202,6 +205,9 @@ fn stand_in(stand: &Path, role: &[OsString]) -> ! {
             awaited(&stand.join(dotted(string(other)) + suffix));
         }
     }
+    if let Some(how) = plan.get("lane") {
+        lane_role(Path::new(&role[custody + 1]), string(how));
+    }
     let mut out = io::stdout();
     if term {
         let begun = Instant::now();
@@ -221,6 +227,14 @@ fn stand_in(stand: &Path, role: &[OsString]) -> ! {
     let says = plan.get("says").map_or("", string);
     out.write_all(says.as_bytes()).unwrap();
     out.flush().unwrap();
+    if let Some(left) = plan.get("leaves") {
+        leave(
+            Path::new(&role[custody + 1]),
+            named(1),
+            named(3),
+            string(left),
+        );
+    }
     if let Some(signal) = plan.get("dies") {
         fs::write(at(".pid"), std::process::id().to_string()).unwrap();
         // SAFETY: `raise` takes one integer and sends the signal to the calling thread alone.
@@ -1596,4 +1610,262 @@ fn a_custody_directory_whose_status_does_not_read_behind_the_preflight_starts_no
         shown.starts_with("rejected input: ") && shown.contains("the custody directory"),
         "{shown}"
     );
+}
+
+/// `leave` writes a file into the stand-in's custody directory at the role's end, as a role
+/// of the lane leaves one: a record of the sweep's boot with no process group, for the
+/// role `profile`/`role`. With `fence` it is the file of a lane's start, under the name
+/// `starting-<this process>.json` and with this process as its `supervisor`. Every other
+/// word is the file's name, and the record names no supervisor.
+fn leave(custody: &Path, profile: &str, role: &str, left: &str) {
+    let own = std::process::id();
+    let (name, supervisor) = match left {
+        "fence" => (
+            format!("starting-{own}.json"),
+            format!(r#","supervisor":{own}"#),
+        ),
+        name => (name.to_owned(), String::new()),
+    };
+    let record = format!(
+        r#"{{"boot":"{BOOT}","case":"the::case","custody":"unknown: left by a stand-in","episode":"e1","pgid":null,"profile":"{profile}","role":"{role}"{supervisor}}}"#
+    );
+    fs::write(custody.join(name), record + "\n").unwrap();
+}
+
+/// `lane_role` ends the stand-in as a role of the lane that ran one case over the custody
+/// directory `custody` and the boot identity of the sweep's place.
+///
+/// With `signal` it is a role as [`Bench`] runs one: the case's leader dies by a SIGKILL of
+/// its own and leaves no member, the role ends through its own `finish`, which writes its
+/// lines, and the process exits with the code that `finish` returned.
+///
+/// With `unwind` the lane's ending step unwinds: the case exits 0, and the lane's clock
+/// panics at its first reading behind the watch's return, which is the ending step's. The
+/// panic leaves this process through the test harness, which exits with 101.
+fn lane_role(custody: &Path, how: &str) -> ! {
+    use crate::hardware_run::lane::tests::{Hooked, case, entry, role};
+    use crate::hardware_run::role::{Ending, UNCREDITED};
+    let root = custody.parent().unwrap();
+    let boot = root.join("boot");
+    match how {
+        "signal" => {
+            let mut bench = Bench::new("sweep-lane-role", profile("{}", "{}"));
+            bench.place.custody = custody.to_owned();
+            bench.args.custody = custody.to_owned();
+            bench.place.boot.clone_from(&boot);
+            bench.set("out", "");
+            bench.set("then", "kill -KILL $$\n");
+            let host = bench.host();
+            let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+            let ran = run(&mut execution, &bench);
+            let halt = ran
+                .halt
+                .map_or(Ok(UNCREDITED), |code| Err(Ending::Halt(code)));
+            let code = execution.finish(halt, &mut io::stdout(), &mut io::stderr());
+            std::process::exit(i32::from(code.unwrap()));
+        }
+        "unwind" => {
+            let armed = std::cell::Cell::new(false);
+            let mut clocks = Hooked::new();
+            clocks.on_read = Box::new(|_| assert!(!armed.get(), "the ending step unwinds"));
+            let interrupt = Interrupt::new();
+            let host = crate::hardware_run::lane::Host {
+                custody,
+                boot: &boot,
+                observer: OsStr::new(""),
+            };
+            let (table, owner) = (Path::new("/proc"), role("owner", "{}"));
+            let made = crate::hardware_run::Lane::new_over(&host, table, owner, &interrupt, clocks);
+            let mut lane = made.unwrap_or_else(|error| panic!("the lane is made: {error}"));
+            let argv = crate::hardware_run::kill::tests::shell("exit 0");
+            let environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+            let (out, err) = (root.join("stand/lane.out"), root.join("stand/lane.err"));
+            let start = crate::hardware_run::Start {
+                argv: &argv,
+                environ: &environ,
+                cwd: None,
+                stdout: &out,
+                stderr: &err,
+            };
+            let mut entry = entry();
+            let started = lane.supervise(&case("60"), &mut entry, &start);
+            let mut supervised = started.unwrap_or_else(|error| panic!("the case starts: {error}"));
+            armed.set(true);
+            let ended = lane.end(&mut supervised, &mut entry);
+            unreachable!("the ending step unwinds, and did not return {ended:?}");
+        }
+        other => panic!("no lane role {other}"),
+    }
+}
+
+/// A row of two batches over the committed manifest: `clockbound-host/host` with `plan` as
+/// its stand-in's plan, and behind it `spdk-volume/owner`, whose stand-in says `never`.
+fn two_batches(plan: &str) -> Value {
+    let provisioned = r#"{"KESTRIKE_EPISODE": "e1",
+        "KESTRIKE_HARDWARE_ROLES": "clockbound-host/host spdk-volume/owner"}"#;
+    let plans = format!(
+        r#"{{"clockbound-host/host": {plan}, "spdk-volume/owner": {{"says": "never\n"}}}}"#
+    );
+    let mut row = local(provisioned, r#"["clockbound-host", "spdk-volume"]"#, &plans);
+    // With the recorded edits that make the platform row a supported one, each profile that
+    // runs on the row is a batch of its own.
+    let Value::Object(members) = &mut row else {
+        panic!("a row is an object");
+    };
+    members.insert("supported", Value::Bool(true));
+    row
+}
+
+/// The sweep of [`two_batches`] with `plan`, which has to end with exit 4, to leave the role
+/// of the later batch unrun for a held host, and to start the first batch's role alone.
+/// It returns the sweep's lines and the custody directory's files.
+fn later_batch_unrun(plan: &str) -> (String, Vec<(String, String)>) {
+    let place = Place::new();
+    let row = two_batches(plan);
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    assert_eq!(code.unwrap(), 4, "{plan}: {text}");
+    let unrun = "- spdk-volume/owner: unrun; custody is held or unknown\n";
+    assert!(text.contains(unrun), "{plan}: {text}");
+    let started = place.started(&[]).into_iter().map(|(label, _)| label);
+    assert_eq!(
+        started.collect::<Vec<_>>(),
+        ["clockbound-host.host"],
+        "{plan}: {text}"
+    );
+    (text, place.markers().0)
+}
+
+/// A role whose case dies by a signal and leaves no member, in a sweep of two batches. The
+/// role is one of the lane, as [`lane_role`] runs it with `signal`: its case's leader dies by
+/// SIGKILL, no controller is configured, and its ending step passes. Such an end shows
+/// nothing of the case's device functions: the role leaves its fence and ends with exit 4,
+/// the sweep ends with exit 4, and the role of the later batch does not start.
+///
+/// The case rejects a lane that lifts the fence of a case that ended by itself whatever
+/// its status: the role then ends with exit 1, and the sweep starts the later batch.
+#[test]
+fn a_role_whose_case_dies_by_a_signal_keeps_the_later_batch_of_the_sweep_unrun() {
+    let (text, markers) = later_batch_unrun(r#"{"lane": "signal"}"#);
+    let [(name, fence)] = markers.as_slice() else {
+        panic!("the role's fence is the one file: {markers:?}\n{text}");
+    };
+    assert!(
+        name.starts_with("starting-") && fence.contains("the case died by signal 9"),
+        "{name}: {fence}"
+    );
+    let custody = "custody unknown: the stop of the case's device functions is unproven: the \
+                   case died by signal 9, which shows no stop";
+    assert!(text.contains(custody), "{text}");
+}
+
+/// A role whose ending step unwinds, in a sweep of two batches. The role is one of the
+/// lane, as [`lane_role`] runs it with `unwind`: its process ends with 101 and with no
+/// line of custody, and the fence that its start wrote stands. The sweep reads the custody
+/// directory behind the role's end, takes the role as held for the file that names its
+/// process, ends with exit 4 and does not start the role of the later batch.
+///
+/// The case rejects a sweep that judges a role by its exit alone: it starts the later
+/// batch behind the exit 101.
+#[test]
+fn a_role_whose_ending_step_unwinds_keeps_the_later_batch_of_the_sweep_unrun() {
+    let (text, markers) = later_batch_unrun(r#"{"lane": "unwind"}"#);
+    let fence = markers
+        .iter()
+        .find(|(name, _)| name.starts_with("starting-"));
+    let (name, fence) = fence.unwrap_or_else(|| panic!("the fence stands: {markers:?}\n{text}"));
+    assert!(
+        fence.contains("the::case was starting when its supervisor ended"),
+        "{name}: {fence}"
+    );
+    assert!(
+        text.contains("- clockbound-host/host: custody ") && text.contains(name.as_str()),
+        "the sweep names the role's file: {text}"
+    );
+}
+
+/// A role that ends with exit 1 and leaves the file of its lane's start, beside a role of
+/// its batch that still runs. The sweep reads the custody directory behind the role's end:
+/// the file names the role's process, so the role counts as held whatever its exit. The
+/// sweep sends SIGTERM to the role beside it, keeps every later role unrun and ends with
+/// exit 4, as the recorded sweep of a role that exits 4 does.
+///
+/// The case rejects a sweep that takes an exit 1 for no hold: the role beside it then runs
+/// to its own end with no signal, and the later batch starts.
+#[test]
+fn a_role_that_leaves_its_fence_counts_as_held_whatever_its_exit() {
+    let mut row = rows(&ROLE_HELD).remove(0);
+    let Value::Object(members) = &mut row else {
+        panic!("a recorded row is an object");
+    };
+    let Some(Value::Object(roles)) = members.get_mut("roles") else {
+        panic!("the row holds its roles' plans");
+    };
+    let Some(Value::Object(plan)) = roles.get_mut("ena-pair/owner") else {
+        panic!("the row holds the held role's plan");
+    };
+    plan.insert("exit", Value::Integer(crate::json::Integer::from(1u64)));
+    plan.insert("leaves", Value::String(Text::from("fence")));
+    let place = Place::new();
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    // A stand-in is a case of this test program, whose harness prints a line of its own
+    // ahead of the stand-in's.
+    let text = text.replace("): running 1 test\n", "): ");
+    let lines = |text: &str, head: &str| -> Vec<String> {
+        let wanted = |line: &&str| line.starts_with(head);
+        text.lines().filter(wanted).map(str::to_owned).collect()
+    };
+    let (recorded_code, recorded) = pair(field(&row, "result"));
+    assert_eq!((i32::from(code.unwrap()), recorded_code), (4, 4), "{text}");
+    for head in ["- host-pair-two-owners-sigkill/", "- ena-pair/client "] {
+        assert_eq!(lines(&text, head), lines(&recorded, head), "{text}");
+    }
+    assert_eq!(place.started(&[]), starts(&row), "{text}");
+}
+
+/// A file that holds the host and names no role of the sweep, left behind the first batch,
+/// keeps the later batch unrun: a file with no process group and no supervisor, and the
+/// marker of a kill, which is such a file under its own name. Behind every batch
+/// the sweep reads the custody directory by its admission's judgment, and a file that holds
+/// is a hold on this host. The role that left it ended with exit 0, and the sweep ends with
+/// exit 4.
+///
+/// The case rejects a sweep that asks its admission once: it starts the later batch over a
+/// file that would refuse its next admission.
+#[test]
+fn a_file_that_holds_behind_a_batch_keeps_the_later_batch_unrun() {
+    for left in ["stray.json", "killed-e1.json"] {
+        let plan = format!(r#"{{"says": "ok\n", "leaves": "{left}"}}"#);
+        let (text, markers) = later_batch_unrun(&plan);
+        let names: Vec<&str> = markers.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [left], "{text}");
+        assert!(text.contains(left), "the sweep names the file: {text}");
+    }
+}
+
+/// An exit 4 that the sweep read from a role stays the sweep's result, whichever line fails
+/// to be written behind it. The role of the first of two batches ends with exit 4, and one
+/// write of the sweep's output fails with `EPIPE`: the role's own report, the `unrun` line
+/// of the later batch's role, or the sweep's last line. Each sweep ends with 4 and starts
+/// the first batch's role alone.
+///
+/// The case rejects a sweep that judges a failed write by the roles of the batch in hand:
+/// behind the first batch that batch is empty, so a failed `unrun` line ends the sweep as
+/// rejected input, and a failed last line ends it with the write's error.
+#[test]
+fn an_exit_4_that_the_sweep_read_stays_its_result_whichever_line_fails_behind_it() {
+    for fails_at in 1..=4 {
+        let place = Place::new();
+        let row = two_batches(r#"{"says": "held\n", "exit": 4}"#);
+        place.lay(&row);
+        let (code, text) = place.swept(&row, &place.run(), place.heard(Some(fails_at)));
+        assert_eq!(code.ok(), Some(4), "write {fails_at}: {text}");
+        let started = place.started(&[]).into_iter().map(|(label, _)| label);
+        assert_eq!(
+            started.collect::<Vec<_>>(),
+            ["clockbound-host.host"],
+            "write {fails_at}: {text}"
+        );
+    }
 }
