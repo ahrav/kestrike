@@ -541,7 +541,9 @@ ahead of its first custody step and the entry stays.
 
 The record is of form 2 and states in `started` the SHA-256 of `cell-start.<start>`. `cell-start.<start>` states in
 `handed` each variable of its kind that the start handed its owner's unit, so a start that was given no instant says
-so. What the start was given is not known where
+so. It states the launch's identifier in `launch` as well, so no two launches leave one digest. The owner exits 2
+ahead of its first custody step where its unit was given another instant or stream than `handed` states. What the
+start was given is not known where
 
 - `cell-armed.<start>` states another digest, as the record of another launch of that ordinal does;
 - it is of form 1, which states no digest;
@@ -550,12 +552,28 @@ so. What the start was given is not known where
 
 Each reader then refuses the record by that reason:
 
-- A further `start` of the cycle exits 2 ahead of its launch, whatever instant or stream it is given.
-- The crash exercise's `fill` and `reuse`, `settle` and the zone exercise refuse the start.
-- The crash exercise's `check` passes no such cycle, and it drops no failure. A failure that the standing check prints,
-  a failure that a reuse record carries and, behind a record that still names `late`, a wrong byte of a scan that did
-  not finish each fail the cycle, and the report states the refusal in `refused`. A standing verdict that holds is no
-  result, and its words count the keys that missed.
+- A further `start` of the cycle reads what the latest start below it with an accepted open was given, whether that
+  start was interrupted or stopped clean, and no older one. Where that is not known it exits 2 ahead of its launch,
+  whatever instant or stream it is given, and the same `start` again exits 2 as well: no later command writes a lost
+  record anew. Hand the device back with `stop`, wipe, and begin the cycle again. A start with no accepted open is passed over.
+- A `start` asks this twice, ahead of its launch and under the lifecycle lock that it launches under. Under the same
+  hold it confirms the record of the start that it launched, by that start's ordinal and digest, and exits 1 where it
+  cannot. No other start opens in between.
+- The crash exercise's `fill` reads the last start, `reuse` the last start and the interrupted one, and `settle` and the
+  zone exercise the last start. Each refuses a start of which this is not known.
+- The crash exercise's `check` reads each start with an accepted open, a clean one too, and the last start. It passes no
+  cycle in which one of them, or an open record, does not read. Behind a last start with no instant and no interruption
+  it also reads each start that left a record, since a lost `late` is no reading of no mark.
+- That `check` keeps each failure that needs nothing of the refused record, and the report states the refusal in
+  `refused`: a failure that the standing check prints, one that a reuse record carries, a missed fill that a start whose
+  record reads owes, and, behind a record that still names `late`, a wrong byte of a scan that did not finish. One
+  failure alone becomes no result: a missed fill that only the start of the refused record can owe. The words then count
+  the keys that the reads missed, and name apart each reuse record of an accepted start that was not read.
+  An entry at an interrupted start's armed record that is no JSON of that start keeps a narrower rule: a hit that fails
+  `check:1` or `check:2` stands ahead of it, and no other failure does.
+- The reading exercise's `check` and the damage exercise judge no cycle in which the start record of an accepted start
+  states an instant. Where such a record states nothing of what its start was given, neither check passes the cycle, a
+  failure stands, and the damage exercise takes no step.
 
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
@@ -2127,6 +2145,11 @@ key is refilled and no report is published, also where the first look opened no 
 record stands shows nothing of
 the cycle.
 
+An armed record can be lost, so at that second look the case also asks the start record of each start with an
+accepted open. Where one states a crash's instant the case ends with 2 and no line, as above. Where one does not
+read, or states nothing of what its start was given, the cell's check runs: a failure that it finds is printed, and
+a verdict that holds ends the case with 2 and no line, with the cell's own object in `cell-check.<ordinal>`.
+
 Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
 with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
 no object with a format version and a verdict, and where a line does not print. The cell's report
@@ -2393,7 +2416,7 @@ cell's check, judges the records of the cycle's interrupted starts and the reuse
 `cell-check.<ordinal>` anew with more members under the same name and form. `gated::commands::check`
 refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
 `cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case
-check" states. A cycle
+check" states, and so it does where the start record of an accepted start states a crash's instant. A cycle
 that it does not refuse is not shown to be a cycle of the exercise above by that: a crash exercise leaves
 those records only as far as it ran, so a verdict takes the right case's
 exit 0 and that invocation's `RESULT`. The rule of the instant's word is `gated::commands::check`'s
@@ -2401,8 +2424,8 @@ alone. Under `event`, set or by default, that case judges the reading under a st
 cell's verdict with the word unset or empty, and exits 2 for a crash's word and for a word of neither
 list; under `control` it reads no instant's word and prints the cell's verdict. `gated::crash::check`
 reads no instant's word. It takes each interrupted start's instant
-from its `cell-armed.<ordinal>` record under either arm, and reads the last start's armed record where
-no start was interrupted. The crash exercise's `fill`
+from its `cell-armed.<ordinal>` record under either arm, held to that start's `cell-start.<ordinal>`. It holds the
+records of each start that stopped clean and of the last start to the same rule. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.
 
@@ -4507,7 +4530,8 @@ starts it judges:
 - an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage: the check
   reads the attempt and holds its word, target and range to the record's;
 - the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
-  start with an instant leaves;
+  start with an instant leaves, or the start record of an accepted start states a crash's instant;
+- an accepted start's record does not read or states nothing of what its start was given, and nothing in the cycle fails;
 - the cycle holds another record of the step, too few starts for the word, a start ahead of the step that opened
   nothing as the cache's owner, or another launch of that start than the one that the step's record names;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
