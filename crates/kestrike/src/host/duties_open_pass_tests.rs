@@ -40,9 +40,10 @@ const REFILLS: [u8; 3] = [9, 10, 11];
 /// A cut volume whose tenure's one pass met the changes in its walk, each durable at the cut.
 struct Crossed {
     name: String,
-    change: Change,
     side: Side,
     volume: (Shared, Media),
+    /// The members at the pass's start, in [`canonical`] order.
+    stood: Vec<CaptureEntry>,
     /// The rows that the two members had at the pass's start, the one ahead of the walk's visit first.
     old: Vec<CaptureEntry>,
     /// The rows of the FILLs, in the order of their publication.
@@ -67,11 +68,6 @@ fn evicted(storage: &Storage<TestPlatform>) -> CaptureEntry {
         panic!("premise: the eviction takes one member: {gone:?}");
     };
     row.clone()
-}
-
-/// The bytes that a FILL of these histories writes to object `n`, of the length of each object of the base volume.
-fn later(n: u8) -> Vec<u8> {
-    content(n, 0x40 + n)
 }
 
 /// Adds `row`, of a member that left with the walk's first slot not visited at `cursor`, to `old`.
@@ -125,7 +121,8 @@ fn crossed(change: Change, side: Side) -> Crossed {
                 if duties.open != Open::Opened {
                     return exit;
                 }
-                if stood.is_empty() {
+                // The last reading falls in the turn that began the pass, ahead of each change of this history.
+                if pass.is_none() {
                     stood = member_rows(storage);
                     stood.sort_by_key(CaptureEntry::slot);
                 }
@@ -145,6 +142,8 @@ fn crossed(change: Change, side: Side) -> Crossed {
                     acked.push(Mutation::Invalidate(object_of(&row)));
                     left_at(storage, cursor, row, &mut old);
                 }
+                let named = stored_record(&store).checkpoint;
+                let named = named.map(|named| (named.session, named.capture));
                 let ledger = storage.pool_report().and_then(|report| report.ledger);
                 let returned = ledger.expect("a live pool").slots.retired == 0;
                 let next = match change {
@@ -165,7 +164,7 @@ fn crossed(change: Change, side: Side) -> Crossed {
                     capture.publish_due = true;
                 }
                 if let Some((n, version)) = next.filter(|_| !waits) {
-                    let bytes = later(n);
+                    let bytes = content(n, 0x40 + n);
                     if filling.is_none() {
                         let (key, version) = (object_key(n), CacheVersion(version));
                         let fill = try_reserve_version(storage, &key, version, 4, bytes.len() - 4);
@@ -190,10 +189,14 @@ fn crossed(change: Change, side: Side) -> Crossed {
                             running, pass,
                             "{name}: the FILL of {n} publishes inside the one pass"
                         );
+                        let walking = walk.map(|(counter, _)| (session, counter));
+                        assert!(
+                            walking == pass && named != pass,
+                            "{name}: the FILL of {n} publishes while pass {pass:?} stands in its walk, unpublished: \
+                             {walking:?} walks, and the record names {named:?}"
+                        );
                     }
                 }
-                let named = stored_record(&store).checkpoint;
-                let named = named.map(|named| (named.session, named.capture));
                 let reached = match side {
                     Side::Ahead => named != pass && matches!(capture.pass, Pass::Proving { .. }),
                     Side::Behind => named == pass,
@@ -207,6 +210,11 @@ fn crossed(change: Change, side: Side) -> Crossed {
                     && (old.len(), new.len()) == (2, fills)
                     && reached
                 {
+                    assert!(
+                        side == Side::Behind || running == pass,
+                        "{name}: the pass that proves its checkpoint at the cut is the one that met the changes: \
+                         {running:?} proves, and {pass:?} met them"
+                    );
                     (rows, end) = (member_rows(storage), durable);
                     due.set(true);
                 }
@@ -250,9 +258,9 @@ fn crossed(change: Change, side: Side) -> Crossed {
         );
         Crossed {
             name,
-            change,
             side,
             volume: (store, media),
+            stood: canonical(stood),
             old,
             new,
             acked,
@@ -296,8 +304,8 @@ fn broken(cut: &Crossed, loaded: &Loaded) -> Vec<String> {
     marks
 }
 
-/// A start behind the cut breaks no rule. Where the record names the pass's checkpoint, that checkpoint holds the two
-/// rows of the pass's start and no row of a FILL.
+/// A start behind the cut breaks no rule. Where the record names the pass's checkpoint, that checkpoint holds the
+/// members of the pass's start, the two that changed among them, and no other row.
 fn held(cut: &Crossed) {
     let loaded = restarted_over(&cut.volume);
     assert!(loaded.warm, "{}: the start opens warm", cut.name);
@@ -309,6 +317,14 @@ fn held(cut: &Crossed) {
         cut.name,
         loaded.staged
     );
+    if cut.side == Side::Behind {
+        assert_eq!(
+            rows_match(&canonical(loaded.staged), &cut.stood),
+            Ok(()),
+            "{}: the published checkpoint holds the members of the pass's start and no other row",
+            cut.name
+        );
+    }
 }
 
 #[test]
@@ -437,10 +453,23 @@ fn control_a_load_that_keeps_an_evicted_member_beside_a_refill_is_refused_and_on
         ["Some(Unloadable(Slot))", "Some(Unloadable(Overlap))"],
         "control: each evicted member beside the refill of its extent"
     );
-    let loaded = restarted_over(&installing(&cut, members_with(&cut, &cut.new, &cut.old)));
+    let rows = canonical(members_with(&cut, &cut.new, &cut.old));
+    let loaded = restarted_over(&installing(&cut, rows.clone()));
+    assert_eq!(
+        rows_match(&loaded.rows, &rows),
+        Ok(()),
+        "control: the start installs the planted rows ahead of the reads"
+    );
     let marks = broken(&cut, &loaded);
     assert!(breaks(&marks, "REFILL: "), "control: {marks:?}");
     assert!(!breaks(&marks, "VICTIM: "), "control: {marks:?}");
+    for n in REFILLS {
+        assert_eq!(
+            loaded.served[&n],
+            Got::Missing,
+            "control: the key of the dropped refill {n} misses"
+        );
+    }
 }
 
 /// The unit of each evicted member holds that member's record again, where the start installs the refill.
@@ -456,8 +485,14 @@ fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neithe
         media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&record);
     }
     let loaded = restarted_over(&(store, media));
+    assert_eq!(
+        (loaded.warm, rows_match(&loaded.rows, &cut.rows)),
+        (true, Ok(())),
+        "control: the start is warm and installs the members at the cut, so a miss comes from the read"
+    );
     let marks = broken(&cut, &loaded);
     assert!(breaks(&marks, "REFILL: "), "control: {marks:?}");
+    assert!(!breaks(&marks, "ROWS: "), "control: {marks:?}");
     for row in (cut.new.iter()).filter(|row| units.contains(&payload_unit(row))) {
         let n = object_of(row);
         let got = &loaded.served[&n];
@@ -467,4 +502,23 @@ fn control_a_refill_s_read_that_meets_the_evicted_member_s_identity_gives_neithe
             "control: the read of object {n} checks the identity"
         );
     }
+}
+
+/// A control of the judge alone. The answer for object 9 is made by hand, from the bytes of object 1, among the answers
+/// of a clean start. It is no read of the product.
+#[test]
+fn control_the_judge_refuses_another_key_s_bytes_as_the_answer_for_a_refill() {
+    let cut = crossed(Change::Refilled, Side::Behind);
+    let mut loaded = restarted_over(&cut.volume);
+    assert_eq!(
+        (loaded.warm, broken(&cut, &loaded)),
+        (true, Vec::new()),
+        "premise: {}",
+        cut.name
+    );
+    let foreign = Got::Bytes(warm_objects()[&1].clone());
+    loaded.served.insert(9, foreign);
+    let marks = broken(&cut, &loaded);
+    let names = |mark: &String| mark.starts_with("REFILL: ") && mark.contains("object 9 answers");
+    assert!(marks.iter().any(names), "control: {marks:?}");
 }
