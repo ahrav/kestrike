@@ -240,6 +240,11 @@ fn a_file_is_a_shell_file_by_its_path_or_by_a_piece_of_its_first_line() {
             shell,
             "{path} {held:?}"
         );
+        let versioned = Finding::Versioned(path.as_bytes().to_vec());
+        assert!(
+            shell || !found.contains(&versioned),
+            "{path} {held:?}: by a version"
+        );
     }
     assert_eq!(findings(b"tools/run", None), []);
 }
@@ -259,9 +264,11 @@ fn tree(files: &[(&str, &str)]) -> Vec<Finding> {
 /// the other lines joins the name to the word ahead of it, whose braces or dollar sign open no
 /// default. A rule that ends a word at each hyphen refuses those lines, one that takes a
 /// hyphen behind any name for a part of the word passes the default of the first line, and one
-/// that asks for a name in capitals passes the default of the fourth. In a makefile the same
-/// bytes are a variable's whole name, which the rule cannot tell from a default, so that line
-/// is a finding as well.
+/// that asks for a name in capitals passes the default of the fourth. The fifth is text between
+/// single quotes and no brace closes its default: the rule asks for no such brace, so the line is
+/// a finding, which a rule that looks for one passes. In a makefile the same bytes are a
+/// variable's whole name, which the rule cannot tell from a default, so that line is a finding as
+/// well.
 #[test]
 fn a_default_behind_a_hyphen_alone_is_a_start_as_one_behind_a_colon_is() {
     let script = r##"#!/bin/sh
@@ -269,6 +276,7 @@ fn a_default_behind_a_hyphen_alone_is_a_start_as_one_behind_a_colon_is() {
 "${PYTHON:-python3}" --version
 exec ${A-${B_2-python3.12}} tool
 ${tool-python3} --version
+echo 'expected ${MODE-python3'
 install setup-python
 echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
 "##;
@@ -285,6 +293,7 @@ echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
             starting("tools/run", r##""${PYTHON:-python3}" --version"##),
             starting("tools/run", "exec ${A-${B_2-python3.12}} tool"),
             starting("tools/run", "${tool-python3} --version"),
+            starting("tools/run", "echo 'expected ${MODE-python3'"),
             Finding::Shell(b"tools/run".to_vec()),
             starting("rules.mk", makefile)
         ]
@@ -294,19 +303,22 @@ echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
 /// YAML reads the two bytes `\n` of a double-quoted scalar as a line feed, so the name behind
 /// them opens a command of its own. The rule tells no such scalar from the text around it: the
 /// two bytes end a word in every line of a workflow, and each line marked `true` is a finding,
-/// its verdict written by hand. The first list holds scalars that a run starts the interpreter
-/// from: with the quote mark on an earlier line, behind a tag, in brackets, below a document
-/// marker, behind an anchor, behind an escaped quote, and on two lines whose first byte is `#`,
-/// which is no comment inside the scalar, the second with a `#` behind the two bytes as well,
-/// inside a quote of the shell; its last row is a start with no escape. The second
-/// list holds the same bytes where they start nothing: in a single-quoted, a block and a plain
-/// scalar, behind a second backslash, in a comment, in a display name, ahead of a name that goes
-/// on on the next line, and ahead of a comment behind the quote that closes. A rule that reads
-/// the pieces alone and drops the whole line passes the last row of the first list, one that
-/// lets an escaped quote end its reading passes the row that holds one ahead of the name, and one
-/// that asks for a quote mark ahead of the two bytes on their own line passes a row of either
-/// list. The last file stands outside `.github/` and is read as a shell's, to which the two
-/// bytes are text.
+/// its verdict written by hand. Each list holds parts of a workflow, one behind the other, and is
+/// no workflow: no runner takes it as it stands. The first list holds scalars that a run starts
+/// the interpreter from: with the quote mark on an earlier line, behind a tag, in brackets, below
+/// a document marker, behind an anchor, behind an escaped quote, and on two lines whose first byte
+/// is `#`, which is no comment inside the scalar, the second with a `#` behind the two bytes as
+/// well, inside a quote of the shell; its last row is a start with no escape. The second list
+/// holds the same bytes where they start nothing: in a single-quoted, a block and a plain scalar,
+/// behind a second backslash, in a comment, in two display names, the first with the word ahead of
+/// the two bytes alone, ahead of a name that goes on on the next line, and ahead of a comment
+/// behind the quote that closes. A rule that reads the pieces alone and drops the whole line
+/// passes the last row of the first list, one that drops the whole line only where it holds the
+/// two bytes passes the first display name, one that lets an escaped quote end its reading passes
+/// the row that holds one ahead of the name, and one that asks for a quote mark ahead of the two
+/// bytes on their own line passes a row of either list. The last text stands outside `.github/`,
+/// under each of the two endings, and is read as a shell's, to which the two bytes are text. A
+/// rule that takes one of the endings at any path refuses it there.
 #[test]
 fn the_escape_of_a_line_feed_in_a_workflow_ends_a_word_whatever_holds_it() {
     let starts = [
@@ -368,6 +380,7 @@ fn the_escape_of_a_line_feed_in_a_workflow_ends_a_word_whatever_holds_it() {
         (r##"          "s\npython3"}"##, true),
         ("      - !!str run: |", false),
         (r##"          "printf" '%s' "a\npython3""##, true),
+        (r##"      - name: "Check python3\nagain""##, true),
         (r##"      - name: "Check\npython3 is absent""##, true),
         (r##"        run: "set -e\npython3\"##, true),
         (r##"          _count=0""##, false),
@@ -385,7 +398,9 @@ fn the_escape_of_a_line_feed_in_a_workflow_ends_a_word_whatever_holds_it() {
         assert_eq!(tree(&[(path, &held)]), expected, "{path}");
     }
     let outside = "run: \"set -e\\npython3\"\n";
-    assert_eq!(tree(&[("scripts/a.yml", outside)]), []);
+    for path in ["scripts/a.yml", "scripts/a.yaml"] {
+        assert_eq!(tree(&[(path, outside)]), [], "{path}");
+    }
 }
 
 #[test]
