@@ -21,9 +21,9 @@ use super::journal_tests::storage_with;
 
 const SECOND: u64 = 1_000_000_000;
 /// The monotonic sample every publication here takes after its reading.
-const NOW: u64 = 5 * SECOND - 1_000_000;
-/// A live deadline ten seconds and a millisecond after `NOW`: the smeared scale of [`TEST_CLOCK`] takes one part in 86,400 off a pair's lifetime, rounded up to that millisecond.
-const LIVE: u64 = NOW + 10 * SECOND + 1_000_000;
+const NOW: u64 = 5 * SECOND;
+/// A live deadline ten seconds after `NOW`.
+const LIVE: u64 = NOW + 10 * SECOND;
 
 fn trusted(earliest: u64, latest: u64) -> Reading {
     Reading {
@@ -548,18 +548,17 @@ fn the_pair_converts_from_the_slot_deadline_and_caps_the_lifetime() {
     assert_eq!(clamp(&storage, &mut dev, 2), Ok(()));
 }
 
-/// Publishes `n`'s object at the `u64::MAX` live deadline and checks the captured pair: the lifetime cap less the smeared scale's 49,711 ms, one part in 86,400 rounded up, with the deadline at earliest plus that lifetime.
+/// Publishes `n`'s object at the `u64::MAX` live deadline and checks the captured pair: the lifetime cap with the deadline at earliest plus the cap.
 fn clamp<'s>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
     n: u8,
 ) -> Result<(), &'static str> {
     let pair = publish_at(storage, dev, n, u64::MAX);
-    let cap = u32::MAX - 49_711;
-    if pair.lifetime_ms != cap {
+    if pair.lifetime_ms != u32::MAX {
         panic!("{pair:?}");
     }
-    if pair.deadline_ns - u64::from(cap) * 1_000_000 != TEST_EARLIEST {
+    if pair.deadline_ns - u64::from(u32::MAX) * 1_000_000 != TEST_EARLIEST {
         return Err("the lifetime cap persisted as never expiring");
     }
     Ok(())
@@ -579,7 +578,7 @@ fn a_capped_lifetime_persisted_as_never_fails_the_cap_check() {
     );
 }
 
-/// Publishes twenty seconds of life under a contract of 100 ppm writer rate error and checks the stored lifetime against the remaining life through that bound. The rate takes two milliseconds off and the smeared scale one.
+/// Publishes under a contract of 100 ppm writer rate error and checks the stored lifetime against the remaining life through that bound.
 fn rate_margin() -> Result<(), &'static str> {
     let storage = storage(ClockContract {
         rate_error_ppb: 100_000,
@@ -588,13 +587,12 @@ fn rate_margin() -> Result<(), &'static str> {
     let buffers = arena_with(4, 5);
     let (mut dev, script) = scripted(&storage, &buffers);
     script.trusted(TEST_EARLIEST, TEST_EARLIEST);
-    let live = LIVE + 10 * SECOND;
-    let pair = publish_at(&storage, &mut dev, 1, live);
+    let pair = publish_at(&storage, &mut dev, 1, LIVE);
     let stretched = u128::from(pair.lifetime_ms) * 1_000_000 * (1_000_000_000 + 100_000);
-    if stretched > u128::from(live - NOW) * 1_000_000_000 {
+    if stretched > u128::from(LIVE - NOW) * 1_000_000_000 {
         return Err("a portable deadline outlives the live deadline through the rate bound");
     }
-    assert_eq!(pair.lifetime_ms, 19_998);
+    assert_eq!(pair.lifetime_ms, 9_999);
     Ok(())
 }
 
@@ -603,7 +601,7 @@ fn a_rate_error_shortens_the_stored_lifetime() {
     assert_eq!(rate_margin(), Ok(()));
 }
 
-/// Planted `IgnoreRateBound`: a conversion with no rate margin stores twenty whole seconds, which outlive the live deadline on a writer running 100 ppm fast.
+/// Planted `IgnoreRateBound`: a conversion with no rate margin stores ten whole seconds, which outlive the live deadline on a writer running 100 ppm fast.
 #[test]
 fn a_conversion_that_ignores_the_rate_bound_fails_the_margin_check() {
     let _planted = plant(Plant::IgnoreRateBound);

@@ -90,10 +90,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         };
         match converted {
             #[cfg(test)]
-            Ok(expiry) if planted(Plant::ClampAsNever) && live_s == u32::MAX => PortableExpiry {
-                deadline_ns: u64::MAX,
-                ..expiry
-            },
+            Ok(expiry) if planted(Plant::ClampAsNever) && expiry.lifetime_ms == u32::MAX => {
+                PortableExpiry {
+                    deadline_ns: u64::MAX,
+                    ..expiry
+                }
+            }
             Ok(expiry) => expiry,
             Err(cause) => {
                 self.clock.report.absent.count(cause);

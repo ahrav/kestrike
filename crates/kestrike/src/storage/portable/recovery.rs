@@ -1,10 +1,12 @@
 //! Recovery converts the portable pair an extent-0 row carries into a whole-second deadline on the recovering host. The oracle checks whether each recovered deadline respects the pair's true-time deadline under the local rate-error bound.
 //!
-//! EXPIRY-SHORTENS, recovery half: the monotonic sample `m` is taken before the reading, the remaining life `R` is `deadline_ns - latest`, counted from the latest bound, less the scale's leap-second allowance, and `R` converts through the recovering host's lower rate bound, `floor(R * (1e9 - rho_local) / 1e9)`, so the local deadline's true instant lies at or before the pair's deadline. The postcondition holds from conversion until the host's first suspend.
+//! EXPIRY-SHORTENS, recovery half: the monotonic sample `m` is taken before the reading, the remaining life `R = deadline_ns - latest` starts from the latest bound, and `R` converts through the recovering host's lower rate bound, `floor(R * (1e9 - rho_local) / 1e9)`, so the local deadline's true instant lies at or before the pair's deadline. The postcondition holds from conversion until the host's first suspend.
+//!
+//! A pair's lifetime is true time from its reading on. On a smeared scale the labels hide a part of each inserted leap second whose smear has passed since, and run ahead by a part of each removed one, so `R` loses or gains that part ([`Smears::hidden_ns`]), and a smear that lies ahead changes nothing. A pair whose label `deadline_ns` has passed by the latest bound is expired whatever `R` would gain, so no recovery judges a pair alive once an earlier one has read that label.
 
 #[cfg(test)]
 use super::clock::PhysicalClock;
-use super::clock::{ClockScale, Reading, Trust};
+use super::clock::{ClockScale, LEAPS, Leaps, Reading, Smears, Trust};
 use super::contract::{CONTRACT_LEN, ClockContract};
 use super::expiry::{NANOS_PER_MILLI, NANOS_PER_SECOND};
 
@@ -64,6 +66,8 @@ struct Shared {
     from: u64,
     rho: u32,
     scale: ClockScale,
+    /// The smears that a pair can have met by `latest` on a smeared scale.
+    met: Option<Smears>,
     before: u64,
 }
 
@@ -76,7 +80,21 @@ impl Recovery {
         before: Option<u64>,
     ) -> Self {
         Self {
-            shared: shared(root, local, reading, before),
+            shared: shared(root, local, reading, before, &LEAPS),
+        }
+    }
+
+    /// [`Recovery::new`] with the month ends of `leaps`.
+    #[cfg(test)]
+    pub(crate) fn under(
+        leaps: &Leaps,
+        root: &[u8; CONTRACT_LEN],
+        local: &ClockContract,
+        reading: &Reading,
+        before: Option<u64>,
+    ) -> Self {
+        Self {
+            shared: shared(root, local, reading, before, leaps),
         }
     }
 
@@ -101,17 +119,19 @@ impl Recovery {
         } else {
             deadline_ns
         };
+        // A load frees a pair whose stored end lies at or below its earliest bound, and a later load under a wider reading could else judge alive what it no longer holds, so the stored end comes first, also where a removed leap second leaves some of the life.
         if shared.from >= end {
             return Err(Withheld::Expired);
         }
         let remaining = end - shared.from;
-        // A label difference can exceed the true span by the scale's allowance. A stepped scale takes the allowance of the label time left, one removed leap second per month end. A smeared scale takes that of the stored lifetime, which is at least the label time left, so it also covers a pair whose deadline counts the lifetime's true time as labels: slowed labels reach such a deadline up to that allowance behind the live one.
-        let covered = match shared.scale {
-            _ if planted!(IgnoreSmear) => 0,
-            ClockScale::UtcSmeared => span,
-            ClockScale::UtcStepped => u128::from(remaining),
+        let remaining = match &shared.met {
+            Some(met) if !planted!(IgnoreSmear) => {
+                remaining.saturating_add_signed(-met.hidden_ns(earliest, shared.from))
+            }
+            _ => remaining,
         };
-        let allowance = shared.scale.leap_allowance_ns(covered);
+        // A stepped scale's label difference can exceed the true span by a removed leap second per month end.
+        let allowance = shared.scale.leap_allowance_ns(u128::from(remaining));
         let remaining = remaining - allowance.min(u128::from(remaining)) as u64;
         let kept = NANOS_PER_SECOND - u64::from(shared.rho);
         // `remaining = q * 1e9 + r` with `r < 1e9`, so the floor splits into `q * kept`, at most `remaining`, and `floor(r * kept / 1e9)`, whose product stays below 1e18.
@@ -138,7 +158,7 @@ impl Recovery {
     /// So a deadline at or below the earliest bound, less that second, is `Expired` at every later recovery, and only that pair stays `Expired` here.
     /// A later recovery under a wider reading can keep such a pair expired where this one answers `Expired`; none judges it alive.
     ///
-    /// Any other `Expired` verdict comes from this reading's width or from the whole-second rounding at this sample, and a recovery at a later instant, under another reading or sample, can judge the pair alive.
+    /// Any other `Expired` verdict comes from this reading's width, from the whole-second rounding at this sample or from the true time that a smear hid, and a recovery at a later instant, under another reading, sample or table of month ends, can judge the pair alive unless a known leap second ended its life.
     /// Such a pair gets the sample's own whole second, which every later sample of this host has reached: its entry is expired here and its units stay held.
     /// A sample whose whole second reaches the `u32::MAX` clamp has no such deadline, and the pair is withheld `Overflow`.
     pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld> {
@@ -177,6 +197,7 @@ fn shared(
     local: &ClockContract,
     reading: &Reading,
     before: Option<u64>,
+    leaps: &Leaps,
 ) -> Result<Shared, Withheld> {
     let written = ClockContract::decode(root).map_err(|_| Withheld::ContractMismatch)?;
     if written.scale != local.scale {
@@ -204,6 +225,7 @@ fn shared(
             local.rate_error_ppb
         },
         scale: local.scale,
+        met: leaps.smears(local.scale, reading.latest),
         before,
     })
 }
@@ -227,7 +249,7 @@ pub(crate) fn recover(
     recovered_deadline(pair, root, local, &reading, Some(before))
 }
 
-/// One recovery scenario in true time, nanoseconds: a writer stored a pair whose life ends at `deadline_ns`, from a reading whose earliest bound held true time, and the recovering host's reading holds the label of true instant `recovered_true`, with its monotonic sample taken `gap` true nanoseconds earlier at local tick `before`.
+/// One recovery scenario in true time, nanoseconds: a writer stored a pair whose deadline is `deadline_ns`, from a reading whose earliest bound held true time, and the recovering host's reading holds true instant `recovered_true`, with its monotonic sample taken `gap` true nanoseconds earlier at local tick `before`.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Scenario {

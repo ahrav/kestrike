@@ -4,9 +4,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use super::super::seeded::SplitMix64;
-use super::clock::{ClockScale, Reading, Trust, Untrusted};
+use super::clock::{ClockScale, LEAPS, Leaps, Reading, Trust, Untrusted, next_month};
 use super::contract::{CONTRACT_LEN, ClockContract};
 use super::expiry::{NANOS_PER_MILLI, NANOS_PER_SECOND};
+use super::pair::PortableExpiry;
 use super::plant::{Plant, plant};
 use super::recovery::{Recovery, Scenario, Withheld, oracle_accepts, recover, recovered_deadline};
 use super::scripted::ScriptedClock;
@@ -55,15 +56,15 @@ fn a_recovery_reading_leaves_the_life_after_its_latest_bound() {
     );
 }
 
-/// A local rate error of 100 ppm over 5.998 s removes 599,800 ns; the rounded deadline moves below a second boundary only when that margin crosses one, which the sample 115,741 ns past `M + 2.001 ms` arranges: the smeared scale takes 115,741 ns, one part in 86,400 of `PAIR`'s ten seconds rounded up, off the life.
+/// A local rate error of 100 ppm over 5.998 s removes 599,800 ns; the rounded deadline moves below a second boundary only when that margin crosses one, which the sample one millisecond past `M` arranges.
 #[test]
 fn a_local_rate_error_shortens_by_its_margin() {
-    let before = M + 2_001_000 + 115_741;
+    let before = M + 2_001_000;
     let read = reading(
         E + 4 * NANOS_PER_SECOND,
         E + 4 * NANOS_PER_SECOND + 2_000_000,
     );
-    // `before + 5.998 s`, less the 115,741 ns, is `M + 6.000001 s`, one second boundary past `M + 5 s`.
+    // `before + 5.998 s` is `M + 6.000001 s`, one second boundary past `M + 5 s`.
     assert_eq!(
         recovered_deadline(PAIR, &root(0), &contract(0), &read, Some(before)),
         Ok((M / NANOS_PER_SECOND + 6) as u32)
@@ -193,7 +194,7 @@ fn a_well_formed_1970_deadline_withholds_expired() {
     );
 }
 
-/// A leap second removed at the end of 2016 would skip the stepped label 23:59:59, so the ten stepped seconds from 23:59:55 to the pair's deadline span nine true seconds. The smeared scale takes 231,482 ns off the pair's twenty seconds of lifetime, so from a sample that much past `M` ten smeared seconds end on the tenth second.
+/// A leap second removed at the end of 2016 would skip the stepped label 23:59:59, so the ten stepped seconds from 23:59:55 to the pair's deadline span nine true seconds. The smeared labels hide no second there, so ten seconds are left.
 #[test]
 fn a_stepped_recovery_ends_within_the_true_life_after_a_removed_leap_second() {
     let at = 1_483_228_795 * NANOS_PER_SECOND;
@@ -206,61 +207,205 @@ fn a_stepped_recovery_ends_within_the_true_life_after_a_removed_leap_second() {
         recovered_deadline(pair, &stepped.encode(), &stepped, &reading(at, at), Some(M)),
         Ok((M / NANOS_PER_SECOND + 9) as u32)
     );
-    // Forty days of stored lifetime hold two month ends and the ten seconds left hold one, so one second comes off.
     assert_eq!(
-        recovered_deadline(
-            (pair.0, 40 * 86_400_000),
-            &stepped.encode(),
-            &stepped,
-            &reading(at, at),
-            Some(M)
-        ),
-        Ok((M / NANOS_PER_SECOND + 9) as u32)
-    );
-    assert_eq!(
-        recovered_deadline(
-            pair,
-            &root(0),
-            &contract(0),
-            &reading(at, at),
-            Some(M + 231_482)
-        ),
+        under(&REMOVED, &contract(0), (at, at), M).deadline(pair),
         Ok((M / NANOS_PER_SECOND + 10) as u32)
     );
 }
 
-/// A leap second removed on a smeared scale leaves 86,399 true seconds under 86,400 seconds of labels, so the 36,000 label seconds from `E` to the pair's deadline span `36,000 * 86,399 / 86,400` = 35,999.583 true seconds. The pair was written 4,000 seconds ahead of `E`. From a sample on a whole second, 36,000 local seconds would outlive the pair.
-///
-/// The recovery takes one part in 86,400 of the stored 40,000 seconds, 462,962,963 ns rounded up, so a sample that much past `M` ends the life on second 36,000 and a sample one nanosecond earlier ends it in the second before.
-#[test]
-fn a_smeared_recovery_ends_within_the_true_life_in_a_removed_leap_second() {
-    let pair = (E + 36_000 * NANOS_PER_SECOND, 40_000_000);
-    let recovered = |before| {
-        recovered_deadline(pair, &root(0), &contract(0), &reading(E, E), Some(before))
-            .map(|second| u64::from(second) - M / NANOS_PER_SECOND)
-    };
-    assert_eq!(recovered(M), Ok(35_999));
-    assert_eq!(recovered(M + 462_962_962), Ok(35_999));
-    assert_eq!(recovered(M + 462_962_963), Ok(36_000));
+/// A table that knows every month end and no leap second.
+const NONE: Leaps = Leaps {
+    seconds: &[],
+    known_until: u64::MAX,
+};
+
+/// A table in which the leap second at the end of 2016 was removed.
+const REMOVED: Leaps = Leaps {
+    seconds: &[(1_483_228_800, -1)],
+    known_until: u64::MAX,
+};
+
+/// A table that knows no month end.
+const UNKNOWN: Leaps = Leaps {
+    seconds: &[],
+    known_until: 0,
+};
+
+/// 2016-12-31T12:00:00Z in nanoseconds since the Unix epoch, where the smear of the leap second at the end of 2016 starts.
+const SMEAR: u64 = 1_483_185_600 * NANOS_PER_SECOND;
+
+/// A day of labels.
+const DAY: u64 = 86_400 * NANOS_PER_SECOND;
+
+/// The recovery under `local` and the month ends of `leaps`, from the reading `[earliest, latest]` after the sample `before`.
+fn under(
+    leaps: &Leaps,
+    local: &ClockContract,
+    (earliest, latest): (u64, u64),
+    before: u64,
+) -> Recovery {
+    let read = reading(earliest, latest);
+    Recovery::under(leaps, &local.encode(), local, &read, Some(before))
 }
 
-/// A pair whose deadline counts its lifetime's true time as labels ends at or before its live deadline too. Its writer read `E` at the start of an inserted leap second's smear and stored a day of life. 86,000 true seconds later the label has advanced by `86,000 * 86,400 / 86,401` = 85,999.004641150 seconds, so 400.995358850 seconds of labels are left and 400 true seconds.
+/// The whole seconds behind `M` that the recovery at the label `at` and the sample `M` gives `pair` under the month ends of `leaps`.
+fn seconds_left(leaps: &Leaps, pair: (u64, u32), at: u64) -> Result<u32, Withheld> {
+    let given = under(leaps, &contract(0), (at, at), M).deadline(pair);
+    given.map(|second| second - (M / NANOS_PER_SECOND) as u32)
+}
+
+/// A writer whose steady clock runs fast by its whole rate bound of 200 ppm stores a pair at the start of an inserted second's smear, and a next owner that reads the label of its live deadline withholds it as expired.
 ///
-/// From a sample at `M + 0.5 s` the life ends at `M + 400.5 s`. The allowance of the label time left alone would take 0.004641150 seconds and end it in second 401; the allowance of the stored day takes one second and ends it in second 400.
+/// The steady clock counts 36,007.2 seconds in 36,000 true seconds, so a sample at 4.8 seconds puts the live deadline of second 36,012 at 36,000 true seconds. The smear spreads 86,401 true seconds over 86,400 seconds of labels, so the label there is `36,000 * 86,400 / 86,401` = 35,999.583338155... seconds on. The 0.416661844 seconds of labels up to the stored deadline would carry a sample at 50.7 seconds past second 51.
 #[test]
-fn a_smeared_pair_stored_with_its_true_life_as_labels_ends_within_that_life() {
-    let pair = (E + 86_400 * NANOS_PER_SECOND, 86_400_000);
-    let label = E + 85_999_004_641_150;
+fn a_smeared_load_withholds_a_pair_at_its_live_deadline_in_an_inserted_leap_second() {
+    let local = contract(200_000);
+    let stored = PortableExpiry::of(&reading(SMEAR, SMEAR), &local, Some(4_800_000_000), 36_012);
+    let stored = stored.unwrap();
+    let pair = (stored.deadline_ns, stored.lifetime_ms);
+    assert_eq!(pair, (SMEAR + 36_000 * NANOS_PER_SECOND, 36_000_000));
+    let label = SMEAR + 35_999_583_338_156;
     assert_eq!(
-        recovered_deadline(
-            pair,
-            &root(0),
-            &contract(0),
-            &reading(label, label),
-            Some(M + NANOS_PER_SECOND / 2)
-        ),
-        Ok((M / NANOS_PER_SECOND + 400) as u32)
+        under(&LEAPS, &local, (label, label), 50_700_000_000).deadline(pair),
+        Err(Withheld::Expired)
     );
+}
+
+/// 86,000 true seconds into the smear of an inserted second a day of life has 400 true seconds left, and its labels say 400.995358851 seconds. In the smear of a removed second they say 399.004618110 seconds. A label one nanosecond later leaves less than 400 seconds.
+#[test]
+fn a_day_of_life_has_its_true_rest_left_within_the_smear_of_either_leap_second() {
+    let pair = (SMEAR + DAY, 86_400_000);
+    for (leaps, on) in [(&LEAPS, 85_999_004_641_149), (&REMOVED, 86_000_995_381_890)] {
+        assert_eq!(seconds_left(leaps, pair, SMEAR + on), Ok(400), "{leaps:?}");
+        assert_eq!(
+            seconds_left(leaps, pair, SMEAR + on + 1),
+            Ok(399),
+            "{leaps:?}"
+        );
+    }
+}
+
+/// A smear that lies ahead of the recovering reading changes nothing. One that has passed since the writer's reading takes an inserted second off the life and gives a removed one back. A month end that the table does not know counts as an inserted second.
+#[test]
+fn a_smear_counts_once_it_has_passed() {
+    let read = SMEAR - 4_000 * NANOS_PER_SECOND;
+    let pair = (read + 200_000 * NANOS_PER_SECOND, 200_000_000);
+    let behind = SMEAR + DAY + 1_000 * NANOS_PER_SECOND;
+    for (leaps, left) in [
+        (&NONE, 108_600),
+        (&LEAPS, 108_599),
+        (&REMOVED, 108_601),
+        (&UNKNOWN, 108_599),
+    ] {
+        assert_eq!(seconds_left(leaps, pair, SMEAR), Ok(196_000), "{leaps:?}");
+        assert_eq!(seconds_left(leaps, pair, behind), Ok(left), "{leaps:?}");
+    }
+}
+
+/// A smear starts twelve hours ahead of its month end and counts from there on. A pair read at 11:59 of the last day and loaded at 23:00 has passed eleven of the smear's 24 hours of labels, which hide 0.458333 seconds, so of 30 seconds of labels 29 whole seconds are left.
+#[test]
+fn a_smear_that_has_begun_counts_ahead_of_its_month_end() {
+    let read = SMEAR - 60 * NANOS_PER_SECOND;
+    let at = SMEAR + 11 * 3_600 * NANOS_PER_SECOND;
+    let pair = (at + 30 * NANOS_PER_SECOND, 39_690_000);
+    assert_eq!(pair.0 - 39_690 * NANOS_PER_SECOND, read);
+    for (leaps, left) in [(&LEAPS, 29), (&UNKNOWN, 29), (&NONE, 30), (&REMOVED, 30)] {
+        assert_eq!(seconds_left(leaps, pair, at), Ok(left), "{leaps:?}");
+    }
+}
+
+/// A life of 49 days from the day ahead of the smear at the end of 2016 meets that of the end of January 2017 too. 34 days on, 15 days of labels are left, less a second for each of the two month ends that carries an inserted second or is unknown. A removed second gives one back.
+#[test]
+fn a_life_over_two_month_ends_gives_up_a_second_for_each() {
+    const fn months(december: i64, january: i64) -> [(u64, i64); 2] {
+        [(1_483_228_800, december), (1_485_907_200, january)]
+    }
+    const MONTHS: [[(u64, i64); 2]; 4] =
+        [months(1, 1), months(1, -1), months(-1, -1), months(0, 1)];
+    let pair = (SMEAR - DAY + 49 * DAY, 49 * 86_400_000);
+    for (seconds, hidden) in MONTHS.iter().zip([2, 0, -2, 1]) {
+        let leaps = Leaps { seconds, ..NONE };
+        let left = seconds_left(&leaps, pair, SMEAR + 33 * DAY);
+        assert_eq!(left.map(i64::from), Ok(15 * 86_400 - hidden), "{seconds:?}");
+    }
+    let left = seconds_left(&UNKNOWN, pair, SMEAR + 33 * DAY);
+    assert_eq!(left, Ok(15 * 86_400 - 2));
+}
+
+/// The labels of an inserted second's smear hide one part in 86,400 of themselves, and those of a removed one run ahead by as much, from the first nanosecond of its 24 hours to the last and not outside them, whether the writer's reading, the recovering one or both lie inside. The part of a nanosecond that is left counts as time that has passed. A smear drops out of what a pair can have met once the longest lifetime lies between them.
+#[test]
+fn the_labels_of_a_smear_hide_time_from_its_first_nanosecond_to_its_last() {
+    let met = |leaps: &Leaps, to: u64| leaps.smears(ClockScale::UtcSmeared, to);
+    let hidden = |leaps: &Leaps, from: u64, to: u64| {
+        let met = met(leaps, to);
+        met.map_or(0, |met| met.hidden_ns(from, to))
+    };
+    let (noon, end) = (SMEAR + DAY / 2, SMEAR + DAY);
+    let second = NANOS_PER_SECOND as i64;
+    for (from, to, inserted, removed) in [
+        (SMEAR - 1, SMEAR, 0, 0),
+        (SMEAR, SMEAR + 1, 1, 0),
+        (SMEAR, SMEAR + 86_400, 1, -1),
+        (SMEAR, SMEAR + 86_401, 2, -1),
+        (end - 1, end, 1, 0),
+        (end, end + 1, 0, 0),
+        (SMEAR - 5, noon, second / 2, -second / 2),
+        (noon, end + 5, second / 2, -second / 2),
+        (noon - DAY / 4, noon, second / 4, -second / 4),
+        (SMEAR - 1, end + 1, second, -second),
+    ] {
+        let found = [&LEAPS, &REMOVED].map(|leaps| hidden(leaps, from, to));
+        assert_eq!(found, [inserted, removed], "from {from} to {to}");
+    }
+    assert!(met(&LEAPS, SMEAR).is_none() && met(&LEAPS, SMEAR + 1).is_some());
+    let longest = u64::from(u32::MAX) * NANOS_PER_MILLI;
+    assert_eq!(hidden(&LEAPS, end - 1, end + longest - 1), 1);
+    assert!(met(&LEAPS, end + longest).is_none());
+}
+
+/// Behind a removed second a life runs past its stored end by up to a second. A reading one nanosecond below that end gives a day of life the second. A reading at the end finds the pair expired, and a load frees its units where the earliest bound has reached the end too.
+#[test]
+fn a_removed_leap_second_lengthens_a_life_that_is_read_ahead_of_its_stored_end() {
+    let pair = (SMEAR + DAY, 86_400_000);
+    assert_eq!(seconds_left(&REMOVED, pair, pair.0 - 1), Ok(1));
+    assert_eq!(seconds_left(&REMOVED, pair, pair.0), Err(Withheld::Expired));
+    let retained = |earliest| {
+        let read = (earliest, pair.0);
+        under(&REMOVED, &contract(0), read, M).retained(pair)
+    };
+    assert_eq!(retained(pair.0), Err(Withheld::Expired));
+    assert_eq!(retained(pair.0 - 1), Ok((M / NANOS_PER_SECOND) as u32));
+}
+
+/// The table in use knows that the end of May 2027 carries no leap second and does not know the end of June 2027. Up to noon of 30 June no load asks it for a smear.
+#[test]
+fn the_table_in_use_ends_between_may_and_june_of_2027() {
+    let [may, june] = [1_811_764_800, 1_814_356_800].map(|noon| noon * NANOS_PER_SECOND);
+    for (read, left) in [(may, 113_600), (june, 113_599)] {
+        let pair = (read + 200_000 * NANOS_PER_SECOND, 200_000_000);
+        assert_eq!(seconds_left(&LEAPS, pair, read + DAY), Ok(left), "{read}");
+    }
+    assert!(
+        LEAPS.smears(ClockScale::UtcSmeared, E).is_none()
+            && LEAPS.smears(ClockScale::UtcSmeared, june).is_none()
+    );
+    assert!(LEAPS.smears(ClockScale::UtcSmeared, june + 1).is_some());
+}
+
+/// From each day of 1970 to 2554, the years that a label can name, the next month starts where a count of the months' days puts it.
+#[test]
+fn the_next_month_starts_where_a_count_of_days_puts_it() {
+    let mut first = 0;
+    for year in 1970..2555u64 {
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let february = if leap { 29 } else { 28 };
+        for days in [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] {
+            for day in first..first + days {
+                assert_eq!(next_month(day), first + days, "day {day}, in {year}");
+            }
+            first += days;
+        }
+    }
 }
 
 /// A deterministic xorshift stream.
@@ -279,9 +424,7 @@ impl Seeds {
     }
 }
 
-/// Runs seeded scenarios whose readings hold the label of true time through [`recover`], sampling before reading with a scripted provider, and judges every recovered deadline by the oracle; `Err` names the first violation.
-///
-/// The labels advance from the writer's instant on at one of three rates: the slowest and the fastest that a smeared leap second gives them, and that of true time. Each pair's deadline counts the lifetime's true time as labels, so a scenario's pair ends at the earlier of two true instants: the writer's instant plus the lifetime, and the one at which the labels reach the deadline.
+/// Runs seeded scenarios whose readings hold true time through [`recover`], sampling before reading with a scripted provider, and judges every recovered deadline by the oracle; `Err` names the first violation.
 fn oracle_run() -> Result<usize, &'static str> {
     let mut seeds = Seeds(0x2545_F491_4F6C_DD1D);
     let mut judged = 0;
@@ -289,31 +432,22 @@ fn oracle_run() -> Result<usize, &'static str> {
         let written_true = E + seeds.below(1 << 50);
         let written_early = seeds.below(2_000_001);
         let earliest = written_true - written_early;
-        let longest_ms = [10_000, 1_000_000, 10_000_000][seeds.below(3) as usize];
-        let lifetime_ms = 1 + seeds.below(longest_ms) as u32;
+        let lifetime_ms = 1 + seeds.below(10_000_000) as u32;
         let span = u64::from(lifetime_ms) * NANOS_PER_MILLI;
         let elapsed = seeds.below(span + span / 4);
         let recovered_true = written_true + elapsed;
-        // `labels` of label time pass in `seconds` of true time.
-        let (labels, seconds) =
-            [(86_399, 86_400), (1, 1), (86_400, 86_399)][seeds.below(3) as usize];
-        let label = written_true + (elapsed * labels).div_ceil(seconds);
-        let reached = match (earliest + span).checked_sub(written_true) {
-            Some(left) => written_true + left * seconds / labels,
-            None => earliest + span,
-        };
         let (early, late) = (seeds.below(2_000_001), seeds.below(2_000_001));
         let before = NANOS_PER_SECOND + seeds.below(1 << 50);
         let gap = seeds.below(1_000_000);
         let (writer_rho, local_rho) = (seeds.below(500_000) as u32, seeds.below(1_000_000) as u32);
         let scenario = Scenario {
-            deadline_ns: reached.min(written_true + span),
+            deadline_ns: earliest + span,
             recovered_true,
             gap,
             before,
         };
         let (mut clock, script) = ScriptedClock::with_script();
-        script.queue(&[reading(label - early, label + late)]);
+        script.queue(&[reading(recovered_true - early, recovered_true + late)]);
         let taken = Rc::new(Cell::new(0usize));
         let counter = taken.clone();
         let mut sample = move || {
@@ -402,13 +536,150 @@ fn a_recovery_through_the_writers_rate_bound_fails_the_oracle() {
     );
 }
 
-/// Planted `IgnoreSmear`: converting the label time that is left as true time outlives a pair whose labels a smeared leap second slows or hurries, and fails the oracle.
+/// Where no month end in reach of the longest life behind the reading carries a leap second or is unknown to the table, a load takes the label time up to the stored deadline as the life that is left. Over seeded readings between March 2017 and the end of June 2027 the table in use gives what `floor(rest * (1e9 - rho) / 1e9)` past the sample gives, in `u128` arithmetic.
+#[test]
+fn a_load_with_no_leap_second_in_reach_takes_the_labels_as_they_are() {
+    const GIGA: u128 = NANOS_PER_SECOND as u128;
+    let first = SMEAR + 60 * DAY;
+    let last = 1_814_356_800 * NANOS_PER_SECOND;
+    let mut seeds = Seeds(0x2545_F491_4F6C_DD1D);
+    let mut alive = 0;
+    for _ in 0..40_000 {
+        let latest = first + seeds.below(last - first + 1);
+        let lifetime_ms = 1 + seeds.below(u64::from(u32::MAX)) as u32;
+        let span = u64::from(lifetime_ms) * NANOS_PER_MILLI;
+        let rest = seeds.below(span + 1);
+        let (rho, before) = (seeds.below(1_000_000) as u32, seeds.below(1 << 60));
+        assert!(
+            LEAPS.smears(ClockScale::UtcSmeared, latest).is_none(),
+            "{latest}"
+        );
+        let found = under(&LEAPS, &contract(rho), (latest, latest), before)
+            .deadline((latest + rest, lifetime_ms));
+        let local = u128::from(rest) * (GIGA - u128::from(rho)) / GIGA;
+        let second = (u128::from(before) + local) / GIGA;
+        let expected = if second * GIGA <= u128::from(before) {
+            Err(Withheld::Expired)
+        } else {
+            Ok(second as u32)
+        };
+        assert_eq!(
+            found, expected,
+            "{latest} {rest} {lifetime_ms} {before} {rho}"
+        );
+        alive += usize::from(found.is_ok());
+    }
+    assert!(
+        alive > 30_000,
+        "the seeds reach {alive} recovered deadlines"
+    );
+}
+
+/// The label that a smeared clock shows `true_ns` of true time behind the day ahead of [`SMEAR`], rounded down and up, where `leap` seconds are inserted at the end of 2016: 86,400 seconds of labels pass in `86,400 + leap` true seconds.
+fn label(leap: i64, true_ns: u64) -> [u64; 2] {
+    let Some(true_ns) = true_ns.checked_sub(DAY) else {
+        return [SMEAR - DAY + true_ns; 2];
+    };
+    let smear = 86_400_u64.saturating_add_signed(leap);
+    if true_ns >= smear * NANOS_PER_SECOND {
+        return [(SMEAR + true_ns).saturating_add_signed(-leap * NANOS_PER_SECOND as i64); 2];
+    }
+    let parts = u128::from(true_ns) * 86_400;
+    let smear = u128::from(smear);
+    [parts / smear, parts.div_ceil(smear)].map(|on| SMEAR + on as u64)
+}
+
+/// Runs seeded scenarios around the smear at the end of 2016, whose labels `leap` seconds slow or hurry, through the recovery under `leaps`, and judges each in true time. A recovered deadline may not outlive the writer's instant plus the lifetime. Where the stored end has not passed by the latest bound, it may end ahead of that by no more than the widths of the two readings, `spare` nanoseconds, the rate bound and the rounding. A pair that a load drops for good may be alive at no later reading, whatever the later table says. Returns how many deadlines and how many dropped pairs it judged, or the first violation.
+fn smeared_run(leaps: &Leaps, leap: i64, spare: u64) -> Result<[usize; 2], &'static str> {
+    let mut seeds = Seeds(0x9E37_79B9_7F4A_7C15);
+    let [mut judged, mut dropped] = [0; 2];
+    for _ in 0..40_000 {
+        let written = seeds.below(3 * DAY);
+        let longest_ms = [10_000, 1_000_000, 200_000_000][seeds.below(3) as usize];
+        let lifetime_ms = 1 + seeds.below(longest_ms) as u32;
+        let span = u64::from(lifetime_ms) * NANOS_PER_MILLI;
+        let elapsed = seeds.below(span + span / 4);
+        // A quarter of the readings lie within the last two seconds of the life, where a smear decides.
+        let recovered = match seeds.below(4) {
+            0 => written + span.saturating_sub(elapsed % (2 * NANOS_PER_SECOND)),
+            _ => written + elapsed,
+        };
+        let [written_early, early, late] = [(); 3].map(|()| seeds.below(2_000_001));
+        let (rho, gap) = (seeds.below(1_000_000) as u32, seeds.below(1_000_000));
+        let before = NANOS_PER_SECOND + seeds.below(1 << 50);
+        let pair = (label(leap, written)[0] - written_early + span, lifetime_ms);
+        let read = |at: u64, leaps: &Leaps| {
+            let [below, above] = label(leap, at);
+            under(leaps, &contract(rho), (below - early, above + late), before)
+        };
+        let recovery = read(recovered, leaps);
+        let scenario = Scenario {
+            deadline_ns: written + span,
+            recovered_true: recovered + gap,
+            gap,
+            before,
+        };
+        let passed = label(leap, recovered)[1] + late >= pair.0;
+        let rest = (written + span).saturating_sub(recovered + written_early + late + spare);
+        let rest = if passed { 0 } else { rest };
+        let least = u128::from(rest) * u128::from(NANOS_PER_SECOND - u64::from(rho));
+        let least = before + (least / u128::from(NANOS_PER_SECOND)) as u64;
+        match recovery.deadline(pair) {
+            Ok(seconds) if !oracle_accepts(&scenario, rho, seconds) => {
+                return Err("a recovered deadline outlives the pair's deadline in true time");
+            }
+            Ok(seconds) if u64::from(seconds) < least / NANOS_PER_SECOND => {
+                return Err("a recovered deadline gives up life for a leap second");
+            }
+            Ok(_) => judged += 1,
+            Err(Withheld::Expired) if least / NANOS_PER_SECOND > before / NANOS_PER_SECOND => {
+                return Err("a recovery withholds a pair for a leap second");
+            }
+            Err(Withheld::Expired | Withheld::BackwardStep) => {}
+            Err(other) => panic!("{other:?}"),
+        }
+        if recovery.retained(pair) == Err(Withheld::Expired) {
+            dropped += 1;
+            let later = recovered + seeds.below(2 * NANOS_PER_SECOND);
+            let alive = |leaps: &&Leaps| read(later, leaps).deadline(pair).is_ok();
+            if [&LEAPS, &REMOVED, &NONE, &UNKNOWN].iter().any(alive) {
+                return Err("a later recovery judges a dropped pair alive");
+            }
+        }
+    }
+    Ok([judged, dropped])
+}
+
+/// Under a table that names the leap second at the end of 2016, of either sign, or knows that there is none, no recovered deadline outlives the life in true time and none gives up a part of it for the smear, but for the two nanoseconds that whole labels round away. A table that does not know the month end gives up at most one second where none came, and two where one was removed. No pair that a load drops for good is alive later.
+#[test]
+fn the_seeded_oracle_finds_no_life_gained_and_none_lost_around_a_smear() {
+    for (leaps, leap, spare) in [
+        (&LEAPS, 1, 2),
+        (&NONE, 0, 2),
+        (&REMOVED, -1, 2),
+        (&UNKNOWN, 1, 2),
+        (&UNKNOWN, 0, NANOS_PER_SECOND + 2),
+        (&UNKNOWN, -1, 2 * NANOS_PER_SECOND + 2),
+    ] {
+        let found = smeared_run(leaps, leap, spare);
+        assert!(
+            found.is_ok_and(|[judged, dropped]| judged > 10_000 && dropped > 1_000),
+            "{leaps:?} over {leap} seconds: {found:?}"
+        );
+    }
+}
+
+/// Planted `IgnoreSmear`: converting the labels that passed as true time outlives a pair behind an inserted second and gives up life behind a removed one, and fails the oracle on each.
 #[test]
 fn a_recovery_that_ignores_the_smear_fails_the_oracle() {
     let _planted = plant(Plant::IgnoreSmear);
     assert_eq!(
-        oracle_run(),
+        smeared_run(&LEAPS, 1, 2),
         Err("a recovered deadline outlives the pair's deadline in true time")
+    );
+    assert_eq!(
+        smeared_run(&REMOVED, -1, 2),
+        Err("a recovered deadline gives up life for a leap second")
     );
 }
 
@@ -422,10 +693,9 @@ fn a_recovery_that_reads_before_it_samples_fails_the_ordering_check() {
     );
 }
 
-/// The local lifetime recovery grants for `pair` from a reading whose latest bound lies two seconds below the written earliest bound, or the cause it withholds.
+/// The local lifetime recovery grants for `pair` from a reading whose latest bound lies one second below the written earliest bound, or the cause it withholds.
 fn backward_step() -> Result<(), &'static str> {
-    let latest = E - 2 * NANOS_PER_SECOND;
-    let read = reading(latest - 2_000_000, latest);
+    let read = reading(E - NANOS_PER_SECOND - 2_000_000, E - NANOS_PER_SECOND);
     match recovered_deadline(PAIR, &root(0), &contract(0), &read, Some(M)) {
         Err(Withheld::BackwardStep) => Ok(()),
         Ok(seconds) if u64::from(seconds) * NANOS_PER_SECOND - M > 10 * NANOS_PER_SECOND => {
@@ -450,14 +720,12 @@ fn a_recovery_that_converts_a_backward_step_extends_the_lifetime() {
     );
 }
 
-/// The conversion, which takes its floor in `u64` arithmetic, gives the `u128` formula's outcome, `floor(remaining * (1e9 - rho) / 1e9)` added to the sample in nanoseconds, where the remaining life runs to the written earliest bound plus `floor(lifetime * 86,399 / 86,400)`, over seeded pairs, readings, samples and rate bounds that reach the overflow, expiry and second boundaries.
+/// The conversion, which takes its floor in `u64` arithmetic, gives the `u128` formula's outcome, `floor(remaining * (1e9 - rho) / 1e9)` added to the sample in nanoseconds, over seeded pairs, readings, samples and rate bounds that reach the overflow, expiry and second boundaries.
 #[test]
 fn the_conversion_matches_the_widened_formula() {
     let giga = u128::from(NANOS_PER_SECOND);
-    let formula = |(deadline_ns, lifetime_ms): (u64, u32), latest: u64, before: u64, rho: u32| {
-        let span = u128::from(lifetime_ms) * u128::from(NANOS_PER_MILLI);
-        let end = u128::from(deadline_ns) - span + span * 86_399 / 86_400;
-        let remaining = end.saturating_sub(u128::from(latest));
+    let formula = |(deadline_ns, _): (u64, u32), latest: u64, before: u64, rho: u32| {
+        let remaining = u128::from(deadline_ns - latest);
         let instant = u128::from(before) + remaining * (giga - u128::from(rho)) / giga;
         let seconds = instant / giga;
         if seconds * giga <= u128::from(before) {
@@ -488,13 +756,7 @@ fn the_conversion_matches_the_widened_formula() {
         };
         let pair = (deadline_ns, lifetime_ms);
         let local = contract(rho);
-        let found = recovered_deadline(
-            pair,
-            &root(rho),
-            &local,
-            &reading(latest, latest),
-            Some(before),
-        );
+        let found = under(&NONE, &local, (latest, latest), before).deadline(pair);
         assert_eq!(
             found,
             formula(pair, latest, before, rho),
@@ -513,9 +775,9 @@ fn the_conversion_matches_the_widened_formula() {
 #[test]
 fn a_deadline_that_rounds_to_the_sample_at_the_clamp_withholds_expired() {
     let clamp = u64::from(u32::MAX) * NANOS_PER_SECOND;
-    // The deadline recovered at the sample `before` from a trusted reading whose latest bound leaves `remaining` nanoseconds before `PAIR`'s deadline, less the 115,741 ns that the smeared scale takes off `PAIR`'s ten seconds.
+    // The deadline recovered at the sample `before` from a trusted reading whose latest bound leaves `remaining` nanoseconds before `PAIR`'s deadline.
     let recovered = |remaining: u64, before: u64| {
-        let latest = PAIR.0 - 115_741 - remaining;
+        let latest = PAIR.0 - remaining;
         recovered_deadline(
             PAIR,
             &root(0),
@@ -616,9 +878,8 @@ fn retained_keeps_expired_only_a_pair_at_or_below_the_earliest_bound() {
         Ok(second),
         "a stepped deadline inside the repeated second"
     );
-    // The smeared scale takes 115,741 ns off the pair's ten seconds, and the sample lies that much past `M`.
     assert_eq!(
-        retained(&smeared, (E, E), M + 115_741, PAIR.0),
+        retained(&smeared, (E, E), M, PAIR.0),
         Ok(second + 10),
         "an alive pair keeps its converted deadline"
     );

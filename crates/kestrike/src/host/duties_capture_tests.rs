@@ -2034,16 +2034,16 @@ const LATER: Reading = Reading {
     trust: Trust::Trusted,
 };
 
-/// Tenure B's reading: twice as wide as LATER and begun 3 ms below it, so its earliest bound lies 1 ms below the
-/// deadline W's FILL stores and its latest bound past it.
+/// Tenure B's reading: LATER widened by 2 ms below, so its earliest bound lies 1 ms below the deadline W's FILL
+/// stores.
 const WIDER: Reading = Reading {
-    earliest: T + 9_997_000_000,
-    latest: T + 10_001_000_000,
+    earliest: T + 9_998_000_000,
+    latest: T + 10_002_000_000,
     trust: Trust::Trusted,
 };
 
-/// The live deadline of W's FILL in monotonic nanoseconds, at the ten-second boundary where the true lifetime
-/// truncates to 9,999 ms. The smeared scale takes one millisecond of it, so the pair stores 9,998 ms.
+/// The live deadline of W's FILL in monotonic nanoseconds, at the ten-second boundary where the stored lifetime
+/// truncates to 9,999 ms.
 const LIVE_NS: u64 = 10_000_000_000;
 
 /// The monotonic sample of every read of the test platform's clock in these cases.
@@ -2075,7 +2075,7 @@ fn expiring_nine() -> (Filled, Option<NamedCheckpoint>, SuffixRecord) {
     });
     assert_eq!(
         filled.pair,
-        Some((T + 9_998_000_000, 9_998)),
+        Some((T + 9_999_000_000, 9_999)),
         "W's stored pair"
     );
     let extent = |bits: &u64| {

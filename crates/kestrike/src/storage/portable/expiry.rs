@@ -1,7 +1,7 @@
 //! The portable pair of a publication: [`portable`] shortens the remaining monotonic life of the whole-second live deadline through the writer's upper clock-rate bound and adds the result to the earliest bound of a trusted physical-clock reading.
 //!
 //! The function reads plain values, and Verus checks it against its `ensures` contract.
-//! EXPIRY-SHORTENS, writer half: when the reading precedes the monotonic sample `m` and the writer's clock runs within `rate_ppb` of true time, the monotonic duration `L - m` spans at least `(L - m) * 1e9 / (1e9 + rate_ppb)` true nanoseconds, so `earliest + lifetime` lies at or before the physical instant of the monotonic deadline `L`.
+//! EXPIRY-SHORTENS, writer half: when the reading precedes the monotonic sample `m` and the writer's clock runs within `rate_ppb` of true time, the monotonic duration `L - m` spans at least `(L - m) * 1e9 / (1e9 + rate_ppb)` true nanoseconds, so `lifetime` of true time from the instant of the reading ends at or before the monotonic deadline `L`.
 //! Every refusal names one cause, checked in the order [`Absent`] lists them.
 
 #[cfg(verus_keep_ghost)]

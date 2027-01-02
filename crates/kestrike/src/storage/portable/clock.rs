@@ -7,13 +7,91 @@ use super::expiry::NANOS_PER_SECOND;
 /// The shortest true time between two leap seconds, in nanoseconds: they fall at UTC month ends, and a February of 28 days whose own last second is removed is one second shorter.
 const MONTH_END_SPACING_NS: u128 = (28 * 86_400 - 1) * NANOS_PER_SECOND as u128;
 
-/// The seconds in the 24 hours over which a smeared scale spreads one leap second.
-const SMEAR_SECONDS: u128 = 86_400;
+/// The seconds in the 24 hours around a month end over which a smeared scale spreads its leap second.
+const SMEAR_SECONDS: u64 = 86_400;
+
+const HALF_SMEAR_NS: u64 = SMEAR_SECONDS / 2 * NANOS_PER_SECOND;
+
+/// What the announcements of leap seconds say of the UTC month ends, the only instants at which a leap second falls.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Leaps {
+    /// Each month end that carries a leap second, by the second since the Unix epoch at which the next month starts, and 1 for an inserted second or -1 for a removed one.
+    pub(crate) seconds: &'static [(u64, i64)],
+    /// Every other month end up to this second since the Unix epoch carries none. Of a later one nothing is known.
+    pub(crate) known_until: u64,
+}
+
+/// The list `leap-seconds.list` of the International Earth Rotation and Reference Systems Service in its edition of 6 July 2026, which expires on 28 June 2027. Its leap seconds before 2016 are left out, since no clock that reads true time meets them again.
+pub(crate) const LEAPS: Leaps = Leaps {
+    seconds: &[(1_483_228_800, 1)],
+    known_until: 1_814_140_800,
+};
+
+/// The smears that a life still running at a label can have met, each by the label at which it starts and its leap second: 1 inserted, -1 removed, 0 none.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Smears([(u64, i64); 3]);
+
+impl Leaps {
+    /// The smears that a pair whose stored deadline lies past `label` of `scale` can have met by then, or `None` where no month end among them carries a leap second and on a stepped scale. A month end that the table does not know counts as an inserted second.
+    ///
+    /// Such a pair was read at most `u32::MAX` ms before `label`. From half a smear ahead of that to half a smear behind `label` lie less than 51 days, which hold at most two month ends.
+    pub(crate) fn smears(&self, scale: ClockScale, label: u64) -> Option<Smears> {
+        if scale == ClockScale::UtcStepped {
+            return None;
+        }
+        let oldest = label.saturating_sub(u32::MAX as u64 * 1_000_000 + HALF_SMEAR_NS);
+        let mut day = oldest / (SMEAR_SECONDS * NANOS_PER_SECOND);
+        let met = [(); 3].map(|()| {
+            day = next_month(day);
+            let end = day * SMEAR_SECONDS;
+            let start = (end.saturating_mul(NANOS_PER_SECOND)).saturating_sub(HALF_SMEAR_NS);
+            let leap = match self.seconds.iter().find(|(at, _)| *at == end) {
+                _ if start >= label => 0,
+                Some((_, leap)) => *leap,
+                None => i64::from(end > self.known_until),
+            };
+            (start, leap)
+        });
+        met.iter()
+            .any(|(_, leap)| *leap != 0)
+            .then_some(Smears(met))
+    }
+}
+
+impl Smears {
+    /// The true time from the label `from` to the label `to` less the label time between them, in nanoseconds, rounded up, and below zero where removed seconds outweigh inserted ones: each label second of a smear lasts one part in 86,400 longer or shorter than a second.
+    pub(crate) fn hidden_ns(&self, from: u64, to: u64) -> i64 {
+        let met = |&(start, leap): &(u64, i64)| {
+            let end = start.saturating_add(2 * HALF_SMEAR_NS);
+            leap * to.min(end).saturating_sub(from.max(start)) as i64
+        };
+        let parts: i64 = self.0.iter().map(met).sum();
+        -(-parts).div_euclid(SMEAR_SECONDS as i64)
+    }
+}
+
+/// The day, counted from the Unix epoch, on which the month behind that of `day` starts, in years that start in March (Hinnant, *chrono-Compatible Low-Level Date Algorithms*, 2013).
+pub(super) const fn next_month(day: u64) -> u64 {
+    const fn start(year: u64, month: u64) -> u64 {
+        year * 365 + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5
+    }
+    let days = day + 719_468;
+    let (era, of_era) = (days / 146_097, days % 146_097);
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - start(year, 0);
+    let (year, month) = (era * 400 + year, (5 * of_year + 2) / 153);
+    let (year, month) = if month == 11 {
+        (year + 1, 0)
+    } else {
+        (year, month + 1)
+    };
+    start(year, month) - 719_468
+}
 
 /// A physical time scale with its leap-second profile, in nanoseconds since the Unix epoch, as a clock contract and a provider name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockScale {
-    /// UTC with each leap second smeared linearly over the 24 hours around it.
+    /// UTC with each leap second smeared linearly over the 24 hours around it, from noon UTC ahead of the month end to noon behind it. A host whose time source smears over other hours can have a load count a part of the second too little, and serve an object past its life by at most one second.
     UtcSmeared,
     /// UTC with each leap second stepped: an inserted leap second repeats one label and a removed one skips a label.
     UtcStepped,
@@ -28,13 +106,13 @@ impl ClockScale {
         }
     }
 
-    /// The allowance bounds the leap-second discrepancy between `span_ns` of true time and the difference between its endpoint labels, in nanoseconds.
+    /// On a stepped scale `span_ns` less this allowance, in nanoseconds, is a lower bound on the labels that pass in `span_ns` of true time, and on the true time that passes in `span_ns` of labels.
     ///
-    /// A smeared scale spreads each leap second evenly over 24 hours, so its labels advance by at least 86,399 parts in 86,400 of true time and by at most 86,400 parts in 86,399. Its allowance is one part in 86,400 of the span, rounded up: a span of true time loses at most that much as labels, and a span of labels at most that much as true time. A span of zero has an allowance of zero, since a smeared label never repeats.
+    /// A smeared scale repeats and skips no label, so its allowance is zero, and [`Smears::hidden_ns`] counts the true time that its labels hide or add.
     /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month; consecutive month ends lie at least 28 days less one second apart, the second being the one removed at the later of the two, so a span holds at most `span_ns / (28 days - 1 s) + 1` of them and the allowance is that many seconds.
     pub(crate) const fn leap_allowance_ns(self, span_ns: u128) -> u128 {
         match self {
-            Self::UtcSmeared => span_ns.div_ceil(SMEAR_SECONDS),
+            Self::UtcSmeared => 0,
             Self::UtcStepped => (span_ns / MONTH_END_SPACING_NS + 1) * NANOS_PER_SECOND as u128,
         }
     }

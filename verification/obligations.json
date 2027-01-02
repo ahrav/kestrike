@@ -27416,6 +27416,33 @@
       "reference": "the record header offsets of record::header and the checkpoint payload layout of recovery::checkpoint in their module documentation, and the refusal types Undecodable, UnitDamage, BlockHole, HeaderMismatch, LoadRefusal, MetadataOutcome and the activation record's Damage and Fault"
     },
     {
+      "id": "recovery-counts-the-true-time-that-a-smear-hides",
+      "property": "P-N-10; P-N-286",
+      "transition": "the recovery conversion of a stored pair on a smeared scale, under a table of the month ends that carry a leap second",
+      "invariant": "on a smeared scale a stored pair whose stored end lies at or below the latest bound of the load's reading is expired, by the same comparison as on a day with no smear; of every other pair recovery takes the stored lifetime as true time from the pair's reading on and takes from it the true time that has passed up to that bound, which it counts by the build's table of the month ends that carry a leap second; where the smear of no month end that carries a second, or that the table does not know, meets the span from the pair's reading to the load's, what is left is the stored end less that bound, as on a day with no smear; so around the worked and the seeded smears of an inserted and of a removed second no recovered deadline outlives the writer's instant plus the lifetime, and where the stored end has not passed by the load's reading none gives up more than the widths of the two readings, the rate bound, the rounding and two nanoseconds; an object whose stored end has passed by that reading is gone, also where a removed second leaves it up to one second of its lifetime; a smear that lies ahead of the load's reading changes nothing; for a month end that the table does not know the conversion takes what an inserted second could have hidden, the part that has passed inside its 24 hours and one second behind them, so there too no object outlives its lifetime, and for each such month end one can end up to one second sooner still where no second came and up to two where one was removed; the boundary at which a load frees units compares the stored end with the earliest bound of the load's reading, as on a day with no smear, and behind it no later recovery finds the object alive, whatever its table knows; and the build's table knows that the end of May 2027 carries no second and does not know the end of June 2027",
+      "job": "workspace",
+      "tests": [
+        "storage::portable::recovery_tests::a_load_with_no_leap_second_in_reach_takes_the_labels_as_they_are",
+        "storage::portable::recovery_tests::a_smeared_load_withholds_a_pair_at_its_live_deadline_in_an_inserted_leap_second",
+        "storage::portable::recovery_tests::a_day_of_life_has_its_true_rest_left_within_the_smear_of_either_leap_second",
+        "storage::portable::recovery_tests::a_smear_counts_once_it_has_passed",
+        "storage::portable::recovery_tests::a_smear_that_has_begun_counts_ahead_of_its_month_end",
+        "storage::portable::recovery_tests::a_life_over_two_month_ends_gives_up_a_second_for_each",
+        "storage::portable::recovery_tests::the_labels_of_a_smear_hide_time_from_its_first_nanosecond_to_its_last",
+        "storage::portable::recovery_tests::a_removed_leap_second_lengthens_a_life_that_is_read_ahead_of_its_stored_end",
+        "storage::portable::recovery_tests::the_table_in_use_ends_between_may_and_june_of_2027",
+        "storage::portable::recovery_tests::the_next_month_starts_where_a_count_of_days_puts_it",
+        "storage::portable::recovery_tests::the_seeded_oracle_finds_no_life_gained_and_none_lost_around_a_smear"
+      ],
+      "controls": [
+        {
+          "test": "storage::portable::recovery_tests::a_recovery_that_ignores_the_smear_fails_the_oracle",
+          "violation": "a recovered deadline outlives the pair's deadline in true time"
+        }
+      ],
+      "reference": "labels worked by hand for the smears at the ends of 2016 and of January 2017 under tables with those seconds inserted, removed, absent and unknown; an independent count of true time over seeded scenarios around the smear at the end of 2016, whose two nanoseconds are the rounding of the two labels and of the hidden time to whole ones, and which fails a recovery that gives up a second under a table that knows the month end as well as one that outlives the life; the formula of the label time alone, worked out in its case in u128 arithmetic over seeded readings between March 2017 and the end of June 2027; a count of the days of each month from 1970 to 2554; and, for the table in use, leap-seconds.list of the International Earth Rotation and Reference Systems Service in its edition that expires on 28 June 2027"
+    },
+    {
       "id": "recovery-crash-windows-are-named-covered-and-accept-only-declared-writes",
       "property": "P-CWC-N1; P-CWC-N2; P-CWC-N3; P-CWC-N4",
       "transition": "Each recovery profile runs every table cut in its own incarnation. The census reads the rebuilt ledger of the recording, a run with the second fill omitted, and fabricated cut ledgers. Each Crash compares the accepted writes since scene install to its boundary children.",
@@ -32042,26 +32069,6 @@
         }
       ],
       "reference": "the census in sequence_tests.rs, which rebuilds each object's extents, units and payload from the setup that reserved them and checks them against the free runs and the raw-byte ledger"
-    },
-    {
-      "id": "smeared-pair-ends-within-its-true-life-at-publication-and-recovery",
-      "property": "P-N-10; P-N-284; P-N-286",
-      "transition": "publication of a pair on a smeared scale, and the recovery conversion of a stored pair under that scale",
-      "invariant": "on a smeared scale a publication takes one part in 86,400 of the lifetime, rounded up, off both fields of the pair that it stores, so in the worked inserted leap second the stored pair ends at or before the label at its live deadline; recovery takes the same part of the stored lifetime off the label time that is left, so in the worked removed leap second the recovered life ends within the true life, and a pair stored with its true life as labels, without the publication's part, ends within that life as well; and the seeded true-time oracle, which draws the labels' rate as the slowest, the fastest or that of true time, finds no recovered lifetime above the written lifetime less the elapsed physical time",
-      "job": "workspace",
-      "tests": [
-        "storage::portable::expiry_tests::a_smeared_pair_ends_at_or_before_the_label_at_its_live_deadline_in_an_inserted_leap_second",
-        "storage::portable::recovery_tests::a_smeared_recovery_ends_within_the_true_life_in_a_removed_leap_second",
-        "storage::portable::recovery_tests::a_smeared_pair_stored_with_its_true_life_as_labels_ends_within_that_life",
-        "storage::portable::recovery_tests::the_seeded_oracle_never_finds_a_recovered_deadline_past_the_pairs"
-      ],
-      "controls": [
-        {
-          "test": "storage::portable::recovery_tests::a_recovery_that_ignores_the_smear_fails_the_oracle",
-          "violation": "a recovered deadline outlives the pair's deadline in true time"
-        }
-      ],
-      "reference": "the cases work one inserted and one removed smeared second out by hand, and an independent u128 oracle in true time draws the labels' rate over seeded recovery scenarios; the step that takes the part off a pair, PortableExpiry::of, stands behind the proven function of portable-deadline-never-follows-the-live-deadline-verified and outside its proof, so these cases alone hold it"
     },
     {
       "id": "soak-cancelled-terminal-has-request",

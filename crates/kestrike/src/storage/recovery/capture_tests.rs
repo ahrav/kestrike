@@ -604,8 +604,7 @@ fn production_capture_preserves_nonzero_publication_metadata() {
     let s = ready_with(2, 16, 8);
     assert_eq!(s.clock, TEST_CLOCK);
     let second = 1_000_000_000u64;
-    // The live deadline lies ten seconds and a millisecond behind this sample: the smeared scale takes the millisecond off the lifetime.
-    s.platform.ticks(&[Some(5 * second - 1_000_000)]);
+    s.platform.ticks(&[Some(5 * second)]);
     let buffers = arena_with(4, 5);
     let (clock, script) = ScriptedClock::with_script();
     let earliest = 1_700_000_000_000_000_000;

@@ -4,7 +4,6 @@ use super::clock::{ClockScale, Reading, Trust};
 use super::contract::ClockContract;
 use super::expiry::{Absent, NANOS_PER_MILLI, NANOS_PER_SECOND, portable};
 use super::pair::PortableExpiry;
-use super::recovery::{Withheld, recovered_deadline};
 
 const E: u64 = 1_700_000_000 * NANOS_PER_SECOND;
 const MAX_WIDTH: u64 = 4_000_000;
@@ -187,12 +186,11 @@ fn a_stepped_pair_ends_at_or_before_the_label_after_an_inserted_leap_second() {
         stepped.deadline_ns - u64::from(stepped.lifetime_ms) * NANOS_PER_MILLI,
         BEFORE_LEAP
     );
-    // The smeared scale takes one millisecond off 10,001 ms: one part in 86,400, rounded up.
     assert_eq!(
         PortableExpiry::of(
             &exact(BEFORE_LEAP),
             &contract_on(ClockScale::UtcSmeared),
-            Some(5 * NANOS_PER_SECOND - NANOS_PER_MILLI),
+            sample,
             15
         ),
         Ok(PortableExpiry {
@@ -209,68 +207,6 @@ fn a_stepped_pair_ends_at_or_before_the_label_after_an_inserted_leap_second() {
         ),
         Err(Absent::LiveDeadlinePassed)
     );
-}
-
-/// 2016-12-31T12:00:00Z in nanoseconds since the Unix epoch, where the smear of the leap second inserted at the end of 2016 starts.
-const SMEAR: u64 = 1_483_185_600 * NANOS_PER_SECOND;
-
-/// The label that 36,000 true seconds from `SMEAR` reach, rounded up to a nanosecond. The smear spreads 86,401 true seconds over 86,400 seconds of labels, so the label advances by `36,000 * 86,400 / 86,401` = 35,999.583338155... seconds.
-const TEN_HOURS_ON: u64 = SMEAR + 35_999_583_338_156;
-
-/// A writer on a smeared scale whose steady clock runs fast by its whole rate bound of 200 ppm stores a pair that lies at or before the label at its live deadline, and the next owner that reads that label withholds the pair as expired.
-///
-/// The steady clock counts 36,007.2 seconds in 36,000 true seconds, so a sample at 4.8 seconds sets the live deadline of second 36,012 at the label `TEN_HOURS_ON`. A pair that ends at `SMEAR + 36,000 s` would end 0.416661844 seconds of labels behind it, and the next owner's sample at 50.7 seconds would carry that rest past second 51.
-#[test]
-fn a_smeared_pair_ends_at_or_before_the_label_at_its_live_deadline_in_an_inserted_leap_second() {
-    let contract = ClockContract {
-        rate_error_ppb: 200_000,
-        ..contract_on(ClockScale::UtcSmeared)
-    };
-    let stored = PortableExpiry::of(&exact(SMEAR), &contract, Some(4_800_000_000), 36_012).unwrap();
-    let recovered = recovered_deadline(
-        (stored.deadline_ns, stored.lifetime_ms),
-        &contract.encode(),
-        &contract,
-        &exact(TEN_HOURS_ON),
-        Some(50_700_000_000),
-    );
-    assert_eq!(
-        (recovered, stored.deadline_ns.saturating_sub(TEN_HOURS_ON)),
-        (Err(Withheld::Expired), 0),
-        "what the next owner gives the pair at its live deadline, and by how many nanoseconds the stored deadline passes that label"
-    );
-    assert_eq!(stored.reading(), SMEAR, "both fields give up the same span");
-    // One part in 86,400 of 36,000,000 ms is 416.67 ms, so 417 ms come off.
-    assert_eq!(stored.lifetime_ms, 35_999_583);
-}
-
-/// The longest lifetime that the format holds, at the last instant it holds: a smeared writer takes 49,711 ms off 4,294,967,295 ms, one part in 86,400 rounded up. A next owner that reads the writer's instant gives the pair `4,294,917.584 * 86,399 / 86,400` = 4,294,867.874 seconds, and a pair stored with the whole lifetime 4,294,917.584 seconds.
-#[test]
-fn a_smeared_pair_of_the_longest_lifetime_converts_at_the_formats_last_instant() {
-    let contract = contract_on(ClockScale::UtcSmeared);
-    let at = u64::MAX - u64::from(u32::MAX) * NANOS_PER_MILLI;
-    let stored = PortableExpiry::of(&exact(at), &contract, Some(1), u32::MAX);
-    assert_eq!(
-        stored,
-        Ok(PortableExpiry {
-            deadline_ns: u64::MAX - 49_711 * NANOS_PER_MILLI,
-            lifetime_ms: 4_294_917_584,
-        })
-    );
-    let recovered = |deadline_ns, lifetime_ms| {
-        recovered_deadline(
-            (deadline_ns, lifetime_ms),
-            &contract.encode(),
-            &contract,
-            &exact(at),
-            Some(50 * NANOS_PER_SECOND),
-        )
-    };
-    assert_eq!(
-        recovered(u64::MAX - 49_711 * NANOS_PER_MILLI, 4_294_917_584),
-        Ok(4_294_917)
-    );
-    assert_eq!(recovered(u64::MAX, u32::MAX), Ok(4_294_967));
 }
 
 /// The capped lifetime of about 49.7 days from 2017-01-31T23:59:58Z holds the ends of January and February, and a leap second inserted at each repeats one stepped label.
