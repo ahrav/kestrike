@@ -193,7 +193,7 @@ fn one_history_leaves_the_long_removals_on_ebs_and_hdd_and_the_short_ones_on_nvm
     let mut read = journals.iter().flat_map(|read| &read.kinds);
     assert_eq!(
         read.any(|kind| [7, 8].contains(kind)),
-        FormatSet::current().versions(Family::SuffixRun).writes.1 == 7,
+        FormatSet::current().versions(Family::SuffixRun).writes.1 >= 7,
         "the format table declares the short form where an owner of some kind writes it"
     );
 }

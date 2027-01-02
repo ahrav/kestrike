@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 7)),
+    ("SuffixRun", (0, 8), (0, 7)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 8), (0, 7)),
+    ("SuffixRun", (0, 8), (8, 8)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -165,6 +165,12 @@ ahead of the first Start of a release whose target keeps wave grade 3, the zone'
 target's build or a later one, by step 1 of RB-wave: the gate of a reconciler that keeps wave grade 2 \
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release";
 
+const RUN_ROAD: &str = "\
+a zone crosses the step in two waves by RB-wave: the first to the build that sends one journal block a command, \
+reads versions 0 to 8 and writes up to 7, and the second, behind a fresh report of every host on that build, to \
+the build that writes version 8 alone; the deploy gate refuses a Start and a Rollback between the builds of the \
+step's two ends, so a rollback from the second wave ends at the build of the first";
+
 const LABEL_STEP_WORK: &str = "\
 format-step-migrations; the build of this step writes report schema 14, which no build before it reads, so the \
 gate joins the two builds in no wave, and how such a build rolls out is the open question of step 10 of \
@@ -175,7 +181,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 47] = [
+const BREAKS: [Break; 48] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -684,6 +690,21 @@ const BREAKS: [Break; 47] = [
                 writes: (16, 16),
             },
             work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "SuffixRun",
+        change: "one-journal-block-a-command",
+        migration: Migration::Crossing {
+            before: Versions {
+                reads: (0, 7),
+                writes: (2, 7),
+            },
+            after: Versions {
+                reads: (0, 8),
+                writes: (8, 8),
+            },
+            road: RUN_ROAD,
         },
     },
 ];
@@ -1260,7 +1281,7 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_stands_beside_the_long_writer_and_the_writer_of_one_block_a_command_which_are_refused_beside_each_other()
+fn this_build_writes_one_block_a_command_and_the_crossing_build_stands_beside_it_and_beside_the_writer_of_several()
  {
     let current = FormatSet::current();
     let run = Family::SuffixRun;
@@ -1281,8 +1302,8 @@ fn this_build_stands_beside_the_long_writer_and_the_writer_of_one_block_a_comman
     let crossing = with((0, 8), (0, 7));
     let one_block = with((0, 8), (8, 8));
     assert_eq!(
-        current, crossing,
-        "this build reads versions 0 to 8 and writes 0 and 7"
+        current, one_block,
+        "this build reads versions 0 to 8 and writes 8 alone"
     );
     for rollback in [false, true] {
         assert_eq!(
@@ -1329,13 +1350,9 @@ fn this_build_stands_beside_the_long_writer_and_the_writer_of_one_block_a_comman
             (
                 &writer,
                 &crossing,
-                "the writer of long commands and this build",
+                "the writer of long commands and the crossing build",
             ),
-            (
-                &crossing,
-                &one_block,
-                "this build and the writer of one block a command",
-            ),
+            (&crossing, &one_block, "the crossing build and this build"),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
             assert_eq!(compatible(other, one, rollback), Ok(()), "{named}");

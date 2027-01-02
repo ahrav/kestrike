@@ -90,7 +90,8 @@ pub enum Family {
     WaveGrade,
     /// The window ceiling of a single-reach owner and the generation wait of its successor (HOST-RULES).
     GenerationWait,
-    /// The run form of a suffix log, which bounds the blocks one write command of the log carries.
+    /// The run form of a suffix log: how many blocks one write command of the log can carry, and the forms of its
+    /// records.
     SuffixRun,
     /// The limit on the suffix a tenure records above a settled cut. A warm start charges replay of that suffix
     /// (HOST-RULES).
@@ -129,7 +130,7 @@ const SHORT_REMOVAL_WRITTEN: bool = AttachShape::SHORTENS_REMOVALS;
 /// alone, so a build that writes this version stands beside no build that can send several blocks in one command.
 const ONE_BLOCK_RECORD: u32 = 8;
 const ONE_BLOCK_READ: bool = true;
-const ONE_BLOCK_WRITTEN: bool = false;
+const ONE_BLOCK_WRITTEN: bool = true;
 
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,

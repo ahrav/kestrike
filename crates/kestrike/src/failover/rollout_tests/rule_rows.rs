@@ -817,19 +817,40 @@ fn command_pairs() -> Vec<Pair> {
 }
 
 #[test]
-fn a_writer_of_one_block_a_command_is_refused_beside_one_of_several_and_this_build_goes_in_beside_both()
+fn this_build_s_one_block_a_command_is_refused_beside_a_writer_of_several_and_the_crossing_build_goes_in_beside_both()
  {
     let [several, one] = command_builds();
-    let this = FormatSet::current();
+    assert_eq!(
+        FormatSet::current(),
+        one,
+        "this build writes version 8 alone"
+    );
+    let reads = (0, 8);
+    let crossing = with_row(
+        FormatSet::current(),
+        RUN,
+        Versions {
+            reads,
+            writes: (0, 7),
+        },
+    );
     assert_eq!(
         unrefused(&command_pairs(), OTHER_COMMANDS),
         Vec::<String>::new()
     );
     for (present, target, pair) in [
-        (several, this, "this build over the writer of several"),
-        (this, several, "the writer of several over this build"),
-        (this, one, "the writer of one over this build"),
-        (one, this, "this build over the writer of one"),
+        (
+            several,
+            crossing,
+            "the crossing build over the writer of several",
+        ),
+        (
+            crossing,
+            several,
+            "the writer of several over the crossing build",
+        ),
+        (crossing, one, "the writer of one over the crossing build"),
+        (one, crossing, "the crossing build over the writer of one"),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
