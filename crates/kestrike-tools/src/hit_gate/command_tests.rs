@@ -2065,6 +2065,57 @@ fn a_receipt_that_changes_between_the_importer_s_read_and_the_judge_s_credits_no
     );
 }
 
+/// A link stands at the path the run names for its client's receipt. At the importer's read it
+/// points at the client's receipt of one whole run, which names another host instance; ahead
+/// of the judge's read it is pointed at the client's receipt of a second whole run, the run of
+/// the owner's receipt, so the judge credits the second run's pair and never reads the bytes
+/// the importer decoded. The importer refuses the run by the receipt at the link's path, which
+/// changed between its two reads. With the link at the second run's receipt at every read the
+/// run is admitted under that run's instance. An importer that takes the judge's credit for
+/// the bytes it read through the link admits the run under the other instance.
+#[test]
+fn a_link_at_a_receipt_s_path_that_is_pointed_elsewhere_between_the_two_reads_credits_no_run() {
+    let scratch = scratch("hit-gate-link");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let manifest = dir.join("manifest.json");
+    file(&manifest, utf8(at(&LANE_RUN, "manifest")).as_bytes());
+    let [_, read] = whole_run(&dir, "one", ("gate-1", 0), &|_, _| {});
+    let [owner, judged] = whole_run(&dir, "two", ("gate-1", 0), &|_, _| {});
+    let (read, judged) = (PathBuf::from(utf8(&read)), PathBuf::from(utf8(&judged)));
+    let text_of = fs::read_to_string(&read).expect("the first run's receipt reads");
+    let mut other = json::parse_unique(&text_of).expect("a receipt");
+    as_object_mut(at_mut(at_mut(&mut other, "hardware"), "host"))
+        .insert("instance", text("i-other"));
+    placed_again(&read, json::line(&other).as_bytes());
+    let link = dir.join("client.json");
+    symlink(&read, &link).expect("the link is made");
+    let receipts = [
+        owner,
+        text(link.to_str().expect("the scratch path is UTF-8")),
+    ];
+    let repointed = || {
+        fs::remove_file(&link).expect("the link stood");
+        symlink(&judged, &link).expect("the link is made again");
+    };
+    let refusal = imported_over(&manifest, &repointed, "gate-1", receipts.clone())
+        .expect_err("a credit of the judge for another file than the importer read credits no run");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "run gate-1 is uncredited: receipt {} changed between the gate's read and the \
+             hardware lane's judgment of the run's files",
+            Text::from(link.to_str().expect("the scratch path is UTF-8")).repr()
+        )
+    );
+    let kept = imported_over(&manifest, &|| {}, "gate-1", receipts)
+        .expect("the run whose link stands at one receipt at every read is admitted");
+    let client = kept
+        .identity_of(&text("client"))
+        .expect("the client's identity");
+    assert_eq!(at(members(client), "instance"), &text("i-client"));
+}
+
 /// The hardware lane's judge decides, and the importer only asks: a whole run is admitted
 /// where the judge, given the manifest the gate read, answers with its credit. Where the judge
 /// cannot answer, the same whole run is refused with the judge's sentence: given a manifest
