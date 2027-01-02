@@ -112,7 +112,10 @@ impl From<NamedCheckpoint> for Named {
 ///
 /// `stage` is null while the pass moves between two of its points, and `unit` stands beside `unit-written` alone:
 /// the stage's units below it are written and read back. Beside an answer the two name the point that the last turn
-/// to ask for the hold read, which the pass can have left; a hold's record alone shows that the pass stands there. The
+/// to ask for the hold read, which the pass can have left. The armed instant alone is stated only while the hold
+/// stands: an answer to an ask behind the release names another point or null, also where the pass has still to leave
+/// the instant. A release has its effect behind the answer that it replaces this record with, so an owner's last record
+/// that states the armed instant shows a hold that no release ended. The
 /// answer to a release that the owner takes states neither. `ahead` is the checkpoint of this tenure that the store
 /// named ahead of the ordered pass, and with no pass ordered the one it names. `published` is the checkpoint that
 /// the ordered pass committed: at `publish-committed` by the read that the lane's store write returned, ahead of
@@ -457,9 +460,11 @@ impl Pass {
             version: taken.act.1,
             persisted: taken.end.is_some_and(|end| end <= persisted),
         });
-        let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
+        let held = standing.step == Step::Held;
+        let on_lane = held && self.gate.armed.on_lane() && moved.is_none();
         let releases = self.order == Some(Order::Release);
-        let point = standing.point.filter(|_| !releases);
+        let left = |point: Point| !held && Stage::of(point) == Some(self.gate.armed);
+        let point = standing.point.filter(|point| !releases && !left(*point));
         Passing {
             stage: match on_lane && !releases {
                 true => Some(self.gate.armed),

@@ -6,7 +6,8 @@
 //! commands of `late` between them. In the form `killed` of that exercise the first tenure's `reuse` asks for
 //! the owner's record with a refill in flight, prints the instant at the record that names a write outstanding,
 //! goes on refilling until a call of its pass ends with an error of the channel, which the kill leaves, and
-//! states the cycle's form only behind such an end.
+//! states the cycle's form only behind such an end. Behind a start that was armed at an instant of the capture pass,
+//! `capture`, `mutate` and `settle` ([`super::ordered`]) order the pass, land a change at its hold and release it.
 //!
 //! Invariants:
 //!
@@ -232,7 +233,7 @@ pub(super) fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Re
 }
 
 /// The request of `op` on `key` at `version`, in the class the pattern gives the key.
-fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
+pub(super) fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
     Request {
         op,
         key,
@@ -337,7 +338,7 @@ pub(super) fn answer(
 /// `answered` returns the refusal of the owner's record, an error where no record that states `number` is read
 /// ahead of `limit_us`, and an error that names both sessions where a record states `number` under another
 /// session than `session`.
-fn answered(
+pub(super) fn answered(
     (dir, base, ordinal): At<'_>,
     (number, session): (u64, u64),
     (clock, limit_us): Clock<'_>,
@@ -5502,4 +5503,16 @@ fn check() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound at an instant of a capture pass and that fill wrote, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text; the cell ends it behind its line INSTANT"]
 fn capture() {
     commands::run(super::ordered::capture_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound and whose capture pass capture holds behind a fill with KESTRIKE_CELL_LEAVE=mutation, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+fn mutate() {
+    commands::run(super::ordered::mutate_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound and whose capture pass capture holds, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_PASS"]
+fn settle() {
+    commands::run(super::ordered::settle_command);
 }
