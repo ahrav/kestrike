@@ -25,8 +25,11 @@
 //! line and no record, unless the call states `--purpose pilot`. The file shows the form where a failed
 //! page line holds no `state`, and the call names it with `--page-lines first-unit-form` where every page
 //! read returned. A volume's file that holds no page line, the form of one written ahead of the case's
-//! readings of the statistics page, gives pilot lines alone as well: `lines` refuses it at the same place
-//! and under the same word, with one sentence that names the file and the missing page lines.
+//! readings of the statistics page, is no file of that form: `lines` gives it its lines and its record, with
+//! `--purpose pilot` and without it. Each line of such a file carries the mark `no_page_lines` in its
+//! `members`, which the tool `measure-compare` refuses, so no line of it stands in a comparison; the record
+//! states each reading as failed; and one sentence on standard error names the file, the missing page
+//! lines and the mark.
 //! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
 //! checkout the writer was built in, which is the commit's only where that checkout held the commit's
 //! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
@@ -35,7 +38,8 @@
 //! the two headers is no reference. A run that derives lines states the reference's commit and digest in one
 //! sentence on standard error and, with `--record`, in the record's last member.
 //!
-//! `lines` writes in this order: on standard error the derivation's sentences and the reference; the record;
+//! `lines` writes in this order: on standard error the derivation's sentences, the sentence on a volume's
+//! file with no page line and the reference; the record;
 //! the lines on standard output; and last, on standard error, its observations, the arrival's form of the
 //! volume's open part and the slot time of the wire's rate parts. An observation so takes no room ahead of a
 //! line where both streams share one bounded file. Where the two are one regular file under an offset each,
@@ -218,7 +222,8 @@ behind the record and the lines: where both streams share one bounded file they 
 needs. Where the two streams are one regular file under an offset each, the lines are written behind what
 standard error holds there and the observations behind what standard output holds there, so that file holds
 the sentences ahead of the lines, the lines and the observations in turn. The sentences ahead of the lines
-are those on a line with no value, on each file's rows and arm, and the reference. Where an offset of such
+are those on a line with no value, on each file's rows and arm, on a volume's file with no page line, and
+the reference. Where an offset of such
 a file is not read or not moved, the write is not made: a sentence or an observation is passed over, and
 lines that are not written are exit 3. Where the two streams are not compared, since the status of one is
 not read, a run that reaches the write of its lines does not write them, at exit 3, and the sentences and the
@@ -281,10 +286,14 @@ names it. A file that states neither is the default run's.
 A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
 open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
 page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
-line at some parts alone. A file that holds no page line gives pilot lines alone: for such a file lines
-prints no line and creates no record, with exit 1 and one sentence on standard error that names the file
-and the missing page lines, unless the call states --purpose pilot. A reading that returned a page is
-three lines: its counters, reads and writes
+line at some parts alone. A file that holds no page line gives its lines and its record, with --purpose
+pilot and without it: each MEASURE line of it carries the mark no_page_lines, the one member of the
+line's members, at the number 1, behind the line's high, and but for that mark each line is the line of
+the file's rows; measure-compare refuses a line that carries the mark, so no line of such a file stands
+in a comparison; the record states each reading as failed; and one sentence on standard error, behind
+the sentences of the two files and ahead of the reference, names the file and the missing page lines and
+says that its lines are marked. A reading that returned a page is three lines: its counters, reads and
+writes
 apart, with the case's clock at the request and at the return and the driver's sequence number of the
 reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
 one line with its state, one word of unanswered, out-of-sequence, unasked, lost and failed, and its reason
@@ -326,15 +335,12 @@ is a usage fault. The refusal stands behind the reads of both files, so a pair t
 cause keeps that cause's sentence. That holds for each cause that stands ahead of the refusal, those that
 a read of either file finds among them; a fault that only the derivation or the record's creation would
 find stands behind it and is not reached. With --purpose pilot the lines are those of the file's rows. A
-volume's file that holds no page line stands under the same word and at the same place: without --purpose
-pilot its refusal, which names the file and the missing page lines and no form, stands behind the reads of
-both files and ahead of the derivation, and with it the lines are those of the file's rows and the record
-states each reading as failed, since the file holds no page line, and names no form. So a call that names
-the first unit's form beside a file with no page line ends at the reader's own sentence, which names that
-form, with --purpose pilot and without it; a fault that a read of either file finds keeps its sentence;
-and a fault that only the derivation or the record's creation would find is not reached. The word
-changes nothing of a file that holds its
-page lines and is not of the first unit's form. A call without --page-lines first-unit-form
+volume's file that holds no page line is no file of that form and is not refused: with --purpose pilot and
+without it lines prints its lines, each with the mark no_page_lines, and creates its record, which states
+each reading as failed, since the file holds no page line, and names no form. A call that names the first
+unit's form beside a file with no page line ends at the reader's own sentence, which names that form,
+with --purpose pilot and without it. The word changes nothing of a file that is not of the first unit's
+form. A call without --page-lines first-unit-form
 beside a first unit's file whose every page read returned reads it as a second unit's, also where it
 states --purpose pilot: the form of such a file is the order's to state, and its pilot states both words.
 The wire's file holds no page line.
@@ -503,6 +509,10 @@ const FIRST_UNIT: &str = "first-unit-form";
 
 /// The one word `--purpose` takes.
 const PILOT: &str = "pilot";
+
+/// The mark of a line from a volume's file that holds no page line: a member of the line's `members`, under
+/// this name at the whole number 1. The tool `measure-compare` refuses a line that carries it.
+const NO_PAGE_LINES: &str = "no_page_lines";
 
 /// What the order of a run states of the build its two writers were to come from: a commit and the digest
 /// of that commit's patch set, taken from the commit's objects by the rule the binding crate's build and
@@ -714,17 +724,17 @@ fn samples(path: &Path) -> io::Result<File> {
 /// rows of each of the wire's rate parts occupied, which stand in no line and no record. Where `stated`
 /// names the volume's file as the first unit's form, the reader holds the file to that form. A volume's
 /// file of that form, by its own failed page lines or by the call, gives its output only where `stated`
-/// holds a pilot, and so does a volume's file that holds no page line: either refusal stands behind both
-/// files' reads and ahead of the derivation, so a pair that a read of either file refuses keeps that
-/// read's sentence.
+/// holds a pilot: the refusal stands behind both files' reads and ahead of the derivation, so a pair that
+/// a read of either file refuses keeps that read's sentence. A volume's file that holds no page line
+/// gives its output whatever `stated` holds: each of its lines carries [`NO_PAGE_LINES`], as [`marked`]
+/// writes it, and one note, ahead of the reference, names the file, the missing page lines and the mark.
 ///
 /// # Errors
 ///
 /// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
 /// patch sets, a pair that names another commit than the reference's or states another patch set, a
 /// schedule that is not built, a refused reservation of its room among the causes, a volume's file of the
-/// first unit's form beside a call that states no pilot, with its path, a volume's file that holds no page
-/// line beside such a call, with its path, and a list of the rows'
+/// first unit's form beside a call that states no pilot, with its path, and a list of the rows'
 /// figures that finds no memory, in the derivation, the arrival's form or the record.
 pub fn judged(
     workload: &Workload,
@@ -786,8 +796,7 @@ pub fn judged(
     // build.
     drop(schedule);
     // A record of the first unit's form is refused for a ceiling, a target, a noise reading and a seal, and
-    // the command is told one purpose, a pilot: without it a file of that form gives nothing. Neither does
-    // a volume's file that holds no page line, which the second refusal below names.
+    // the command is told one purpose, a pilot: without it a file of that form gives nothing.
     if device.first_unit() && !stated.pilot {
         let shown = match stated.first_unit {
             true => "the call names the file as the first unit's form",
@@ -800,18 +809,19 @@ pub fn judged(
     }
     // A volume's file holds both readings of the statistics page at every part or a page line at none,
     // so the open part tells the second: it holds no reading, where each part of a file of the first
-    // unit's form holds the reader's own. A record of such a file states no reading of the page, and a
-    // run of record is written with both readings at every part: without the pilot's word the file gives
-    // nothing.
-    if device.open().pages().is_none() && !stated.pilot {
-        return Err(format!(
-            "{volume:?}: the file holds no page line, and a volume's file with no page line gives pilot \
-             lines alone: the call states no --purpose pilot, so no line and no record is made of it"
-        ));
-    }
+    // unit's form holds the reader's own. A run of record is written with both readings at every part,
+    // so each line of a file with none carries the mark, whatever the call states, and no comparison
+    // takes it.
+    let unpaged = device.open().pages().is_none();
     let verdict = derive::derive(workload, &device, &transport, given);
     let verdict = verdict.map_err(|roomless| roomless.to_string())?;
     let mut notes = verdict.notes().to_vec();
+    if unpaged {
+        notes.push(format!(
+            "{volume:?}: the file holds no page line, so each line of it carries the mark {NO_PAGE_LINES}, \
+             which measure-compare refuses"
+        ));
+    }
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"
     ));
@@ -828,12 +838,27 @@ pub fn judged(
     let record = record
         .transpose()
         .map_err(|roomless| roomless.to_string())?;
+    let lines = verdict.text();
     Ok(Output {
-        lines: verdict.text(),
+        lines: match unpaged {
+            true => marked(&lines),
+            false => lines,
+        },
         notes,
         observed,
         record,
     })
+}
+
+/// `text` with the mark [`NO_PAGE_LINES`] as the one member of each line's `members`, the last member of
+/// the line's object: the form in which the tool `measure-pair` writes a mark of its own. A line of
+/// `text` holds no `members`, as the derivation writes it.
+fn marked(text: &str) -> String {
+    let lines = text.lines().map(|line| {
+        let body = line.strip_suffix('}').unwrap_or(line);
+        format!("{body}, \"members\": {{\"{NO_PAGE_LINES}\": 1}}}}\n")
+    });
+    lines.collect()
 }
 
 /// What a run writes: the text for standard output, the sentences for standard error, those ahead of the

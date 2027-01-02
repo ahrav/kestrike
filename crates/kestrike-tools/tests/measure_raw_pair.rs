@@ -7,13 +7,19 @@
 //! The built tool `measure-raw-pair`: each exit status of a run with what the run writes.
 //!
 //! Three cases run `lines` on a made pair of samples files in a child with SIGXFSZ unblocked at its default
-//! action. In the first, standard error is a file at a soft file size limit: the tool's entry
+//! action, each once over the pair whose volume's file holds both readings of the statistics page at every
+//! part and once over the pair whose volume's file holds no page line, which gives the same lines, each
+//! with the mark `no_page_lines`, and one sentence more on standard error. In the first, standard error is a
+//! file at a soft file size limit: the tool's entry
 //! has caught SIGXFSZ, so each note's write returns `EFBIG` and is passed over, and the command exits 0 with
 //! its seven lines. In the second the limit is fewer bytes than the record holds: the record's write returns
 //! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
 //! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
 //! for each stream the notes, the lines and the observations stand in turn, also where the child may open
-//! three descriptors more and no further one.
+//! three descriptors more and no further one. A fourth case hands the lines that the built tool prints of
+//! each pair to the built tool `measure-compare`, for a workload of the kind `io2` and for one of the kind
+//! `io2-served`: the comparison judges the lines of the pair with its page lines and turns away the lines
+//! of the pair without them, by the mark.
 
 use std::fs;
 use std::io;
@@ -263,27 +269,32 @@ fn a_standard_output_open_for_reading_alone_exits_3() {
 /// The workload of the made pair of samples files: four classes, 500 requests a second over the 6 seconds of
 /// the open part, and rate parts at depth 4 over one second.
 const PAIR_WORKLOAD: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":64,"keys":"uniform"},"rates":{"concurrency":4,"requests_per_second":500,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":6,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[3,5]}"#;
+/// The kind of [`PAIR_WORKLOAD`], as the workload's text opens with it.
+const PAIR_KIND: &str = r#"{"kind":"io2","#;
 /// The seed of the made pair's tape.
 const SEED: u64 = 3;
 /// The commit the made pair names and the digest of the patch set it states, which its reference holds.
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
-/// A raw samples file of [`PAIR_WORKLOAD`] and [`SEED`] in the form the raw cases write, the volume's or,
-/// for `wire`, the wire's: the header; the open part, one row for each row of the tape's steady span, started
+/// A raw samples file of the workload `made`, [`PAIR_WORKLOAD`] or that text under another kind, and
+/// [`SEED`] in the form the raw cases write, the volume's or,
+/// for `wire`, the wire's: the header, which names the workload's kind, its digest and the digests of its
+/// plan and of its tape; the open part, one row for each row of the tape's steady span, started
 /// 2 microseconds behind its intended send and ended a span of its operation and class behind that send; and
 /// the four rate parts, 10 microseconds apart, each with its rows over its one second. The wire's rows stand
 /// at equal gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the
 /// raw volume case starts them: a batch starts where its first row stands at equal gaps and is in flight for
-/// half of its rows' gaps. The volume's file holds both readings of the volume's statistics page at every
-/// part, each one that returned a page, in the form and at the stamps of the fixture of the tool's own
-/// cases: the open reading asked 6 microseconds and returned 5 ahead of the part's begin, the close reading
-/// asked 1 microsecond and returned 2 behind its end, under the sequence numbers 1, 2 and on in the file's
-/// order. `lines` gives a volume's file with no page line its output for a pilot alone, and the cases of
-/// the made pair state none.
-fn samples(wire: bool) -> String {
-    let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
+/// half of its rows' gaps. For `paged` the volume's file holds both readings of the volume's statistics page
+/// at every part, each one that returned a page, in the form and at the stamps of the fixture of the tool's
+/// own cases: the open reading asked 6 microseconds and returned 5 ahead of the part's begin, the close
+/// reading asked 1 microsecond and returned 2 behind its end, under the sequence numbers 1, 2 and on in the
+/// file's order. Otherwise the volume's file holds no page line, as the wire's file holds none for either
+/// word.
+fn samples(made: &str, wire: bool, paged: bool) -> String {
+    let workload = Workload::read(made.as_bytes()).expect("the workload reads");
     let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
+    let paged = paged && !wire;
     let (half, names, ops) = match wire {
         false => (
             "volume",
@@ -304,13 +315,14 @@ fn samples(wire: bool) -> String {
     };
     let planned = sha256::hex(plan::text(&workload).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"{}\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n",
+        workload.kind(),
         schedule.workload_sha256(),
         schedule.tape_sha256()
     );
     // The readings of the volume's file, counted in the file's order.
     let mut sequence = 0;
-    text.push_str(&reading(wire, "open", 1000 - 6, &mut sequence));
+    text.push_str(&reading(paged, "open", 1000 - 6, &mut sequence));
     text.push_str("{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}\n");
     let (read_us, write_us, class_us) = match wire {
         false => (1000, 9000, 1000),
@@ -332,7 +344,7 @@ fn samples(wire: bool) -> String {
     }
     let mut end_us = 6_021_000;
     text.push_str(&format!("{{\"part\":\"open\",\"end_us\":{end_us}}}\n"));
-    text.push_str(&reading(wire, "close", end_us + 1, &mut sequence));
+    text.push_str(&reading(paged, "close", end_us + 1, &mut sequence));
     let rows: [u64; 4] = match wire {
         false => [250, 1000, 250, 400],
         true => [250, 500, 250, 800],
@@ -348,7 +360,7 @@ fn samples(wire: bool) -> String {
         // The rows that start together: the part's depth on the volume, which divides its rows, and one on
         // the wire.
         let batch = if wire { 1 } else { depth };
-        text.push_str(&reading(wire, "open", begin_us - 6, &mut sequence));
+        text.push_str(&reading(paged, "open", begin_us - 6, &mut sequence));
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
         ));
@@ -365,7 +377,7 @@ fn samples(wire: bool) -> String {
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"end_us\":{end_us}{counters}}}\n"
         ));
-        text.push_str(&reading(wire, "close", end_us + 1, &mut sequence));
+        text.push_str(&reading(paged, "close", end_us + 1, &mut sequence));
     }
     text
 }
@@ -373,24 +385,36 @@ fn samples(wire: bool) -> String {
 /// The three lines of one reading of the volume's statistics page that returned a page, `at` a part's `open`
 /// or `close`, as [`page_lines`] writes them for the tool's own cases as well: the request at `asked_us`,
 /// the return a microsecond behind it and the sequence number that follows `sequence`, which the call
-/// raises. The wire's file holds no page line: for `wire` the reading is no line and raises no number.
-fn reading(wire: bool, at: &str, asked_us: u64, sequence: &mut u64) -> String {
-    if wire {
+/// raises. A file that is not `paged` holds no page line: for it the reading is no line and raises no
+/// number.
+fn reading(paged: bool, at: &str, asked_us: u64, sequence: &mut u64) -> String {
+    if !paged {
         return String::new();
     }
     *sequence += 1;
     page_lines(at, (asked_us, asked_us + 1, *sequence))
 }
 
-/// A scratch directory with the made pair, its workload and the reference the pair meets. It fails ahead of
+/// The two forms of the made pair's volume's file: whether it holds its page lines, and the count of the
+/// sentences that a run of `lines` over the pair writes ahead of its lines. They are the two on the files'
+/// rows and the reference and, for a file with no page line, the sentence that names the file, the missing
+/// page lines and the mark.
+const FORMS: [(bool, usize); 2] = [(true, 3), (false, 4)];
+
+/// The end of a line that carries the mark of a volume's file with no page line: the one member of the
+/// line's `members`, at the number 1, behind the line's `high`.
+const MARK: &str = r#", "members": {"no_page_lines": 1}}"#;
+
+/// A scratch directory with the made pair of the workload `made`, that workload and the reference the pair
+/// meets, the volume's file with its page lines for `paged` and with none otherwise. It fails ahead of
 /// its first file where the test process's soft file size limit is below the longer samples file.
-fn planted() -> Scratch {
-    let pair = [samples(false), samples(true)];
+fn planted(made: &str, paged: bool) -> Scratch {
+    let pair = [samples(made, false, paged), samples(made, true, paged)];
     let longest = pair.iter().map(String::len).max().expect("two files");
     soft_file_size_at_least(u64::try_from(longest).expect("a length"));
     let scratch = Scratch::within(scratch_root(), "measure-raw-pair");
     let written = [
-        ("workload.json", PAIR_WORKLOAD),
+        ("workload.json", made),
         ("volume.samples", pair[0].as_str()),
         ("wire.samples", pair[1].as_str()),
         ("reference", &format!("{COMMIT} {PATCHES}\n")),
@@ -426,83 +450,97 @@ fn lines(scratch: &Path, record: Option<&Path>) -> Command {
 /// size limit, no note finds room: the tool has caught SIGXFSZ, so each note's write returns `EFBIG` and is
 /// passed over. The binary exits 0 and writes on standard output, a pipe, the seven `MEASURE` lines, byte
 /// for byte the lines of the same words under the test process's own limit, whose standard error holds the
-/// twelve notes; the notes' file keeps its length. Both children run with SIGXFSZ unblocked at its default
+/// twelve notes, and thirteen for the pair whose volume's file holds no page line, each of whose seven
+/// lines carries the mark where no line of the other pair does; the notes' file keeps its length. Both
+/// children run with SIGXFSZ unblocked at its default
 /// action, and the case fails and names the signal where one ends a run, as SIGXFSZ does at the first note
 /// where the tool's entry leaves it at its default action. The case first holds the test process's own soft
 /// file size limit to `FULL` bytes or more, the length it gives the notes' file itself.
 #[test]
 fn notes_past_the_file_size_limit_are_passed_over_and_the_seven_lines_are_written() {
     soft_file_size_at_least(FULL);
-    let scratch = planted();
-    let mut control = lines(&scratch.0, None);
-    started(&mut control, libc::SIG_DFL, None);
-    let control = bounded(control, WITHIN);
-    let (status, notes) = (control.status, String::from_utf8_lossy(&control.stderr));
-    assert_eq!((status.signal(), status.code()), (None, Some(0)), "{notes}");
-    let said = notes
-        .lines()
-        .filter(|line| line.starts_with("measure-raw-pair: "));
-    assert_eq!((said.count(), notes.lines().count()), (12, 12), "{notes}");
-    let printed = String::from_utf8(control.stdout).expect("the lines are UTF-8");
-    let measured = printed.lines().filter(|line| line.starts_with("MEASURE {"));
-    assert_eq!(
-        (measured.count(), printed.lines().count()),
-        (7, 7),
-        "{printed}"
-    );
+    for (paged, sentences) in FORMS {
+        let scratch = planted(PAIR_WORKLOAD, paged);
+        let mut control = lines(&scratch.0, None);
+        started(&mut control, libc::SIG_DFL, None);
+        let control = bounded(control, WITHIN);
+        let (status, notes) = (control.status, String::from_utf8_lossy(&control.stderr));
+        assert_eq!((status.signal(), status.code()), (None, Some(0)), "{notes}");
+        let said = notes
+            .lines()
+            .filter(|line| line.starts_with("measure-raw-pair: "));
+        let written = sentences + 9;
+        assert_eq!(
+            (said.count(), notes.lines().count()),
+            (written, written),
+            "{notes}"
+        );
+        let printed = String::from_utf8(control.stdout).expect("the lines are UTF-8");
+        let measured = printed.lines().filter(|line| line.starts_with("MEASURE {"));
+        assert_eq!(
+            (measured.count(), printed.lines().count()),
+            (7, 7),
+            "{printed}"
+        );
+        let marked = printed.lines().filter(|line| line.ends_with(MARK));
+        assert_eq!(marked.count(), if paged { 0 } else { 7 }, "{printed}");
 
-    let full = scratch.0.join("notes");
-    let mut limited = lines(&scratch.0, None);
-    limited
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(sized(&full));
-    started(&mut limited, libc::SIG_DFL, Some(FULL));
-    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let limited = bounded_started(limited.spawn().expect("the run starts"), WITHIN);
-    let status = limited.status;
-    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
-    assert_eq!(
-        (status.code(), String::from_utf8_lossy(&limited.stdout)),
-        (Some(0), printed.as_str().into())
-    );
-    let kept = fs::metadata(&full).expect("the notes' file's length reads");
-    assert_eq!(kept.len(), FULL, "no note is written");
+        let full = scratch.0.join("notes");
+        let mut limited = lines(&scratch.0, None);
+        limited
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(sized(&full));
+        started(&mut limited, libc::SIG_DFL, Some(FULL));
+        waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+        let limited = bounded_started(limited.spawn().expect("the run starts"), WITHIN);
+        let status = limited.status;
+        assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+        assert_eq!(
+            (status.code(), String::from_utf8_lossy(&limited.stdout)),
+            (Some(0), printed.as_str().into())
+        );
+        let kept = fs::metadata(&full).expect("the notes' file's length reads");
+        assert_eq!(kept.len(), FULL, "no note is written");
+    }
 }
 
 /// Under a soft file size limit of `LIMIT` bytes in the child, fewer than the record holds, the record's
 /// write stops at the limit: the tool has caught SIGXFSZ, so the write returns `EFBIG`, and the binary exits
-/// 3 with standard output empty and, behind its three notes on standard error, the sentence that the record
+/// 3 with standard output empty and, behind its notes on standard error, three or, for the pair whose
+/// volume's file holds no page line, four, the sentence that the record
 /// is not written whole with the system's text for `EFBIG`, with the nine observations behind it. The record
 /// stands in part, with no byte past the
 /// limit. The child runs with SIGXFSZ unblocked at its default action and both streams on pipes, and the case
 /// fails and names the signal where one ends the run.
 #[test]
 fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
-    let scratch = planted();
-    let record = scratch.0.join("record.json");
-    let mut command = lines(&scratch.0, Some(&record));
-    started(&mut command, libc::SIG_DFL, Some(LIMIT));
-    let output = bounded(command, WITHIN);
-    let status = output.status;
-    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
-    let notes = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        (status.code(), output.stdout.as_slice()),
-        (Some(3), &b""[..]),
-        "{notes}"
-    );
-    let unwritten = format!(
-        "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)"
-    );
-    assert_eq!(
-        (notes.lines().nth(3), notes.lines().count()),
-        (Some(unwritten.as_str()), 13),
-        "{notes}"
-    );
-    let kept = fs::metadata(&record).expect("the record stands in part");
-    assert!(kept.len() <= LIMIT, "{} bytes", kept.len());
+    for (paged, sentences) in FORMS {
+        let scratch = planted(PAIR_WORKLOAD, paged);
+        let record = scratch.0.join("record.json");
+        let mut command = lines(&scratch.0, Some(&record));
+        started(&mut command, libc::SIG_DFL, Some(LIMIT));
+        let output = bounded(command, WITHIN);
+        let status = output.status;
+        assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+        let notes = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (status.code(), output.stdout.as_slice()),
+            (Some(3), &b""[..]),
+            "{notes}"
+        );
+        let unwritten = format!(
+            "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)"
+        );
+        assert_eq!(
+            (notes.lines().nth(sentences), notes.lines().count()),
+            (Some(unwritten.as_str()), sentences + 10),
+            "{notes}"
+        );
+        let kept = fs::metadata(&record).expect("the record stands in part");
+        assert!(kept.len() <= LIMIT, "{} bytes", kept.len());
+    }
 }
 
 /// With both streams on one file, one open file description for the two, and a soft file size limit of the
@@ -535,81 +573,214 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
 /// not created: exit 1.
 #[test]
 fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_behind_them() {
-    let scratch = planted();
-    let mut apart = lines(&scratch.0, None);
-    started(&mut apart, libc::SIG_DFL, None);
-    let apart = bounded(apart, WITHIN);
-    assert_eq!(apart.status.code(), Some(0), "{}", apart.status);
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
-    let (out, err) = (text(apart.stdout), text(apart.stderr));
-    let observed = |line: &&str| {
-        let named = |word: &str| line.starts_with(&format!("measure-raw-pair: {word}: "));
-        named("arrival") || named("slots")
-    };
-    let (reading, notes): (Vec<&str>, Vec<&str>) = err.split_inclusive('\n').partition(observed);
-    let (notes, reading) = (notes.concat(), reading.concat());
-    let counts = [&out, &notes, &reading].map(|text| text.lines().count());
-    assert_eq!(counts, [7, 3, 9], "{err}");
-    type Limits = (Option<u64>, Option<libc::c_int>);
-    type Both = [fs::File; 2];
-    let run = |name: &str, [out, err]: Both, (bytes, free): Limits, record: Option<&Path>| {
-        let mut command = lines(&scratch.0, record);
-        command
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(out)
-            .stderr(err);
-        started(&mut command, libc::SIG_DFL, bytes);
-        if let Some(free) = free {
-            free_descriptors(&mut command, free);
-        }
-        waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-        let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
-        let status = output.status;
+    for (paged, sentences) in FORMS {
+        let scratch = planted(PAIR_WORKLOAD, paged);
+        let mut apart = lines(&scratch.0, None);
+        started(&mut apart, libc::SIG_DFL, None);
+        let apart = bounded(apart, WITHIN);
+        assert_eq!(apart.status.code(), Some(0), "{}", apart.status);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+        let (out, err) = (text(apart.stdout), text(apart.stderr));
+        let observed = |line: &&str| {
+            let named = |word: &str| line.starts_with(&format!("measure-raw-pair: {word}: "));
+            named("arrival") || named("slots")
+        };
+        let (reading, notes): (Vec<&str>, Vec<&str>) =
+            err.split_inclusive('\n').partition(observed);
+        let (notes, reading) = (notes.concat(), reading.concat());
+        let counts = [&out, &notes, &reading].map(|text| text.lines().count());
+        assert_eq!(counts, [7, sentences, 9], "{err}");
+        type Limits = (Option<u64>, Option<libc::c_int>);
+        type Both = [fs::File; 2];
+        let run = |name: &str, [out, err]: Both, (bytes, free): Limits, record: Option<&Path>| {
+            let mut command = lines(&scratch.0, record);
+            command
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(out)
+                .stderr(err);
+            started(&mut command, libc::SIG_DFL, bytes);
+            if let Some(free) = free {
+                free_descriptors(&mut command, free);
+            }
+            waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+            let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+            let status = output.status;
+            assert_eq!(
+                (status.signal(), status.code()),
+                (None, Some(0)),
+                "{name}: {status}"
+            );
+            fs::read_to_string(scratch.0.join(name)).expect("the file reads")
+        };
+        let on = |name: &str, both: Both, limits: Limits| run(name, both, limits, None);
+        let bounded_log = fs::File::options()
+            .append(true)
+            .create_new(true)
+            .open(scratch.0.join("bounded"))
+            .expect("the file is made");
+        let both = [
+            bounded_log.try_clone().expect("the descriptor is copied"),
+            bounded_log,
+        ];
+        let limit = u64::try_from(notes.len() + out.len()).expect("a length");
         assert_eq!(
-            (status.signal(), status.code()),
-            (None, Some(0)),
-            "{name}: {status}"
+            on("bounded", both, (Some(limit), None)),
+            format!("{notes}{out}")
         );
-        fs::read_to_string(scratch.0.join(name)).expect("the file reads")
-    };
-    let on = |name: &str, both: Both, limits: Limits| run(name, both, limits, None);
-    let bounded_log = fs::File::options()
-        .append(true)
-        .create_new(true)
-        .open(scratch.0.join("bounded"))
-        .expect("the file is made");
-    let both = [
-        bounded_log.try_clone().expect("the descriptor is copied"),
-        bounded_log,
-    ];
-    let limit = u64::try_from(notes.len() + out.len()).expect("a length");
-    assert_eq!(
-        on("bounded", both, (Some(limit), None)),
-        format!("{notes}{out}")
-    );
-    let opened = |name: &str| {
-        [(); 2].map(|()| fs::File::create(scratch.0.join(name)).expect("the file opens"))
-    };
-    let turned = format!("{notes}{out}{reading}");
-    assert_eq!(on("apart", opened("apart"), (None, None)), turned);
-    assert_eq!(on("few", opened("few"), (None, Some(3))), turned);
-    let record = scratch.0.join("record.json");
-    let fewest = run("fewest", opened("fewest"), (None, Some(2)), Some(&*record));
-    assert_eq!(fewest, turned);
-    let control = scratch.0.join("control.json");
-    let mut unlimited = lines(&scratch.0, Some(&*control));
-    started(&mut unlimited, libc::SIG_DFL, None);
-    let unlimited = bounded(unlimited, WITHIN);
-    assert_eq!(unlimited.status.code(), Some(0), "{}", unlimited.status);
-    let stands = fs::read_to_string(&record).expect("the record stands");
-    let whole = fs::read_to_string(&control).expect("the control's record stands");
-    let opening = "{\"kind\":\"io2\",\"volume\":";
-    assert!(
-        whole.starts_with(opening) && whole.ends_with("}\n"),
-        "{whole}"
-    );
-    assert_eq!(stands, whole, "the record holds its text");
+        let opened = |name: &str| {
+            [(); 2].map(|()| fs::File::create(scratch.0.join(name)).expect("the file opens"))
+        };
+        let turned = format!("{notes}{out}{reading}");
+        assert_eq!(on("apart", opened("apart"), (None, None)), turned);
+        assert_eq!(on("few", opened("few"), (None, Some(3))), turned);
+        let record = scratch.0.join("record.json");
+        let fewest = run("fewest", opened("fewest"), (None, Some(2)), Some(&*record));
+        assert_eq!(fewest, turned);
+        let control = scratch.0.join("control.json");
+        let mut unlimited = lines(&scratch.0, Some(&*control));
+        started(&mut unlimited, libc::SIG_DFL, None);
+        let unlimited = bounded(unlimited, WITHIN);
+        assert_eq!(unlimited.status.code(), Some(0), "{}", unlimited.status);
+        let stands = fs::read_to_string(&record).expect("the record stands");
+        let whole = fs::read_to_string(&control).expect("the control's record stands");
+        let opening = "{\"kind\":\"io2\",\"volume\":";
+        assert!(
+            whole.starts_with(opening) && whole.ends_with("}\n"),
+            "{whole}"
+        );
+        assert_eq!(stands, whole, "the record holds its text");
+    }
+}
+
+/// The built tool `measure-compare rows` over the lines that the built tool `measure-raw-pair lines` prints
+/// of a made pair, against the record and the targets file of the comparison's own cases, each under the
+/// pair's kind. The case runs for the made workload, of the kind `io2`, and for the same workload under the
+/// kind `io2-served`, where each header names that kind and the digests of that workload, of its plan and
+/// of its tape.
+///
+/// The pair whose volume's file holds both readings of the statistics page at every part gives seven lines
+/// of its kind, none with `members`. The comparison judges them: it prints a `COMPARE` line with a value
+/// for each of the record's two rows and its closing line, and notes the five lines whose target the
+/// record lacks. The pair whose volume's file holds no page line gives the same seven lines, each with the
+/// mark as its one member and no other byte changed, and the comparison turns their file away at its first
+/// line, by the mark: status 1, standard output empty and one sentence that names the file.
+///
+/// Lines that end inside a line pass no comparison either. The tool writes the lines of the pair without
+/// page lines once more, into a file, under a soft file size limit in the child that ends ten bytes into
+/// the second line and under one that ends ten bytes into the first: it exits 3, and the file holds the
+/// lines' first bytes up to the limit. The comparison turns the first file away at its whole first line,
+/// by the mark, and the second at line 1 as no `MEASURE` line.
+///
+/// The case rejects a tool that marks no line of such a file, one that marks the lines of the kind `io2`
+/// alone, a comparison whose refused marks are the pair program's two alone, and a comparison that
+/// passes over a line it cannot read.
+#[test]
+fn the_comparison_turns_away_the_lines_of_a_volume_s_file_with_no_page_line() {
+    let served = PAIR_WORKLOAD.replacen(PAIR_KIND, r#"{"kind":"io2-served","#, 1);
+    assert_ne!(served, PAIR_WORKLOAD, "the workload under its second kind");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/measure_compare");
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    for (kind, made) in [("io2", PAIR_WORKLOAD), ("io2-served", served.as_str())] {
+        let mut unmarked = String::new();
+        for paged in [true, false] {
+            let scratch = planted(made, paged);
+            let printed = bounded(lines(&scratch.0, None), WITHIN);
+            assert_eq!(printed.status.code(), Some(0), "{kind}, {paged}");
+            let printed = text(printed.stdout);
+            let file = scratch.0.join("lines");
+            fs::write(&file, &printed).expect("the lines are written");
+            // The comparison's fixtures are of the kind `io2-served`, which stands in them as that text.
+            for name in ["baseline.json", "targets.json"] {
+                let held = fs::read_to_string(fixtures.join(name)).expect("the fixture reads");
+                let held = held.replace("io2-served", kind);
+                fs::write(scratch.0.join(name), held).expect("the fixture is written");
+            }
+            let compared = |file: &Path| {
+                let mut compare = Command::new(BINARY);
+                compare
+                    .arg(top())
+                    .args(["measure-compare", "rows", "--lines"]);
+                compare.arg(file).arg("--baseline");
+                compare
+                    .arg(scratch.0.join("baseline.json"))
+                    .arg("--targets");
+                compare.arg(scratch.0.join("targets.json"));
+                let compared = bounded(compare, WITHIN);
+                (
+                    compared.status.code(),
+                    text(compared.stdout),
+                    text(compared.stderr),
+                )
+            };
+            let refused = |file: &Path, reason: &str| {
+                let sentence = format!("measure-compare: {}: {reason}\n", file.display());
+                (Some(1), String::new(), sentence)
+            };
+            let (status, out, err) = compared(&file);
+            if paged {
+                let opening = format!("MEASURE {{\"target\": \"{kind}.");
+                let plain = |line: &str| line.starts_with(&opening) && !line.contains("members");
+                assert!(
+                    printed.lines().count() == 7 && printed.lines().all(plain),
+                    "{printed}"
+                );
+                let rows: Vec<&str> = out.lines().collect();
+                let [first, second, closing] = rows[..] else {
+                    panic!(
+                        "{kind}: the comparison prints two rows and its closing line: {out}{err}"
+                    );
+                };
+                for row in [first, second] {
+                    assert!(row.starts_with("COMPARE {") && !row.contains("\"value\": null"));
+                }
+                assert!(
+                    closing.starts_with("COMPARED {\"rows\": 2, ")
+                        && closing.contains("\"no_line\": 0"),
+                    "{closing}"
+                );
+                let note = format!("measure-compare: note: the record holds no row for {kind}.");
+                assert!(
+                    err.lines().count() == 5 && err.lines().all(|line| line.starts_with(&note)),
+                    "{err}"
+                );
+                assert!(matches!(status, Some(0 | 1)), "{status:?}");
+                unmarked = printed;
+            } else {
+                let marked = |line: &str| {
+                    let body = line.strip_suffix('}').expect("a line ends its object");
+                    format!("{body}{MARK}\n")
+                };
+                let expected: String = unmarked.lines().map(marked).collect();
+                assert_eq!(printed, expected, "{kind}: each line with the mark alone");
+                let marked = "line 1: carries the mark no_page_lines";
+                assert_eq!((status, out, err), refused(&file, marked), "{kind}");
+                let first = printed.lines().next().expect("a line").len() + 1;
+                for (bytes, reason) in [(first + 10, marked), (10, "line 1: is no MEASURE line")] {
+                    let cut = scratch.0.join(format!("cut-{bytes}"));
+                    let mut command = lines(&scratch.0, None);
+                    command
+                        .process_group(0)
+                        .stdin(Stdio::null())
+                        .stdout(fs::File::create(&cut).expect("the file opens"))
+                        .stderr(Stdio::piped());
+                    let limit = u64::try_from(bytes).expect("a length");
+                    started(&mut command, libc::SIG_DFL, Some(limit));
+                    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+                    let ended = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+                    let status = ended.status;
+                    assert_eq!(
+                        (status.signal(), status.code()),
+                        (None, Some(3)),
+                        "{status}"
+                    );
+                    let held = fs::read_to_string(&cut).expect("the cut lines read");
+                    assert_eq!(held, printed[..bytes], "{kind}: the lines up to the limit");
+                    assert_eq!(compared(&cut), refused(&cut, reason), "{kind}, {bytes}");
+                }
+            }
+        }
+    }
 }
 
 /// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the

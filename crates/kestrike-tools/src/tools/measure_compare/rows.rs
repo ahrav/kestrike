@@ -13,9 +13,10 @@ use super::record::{Number, Record, held, list, number, refused, text};
 use crate::measure::reader::{self, Value};
 use crate::measure::tape::quoted;
 
-/// The two marks of a line that the comparison refuses: the pair program's mark of a writer
-/// that linked no native install, and its mark of a samples file whose form states no digests.
-pub(super) const REFUSED_MARKS: [&str; 2] = ["no_install", "no_digests"];
+/// The three marks of a line that the comparison refuses: the pair program's mark of a writer
+/// that linked no native install, its mark of a samples file whose form states no digests, and
+/// the raw pair program's mark of a volume's file that holds no page line.
+pub(super) const REFUSED_MARKS: [&str; 3] = ["no_install", "no_digests", "no_page_lines"];
 
 /// The words of a row, in the order of the closing line's counts.
 const WORDS: [&str; 5] = ["clear", "worse", "no-line", "no-target", "head-lead"];

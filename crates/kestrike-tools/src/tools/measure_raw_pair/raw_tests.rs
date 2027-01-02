@@ -3237,9 +3237,10 @@ pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
 }
 
 // The three lines of a reading of the statistics page that returned a page come from the one function of
-// `tests/raw_page_support.rs`, which the `tools` test executable compiles as well: the made files of both
-// builds hold one text for such a reading.
-#[path = "../../../tests/raw_page_support.rs"]
+// `tests/measure/raw_page_support.rs`, which the case module `tests/raw_page_support.rs` of the `tools` test
+// executable declares as well, on the targets of its caller there: the made files of both builds hold one
+// text for such a reading.
+#[path = "../../../tests/measure/raw_page_support.rs"]
 mod raw_page_support;
 
 pub(crate) use raw_page_support::page_lines;

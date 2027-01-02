@@ -1,8 +1,8 @@
 //! The cases of the comparison: a boundary table for both directions, worked by hand, whose
 //! rows are judged together and each alone; a property over drawn rows against a predicate
 //! over whole thousandths; two controls, each a planted comparison that a row of the table
-//! rejects; and the case that holds the two marks that refuse a line to the pair program's
-//! texts.
+//! rejects; and the two cases that hold the three marks that refuse a line to the texts of the
+//! programs that write them, the pair program's two and the raw pair program's one.
 
 use super::{Compared, REFUSED_MARKS, compared};
 use crate::measure::tape::draw;
@@ -211,14 +211,27 @@ fn each_drawn_row_takes_the_word_of_the_predicate_over_whole_thousandths() {
     }
 }
 
-/// The two marks that refuse a line are the pair program's marks of a writer that linked no
-/// native install and of a form that states no digests, by the texts of its declarations.
+/// The first two marks that refuse a line are the pair program's marks of a writer that linked
+/// no native install and of a form that states no digests, by the texts of its declarations.
 #[test]
 fn the_marks_that_refuse_a_line_are_the_pair_program_s_texts() {
     let source = include_str!("../measure_pair/run.rs");
-    for (name, mark) in ["NO_INSTALL", "NO_DIGESTS"].into_iter().zip(REFUSED_MARKS) {
+    let marks = &REFUSED_MARKS[..2];
+    for (name, mark) in ["NO_INSTALL", "NO_DIGESTS"].into_iter().zip(marks) {
         let declared = format!("pub(super) const {name}: &str = \"{mark}\";");
         let stands = source.lines().filter(|line| *line == declared).count();
         assert_eq!(stands, 1, "{declared}");
     }
+}
+
+/// The third mark that refuses a line is the raw pair program's mark of a volume's file that
+/// holds no page line, by the text of its declaration. A list of the pair program's two alone
+/// holds no third mark and fails the case.
+#[test]
+fn the_mark_of_a_file_with_no_page_line_is_the_raw_pair_program_s_text() {
+    let source = include_str!("../measure_raw_pair/command.rs");
+    let mark = REFUSED_MARKS.get(2).expect("the list holds a third mark");
+    let declared = format!("const NO_PAGE_LINES: &str = \"{mark}\";");
+    let stands = source.lines().filter(|line| *line == declared).count();
+    assert_eq!(stands, 1, "{declared}");
 }

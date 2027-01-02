@@ -1,13 +1,16 @@
-//! The lines of a reading of the volume's statistics page that returned a page, as the cases of the tool
-//! `measure-raw-pair` write them into a made volume's file. The library's cases include this file from
-//! `src/tools/measure_raw_pair/raw_tests.rs` and the `tools` test executable compiles it as a module of its
-//! own, so a made file of either build holds one text for such a reading. The module holds no case.
+#![cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
-/// The three lines of a reading of the statistics page that returned a page, `at` a part's `open` or `close`,
-/// as the raw volume case writes them: the stamps and the sequence number given, ten counters that differ
-/// from each other, two bins of reads and one of writes.
-pub(crate) fn page_lines(at: &str, (asked_us, returned_us, sequence): (u64, u64, u64)) -> String {
-    format!(
-        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":11,\"bytes\":13,\"time_us\":15}},\"write\":{{\"ops\":12,\"bytes\":14,\"time_us\":16}},\"exceeded\":{{\"volume_iops_us\":17,\"volume_throughput_us\":18,\"instance_iops_us\":19,\"instance_throughput_us\":20}}}}\n{{\"page_read_latency\":[[0,128,5],[128,256,7]]}}\n{{\"page_write_latency\":[[256,512,9]]}}\n"
-    )
-}
+//! The lines of a reading of the volume's statistics page that returned a page, for the made files of the
+//! case file `measure_raw_pair.rs`, this module's one caller in the `tools` test executable. The module is
+//! built on that file's targets alone and holds no case. The function stands in
+//! `measure/raw_page_support.rs`, which the library's cases include as well, on every target, from
+//! `src/tools/measure_raw_pair/raw_tests.rs`: a made file of either build holds one text for such a reading.
+
+#[path = "measure/raw_page_support.rs"]
+mod lines;
+
+pub(crate) use lines::page_lines;
