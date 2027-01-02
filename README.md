@@ -51,7 +51,10 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   `RUSTUP_TOOLCHAIN`. `build-record write` selects it by itself. Its launcher
   needs the pin of the workflow file on the disk. For the tool leave the
   variable unset, or set it to the pin of the commit that the record will
-  name. In a clean checkout the two are one pin.
+  name. Normally the pins match. A clean Git status does not guarantee that: if
+  they differ, the launcher needs the disk toolchain, and the writer needs the
+  recorded commit's root toolchain. Leave `RUSTUP_TOOLCHAIN` unset or set it to
+  the latter.
 - The pinned SPDK install with its bundled DPDK, which
   `crates/spdk-sys/src/lib.rs` states under "Prerequisite install". The build
   reads it at `/usr/local`. For an install at another prefix, set

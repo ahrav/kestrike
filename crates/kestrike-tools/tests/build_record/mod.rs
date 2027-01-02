@@ -717,12 +717,17 @@ fn the_pin_is_the_root_s_where_the_work_tree_begins_above_the_checkout() {
     fs::create_dir_all(case.path(".github/workflows")).expect("the directories are made");
     case.write(WORKFLOW_PATH, WORKFLOW);
     fs::copy(case.path("top/source"), case.path("source")).expect("the source is copied");
-    case.git(&["config", "core.worktree", "../.."]);
+    let moves = |from: &str, to: &str| {
+        fs::rename(case.path(from), case.path(to)).expect("the repository moves");
+    };
+    moves("top/.git", ".git");
     case.git(&["add", WORKFLOW_PATH]);
     let head = case.repinned(&WORKFLOW.replace("1.99.0", "1.97.2"));
     let listed = case.git(&["ls-tree", "-r", "--name-only", "--full-tree", &head]);
     let files = format!("{WORKFLOW_PATH}\nsource\n{PINS}\n");
     assert_eq!(listed, files, "premise: the commit holds both files");
+    moves(".git", "top/.git");
+    case.git(&["config", "core.worktree", "../.."]);
     let (status, _, err) = case.written();
     assert_eq!((status, err.as_str()), (Some(0), ""));
     assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
