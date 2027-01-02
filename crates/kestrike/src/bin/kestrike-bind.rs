@@ -1991,7 +1991,9 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let release = arguments.reads_record();
     // A release that named its volume or its record's identity could not compare it with a record
     // whose format this build refused, its own or another owner's, and another build's
-    // release knows no expected volume, so this remedy names no build.
+    // release knows no expected volume, so this remedy names no build. It replaces a remedy
+    // that forbids a bind, an install, a reset and another state directory, and forbids them too:
+    // the escalation is its one next step.
     let named = matches!(arguments.action, Action::Release)
         && (arguments.volume.is_some() || arguments.identity.is_some());
     let compared = match arguments.identity {
@@ -2001,7 +2003,9 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
     let uncompared = format!(
         "this build could not compare {compared} the record whose format it refused: leave each \
          record in place, run no release of it with this build or with another, and escalate with \
-         this output to the owner of the host's bindings"
+         this output to the owner of the host's bindings; this line clears no release and no \
+         bind: make no bind, install nothing, run no reset and take no other state directory to \
+         get past it"
     );
     let no_build = |slip: Slip| match named {
         true => Slip {
@@ -5977,7 +5981,10 @@ mod tests {
     /// Its remedy leaves each record in place and escalates, with and without other directories,
     /// since either directory's record can raise the refusal. It sends nobody to another build's
     /// release: that build knows no expected volume, so its release would restore or clear a
-    /// record that no request compared. The row of a record whose one format line names another
+    /// record that no request compared. It ends with the words that forbid a bind, an install, a
+    /// reset and another state directory, which the remedy it replaces forbids behind either
+    /// refusal, so the escalation is the one act it leaves. The row of a record whose one format
+    /// line names another
     /// format is the one whose remedy names that build's release where the release named no
     /// volume, so a remedy chosen on `Version` alone fails it. Over that record the cause keeps
     /// both formats and the record's first line.
@@ -6014,6 +6021,9 @@ mod tests {
             (&eni[..], identity),
             (&whole[..], identity),
         ];
+        let forbids = "; this line clears no release and no bind: make no bind, install nothing, run \
+                       no reset and take no other state directory to get past it";
+        let mut bare = Vec::new();
         for (refused, first, cause) in rows {
             for (extra, uncompared) in named {
                 let lines = bind_lines(refused, &release_request(extra), None);
@@ -6034,8 +6044,16 @@ mod tests {
                         lines[2]
                     );
                 }
+                if !lines[2].ends_with(forbids) {
+                    bare.push((first, extra));
+                }
             }
         }
+        assert!(
+            bare.is_empty(),
+            "each of these remedies of a named release ends without the words that forbid a bind, \
+             an install, a reset and another state directory: {bare:#?}"
+        );
         let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let state = base.join(format!(
             "kestrike-bind-named-release-{}",
