@@ -426,7 +426,7 @@
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [],
    "count": {"\n### Step R": 3,
-             "systemctl start kestrike-reconciler": 1}},
+             "systemctl --job-mode=fail start kestrike-reconciler": 1}},
   {"case": "a_committed_cap_raise_stops_before_the_edit_where_it_needs_a_cap_above_4096",
    "document": "docs/runbooks/failover/RB-store-degraded.md",
    "region": [{"step": "R3", "field": "Action"}],

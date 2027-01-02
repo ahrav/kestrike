@@ -950,7 +950,11 @@
   evidence each run of step R1 with an outstanding return for this unit on this host. Read each `end` line
   marked `left` with R1's evidence of what was not returned. Count a return left under another run's hold, a
   documented return skipped for an unknown disposition once the records identify the acting run and resolve that
-  disposition, and a refused return, including a boot setting recorded as withheld. Each stays outstanding until a
+  disposition, and a refused return, including a boot setting recorded as withheld. Count as well a return whose `end`
+  line reads `returned` behind a start, while neither R1's evidence nor this step's holds the `opened, TableId` line of
+  that start's run with the recorded `TableId`: such an `end` line shows that the start was sent, and no table. A read
+  of that line from the journal, tied to that start as stated below, ends this case where it names that `TableId`. Each
+  stays outstanding until a
   later checked start of this unit on this host is recorded for that run. A refusal does not establish a written
   `end`; a standing hold still blocks the start. A run shown to have written no `hold` made no act on the unit. An
   unread file stands as a hold. If the records cannot resolve a skipped return, including the prior state needed for
@@ -977,11 +981,15 @@
   or the environment configures. A reply is read only where it is one JSON object with a `Table` object. A matching
   `TableId` identifies the table at the time of that read. The unit's lock does not hold the provider's name binding:
   a change between the reply and the service's own open at start is not seen by this check.
-  The run's own line shows which table it opened. Tie the line to the start by the run's `InvocationID`: behind the
-  start command take it from the Action's read of the unit, and make the journal read below without and with
-  `INVOCATION_ID=<InvocationID>`, as the rule on two runs in a row states it. The `Started` line of that run has to be
-  the unit's first one behind the time of the start command. Once the run has printed its first status line, ahead of
-  which it prints its table, `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager | grep 'opened, TableId'`
+  The run's own line shows which table it opened. Tie the line to the start by the run's `InvocationID`. Directly ahead
+  of the start command take `date +%s`. Behind the command take the `InvocationID` from the Action's `systemctl show`
+  read of the unit: `systemctl is-active` prints none. Two reads of the service manager's records then find the run's
+  `Started` line, and neither asks for an ending, since a run that goes on has none:
+  `journalctl _PID=1 UNIT=kestrike-reconciler.service --since=@<seconds> --no-pager -o short-iso-precise; echo "journal=$?"`,
+  and the same command with `INVOCATION_ID=<InvocationID>` behind the unit's name. Each counts only where it prints
+  `journal=0` and a `Started` line. The first `Started` line of the first read has to be the one that the second read
+  prints. Once the run has printed its first status line, ahead of which it prints its table,
+  `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager | grep 'opened, TableId'`
   prints the line of that run alone. Record both lines with the `InvocationID`. Where the line is missing or was not
   read, where it cannot be tied to the start, and behind a build that prints none, the return stays outstanding: record
   which of these it was and escalate to `{escalation_owner}`, as for an unread check. Where the line names another
@@ -1027,7 +1035,8 @@
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
   read, and escalate to `{escalation_owner}`. A unit that still runs has no exit status: record in its place the words
-  that the unit still runs. Ahead of
+  that the unit still runs, with its `InvocationID` and the time of that read. Those words stand for the run that goes
+  on alone: where an earlier run ended, that run's exit stays in the record beside them. Ahead of
   each start that a responder issues in this step, with the locked read for that start still required, read whether
   another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
@@ -1131,8 +1140,8 @@
     stopped. Record the saved setting, the result of each act and read, and the start, refusal or unconfirmed start.
     Escalate a failed setting change, sync or read-back to `{escalation_owner}`. Where a branch calls for a start,
     make the read again directly ahead of it, under the lock that the Action takes for a start. Start the unit
-    (`sudo systemctl start kestrike-reconciler`) only where that reply reads `inactive` or `failed` with an
-    empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
+    (`sudo systemctl --job-mode=fail start kestrike-reconciler`) only where that reply reads `inactive` or `failed`
+    with an empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
     reply that selected the branch. A start behind a repair of row 6 takes the same read and goes only
     to the run whose line the repair answers. Where the `InvocationID` has no value, start only where the journal
     read, made again, also prints the recorded `Started` line as its last one. Every other reply gets no
@@ -1143,14 +1152,19 @@
     this step's evidence holds a stop by the Deviation and no later start by `{escalation_owner}`: the
     Deviation stopped that unit, and its next start is `{escalation_owner}`'s. Issue none either while R1's
     evidence holds a return of this unit that its Rollback left to `{escalation_store}` for an outcome that the reads
-    could not establish, or for the jobs and stops that it recorded: a later exit does not read that outcome. Only a
+    could not establish, for a unit that it could not show stopped, or for the jobs and stops that it recorded: a later
+    exit does not read that outcome. Only a
     recorded answer of `{escalation_store}` for that run of R1 that permits the start, or the outcome read since and
     the branch for it, where that branch permits the start as well, lifts this stop, and every other check of a
     start still applies. Ahead of a start, where
     step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
-    object, which the start clears. Where the start command exits above 0, or has not returned at
+    object, which the start clears. Where a conflicting job is queued behind that read, as a stop is, the start command
+    is refused: it exits above 0 with an error that reads `is destructive`, the queued job stands, and no start was
+    made. Give no second try. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
-    escalate to `{escalation_owner}`. Behind an exit 2, 4 or 126 that such a reply
+    escalate to `{escalation_owner}`. A command that has not returned has no exit status: record in its place the words
+    that it had not returned, with the time and the unit's reply to the Action's read, and call its job pending and not
+    failed. Behind an exit 2, 4 or 126 that such a reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
@@ -1679,8 +1693,8 @@
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
     sent here: record from `status.json` the shard, its owner and the row's `moved`, then
-    `sudo systemctl try-restart kestrike-reconciler`, behind the locked read of the holds, as ahead of every start, and by
-    the read of a running unit's restart above. Make it only behind a read of
+    `sudo systemctl --job-mode=fail try-restart kestrike-reconciler`, behind the locked read of the holds, as ahead of
+    every start, and by the read of a running unit's restart above. Make it only behind a read of
     `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
     this tree's service, and behind the answer that the paragraph on a wave at work asks. Where the service manager
     finds the unit `inactive` or `failed`, the command does nothing and can still report success. It compares no
@@ -1692,13 +1706,19 @@
     `InvocationID` than the selected one beside `active`: follow the Expected invariant, the Timeout and the Deviation
     for that invocation, which this command need not have started. The selected one beside `inactive` or `failed`: no
     restart was made. For that reply, for another nonempty `InvocationID` beside one of those two words and for a unit
-    between two states, give no second restart, make the Action's read again and take the table from its first row;
-    where a later reply reads `active` under another `InvocationID`, go back to the branch for it. Every other result, the selected `InvocationID` beside
-    `active`, an empty `InvocationID`, a missing property and a failed read among them: give no second restart and no
-    start, and escalate to `{escalation_owner}` with the record. The new loop holds no count of a shard's
-    owner changes, no mark and no reading of that row, for the named shard and for every other shard of the
-    zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
-    process and ends no attach.
+    between two states, whatever its `InvocationID` reads, give no second restart and no start: behind this command no
+    row of the table and no branch of this step gives one. Make the Action's read again and take the table from its
+    first row; where a later reply reads `active` under another `InvocationID`, go back to the branch for it. Where it
+    reads `inactive` or `failed`, make the readings and the escalations of the branch that its row names and leave out
+    each repair and each start there. The step ends with them: keep the unit stopped and escalate to
+    `{escalation_owner}` as well, with the command, each reply and that row. Only behind that contact's recorded answer,
+    which names this stop, take the step anew for the unit, from the Action's first read of the holds on and by the
+    whole start rule. Every other result, the selected `InvocationID`
+    beside `active`, an empty `InvocationID` beside `active`, `inactive` or `failed`, a missing property and a failed
+    read among them: give no second restart and no start, and escalate to `{escalation_owner}` with the record. The new
+    loop holds no count of a shard's owner changes, no mark and no reading of that row, for the named shard and for
+    every other shard of the zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart
+    stops no owner process and ends no attach.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
     (`journalctl -u kestrike-reconciler -n 50`); the line decides the stopped run's withdrawal. For a document that
     step 1 permits reading, record a disagreement, its label, invocation, `tick` and `observed_at_us` with the line's
@@ -2089,7 +2109,17 @@
 - **Deviation:** it exits again with the same status, or two runs in a row, as the Action's rule reads a row,
   end by exit 1, by another status
   outside 2 to 4 and 126 or by a signal, whether or not the two match: stop the unit
-  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. A run that ended by exit 1
+  (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`. That stop alone holds the unit until
+  the next boot of its host, which starts an enabled unit. So ahead of it take the unit's lock, read the holds, and
+  record this Deviation with the word that `systemctl is-enabled kestrike-reconciler` prints. Where that word is
+  `enabled` and no hold stands, make the disable, its sync and the read-back of `disabled` of
+  [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), then the stop, and
+  release the lock behind it. Where the lock is not taken or a hold stands, change no setting. There, and where the
+  word was not read or one of those three acts failed, make the stop all the same and say in the escalation that a boot
+  of the host can start the unit. This stop stands until `{escalation_owner}` gives the unit's next start and the
+  evidence names it. Only with that start, ahead of it and under the unit's lock, restore the setting that this
+  Deviation withdrew, by R1's enable, its sync and the read-back of `enabled`. A later `hold` line of step R1 that reads
+  `disabled` saved the withdrawal and not the setting that is owed. A run that ended by exit 1
   on a `store table ...: DescribeTable` line is not stopped here, whatever its `stage` reads and however
   many such runs stand in a row: RB-store-degraded step 1 stops nothing for a failed open, its party holds the line, and a stopped
   unit would not open the table when the cause ends.
@@ -2111,7 +2141,8 @@
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a start subject to the
   table check, the `InvocationID` of the run that it began with that run's `Started` line and its `opened, TableId`
   line, or why one of them was not read; for the restart of a running unit, the command with its time, its exit status
-  and the reply behind it; for a repair, both persons and the error,
+  and the reply behind it; for a start or a restart that had not returned at its limit, the words that say so in the
+  place of an exit status; for a repair, both persons and the error,
   or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
@@ -2142,7 +2173,8 @@
   the holds, each with its time;
   where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
   status and the escalation; for a unit that still runs at that read, the words that it still runs in the place of an
-  exit status; for each intended start subject to the table check, each run to be checked and
+  exit status, beside the exit of each run that ended ahead of it; for each intended start subject to the table check,
+  each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the reason and the escalation,
   to the store contact for a different returned ID and to the service contact for an unread or unidentified check.
@@ -2153,7 +2185,9 @@
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
-  that `{escalation_owner}` gave behind it, its time and who gave it.
+  that `{escalation_owner}` gave behind it, its time and who gave it. Beside them, for that stop, the unit's
+  `is-enabled` word ahead of it and the result of the disable, its sync and its read-back, or why they were not made,
+  and for that start the setting that was put back.
 
 ### Step 4: Reconcile provider operations left unknown
 
