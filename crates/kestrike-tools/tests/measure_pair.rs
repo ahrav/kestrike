@@ -28,6 +28,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,7 @@ use std::time::Duration;
 use kestrike_tools::hit_gate::draw;
 
 use crate::hit_gate::{LIMIT as OUTPUT_BYTES, sized};
+use crate::limit_support::free_descriptors;
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::restart::{bounded, bounded_started, waitable};
@@ -613,13 +615,17 @@ fn printed(words: &[&OsStr]) -> String {
 /// two forms. It fails ahead of each file it writes where the test process's soft file size
 /// limit is below that file's length.
 ///
-/// The form `>>log 2>log` is run twice more behind a shell that sets the descriptor limit to
-/// the three standard streams and one further descriptor, and to two further: the run takes
-/// no descriptor for its look at the two streams, so it exits 0 under each limit, as the run
-/// without the look does, and the file holds the notes, the lines and the observation. The
-/// second half rejects a command that holds a duplicate of each stream, which under the
-/// first limit cannot tell that the two are one file and overwrites the lines, and under the
-/// second leaves no descriptor for the write of the lines.
+/// The form `>>log 2>log` is run twice more with one descriptor number free in the child
+/// beyond its three standard streams, and with two: the run takes no descriptor for its look
+/// at the two streams, so it exits 0 with either count, as the run without the look does, and
+/// the file holds the notes, the lines and the observation. The second half rejects a command
+/// that holds a duplicate of each stream, which with one number free cannot tell that the two
+/// are one file and overwrites the lines, and with two leaves no descriptor for the write of
+/// the lines. The count is of free numbers and no ceiling: the child is handed one descriptor
+/// more at the number 3, as a test process that holds one open for its children hands it on,
+/// and the shared hook closes at `exec` each descriptor that the child inherits below
+/// its limit. Under a limit alone, set over whatever the child inherits, that one descriptor
+/// takes the free number, and the command ends ahead of its look, at the read of its input.
 #[test]
 fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them() {
     let scratch = Scratch::within(scratch_root(), "measure-pair");
@@ -652,16 +658,8 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
     assert!(header.ends_with(stated), "{header}");
     put(&samples, &text);
 
-    let lines = |out: Stdio, err: Stdio, descriptors: Option<u32>| {
-        let mut command = match descriptors {
-            None => Command::new(BINARY),
-            Some(limit) => {
-                let mut shell = Command::new("/bin/sh");
-                shell.args(["-c", "ulimit -n \"$0\" && exec \"$@\""]);
-                shell.arg(limit.to_string()).arg(BINARY);
-                shell
-            }
-        };
+    let lines = |out: Stdio, err: Stdio, free: Option<libc::c_int>| {
+        let mut command = Command::new(BINARY);
         command
             .arg(tree())
             .args(["measure-pair", "lines", "--workload"])
@@ -674,6 +672,10 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
             .stdin(Stdio::null())
             .stdout(out)
             .stderr(err);
+        if let Some(free) = free {
+            inherited_at_3(&mut command);
+            free_descriptors(&mut command, free);
+        }
         waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
         let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
         assert_eq!(output.status.code(), Some(0), "{}", output.status);
@@ -720,12 +722,23 @@ fn both_streams_on_one_file_hold_each_line_whole_and_the_observation_behind_them
         let log = at(&format!("log-free-{free}"));
         let out = fs::OpenOptions::new().create(true).append(true).open(&log);
         let err = fs::File::create(&log).expect("the log opens");
-        lines(
-            out.expect("the log opens").into(),
-            err.into(),
-            Some(3 + free),
-        );
+        lines(out.expect("the log opens").into(), err.into(), Some(free));
         let held = fs::read_to_string(&log).expect("the log reads");
         assert_eq!(held, in_turn, "{free} free descriptors");
+    }
+}
+
+/// The child holds, at the number 3, a descriptor that it inherits across `exec`: the hook sets
+/// a copy of its standard input there, which stands open in the program unless a later hook
+/// marks the number to be closed.
+fn inherited_at_3(command: &mut Command) {
+    // SAFETY: the hook runs in the forked child ahead of `exec`. It calls `dup2` with two
+    // integers, one system call that takes no lock and allocates nothing, and `last_os_error`
+    // where the call fails.
+    unsafe {
+        command.pre_exec(|| match libc::dup2(libc::STDIN_FILENO, 3) {
+            3 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        });
     }
 }

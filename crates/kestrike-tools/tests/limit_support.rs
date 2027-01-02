@@ -1,7 +1,11 @@
 //! Forked-child cases choose their hard limit with [`Limit::ceiling`] and read a started program's
 //! limits with [`Limit::shown`]. Each limit is a byte count in a `u64`; `None` stands for
-//! `unlimited`.
+//! `unlimited`. [`free_descriptors`] starts a child with a count of free descriptor numbers.
 #![cfg(target_os = "linux")]
+
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 /// A resource limit whose row of `/proc/<pid>/limits` counts bytes.
 #[derive(Clone, Copy)]
@@ -77,6 +81,35 @@ impl Limit {
             other => Err(format!("{name}: {other:?} is no limit")),
         };
         Ok([limit(soft)?, limit(hard)?])
+    }
+}
+
+/// The child starts with `free` descriptor numbers free below its soft limit on open descriptors,
+/// which the hook sets to 3 and `free`: it asks `FD_CLOEXEC` for each number from 3 up to that
+/// limit, so a descriptor the child inherits there is closed at `exec`, and the child holds its
+/// three streams and may open `free` descriptors more. A limit alone is a ceiling and no count of
+/// free numbers: a descriptor that the child inherits below it takes one of them.
+pub(crate) fn free_descriptors(command: &mut Command, free: libc::c_int) {
+    let soft = libc::rlim_t::try_from(3 + free).expect("a count of descriptors");
+    // SAFETY: the hook runs in the forked child ahead of `exec`. It calls `getrlimit`, `fcntl` with
+    // integer arguments and `setrlimit`, each a single system call that takes no lock and allocates
+    // nothing, on a local `rlimit` and on the two numbers it captured, and `last_os_error` where a
+    // limit's call fails.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for descriptor in 3..3 + free {
+                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            limit.rlim_cur = soft;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
 }
 

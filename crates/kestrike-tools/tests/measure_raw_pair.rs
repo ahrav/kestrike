@@ -13,10 +13,11 @@
 //! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
 //! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
 //! for each stream the notes, the lines and the observations stand in turn, also where the child may open
-//! three descriptors more and no further one.
+//! three descriptors more and no further one. In a fourth case one file under both streams has room for the
+//! notes ahead of the lines and for the first bytes of the lines alone: the command exits 3, and the file
+//! holds those bytes.
 
 use std::fs;
-use std::io;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +30,7 @@ use kestrike_tools::tools::measure_raw_pair::plan;
 use kestrike_tools::tools::measure_raw_pair::schedule::Schedule;
 
 use crate::hit_gate::{LIMIT as FULL, sized};
+use crate::limit_support::free_descriptors;
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::pre_push_checks::push::top;
@@ -587,29 +589,58 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
     assert_eq!(stands, whole, "the record holds its text");
 }
 
-/// The child starts with `free` descriptor numbers free below its soft limit on open descriptors, which the
-/// hook sets to 3 and `free`: it asks `FD_CLOEXEC` for each number from 3 up to that limit, so a descriptor
-/// the child inherits there is closed at `exec`, and the child holds its three streams and may open `free`
-/// descriptors more.
-fn free_descriptors(command: &mut Command, free: libc::c_int) {
-    let soft = libc::rlim_t::try_from(3 + free).expect("a count of descriptors");
-    // SAFETY: the hook runs in the forked child ahead of `exec`. It calls `getrlimit`, `fcntl` with integer
-    // arguments and `setrlimit`, each a single system call that takes no lock and allocates nothing, on a
-    // local `rlimit` and on the two numbers it captured, and `last_os_error` where a limit's call fails.
-    unsafe {
-        command.pre_exec(move || {
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            for descriptor in 3..3 + free {
-                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            limit.rlim_cur = soft;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+/// With both streams on one file, one open file description for the two, and a soft file size limit of the
+/// bytes of the notes ahead of the lines and of the first half of the lines' bytes, the first write of the
+/// lines is short and the write behind it returns `EFBIG`: the binary exits 3, and the file holds those
+/// notes and the lines' first bytes up to the limit, byte for byte. The sentence that the output is not
+/// written whole and the observations find no room and are passed over. The notes and the lines are those
+/// of a run of the same words with each stream on a pipe of its own, the notes being its sentences that are
+/// no observation. The child runs with SIGXFSZ unblocked at its default action, and the case fails and
+/// names the signal where one ends the run.
+///
+/// The case rejects a writer of the lines that makes one `write` and takes its short count for the whole
+/// text, which exits 0 over lines that are cut.
+#[test]
+fn lines_cut_by_the_file_size_limit_exit_3_with_the_notes_and_the_lines_first_bytes() {
+    let scratch = planted();
+    let mut apart = lines(&scratch.0, None);
+    started(&mut apart, libc::SIG_DFL, None);
+    let apart = bounded(apart, WITHIN);
+    assert_eq!(apart.status.code(), Some(0), "{}", apart.status);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    let (out, err) = (text(apart.stdout), text(apart.stderr));
+    let observed = |line: &&str| {
+        let named = |word: &str| line.starts_with(&format!("measure-raw-pair: {word}: "));
+        named("arrival") || named("slots")
+    };
+    let notes: Vec<&str> = err.split_inclusive('\n').collect();
+    let notes = notes.into_iter().filter(|line| !observed(line));
+    let notes: String = notes.collect();
+    let cut = out.len() / 2;
+    assert!(!notes.is_empty() && cut > 0, "{err}{out}");
+    let log = fs::File::options()
+        .append(true)
+        .create_new(true)
+        .open(scratch.0.join("cut"))
+        .expect("the file is made");
+    let both = log.try_clone().expect("the descriptor is copied");
+    let mut command = lines(&scratch.0, None);
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(both)
+        .stderr(log);
+    let limit = u64::try_from(notes.len() + cut).expect("a length");
+    started(&mut command, libc::SIG_DFL, Some(limit));
+    waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
+    let output = bounded_started(command.spawn().expect("the run starts"), WITHIN);
+    let status = output.status;
+    assert_eq!(status.signal(), None, "a signal ended the run: {status}");
+    assert_eq!(status.code(), Some(3), "{status}");
+    let held = fs::read(scratch.0.join("cut")).expect("the file reads");
+    let expected = [notes.as_bytes(), &out.as_bytes()[..cut]].concat();
+    assert_eq!(
+        String::from_utf8_lossy(&held),
+        String::from_utf8_lossy(&expected)
+    );
 }

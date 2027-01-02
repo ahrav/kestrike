@@ -2,12 +2,12 @@
 //! members, the record and the inputs the command does not take.
 
 use std::cell::RefCell;
-use std::ffi::{CStr, OsString};
+use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
@@ -21,6 +21,7 @@ use super::super::rows::ROWS;
 use super::{Behind, Ended, created as published, duplicate, entered, linked, written};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
+use crate::verify_receipts::open_followed;
 
 /// The command on a file that the measuring driver itself writes.
 #[path = "driver_file_tests.rs"]
@@ -2101,7 +2102,9 @@ fn a_record_whose_sync_fails_leaves_no_entry() {
 /// record in fact stands; a process that the system lets pass a directory's permission bits
 /// reads the name whatever its directory's mode, and is answered that the record is written:
 /// the case takes which of the two it is from a lookup of a control entry of that directory
-/// under the mode 000.
+/// under the mode 000. It reads the directory's own mode ahead of that lookup and holds it to
+/// 000, so a link's step that left the directory open fails the case, and a lookup that fails
+/// for another cause than the mode fails it as well.
 ///
 /// The case rejects a publication that reads every error of the link as a record not written,
 /// one that takes any entry at the name for the record, one that reads a name it cannot
@@ -2167,17 +2170,23 @@ fn a_link_that_returns_an_error_is_held_to_the_name_it_was_to_make() {
         Err(lost())
     };
     let unknown = created(&unread, whole, File::sync_all, shut);
+    // The directory's own mode is read ahead of the probe: a link that did not close the
+    // directory leaves the name readable, and the probe would then answer for a directory
+    // that was never closed.
+    let closed_to = fs::metadata(&closed).map(|status| status.permissions().mode() & 0o7777);
     // Whether this process reads a name of the directory under the mode 000, as one that
     // the system lets pass a directory's permission bits does, is read on a control entry.
-    let passes = fs::symlink_metadata(&control).is_ok();
+    let probe = fs::symlink_metadata(&control).map(drop);
     mode(0o700).expect("the directory takes its mode again");
-    let expected = match passes {
-        true => Ok(()),
-        false => Err(format!(
+    assert_eq!(closed_to.ok(), Some(0), "the link closed the directory");
+    let expected = match probe.map_err(|error| error.raw_os_error()) {
+        Ok(()) => Ok(()),
+        Err(Some(libc::EACCES)) => Err(format!(
             "{unread:?}: whether the record is written is unknown: its link returned an error \
              (the reply is lost), and its name is not held to the file that was written \
              (Permission denied (os error 13))"
         )),
+        Err(other) => panic!("the probe failed for another cause than the mode: {other:?}"),
     };
     assert_eq!(unknown, expected);
     assert_eq!(read(&unread), "{}\n", "the record stands");
@@ -2291,8 +2300,17 @@ fn a_symbolic_link_at_the_record_s_name_is_another_file_than_the_record() {
 /// link made it. Behind the same link with the file's own read of its status the record is
 /// written, and the file is synced once more.
 ///
+/// The two readings behind a link stand in one order, the name first and the file's count of
+/// links behind it. A name that goes between the two is played by a read of the status that
+/// first takes the record's name away and then reads the file's own state: the look has found
+/// the file under its name, the status holds no link, and the publication says that whether
+/// the record is written is unknown, with the link count 0, behind the one sync ahead of the
+/// link.
+///
 /// The case rejects a publication that takes a name of the file's own for the record written
-/// whatever the file's link count.
+/// whatever the file's link count, and one that reads the file's status ahead of its name,
+/// which finds no entry behind a link that returned an error and says that the record is not
+/// written.
 #[test]
 fn a_name_of_the_file_s_own_beside_a_link_count_of_0_leaves_the_outcome_unknown() {
     let desk = Desk::new();
@@ -2329,6 +2347,21 @@ fn a_name_of_the_file_s_own_beside_a_link_count_of_0_leaves_the_outcome_unknown(
         3,
         "the record is synced once more behind its link"
     );
+    let gone = desk.path("gone.json");
+    let taken = |file: &File| {
+        fs::remove_file(&gone)?;
+        file.metadata()
+    };
+    let unknown = published(&gone, whole, synced, lost, taken);
+    let expected = format!(
+        "{gone:?}: whether the record is written is unknown: its link returned an error (the \
+         reply is lost), and its name is not held to the file that was written (its link count \
+         is 0)"
+    );
+    assert_eq!(unknown, Err(expected));
+    assert_eq!(*syncs.borrow(), 4, "one sync, ahead of the link");
+    let entry = fs::symlink_metadata(&gone).expect_err("the name went between the readings");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 }
 
 /// Behind a link that is made the record's file is synced once more, under its name: the
@@ -2757,7 +2790,10 @@ fn a_standard_error_closed_behind_the_comparison_refuses_the_text_and_the_note()
 /// the file and reads no offset of it (`O_PATH`) and under the other by an open for writing:
 /// the two are compared as one file, a note on standard error and a text for standard output
 /// are each refused with the system's error for such a descriptor, and the file holds no
-/// byte. Each stream stands once as the one whose offset is not read.
+/// byte. Each stream stands once as the one whose offset is not read. The descriptor that
+/// names the file is opened by the crate's direct call, which hands `O_PATH` to the kernel
+/// under every C library: the standard library's open clears that flag where the C library's
+/// mask of the access mode holds its bit, and the stream would then read an offset.
 ///
 /// The case rejects a writer that passes over an offset that is not read: it writes the note
 /// where standard output's offset is not read, and the text where standard error's is not.
@@ -2770,13 +2806,14 @@ fn an_offset_that_is_not_read_refuses_the_write_on_either_stream() {
         let apart = std::thread::spawn(move || {
             own_descriptors();
             for stream in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
-                let mut options = File::options();
-                match stream == unread {
-                    true => options.read(true).custom_flags(libc::O_PATH),
-                    false => options.write(true),
+                let opened = match stream == unread {
+                    true => {
+                        let name = CString::new(both.as_os_str().as_bytes());
+                        open_followed(None, &name.expect("a path with no NUL"), libc::O_PATH)
+                    }
+                    false => File::options().write(true).open(&both),
                 };
-                let opened = options.open(&both).expect("the file opens");
-                set_under(stream, opened.as_raw_fd());
+                set_under(stream, opened.expect("the file opens").as_raw_fd());
             }
             noted_and_lined()
         });
