@@ -703,29 +703,42 @@ fn simulation_uses_the_generation_text_while_inputs_read_the_current_copy() {
     );
 }
 
+/// A session model with no `step` action lists no case, by each of the three entry points, whatever it
+/// declares: the model of one witness and the model of every recorded witness are both refused by the
+/// sentence of the missing step, so the loader looks for the step ahead of its comparison of the
+/// declarations with the table. With a step, the model of every recorded witness lists its cases, and the
+/// model of one witness is refused by the name of the first recorded witness that it lacks.
 #[test]
 fn a_session_model_without_a_step_block_lists_no_case() {
     let dir = Scratch::new("session-step");
     let path = dir.0.join("session.qnt");
-    let witnesses = witnessed("\n");
+    let one = "  val witnessHello = 1\n".to_owned();
     let session = session_dispatch();
-    fs::write(&path, &witnesses).unwrap();
     let sentence = "the model has no `step` action";
-    assert_eq!(session.cases(&dir.0).unwrap_err().to_string(), sentence);
-    assert_eq!(
-        session.load_cases(&dir.0).err().unwrap().to_string(),
-        sentence
+    let step = "  action step = any {\n    a,\n  }\n";
+    let refusals = |expected: &str, row: &str| {
+        let listed = session.cases(&dir.0).unwrap_err().to_string();
+        assert_eq!(listed, expected, "{row}: the list");
+        let loaded = session.load_cases(&dir.0).err().unwrap().to_string();
+        assert_eq!(loaded, expected, "{row}: the load");
+        let named = session.load_chosen(&dir.0, &["typecheck"]).err();
+        let named = named.map(|refusal| refusal.to_string());
+        assert_eq!(
+            named.as_deref(),
+            Some(expected),
+            "{row}: the load of a named case"
+        );
+    };
+    for (row, witnesses) in [("one witness", &one), ("every witness", &witnessed("\n"))] {
+        fs::write(&path, witnesses).unwrap();
+        refusals(sentence, row);
+    }
+    fs::write(&path, format!("{one}{step}")).unwrap();
+    refusals(
+        "session.qnt: the least trace of witnessStaleHello names no witness of the model",
+        "one witness and a step",
     );
-    let named = session.load_chosen(&dir.0, &["typecheck"]).err();
-    assert_eq!(
-        named.map(|refusal| refusal.to_string()).as_deref(),
-        Some(sentence)
-    );
-    fs::write(
-        &path,
-        format!("{witnesses}  action step = any {{\n    a,\n  }}\n"),
-    )
-    .unwrap();
+    fs::write(&path, format!("{}{step}", witnessed("\n"))).unwrap();
     assert!(!session.cases(&dir.0).unwrap().is_empty());
 }
 
