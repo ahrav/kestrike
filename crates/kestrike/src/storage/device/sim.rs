@@ -1784,7 +1784,8 @@ impl Core {
 
     /// `pick_part` delivers the posted end of one part at `posted[at]` and returns `true`, or returns `false` with
     /// the part still posted when it is the write's last part and the sink is full. The last part pushes the
-    /// write's one completion under `parent`.
+    /// write's one completion under `parent`. A failed part's kernel count can equal the length of the whole
+    /// command. The command then ends with the device's failure status, since that count would read as its success.
     fn pick_part(
         &mut self,
         at: usize,
@@ -1813,9 +1814,13 @@ impl Core {
         });
         self.log(Event::Delivered(part));
         let success = status.classify(len) == Classification::Success;
+        let whole = self.long[held].len;
         let status = match self.parts.ended(parent.raw(), status, success) {
             PartEnd::Out => return true,
-            PartEnd::Whole => self.success(self.long[held].len),
+            PartEnd::Whole => self.success(whole),
+            PartEnd::Posted(posted) if posted.classify(whole) == Classification::Success => {
+                self.failure()
+            }
             PartEnd::Posted(posted) => posted,
             PartEnd::Unsent => DeviceStatus::Unsent,
             PartEnd::Single => unreachable!("the ledger holds every long write the device holds"),

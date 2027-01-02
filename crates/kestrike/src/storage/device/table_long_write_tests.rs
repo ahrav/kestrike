@@ -193,6 +193,46 @@ fn a_part_that_fails_or_tears_fails_the_command_behind_the_parts_that_land_late(
     }
 }
 
+/// A part that asked for a quarter of the write posts the kernel count of the whole write. Its quarter keeps
+/// `OLD`, so the write fails. The case rejects a device that hands that count on as the write's own status.
+#[test]
+fn a_failed_part_with_the_parent_byte_count_fails_the_whole_write() {
+    let whole = DeviceStatus::Kernel(LONG as i32);
+    for failed in 0..4 {
+        let arena = arena();
+        let (mut table, control) = table(&arena, LONG);
+        let token = submit(&mut table, &arena, LONG).unwrap();
+        let parts = control.parts(token);
+        assert_eq!(parts.len(), 4, "premise: one pending record a part");
+        control.fault(parts[failed], Fault::Status(whole));
+        for &part in &parts {
+            end(&control, part);
+        }
+        let mut left = vec![Some(NEW); 4];
+        left[failed] = Some(OLD);
+        assert_eq!(medium(&control), left, "part {failed} moved no byte");
+        let ended = polled(&mut table);
+        let [
+            Terminal::Failed {
+                token: named,
+                op,
+                failure,
+                ..
+            },
+        ] = &ended[..]
+        else {
+            panic!("part {failed} failed and the write did not: {ended:?}");
+        };
+        assert_eq!((*named, *op), (token, Operation::Write));
+        assert_eq!(*failure, Failure::Device, "part {failed}");
+        assert_eq!(
+            control.delivered_status(parts[failed]),
+            Some(whole),
+            "the part keeps its raw count"
+        );
+    }
+}
+
 #[test]
 fn a_planted_refusal_behind_the_first_part_reads_unsent_and_never_written() {
     let arena = arena();
