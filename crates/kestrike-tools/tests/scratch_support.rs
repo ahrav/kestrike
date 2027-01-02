@@ -102,6 +102,12 @@ fn private(member: &Path) -> Result<(), String> {
     ))
 }
 
+/// `unmapped` holds for a directory whose owner `owner` reads as `overflow`.
+fn unmapped(owner: u32, overflow: Option<u32>) -> bool {
+    let _ = (owner, overflow);
+    false
+}
+
 /// `private_as_spelled` judges each directory in which resolving the absolute `path` as it is
 /// spelled looks a name up, from `/` down, as the library's [`traversed`] lists them: the
 /// directories of the spelling, a directory that holds a link on the way among them, and the
@@ -631,6 +637,46 @@ fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
         elsewhere.display()
     );
     assert_eq!(walked, Err(moved));
+}
+
+/// The second lookup of a root that left its judged path names that path. The case hands the
+/// judgment a link to the leaf and moves the leaf away behind its judgment, the last of the walk:
+/// the text of the failure holds the resolved path, at which nothing stands by then, and not the
+/// link, which stands.
+#[test]
+fn a_root_that_is_gone_behind_the_walk_is_named_by_its_resolved_path() {
+    let own = Own::new();
+    let leaf = own.directory("leaf", 0o755);
+    let link = own.0.join("link");
+    symlink(&leaf, &link).expect("the link is made");
+    let walked = judgment_between(&link, &mut |member| {
+        if member == leaf {
+            fs::rename(&leaf, own.0.join("kept")).expect("the leaf is moved away");
+        }
+    });
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    let gone = format!("the scratch root {}: {missing}", leaf.display());
+    assert_eq!(walked, Err(gone));
+}
+
+/// An owner that reads as the kernel's overflow id can be any account with no mapping in the
+/// process's user namespace, so the clause of [`private`] holds for it also where the user or root
+/// reads as that id. Another overflow id, and none read, leave an owner to the library's rule.
+#[test]
+fn an_owner_that_reads_as_the_overflow_id_is_unmapped_whoever_reads_as_it() {
+    for (owner, overflow, refused) in [
+        (7, Some(7), true),
+        (0, Some(0), true),
+        (7, Some(9), false),
+        (0, Some(9), false),
+        (7, None, false),
+    ] {
+        assert_eq!(
+            unmapped(owner, overflow),
+            refused,
+            "owner {owner}, overflow id {overflow:?}"
+        );
+    }
 }
 
 /// [`prepare`] judges each directory on the way to the root's holder ahead of any write. Under a
