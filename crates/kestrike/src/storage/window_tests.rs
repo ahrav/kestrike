@@ -865,8 +865,15 @@ fn a_round_whose_every_position_holds_an_open_upload_s_old_object_rests_for_twel
 }
 
 /// The window that makes runs ahead of two waiting uploads goes over the volume span behind span, and an upload of each
-/// resident's key is open. Each unit lies in two spans at the most, so one turn of the volume names each of the 27
-/// residents twice at the most. A window that takes a refused position for a position found never counts a whole turn.
+/// resident's key is open. Units 10, 11, 20, 25 and 31 are free, and each other unit holds one resident. A span opens at
+/// each fourth unit and holds the positions of four units that start in its first four. The window takes the position of
+/// the fewest residents, the lowest of equals, names the lowest resident there and loses each position that holds it. So
+/// the span at unit 4 loses all its positions with unit 7, and the last span has one position. The last 13 fills, half of
+/// 27 residents rounded down, left new objects at units 18 to 30, which stay fixed for the first four spans, so the span
+/// at unit 12 ends behind unit 14; the later spans give them up, the oldest first, and choose as they would by count.
+/// Eight spans of four units are the whole turn of the 32, and the window rests behind their 21 refusals. A window that
+/// takes a refused position for a position found never counts a whole turn, and one that counts a span for each refused
+/// position rests ahead of it.
 #[test]
 fn a_window_ahead_of_its_uploads_rests_behind_a_turn_of_refused_victims() {
     let freed = [11, 12, 21, 26];
@@ -882,11 +889,35 @@ fn a_window_ahead_of_its_uploads_rests_behind_a_turn_of_refused_victims() {
     storage.await_runs(2, 0, 0);
     let domain = storage.domain_report().unwrap();
     assert_eq!(domain.runs_wanted, 2, "premise: {domain:?}");
-    let rests = (1..=2 * 27 + 1).find(|_| {
-        maintain(&storage);
-        storage.maintain.window().resting()
-    });
-    assert!(rests.is_some(), "{:?}", storage.domain_report());
+    let turn: [(u64, &[u64]); 8] = [
+        (0, &[0, 1, 2, 3]),
+        (4, &[7]),
+        (8, &[8, 9, 12]),
+        (12, &[12, 13, 14]),
+        (16, &[17, 18, 19]),
+        (20, &[21, 22, 23]),
+        (24, &[24, 26, 27]),
+        (28, &[28]),
+    ];
+    OBSERVE_COMMIT.with(|cell| cell.set(Some(keep_refused)));
+    let refused = || {
+        let report = maintain(&storage);
+        let unit = REPLACING
+            .take()
+            .map(|victim| held_units(&storage, victim).0);
+        (report.replacing, unit, report.window_resting)
+    };
+    for (start, units) in turn {
+        for &unit in units {
+            assert_eq!(
+                refused(),
+                (1, Some(unit), false),
+                "unit {unit} of the span at unit {start}"
+            );
+        }
+    }
+    assert_eq!(refused(), (0, None, true), "call 22 rests");
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
     assert_eq!(storage.maintain_totals().evicted, 0);
     uploads.into_iter().for_each(|upload| upload.abort());
 }
