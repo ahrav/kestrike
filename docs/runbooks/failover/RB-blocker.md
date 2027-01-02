@@ -1700,8 +1700,11 @@ anew. Every stage but `configuration` is asked of the plan the process loaded, a
 changed configuration to a running owner is `TBD - BLOCKS EXECUTION`. Outside the plan's owner, nothing but
 the crate's cases implements `Composes`.
 
-The check judges by the serving build's rules. Its verdict equals the next start's own where both run one
-build; across a build change, a rule that differs between the two builds is judged by the serving one.
+The check judges by the serving build's rules. Where both run one build, the next start asks the same questions
+and answers them as the check did for the same inputs: the same composition, the same bounds of the clock reading
+and the same stored times. Its load can read other stored times than the one that the check keeps, or none, and
+can then answer otherwise, as the row `load` of the table below and the end of this section state. Across a build
+change, a rule that differs between the two builds is judged by the serving one.
 
 Whoever composes the next start gives the duties an implementation of `Composes` that returns values it
 already holds, one reading of the next start's clock reader and that reader's scale and size
