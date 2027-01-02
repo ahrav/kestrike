@@ -1243,7 +1243,9 @@
     of `{config}`, as step 2 states. The report that a line on a readable key file owes is owed for the path
     the line names, also where `{config}` names another file now.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
-      `{config}`: keep a copy of the file as found in a directory that is no parent directory of `{config}`,
+      `{config}`: the copy of this branch is made only where the branch has a repair for the line, and a
+      `{config}` that is absent, is no regular file or is larger than the service reads is neither opened nor
+      copied. Behind that, keep a copy of the file as found in a directory that is no parent directory of `{config}`,
       change only the field, owner or mode the error names, and
       start once `date -u +%s` on `{reconciler_host}` reads 2 or more above the changes of `{config}` and of each
       parent directory of its path (`sudo stat -c '%Z' --` on each), as
@@ -1288,7 +1290,8 @@
       needs no document of step 2, since the unit is stopped, and gives leave for this rename alone; its
       standard error takes step 2's capture. Every other exit renames nothing, that of a `sudo` that
       started no run among them, and so does a first line that prints another zone: keep the unit stopped and
-      escalate to `{escalation_owner}` with the exit status and that line. Each other field in which the copy differs from the file at `{config}`, `format` and
+      escalate to `{escalation_owner}` with the exit status and, where the first line prints another zone, the
+      fixed words `the copy names another zone` in that line's place. Each other field in which the copy differs from the file at `{config}`, `format` and
       `replacement` apart, is a change made since the copy was kept, as a `population_cap` that
       [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
@@ -1311,42 +1314,36 @@
       it, which is text of the file. A line that an earlier build wrote carries the parser's own message,
       which can quote a value, as `invalid type: string "...", expected u16`, and the journal can hold such
       lines; where that path names a file that holds a key, the value can be key material. So the rule does
-      not turn on the build that wrote a line: each line of the parser that can carry text of the file is
-      withheld alike. Such a line names an unknown field by a name between backquotes, or carries the words
-      `invalid type`, `invalid value` or `unknown variant`, and a line of the parser that cannot be classed
-      counts as one. Five more lines print a path that `{config}` gives, which is text of the file, and are
-      withheld with them: each line `... stands in the state directory ...`, which prints the `state` path; a
-      `directory file: <path>: ...` line and a `status key file: <path>: ...` line, which print the path that
-      `directory` or `status_key` gives; the line `... expected 64 lowercase hexadecimal digits` behind the
-      key file's path; and the line `... zone N, the configuration's zone is M` behind the directory file's
-      path, which prints both zones as well. Where a step has the responder read such a path from a `{config}`
-      that a run loaded and record it, the path is recorded as that step says, and the line is not copied. The
-      line on the state directory keeps its own ground: its `{config}` is a refused one. A
-      `zone configuration refused: ...` line that holds numbers
-      between braces carries numbers of the refused configuration and is withheld the same way. Of each such
+      not turn on the build that wrote a line, and it lists no line that is withheld: behind the three labels
+      `configuration file:`, `configuration field` and `zone configuration refused:`, every line that is not in
+      the list below is withheld, a line that cannot be classed among them. Of each such
       line read no more than its classification and the approver's check of a
       repair take, and copy no word of it: the record, the evidence and the escalation to
       `{escalation_owner}` carry the exit status, the line's opening words up to its label, one of
-      the five that step 2 names, as `configuration file:`, and the fixed label
+      those three, as `configuration file:`, and the fixed label
       `diagnostic withheld` in the line's place, also where a sentence of this step says "with the line" or
       names the error, and the line itself goes to `{escalation_security}` alone
       by a protected channel, or is withheld where none is at hand, as step 2 rules for a run of `verdict`.
       The unit's journal already holds the line, where each member of a group that reads the system journal
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
-      Of a `{config}` that a run refused and of a line that can carry its text, these alone leave the host
-      for a record, a ticket or `{evidence_store}`: the exit status, the line's opening words, the fixed
-      label in the line's place, the names of the fields that an approved repair changed, identifiers, as a
-      run's `InvocationID`, and a file's metadata. The refused file, a kept copy, a capture and the line
-      itself stay on `{reconciler_host}`, each where its step keeps it, as the directory file's full copies
-      stay in the file's own protected directory, or go to
-      `{escalation_security}` alone by a protected channel.
+      Of a `{config}` that a run refused and of the lines behind those three labels, these alone leave the host
+      for a record, a ticket or `{evidence_store}`: the exit status, a line's opening words, the fixed
+      label in a withheld line's place, a line of the list below as it stands, the lines on the state directory
+      among them, identifiers, as a run's `InvocationID`, a file's metadata, and of an approved repair the name
+      of each changed field that the configuration's schema knows and, for any other member, the fixed words
+      `an unknown member was removed`. The refused file, a kept copy and a capture stay on
+      `{reconciler_host}`, each where its step keeps it, as the directory file's full copies
+      stay in the file's own protected directory, with no exception: what this step and step 2 send to
+      `{escalation_security}` is a run's line or lines, by a protected channel, and no file.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
       `not a regular file`, `larger than 65536 bytes`, `a format other than 2`,
       `` format 1, expected 2, which states no `replacement` ``,
       the lines on the file's owner
       and write permission, a parser's line that states a data error by its kind and its place, names a
-      missing or repeated field or states a syntax error, and
+      missing or repeated field or states a syntax error, a `configuration field` line that reads
+      `invalid value` behind a field's name, a `zone configuration refused: ...` line that holds no brace,
+      the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
@@ -2124,7 +2121,8 @@
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error,
   or, for a line that the Action withholds, the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
-  `{config}`, the names of the fields that the repair changed and the owner, group, mode, type and size of the
+  `{config}`, the name of each field that the repair changed, where the configuration's schema knows it, and for
+  any other member the fixed words `an unknown member was removed`, with the owner, group, mode, type and size of the
   file as found and of the repaired file; both files stay on `{reconciler_host}`, the copy of the file as
   found in the directory where the Action keeps it, and no text of either reaches `{evidence_store}`.
   For the directory file, the change with every key left out, and for each key that
