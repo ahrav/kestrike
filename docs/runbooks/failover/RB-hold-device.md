@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 139 |
+| Revision | 140 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1293,7 +1293,13 @@ between those two writes out of it first, by a write of 0 and a bounded wait unt
 reads back the reset seen on and then off, the three admin queue
 addresses at 0, bus mastering clear and Transactions Pending clear. A function that shows no function-level
 reset, one that another process holds open, and one whose reset at the open did not work are refused ahead
-of every write. The mark is removed behind one certificate for each function that the mappings record and
+of every write. So is a function whose capability list does not read as the proof reads it: a status word
+or Device Capabilities that read all ones, a PCI Express capability whose
+registers would lie past the first 256 bytes or under another entry of the list, a second such capability,
+and a list that does not read to its end. The refusal says what was read. Each wait of the proof for
+Transactions Pending reads that list ahead of its reads and behind them and asks for the capability and the
+reset bit that the first reading gave; a list that reads otherwise ends the proof at that wait.
+The mark is removed behind one certificate for each function that the mappings record and
 behind nothing else. A start whose mappings record a network function therefore ends refused, with the mark
 standing, wherever that function's claim or its proof is refused: the line names
 `the network function's bound claim:` or `the network function at <address>:` with the step by its number
