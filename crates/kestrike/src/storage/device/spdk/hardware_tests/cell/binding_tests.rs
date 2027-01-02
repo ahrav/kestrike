@@ -1666,7 +1666,11 @@ fn the_attach_budget_of_nvme_and_hdd_stands_in_the_binding_file_and_the_measure_
     let read = [
         (
             measure,
-            "    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;\n",
+            "    let admits = budget_of(&sized, &workload.kind);\n",
+        ),
+        (
+            measure,
+            "    super::shape::dry_checked(&sized, admits, arena)?;\n",
         ),
         (
             measure,

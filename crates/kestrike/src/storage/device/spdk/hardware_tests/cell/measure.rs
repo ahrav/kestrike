@@ -41,7 +41,7 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{
     Clock, MEASURES, Pinned, Printed, Reading, TAPE, Tools, Unpinned, built, children_awaited,
-    judged, limits_as_errors, sha256_of, taped, threaded, until,
+    judged, limits_as_errors, sha256_of, taped, taped_ahead, threaded, until,
 };
 use crate::native::Environment;
 use crate::storage::test_platform::TestPlatform;
@@ -3044,6 +3044,26 @@ fn budget_of(shape: &Shape, kind: &str) -> usize {
     }
 }
 
+/// The keys of the plan that `workload` sizes `plan` to for the tape of the run's seed. The input check has the pinned tools print that tape as the run has them print it behind the bind, held in a memory file and under the run's limit, and reads the image again behind it. `None` where the image was refused, the tape does not stand or the workload refuses it: the run then meets that refusal behind the bind.
+fn sized_keys(
+    (inputs, tools): (&Inputs, &Result<Tools, String>),
+    (workload, bytes): (&Workload, &[u8]),
+    plan: &Plan,
+    limit_us: u64,
+) -> Option<u64> {
+    let tools = tools.as_ref().ok()?;
+    let mut now = clock_us;
+    let tape = taped_ahead(
+        (inputs, tools),
+        (&workload.kind, &sha256_of(bytes)),
+        (workload.tape_rows(), workload.tape_bytes()),
+        (&mut now, limit_us),
+    );
+    let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
+    let sized = tape.and_then(|tape| workload.sized(plan, &tape));
+    sized.ok().map(|sized| sized.shape.keys)
+}
+
 pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
@@ -3200,6 +3220,12 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
+    // The input check reads the sized plan itself for a run of the cell's own owner that is laid the record the product selects for its kind.
+    let sizing = arena == Arena::Cell
+        && inputs.shape.is_none()
+        && budget.is_none()
+        && plan.shape.record.is_some()
+        && super::shape::sized_ahead(&workload.kind);
     plan.shape.record = budgeted(plan.shape.record.take(), plan.shape.concurrency);
     journal_laid(journal, &mut plan, (&workload.kind, end))?;
     let planned = match (inputs.shape.as_deref(), arena) {
@@ -3210,6 +3236,11 @@ pub(crate) fn checked_over(
         _ => (None, None),
     };
     apart(&mut plan, (gets, fills), &inputs.class, planned)?;
+    if sizing && rated.is_none() {
+        let fills = plan.fills.unwrap_or(plan.shape.concurrency);
+        let record = plan.shape.record.take();
+        plan.shape.record = record.map(|record| record.receiving(fills));
+    }
     fills_held(&plan)?;
     let packets = match bodies {
         arrival::Word::Fragments => arrival::packets(&plan.shape.classes, super::ops::RUN_BYTES),
@@ -3220,7 +3251,8 @@ pub(crate) fn checked_over(
         plan.shape.record = Some(Record::lending(record, plan.shape.concurrency, packets));
     }
     let sized = plan.storing();
-    super::shape::dry_checked(&sized, budget_of(&sized, &workload.kind), arena)?;
+    let admits = budget_of(&sized, &workload.kind);
+    super::shape::dry_checked(&sized, admits, arena)?;
     let arrival = match arena {
         Arena::Cell => {
             let turn = binding::arrival_turn(&workload.kind);
@@ -3235,6 +3267,11 @@ pub(crate) fn checked_over(
         return Err(Reader::refused(variable, word, arrival::HELD));
     }
     let tools = tools_of(&inputs)?;
+    if sizing
+        && let Some(keys) = sized_keys((&inputs, &tools), (&workload, &bytes), &plan, limit_us)
+    {
+        super::shape::sized_checked(&sized, keys, admits, arena)?;
+    }
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
             let read = regular(targets).map_err(|error| unread("TARGETS", targets, &error))?;

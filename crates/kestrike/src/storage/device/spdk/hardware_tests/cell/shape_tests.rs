@@ -1618,3 +1618,310 @@ fn a_slot_of_3_to_10_named_units_on_the_ebs_layout_is_charged_within_main_s_figu
         );
     }
 }
+
+/// The bytes of the tracked workload file of `kind`, and `None` in a tree of the start form, which holds no targets.
+fn tracked(kind: &str) -> Option<Vec<u8>> {
+    committed(kind)?;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = root.join(format!(
+        "verification/measurement/targets/workload-{kind}.json"
+    ));
+    Some(std::fs::read(path).unwrap())
+}
+
+/// The text of a tape of the workload `bytes` for `seed`: each load row fills its key in class 0, the first `fresh` rows of the open section read the next new key each and its other rows key 0, and each row of the saturation reads key 0.
+fn tape_of(bytes: &[u8], seed: u64, fresh: u64) -> String {
+    use std::fmt::Write as _;
+    let workload = Workload::parse(bytes).unwrap();
+    let [population, open, _] = workload.tape_rows();
+    let rate = workload.plan("tape", workload.volume_bytes(), 1).rate;
+    assert!(fresh <= open, "premise: a new key takes an open row");
+    let (kind, digest) = (&workload.kind, sha256_of(bytes));
+    let mut tape = String::new();
+    let header = format!(
+        "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"}}"
+    );
+    writeln!(
+        tape,
+        "{header}\n{{\"section\":\"load\",\"rows\":{population}}}"
+    )
+    .unwrap();
+    for key in 0..population {
+        writeln!(tape, "[null,\"fill\",{key},0,1]").unwrap();
+    }
+    writeln!(
+        tape,
+        "{{\"section\":\"open\",\"rows\":{open},\"rate\":{rate}}}"
+    )
+    .unwrap();
+    for row in 0..open {
+        let due = u128::from(row) * 1_000_000 / u128::from(rate);
+        let key = if row < fresh { population + row } else { 0 };
+        writeln!(tape, "[{due},\"get\",{key},0,1]").unwrap();
+    }
+    writeln!(tape, "{{\"section\":\"saturation\",\"rows\":{population}}}").unwrap();
+    for _ in 0..population {
+        writeln!(tape, "[null,\"get\",0,0,1]").unwrap();
+    }
+    tape
+}
+
+/// The variables of a run of the workload `bytes` at `seed` whose tools are a stand-in that runs `body`, which a case gives as the shell text that prints the tape, and the log of the stand-in's calls.
+fn standing_in(
+    scratch: &Scratch,
+    bytes: &[u8],
+    seed: u64,
+    body: &str,
+) -> (HashMap<String, String>, std::path::PathBuf) {
+    let mut whole = variables_of(scratch);
+    let workload = Workload::parse(bytes).unwrap();
+    std::fs::write(scratch.path().join("workload.json"), bytes).unwrap();
+    let set = |whole: &mut HashMap<String, String>, name: &str, value: String| {
+        whole.insert(format!("KESTRIKE_CELL_{name}"), value);
+    };
+    set(&mut whole, "BYTES", workload.volume_bytes().to_string());
+    set(&mut whole, "SEED", seed.to_string());
+    let top = std::path::PathBuf::from(&whole["KESTRIKE_CELL_TOP"]);
+    std::fs::create_dir_all(top.parent().unwrap()).unwrap();
+    let words = scratch.path().join("words");
+    let logged = super::measure_tests::shell_word(&words);
+    let script = format!("#!/bin/sh\nprintf '%s\\000' \"$#\" \"$@\" >> {logged}\n{body}\n");
+    std::fs::write(&top, script).unwrap();
+    (whole, words)
+}
+
+/// The input check's answer for `whole` with `changes` laid over it.
+fn laid(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+) -> Result<super::measure::Checked, String> {
+    let changed = super::inputs_tests::given(whole, changes);
+    on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+}
+
+/// The new keys that the tape of each seed of the tracked `ebs` workload reads in its open section, as the tree's tools draw them for that file's rate, steady span and miss share. A run's sized plan holds the population and its seed's new keys.
+const FRESH: [(u64, u64); 5] = [
+    (1, 17_860),
+    (2, 18_050),
+    (3, 18_311),
+    (4, 18_014),
+    (5, 17_616),
+];
+
+/// The scratch, the variables and the stand-in's log of a run of the workload `bytes` whose tools print a tape of `fresh` new keys for `seed`.
+fn taped_run(
+    bytes: &[u8],
+    seed: u64,
+    fresh: u64,
+) -> (Scratch, HashMap<String, String>, std::path::PathBuf) {
+    let scratch = Scratch::new();
+    let tape = scratch.path().join("tape");
+    std::fs::write(&tape, tape_of(bytes, seed, fresh)).unwrap();
+    let printed = format!("cat {}", super::measure_tests::shell_word(&tape));
+    let (whole, words) = standing_in(&scratch, bytes, seed, &printed);
+    (scratch, whole, words)
+}
+
+/// The words that the input check hands the tools for the tape of `whole`'s run, once.
+fn asked_once(whole: &HashMap<String, String>, words: &std::path::Path) {
+    let calls = super::measure_tests::invocations(words);
+    let (workload, seed) = (
+        &whole["KESTRIKE_CELL_WORKLOAD"],
+        &whole["KESTRIKE_CELL_SEED"],
+    );
+    let handed = [
+        "measure-tape",
+        "tape",
+        "--workload",
+        workload,
+        "--seed",
+        seed,
+    ];
+    assert_eq!(calls, [handed.map(str::to_owned).to_vec()]);
+}
+
+/// The input check's answer for `shape` at `keys` keys under the attach budget of the kind `ebs`.
+fn checked_at(shape: &Shape, keys: u64) -> Result<(), String> {
+    let budget = super::binding::attach_budget("ebs");
+    dry_checked(
+        &Shape {
+            keys,
+            ..shape.clone()
+        },
+        budget,
+        Arena::Cell,
+    )
+}
+
+/// The line by which the input check turns `shape` away at `sized` keys: the charge at the sized plan, the charge at the shape's own keys and the bytes that the check admits of the attach budget of the kind `ebs`, the budget less a hundredth.
+fn away_at(shape: &Shape, sized: u64) -> String {
+    let budget = super::binding::attach_budget("ebs");
+    let admitted = budget - budget.div_ceil(100);
+    let said = |keys: u64| {
+        let shape = Shape {
+            keys,
+            ..shape.clone()
+        };
+        let units = stop_units(&shape).unwrap();
+        let charge = charged(&shape, Arena::Cell).unwrap();
+        format!(
+            "the warm attach behind a clean stop's checkpoint of {units} units charges {charge} bytes"
+        )
+    };
+    format!(
+        "shape-record: Envelope: at the sized plan's {sized} keys {}, at the population's {} keys {}, and the input check admits {admitted} of the attach budget's {budget}",
+        said(sized),
+        shape.keys,
+        said(shape.keys)
+    )
+}
+
+/// The text of the workload `bytes` with a population of `objects` in the place of the tracked 600,000.
+fn populated(bytes: &[u8], objects: u64) -> String {
+    let text = std::str::from_utf8(bytes).unwrap();
+    let tracked = "\"population_objects\": 600000";
+    assert_eq!(text.matches(tracked).count(), 1, "premise");
+    text.replace(tracked, &format!("\"population_objects\": {objects}"))
+}
+
+/// The input check reads the sized plan of a run of the kind `ebs` that names no shape file from the tape that the tools print for the run's seed. A record that it admits at the population and turns away at the sized plan ends the check there, ahead of the bind, in one line with both charges and the bytes admitted, for the record of no stated rate and for one of stated rates alike. On fewer keys the check admits the same record at both and the run goes on. A check that read the population alone would pass each run on to a bind that the check behind it ends.
+#[test]
+fn a_run_of_the_kind_ebs_that_the_check_turns_away_at_its_sized_plan_ends_the_input_check_with_both_charges()
+ {
+    let Some(bytes) = tracked("ebs") else {
+        return;
+    };
+    let (seed, fresh) = FRESH[0];
+    let four = [("CLASS", "characterization")];
+    let rates = [
+        ("VOLUME_IOPS", "7500"),
+        ("VOLUME_BYTES_PER_SEC", "23855104"),
+    ];
+    let fewer = populated(&bytes, 400_000);
+    let (_few, small, asked) = taped_run(fewer.as_bytes(), seed, fresh);
+    let (_scratch, whole, words) = taped_run(&bytes, seed, fresh);
+    for stated in [&four[..], &rates[..]] {
+        let read = laid(&small, stated).unwrap_or_else(|refused| panic!("{refused}"));
+        let stored = read.plan.storing();
+        assert_eq!(stored.keys, 400_000, "premise");
+        assert_eq!(checked_at(&stored, 400_000 + fresh), Ok(()));
+        let tracked = Shape {
+            keys: 600_000,
+            ..stored
+        };
+        assert_eq!(checked_at(&tracked, 600_000), Ok(()), "premise");
+        let refused = laid(&whole, stated).err();
+        assert_eq!(refused, Some(away_at(&tracked, 600_000 + fresh)));
+    }
+    let calls = super::measure_tests::invocations(&asked);
+    assert_eq!(calls.len(), 2, "one tape for each run on fewer keys");
+    let calls = super::measure_tests::invocations(&words);
+    assert_eq!(calls.len(), 2, "one tape for each run on the tracked keys");
+    std::fs::remove_file(&words).unwrap();
+    assert!(laid(&whole, &four).is_err());
+    asked_once(&whole, &words);
+}
+
+/// The record that the product selects for an `ebs` volume of no stated rate states as many receive buffers as a sealed class holds fills in flight, and the attach asks one more. The command lays that record with a receive buffer for each fill in flight and one more, so a `baseline` run that names no shape file and states no rates passes the input check; it changes no other member, and a class that holds fewer fills keeps the plan's count.
+#[test]
+fn a_baseline_run_of_the_kind_ebs_with_no_rates_holds_a_receive_buffer_for_each_fill_in_flight_and_one_more()
+ {
+    let Some(bytes) = tracked("ebs") else {
+        return;
+    };
+    let product = Record::selected("ebs", None).unwrap().unwrap().values();
+    let (_scratch, whole, _) = taped_run(&bytes, 1, 0);
+    let sealed = [("CLASS", "baseline")];
+    let read = laid(&whole, &sealed).unwrap_or_else(|refused| panic!("{refused}"));
+    let fills = read.plan.fills.unwrap_or(read.plan.shape.concurrency);
+    let values = read.plan.storing().values();
+    assert_eq!((fills, product.write_buffers), (8, Some(8)), "premise");
+    assert_eq!(values.write_buffers, Some(fills + 1));
+    let kept = Values {
+        write_buffers: product.write_buffers,
+        ..values
+    };
+    assert_eq!(kept, product, "no other member of the record changes");
+    let four = laid(&whole, &[("CLASS", "characterization")]).unwrap();
+    assert_eq!(four.plan.fills, Some(4), "premise: the plan's PUTs");
+    let values = four.plan.shape.record.as_ref().unwrap().values();
+    assert_eq!(values, product, "the product's record, whole");
+}
+
+/// A named shape file is laid as the file states it and the input check asks the tools for no tape on its account: it reads such a record at the population alone, as it did, and the check behind the bind reads the sized plan. The same run with no file is turned away in the input check.
+#[test]
+fn a_named_shape_file_is_laid_as_it_is_and_asks_the_tools_for_no_tape() {
+    let Some(bytes) = tracked("ebs") else {
+        return;
+    };
+    let named = r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1}"#;
+    let (seed, fresh) = FRESH[0];
+    let (scratch, whole, words) = taped_run(&bytes, seed, fresh);
+    let file = scratch.path().join("shape.json");
+    std::fs::write(&file, named).unwrap();
+    let read = laid(&whole, &[("SHAPE", file.to_str().unwrap())]).unwrap();
+    assert_eq!(read.plan.shape.record, Some(recorded(named)));
+    assert_eq!(read.shape, Some(recorded(named).json()));
+    assert!(!words.exists(), "a named record asks the tools for no tape");
+    let sized = checked_at(&read.plan.storing(), 600_000 + fresh);
+    assert!(
+        sized.is_err_and(|refused| refused.starts_with("shape-record: Envelope: ")),
+        "premise: the file's record is away at the sized plan"
+    );
+    let own = laid(&whole, &[("CLASS", "characterization")]).err();
+    let own = own.expect("the selected record is away at the sized plan");
+    let sizing = format!(
+        "shape-record: Envelope: at the sized plan's {} keys ",
+        600_000 + fresh
+    );
+    assert!(own.starts_with(&sizing), "{own}");
+}
+
+/// The tape of the input check is held to the checks of the tape behind the bind. Where the tools end above 0, or print a tape of another seed, the input check sizes nothing: it lays the record as the product selects it and reads it at the population, as it did, and the run meets the tape's refusal behind the bind.
+#[test]
+fn a_tape_that_the_tools_refuse_leaves_the_input_check_at_the_population_and_the_record_as_the_product_selects_it()
+ {
+    let Some(bytes) = tracked("ebs") else {
+        return;
+    };
+    let product = Record::selected("ebs", None).unwrap().unwrap().values();
+    let four = [("CLASS", "characterization")];
+    let (seed, fresh) = FRESH[0];
+    let scratch = Scratch::new();
+    let other = scratch.path().join("other");
+    std::fs::write(&other, tape_of(&bytes, seed + 1, fresh)).unwrap();
+    let printed = format!("cat {}", super::measure_tests::shell_word(&other));
+    for body in ["exit 1", printed.as_str()] {
+        let (whole, words) = standing_in(&scratch, &bytes, seed, body);
+        let read = laid(&whole, &four).unwrap_or_else(|refused| panic!("{body}: {refused}"));
+        asked_once(&whole, &words);
+        std::fs::remove_file(&words).unwrap();
+        let record = read.plan.shape.record.as_ref().unwrap();
+        assert_eq!(record.values(), product, "{body}");
+        assert_eq!(checked_at(&read.plan.storing(), 600_000), Ok(()), "{body}");
+    }
+}
+
+/// A run of another kind is laid what it was laid: the record that the product selects for `nvme` and for `hdd`, and none for `io2`. Its input check asks the tools for no tape.
+#[test]
+fn a_run_of_the_kinds_nvme_hdd_and_io2_is_laid_the_record_that_the_product_selects_and_asks_for_no_tape()
+ {
+    for kind in ["nvme", "hdd", "io2"] {
+        let Some(bytes) = tracked(kind) else {
+            return;
+        };
+        let seed = Workload::parse(&bytes).unwrap().seeds[0];
+        let scratch = Scratch::new();
+        let (whole, words) = standing_in(&scratch, &bytes, seed, "exit 1");
+        let read = laid(&whole, &[]).unwrap_or_else(|refused| panic!("{kind}: {refused}"));
+        let selected = Record::selected(kind, None).unwrap();
+        let values = |record: &Record| record.values();
+        assert_eq!(
+            read.plan.shape.record.as_ref().map(values),
+            selected.as_ref().map(values),
+            "{kind}"
+        );
+        assert_eq!(selected.is_some(), kind != "io2", "{kind}");
+        assert!(!words.exists(), "{kind}: no tape is asked for");
+    }
+}

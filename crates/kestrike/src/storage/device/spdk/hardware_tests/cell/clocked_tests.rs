@@ -1046,10 +1046,11 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     std::fs::write(&path, &wide).unwrap();
     let lesser = checked(&[tuning]).unwrap().plan;
     assert_eq!((lesser.shape.concurrency, lesser.fills), (reads, Some(puts)));
-    let sealed = refusal(&[("CLASS", "baseline")]);
-    assert!(
-        sealed.ends_with("ReceiveBuffersBelowFills"),
-        "a sealed class keeps the file's count, which the plan's write buffers do not hold: {sealed}"
+    let sealed = checked(&[("CLASS", "baseline")]).unwrap().plan;
+    assert_eq!(
+        (sealed.fills, sealed.shape.values().write_buffers),
+        (None, Some(reads + 1)),
+        "a sealed class keeps the file's count, and the record of no rate holds a receive buffer for each of those fills and one more"
     );
 
     use super::measure::fills_of;

@@ -412,6 +412,19 @@ impl Record {
         self.budget
     }
 
+    /// The record with a receive buffer for each of `fills` fills in flight and one more, where the host's plan states fewer: the attach asks that many of the receive pool. A record whose receive pool no plan states is returned as it is.
+    pub(crate) fn receiving(&self, fills: u32) -> Self {
+        let least = fills.saturating_add(1);
+        let values = Values {
+            write_buffers: self.values.write_buffers.map(|held| held.max(least)),
+            ..self.values
+        };
+        Self {
+            values,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn hitting(&self, gets: u32) -> Self {
         let values = Values {
             gets: Some(gets),
@@ -764,25 +777,71 @@ pub(crate) fn charged(shape: &Shape, arena: Arena) -> Result<usize, String> {
     charged.map_err(|error| variant(&error))
 }
 
+/// The charge that the input check reads for `shape` and the bytes that it admits of an attach budget of `budget` bytes: the budget less a hundredth, rounded up.
+fn weighed_under(shape: &Shape, budget: usize, arena: Arena) -> Result<(usize, usize), String> {
+    let charge = weighed(shape, arena)?;
+    let admitted = budget - budget.div_ceil(100);
+    Ok((charge, admitted))
+}
+
+/// The attach that the input check charges `shape` with and its charge of `charge` bytes, in the words of a refusal.
+fn charge_said(shape: &Shape, charge: usize) -> String {
+    let warm = shape.guard().ok().flatten().and(stop_units(shape).ok());
+    let attach = warm.map_or_else(
+        || "the cold attach".to_owned(),
+        |units| format!("the warm attach behind a clean stop's checkpoint of {units} units"),
+    );
+    format!("{attach} charges {charge} bytes")
+}
+
 /// Admission requires the charge returned by `weighed` to be at most `budget - budget.div_ceil(100)` bytes.
 ///
 /// # Errors
 ///
 /// Every error starts with `REFUSED`.
 pub(crate) fn dry_checked(shape: &Shape, budget: usize, arena: Arena) -> Result<(), String> {
-    let charge = weighed(shape, arena)?;
-    let admitted = budget - budget.div_ceil(100);
+    let (charge, admitted) = weighed_under(shape, budget, arena)?;
     let Err(over) = EngineBudget::new(admitted).charge(charge) else {
         return Ok(());
     };
     let code = variant(&AttachError::Envelope(over));
-    let warm = shape.guard().ok().flatten().and(stop_units(shape).ok());
-    let attach = warm.map_or_else(
-        || "the cold attach".to_owned(),
-        |units| format!("the warm attach behind a clean stop's checkpoint of {units} units"),
-    );
+    let charged = charge_said(shape, charge);
     Err(format!(
-        "{REFUSED}: {code}: {attach} charges {charge} bytes, and the input check admits {admitted} of the attach budget's {budget}"
+        "{REFUSED}: {code}: {charged}, and the input check admits {admitted} of the attach budget's {budget}"
+    ))
+}
+
+/// Whether the input check of the measure command reads the sized plan of a run of `kind` itself, from the tape that the pinned tools print for the run's seed, where the run names no shape file. On the kind's tracked workload the sized plan charges each record that the product selects above what the check admits of the kind's attach budget, and a run that learns it behind the bind has bound its device for nothing.
+pub(crate) fn sized_ahead(kind: &str) -> bool {
+    kind == "ebs"
+}
+
+/// `sized_checked` applies the checks of [`dry_checked`] to `shape` at `sized` keys, the keys of the run's sized plan, which the check behind the bind reads again.
+///
+/// # Errors
+///
+/// Every error starts with `REFUSED`. A charge above the bytes admitted is refused in one line that states the charge at the sized plan, the charge at the shape's own keys, which are the workload's population, and the bytes admitted of the budget.
+pub(crate) fn sized_checked(
+    shape: &Shape,
+    sized: u64,
+    budget: usize,
+    arena: Arena,
+) -> Result<(), String> {
+    let grown = Shape {
+        keys: sized,
+        ..shape.clone()
+    };
+    let (most, admitted) = weighed_under(&grown, budget, arena)?;
+    let Err(over) = EngineBudget::new(admitted).charge(most) else {
+        return Ok(());
+    };
+    let code = variant(&AttachError::Envelope(over));
+    let least = weighed(shape, arena)?;
+    Err(format!(
+        "{REFUSED}: {code}: at the sized plan's {sized} keys {}, at the population's {} keys {}, and the input check admits {admitted} of the attach budget's {budget}",
+        charge_said(&grown, most),
+        shape.keys,
+        charge_said(shape, least)
     ))
 }
 

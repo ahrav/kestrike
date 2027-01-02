@@ -108,7 +108,7 @@ fn on_cpus_below<T: Send>(bound: usize, run: impl FnOnce() -> T + Send) -> Resul
 fn the_cases_that_expect_a_variable_s_refusal_run_the_input_check_on_the_low_cpus() {
     let sources = [
         ("inputs_tests.rs", include_str!("inputs_tests.rs"), 2),
-        ("shape_tests.rs", include_str!("shape_tests.rs"), 8),
+        ("shape_tests.rs", include_str!("shape_tests.rs"), 9),
     ];
     for (file, source, calls) in sources {
         let calls_it = |line: &&str| line.replace("dry_checked(&", "").contains("cell_checked(&");

@@ -769,7 +769,7 @@ pub(crate) fn tool(
     (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
     let run: Clock<'_> = (&mut *clock, limit_us);
-    let (code, stage) = captured((inputs, tools), words, (name, budget), run)?;
+    let (code, stage) = captured((inputs, tools), words, (name, budget), run, Held::State)?;
     read_back(&stage, (name, budget), (clock, limit_us)).map(|text| (code, text))
 }
 
@@ -819,6 +819,15 @@ fn cloexec_above_stderr() -> io::Result<()> {
     }
 }
 
+/// Where [`captured`] holds a tool's standard output until the tool has exited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// A file of the state directory whose name is removed ahead of the tool's start.
+    State,
+    /// A memory file. The input check starts a tool ahead of the state directory's creation.
+    Memory,
+}
+
 /// `captured` attempts to spawn the child after reader startup succeeds. On either spawn outcome, `captured` drops the `Command` to close its copy of the stdout pipe writer.
 ///
 /// Under the spawn guard, `captured` propagates a marking error before spawning. On successful exec, the kernel closes inherited descriptors above stderr that still carry the close-on-exec mark.
@@ -827,25 +836,32 @@ fn captured(
     words: &[&OsStr],
     (name, budget): (&str, u64),
     (clock, limit_us): Clock<'_>,
+    held: Held,
 ) -> Result<(i32, File), String> {
     let first = clock();
     if !first.is_some_and(|now| now < limit_us) {
         return Err(format!("{name}: the limit passed ahead of its start"));
     }
     let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
-    let staged = inputs.state.join(format!(
-        ".{name}.{}.{}.out",
-        std::process::id(),
-        first.unwrap_or(0)
-    ));
-    let mut stage = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged)
-        .map_err(failed)?;
-    fs::remove_file(&staged).map_err(failed)?;
+    let named = || {
+        let staged = inputs.state.join(format!(
+            ".{name}.{}.{}.out",
+            std::process::id(),
+            first.unwrap_or(0)
+        ));
+        let stage = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staged)?;
+        fs::remove_file(&staged).map(|()| stage)
+    };
+    let mut stage = match held {
+        Held::State => named(),
+        Held::Memory => anonymous(libc::MFD_CLOEXEC),
+    }
+    .map_err(failed)?;
     let mut staging = stage.try_clone().map_err(failed)?;
     let ended = piped().map_err(failed).and_then(|(mut pipe, out)| {
         let mut left = budget;
@@ -915,10 +931,30 @@ pub(crate) fn parsed(
 }
 
 pub(crate) fn taped(
+    run: (&Inputs, &Tools),
+    workload: (&str, &str),
+    rows: ([u64; 3], u64),
+    clock: Clock<'_>,
+) -> Result<Tape, String> {
+    taped_held(run, workload, rows, clock, Held::State)
+}
+
+/// [`taped`] for the input check, which runs ahead of the state directory's creation: the tool's output is held in a memory file, and every check of the tape is [`taped`]'s.
+pub(crate) fn taped_ahead(
+    run: (&Inputs, &Tools),
+    workload: (&str, &str),
+    rows: ([u64; 3], u64),
+    clock: Clock<'_>,
+) -> Result<Tape, String> {
+    taped_held(run, workload, rows, clock, Held::Memory)
+}
+
+fn taped_held(
     (inputs, tools): (&Inputs, &Tools),
     (kind, workload_sha256): (&str, &str),
     (rows, budget): ([u64; 3], u64),
     (clock, limit_us): Clock<'_>,
+    held: Held,
 ) -> Result<Tape, String> {
     let tool = match inputs.composed {
         true => "measure-composed",
@@ -934,7 +970,7 @@ pub(crate) fn taped(
         seed.as_ref(),
     ];
     let capture: Clock<'_> = (&mut *clock, limit_us);
-    let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), capture)?;
+    let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), capture, held)?;
     if code != 0 {
         return Err(format!("{tool} exited {code}"));
     }
