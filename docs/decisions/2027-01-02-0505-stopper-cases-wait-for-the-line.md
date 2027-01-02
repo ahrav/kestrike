@@ -43,6 +43,12 @@ use it:
 - `a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired`,
   with two lines.
 
+<!-- figures: bound -->
+The case of two lines has a stop wait of 4 s where it had 1,200 ms. The
+stopper's thread sits in the held call and sends no SIGTERM from there,
+so the second SIGTERM has to go ahead of SIGKILL. No assertion and no
+sentence of the case rests on the length of that wait.
+
 **The command sends by what it sees.** The command of the case of four
 deliveries sends one signal, waits until `terms` holds one more whole
 line, and sends the next. Its shell reads the file behind its own trap,
@@ -82,10 +88,10 @@ places, fewer than before:
   and the case reads a member of the group that runs on.
 - The hold ends after 20 s. A stand-in whose trap has written no line by
   then is killed, and the case reads a line too few.
-- In the case of two lines a right stopper has that case's stop wait for
-  the first line, the record of the signal and one look. The stopper's
-  thread sits in the held call, so a second SIGTERM that has not gone
-  when SIGKILL is due never goes.
+- In the case of two lines a right stopper has 4 s for the first line,
+  the record of the signal and one look. The stopper's thread sits in the
+  held call, so a second SIGTERM that has not gone when SIGKILL is due
+  never goes.
 - In the case of four deliveries the four signals and their four lines
   have to fit into the stop wait of 4 s, and the run has to end within
   1.5 s behind the instant SIGKILL is due.

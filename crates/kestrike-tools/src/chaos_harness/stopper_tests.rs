@@ -669,7 +669,9 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
 }
 
 /// The command's fork counts against the run's deadline. The case runs in a process of its
-/// own, where a fork copies that process's page tables alone.
+/// own, where a fork copies that process's page tables alone. The stopper's thread sends no
+/// SIGTERM while its SIGKILL is held, so the stop wait of 4 s has to hold the first line, the
+/// record of the signal and the stopper's next look.
 #[test]
 fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired() {
     let name = "a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired";
@@ -678,7 +680,7 @@ fn a_signal_behind_the_deadline_is_the_runs_reason_and_leaves_the_deadline_fired
     }
     let bench = Bench::new(SLEEPER);
     let interrupt = Interrupt::new();
-    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_millis(1200));
+    let mut stopper = Stopper::within(&interrupt, &seconds(1), Duration::from_secs(4));
     sigkill_waits(&bench, 2);
     let exit = std::thread::scope(|scope| {
         scope.spawn(|| {
