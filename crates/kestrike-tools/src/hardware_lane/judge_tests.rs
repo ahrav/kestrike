@@ -4290,6 +4290,17 @@ fn a_log_is_held_to_every_case_a_peer_records() {
         end.insert("host", Value::String(Text::from("node.recorded")));
         end.insert("monotonic_ns", Value::Integer(reading.into()));
     }
+    // The client's events hold the ordinals 3 to 8, so the owner's second case stands behind
+    // them, at 9 and 10: one log gives no two events one ordinal.
+    let Value::Object(behind) = &mut cases_mut(&mut owner)[1] else {
+        panic!("a recorded case is an object")
+    };
+    for (key, ordinal) in [("start", 9_u64), ("end", 10)] {
+        let Some(Value::Object(event)) = behind.get_mut(key) else {
+            panic!("the owner's second case records its {key}")
+        };
+        event.insert("ordinal", Value::Integer(ordinal.into()));
+    }
     let stopped = object(member(object(&owner), "hardware"));
     let episode = string(member(stopped, "episode"));
     let profile = Value::String(Text::from(string(member(stopped, "profile"))));
@@ -5086,6 +5097,83 @@ fn the_end_event_behind_a_role_s_last_case_names_that_case_s_exit_event() {
         .expect("the end line");
     fs::write(&log, format!("{exits}{null}\n")).expect("the log is written");
     assert_eq!(judged(&args), unnamed(&at), "no ordinal and a null link");
+}
+
+/// The observer numbers each event it appends with an integer of its own, and the order judge
+/// orders the events a receipt records by those numbers. The stopped owner's receipt records
+/// two cases, a start event and an exit event each, at the ordinals 1 to 4, and credits beside
+/// the log its run left. Each row changes one ordinal in the receipt and in the log alike, so
+/// that the log holds every event the receipt records, each line in its place: the first
+/// case's exit event with no ordinal, with the float 2.0 and with the text `2`, its start
+/// event with `true`, which Python's `==` takes for the 1 it stood at, and the second case's
+/// start event with the 2 of the exit event ahead of it. The judge refuses each by the event:
+/// the first four hold no integer, and the last stands behind another event of its ordinal.
+/// A judge that passes over an ordinal that is no integer credits the first four, and one that
+/// asks only that no ordinal falls credits the last.
+#[test]
+fn a_recorded_event_holds_an_integer_ordinal_that_no_other_recorded_event_holds() {
+    let whole = ended(receipt("stopped-owner"));
+    let section = object(member(object(&whole), "hardware"));
+    let episode = string(member(section, "episode"));
+    let ids: Vec<&str> = array(member(section, "cases"))
+        .iter()
+        .map(|case| string(member(object(case), "id")))
+        .collect();
+    let judged = |args: &[OsString]| {
+        let judged = run_judge(args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let unnumbered = |words: &str, case: &str| {
+        stopped_refused(&format!(
+            "{words} the receipt of role owner records for {case} holds no integer as its ordinal"
+        ))
+    };
+    let rows = [
+        ("no ordinal", 0, "end", None, "the exit event"),
+        ("a float", 0, "end", Some("2.0"), "the exit event"),
+        ("a text", 0, "end", Some(r#""2""#), "the exit event"),
+        ("true for 1", 0, "start", Some("true"), "the start event"),
+        ("the ordinal of the event ahead", 1, "start", Some("2"), ""),
+    ];
+    for (what, at, key, ordinal, words) in rows {
+        let mut written = Written::new();
+        let args = stopped_args(&mut written, &whole);
+        let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+        assert_eq!(judged(&args), credited, "the run as it was left");
+        let run = resolved(&written.scratch.0);
+        let log = run.join(format!("../observer/{episode}.jsonl"));
+        let mut changed = whole.clone();
+        let Value::Object(case) = &mut cases_mut(&mut changed)[at] else {
+            panic!("a recorded case is an object")
+        };
+        let Some(Value::Object(event)) = case.get_mut(key) else {
+            panic!("the case records its {key}")
+        };
+        let before = json::line_sorted(&Value::Object(event.clone()));
+        match ordinal {
+            Some(ordinal) => event.insert("ordinal", parsed(ordinal)),
+            None => {
+                event.remove("ordinal");
+            }
+        }
+        let after = json::line_sorted(&Value::Object(event.clone()));
+        let events = planted_log(&log);
+        let told = events.replacen(&before, &after, 1);
+        assert_ne!(told, events, "the log holds the event: {what}");
+        fs::write(&log, told).expect("the log is written");
+        fs::write(run.join("owner.json"), json::text(&changed)).expect("the receipt is written");
+        let refused = match words {
+            "" => stopped_refused(&format!(
+                "the observer's log {} holds the events the receipts record in another order \
+                 than their ordinals: the start event of role owner for {} stands behind \
+                 another event of its ordinal",
+                shown(&log),
+                ids[at]
+            )),
+            words => unnumbered(words, ids[at]),
+        };
+        assert_eq!(judged(&args), refused, "{what}");
+    }
 }
 
 /// Two attempts of the stopped owner stand in one log under one episode, the second ten

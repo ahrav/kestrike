@@ -811,11 +811,14 @@ impl Judgment {
     /// 7. An event that a recorded case of any such receipt holds and that the log does not hold,
     ///    equal in every member: its acknowledgement and its start event, where it records one,
     ///    and each event of its entry that the order judge reads. Or, where the log holds each
-    ///    of them and each recorded exit event, a recorded event that stands in the log behind
-    ///    one of a higher ordinal, each by the first line that holds it and among those whose
-    ///    `ordinal` is an integer: the order judge orders the recorded events by their ordinals,
-    ///    and the observer numbers an event as it appends it, so a log that holds two of them
-    ///    in the other order was not written by the run the receipts record. A receipt judged
+    ///    of them and each recorded exit event, a recorded event whose `ordinal` is no
+    ///    integer, an absent one and a boolean among them, or one that stands in the log
+    ///    behind a recorded event of a higher ordinal or of its own ordinal, each by the first
+    ///    line that holds it: the order judge orders the recorded events by their ordinals,
+    ///    and the observer numbers an event as it appends it, each with an integer of its own,
+    ///    so a log that holds two of them
+    ///    in the other order, or under one ordinal, was not written by the run the receipts
+    ///    record. Two recorded events that one line holds are one event. A receipt judged
     ///    alone is held to this check over the events it records itself.
     ///
     /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
@@ -890,12 +893,34 @@ impl Judgment {
                 }
             }
             placed.sort_by_key(|(at, ..)| *at);
-            let mut before = None;
-            for (_, role, case, words, ordinal) in placed {
+            let mut before: Option<(usize, &Value)> = None;
+            for (at, role, case, words, ordinal) in placed {
+                // The observer numbers each event it appends with an integer, so a recorded
+                // event that holds another value there, a boolean among them, has no place in
+                // the order of one log.
                 if !matches!(ordinal, Value::Integer(_)) {
-                    continue;
+                    return Some(text!(
+                        words,
+                        " the receipt of role ",
+                        role,
+                        " records for ",
+                        case.id,
+                        " holds no integer as its ordinal"
+                    ));
                 }
-                if before.is_some_and(|before| less(ordinal, before) == Some(true)) {
+                // Two recorded events that one line holds are one event. Behind another line
+                // the ordinal rises: the observer gives no two events of a log one number.
+                let said = match before {
+                    Some((place, _)) if place == at => None,
+                    Some((_, higher)) if less(ordinal, higher) == Some(true) => {
+                        Some(" stands behind an event of a higher ordinal")
+                    }
+                    Some((_, same)) if equal(ordinal, same) => {
+                        Some(" stands behind another event of its ordinal")
+                    }
+                    _ => None,
+                };
+                if let Some(said) = said {
                     return Some(text!(
                         "the observer's log ",
                         log,
@@ -906,10 +931,10 @@ impl Judgment {
                         role,
                         " for ",
                         case.id,
-                        " stands behind an event of a higher ordinal"
+                        said
                     ));
                 }
-                before = Some(ordinal);
+                before = Some((at, ordinal));
             }
             None
         };
