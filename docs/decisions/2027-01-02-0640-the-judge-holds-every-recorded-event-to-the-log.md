@@ -1,0 +1,91 @@
+# 2027-01-02. The hardware lane's judge holds every event a receipt records to the observer's log, for a case that releases nothing as for a release
+
+The judge's reads of a run's files
+(`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold each
+event that a receipt copies from the observer's log to that log, whatever
+its case declares:
+
+- Each event of an entry that the order judge reads, an item of
+  `observed`, the `killed` and the `ready`, is of the kind of its place
+  and names the case, and stands in the log, equal in every member and
+  with each number of the log's type, between the case's start event and
+  its exit event.
+- A kill is recorded only in a role for which the manifest declares
+  `kill`. Where its run left a word, in the file `invocation` of the
+  receipt's directory or in the member `invocation` of the case's start
+  event, its kill or its exit event, each of the three events holds the
+  word of that directory.
+- Where a receipt's own files leave no defect, the log beside it holds
+  every event the receipt records, its acknowledgement, its start event
+  and its exit event among them, each under an integer ordinal that no
+  other recorded event holds, and holds them in the order of those
+  ordinals.
+- Where two receipts or more are judged, each log holds as well no
+  acknowledgement of a recorded case and no `end` event of a judged role
+  but the recorded one, and holds each judged role's `end` event behind
+  the exit event that role's receipt records last.
+- The exit event of a case that records a mappings digest holds the
+  outcome of the lane's read behind the case; a null under the name of
+  the lane's word is no outcome.
+
+This replaces four statements of the entry of 2027-01-01 that opens "The
+hardware lane's judge credits a release only to the run whose word its
+directory holds". That entry keeps its words.
+
+- "A case that is no release is judged as before." Such a case is now
+  held to the log as the list above states.
+- Among the alternatives not chosen, "holding every event the order
+  judge reads to the log, which a landed case forbids for a case that
+  releases nothing". It is chosen. The case that forbade it,
+  `a_case_that_releases_nothing_keeps_its_credit_over_a_log_with_no_observation`
+  of `crates/kestrike-tools/tests/hardware_run/run_files.rs`, required
+  credit over a log with no observation. It now stands there as
+  `a_case_that_releases_nothing_earns_no_credit_over_a_log_with_no_observation`
+  and requires the refusal.
+- Among the limits, "An event planted in another case's entry of the
+  same role can still meet a chain that the log's events do not; the
+  reads hold the release's own entry." Every entry's events are held to
+  their own case's name and run.
+- "among the checks the reads make of one receipt's files a defect of
+  the three is reported last, after the role's end." The three checks
+  of a release are reported after the role's end, and the defects of
+  the entry's events that the order judge reads stand behind them.
+
+Reason: the pass orders a receipt's own copies of its events by their
+ordinals, and matches an acknowledgement with a readiness, from the
+receipt alone. While the reads held a release's two observations to the
+log and no other event, a receipt credited with an observation that no
+log held, with an event of another kind or case in a place of its entry,
+with a kill of another run, with `true` for an ordinal, which the order
+judge reads as 1, under a chain that its log's lines contradict, and
+beside a peer's log that held no `end` event of its role. Each needed
+one file of a run changed behind the run.
+
+What a user of the lane reads differently:
+
+- A receipt is credited only beside a log that holds every event it
+  records. A log that lacks one of them, or holds two of them under one
+  ordinal or in another order than their ordinals, earns no credit, and
+  neither does a copy of the log that lacks a peer's `end` event.
+- A recorded kill of a run that left a word is credited only with that
+  word in the case's start event, its kill and its exit event.
+- A receipt of a lane that wrote no outcome into its exit events, and
+  that records a mappings digest, earns no credit.
+
+Not chosen: refusing a kill whose run left no word, as a release with
+no word is refused. The recorded receipts of a killed role that the
+judge's cases replay are of a lane that wrote no word, and no member of
+a receipt that the judge reads says which lane wrote it: the envelope's
+version did not change with the word, and the members that a later lane
+added to its events came ahead of it. Holding the `observe: ` lines of
+a case that releases nothing to the log's observations, as a release's
+two lines are held, is not part of this decision.
+
+Limits: a writer who takes the word out of the directory and out of the
+three events of a kill is judged as a lane that wrote none. A writer
+who changes the log consistently with the receipt, and the word in the
+receipt's directory with both, can pass. The launch judgment and every
+other caller of the pass that reads no file of a run take the entry's
+events as the receipt gives them. No hardware case ran: the cases drive
+the lane's own writer over a stand-in test executable, or lay the files
+of a recorded run.
