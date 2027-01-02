@@ -4693,14 +4693,32 @@ start, first sets the three signals to ignored, so a second signal
 leaves the exit trap whole. One limit stands: where errexit ends the script while the answer's
 directory stands, a signal that Bash reads behind that decision and ahead of the exit trap's first
 command runs its trap inside the exit trap, the trap ends the script there with the signal's code,
-and the answer's directory stays. The script builds `campaign-supervisor` with `CARGO_TARGET_DIR` and
-`CARGO_BUILD_BUILD_DIR` at `target/reach-measure` of the checkout it measures, so the program that
-it starts for the archive and for each freeze is the one that build left: no other checkout builds
-into that directory, as one can into a target directory that the environment names, where its build
-would replace the program behind the script's build. The directory stays behind the run, as the
-launcher's `target/tools` does. The first measurement of a checkout compiles the supervisor there,
-and a later one finds it built. Two checkouts that share one `target` through a link share this
-directory too, and the script does not see that. The answer of
+and the answer's directory stays. The script builds `campaign-supervisor` from the checkout it measures
+as the working directory, with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the name
+`target/reach-measure` below it, and starts, for the archive and for each freeze, the program that
+stands there behind that build. A target directory that the environment names can be another
+checkout's as well, whose build would replace the program behind the script's build; into this
+directory the build of another checkout writes only through the link named below. Cargo gets a name
+below its working directory,
+so no part of the checkout's path is read as a template of the build directory. Where `STATE` or
+`SCRATCH`, as the operand is spelled behind the working directory's name, is that directory or lies
+below it, the script ends ahead of the build with exit 2 and `measure.sh: STATE and SCRATCH must
+stand outside target/reach-measure of the checkout, where the script builds the supervisor`; a
+spelling that reaches the directory through a link, a `.` or a `..` is not seen. The script does not
+compare `STATE` with `SCRATCH`: where both name one directory, it ends with the status of the
+second `mkdir`, behind the build, and the directory stays. The directory of the build stays
+behind the run, as the
+launcher's `target/tools` does, and behind a build that failed or was stopped. The first measurement
+of a checkout compiles the supervisor there,
+and a later one finds it built. Three limits stand. Two measurements of one checkout at one time
+build into the one directory, and the later build replaces the program of the earlier; the script
+measures a clean tree at one commit, so both build the same sources, each under its own environment.
+Two checkouts that share one `target` through a link share this
+directory too, and the script does not see that. And the script's other builds keep the directories
+that the environment names: `sites`, `compare` and the last `measure` start the crate of
+`verification/reach/tool` through `cargo run`, and the archive's build of the worker gets a target
+directory below `SCRATCH` and no build directory, so a program that another checkout built can stand
+behind those starts. The answer of
 `campaign-executable` goes to a file in a directory that `mktemp` makes with mode 0700 under `TMPDIR`,
 ahead of `STATE` and `SCRATCH`. `mktemp` runs with the three signals ignored, so a signal to the
 script's group leaves it to print the name of the directory it made, which the exit trap then
@@ -4724,14 +4742,41 @@ line, and prints the one executable a `compiler-artifact` message names for the 
 exits 1 where a line is no JSON object or the messages name none or several. `reach-measure batches`
 judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
 clean tree and the flags `FLAGS`. The run's record states `RESTARTS` as the setting of each profile
-of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. Each of those
-settings is one or more counts `key=value` with a comma between them. Where such a name is a
-profile of `PROFILES`, the tool holds each of its counts to the line `key = value` of
-`SCRATCH/manifests/<name>.manifest`, the manifest that the pool handed that profile's batches: a
+of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. NOT KEPT:
+with `RECOVERY` as `recover cluster-long`, the record states `LONG` for `cluster-long` and compares
+that profile's manifest with `LONG` alone
+(`tools::reach_measure::tests::a_name_of_recovery_that_is_the_long_profile_takes_the_long_operand_alone`).
+Each of those
+settings is one or more counts `key=value` with a comma between them. Two comparisons hold the
+counts of such a name that is among the names of `PROFILES`, whether or not `LAST` and `WIDTH` give
+it a batch. The tool compares each of its counts with the line `key = value` of
+`SCRATCH/manifests/<name>.manifest` as that file stands behind the last batch, and reads each
+manifest once: a
 manifest that states another value for a key, or none, ends the tool behind the last batch with
-exit 2 and `measure.sh: the sweep <name> ran under <key> = <value> where the run states
+exit 2 and `measure.sh: the manifest of the sweep <name> states <key> = <value> where the run states
 <key>=<value> (<manifest>)`, with `no <key>` for a key that the manifest lacks, and no file
-written. For each
+written. A line feed in the spelling of `SCRATCH` stands in that line as it is, so the line is then
+two. And the tool compares each count that the worker prints for a root, `turns`, `same_time` and
+`no_progress`, with the line `declared_<key>` in the block of each root of each of the name's
+batches, which the worker prints from the manifest it ran the root under: of the script's counts,
+`turns` of `cluster-long` and `same_time` of `cluster-extent`. A root that states another value, or
+none, ends the tool with exit 2 and `measure.sh: the batch <profile> <first>: root <root> declares
+<key> = <value> where the run states <key>=<value>`, with `no <key>` for a block without the line,
+and a second such line in one block ends it as a second `code` does. What the two comparisons do
+not see: the script's other counts, `restarts` of a recovery sweep and `records` and `bytes` of
+`cluster-long`, are compared with the file that stands at that path behind the batches and with no
+line of a root, so a batch that ran from another manifest with another value of one of them, or a
+file that was another one while the batches ran, passes;
+the script's pool hands each batch the file at that path. The tool reads a manifest and a batch's
+output whole, with no bound on their length, and through a link; both stand in `SCRATCH`, which the
+script makes with mode 0700. A name of `RECOVERY`, `cluster-long` or
+`cluster-extent` outside `PROFILES` has its count in the record as the operand states it, compared
+with nothing. The script's names of `RECOVERY` are among its `PROFILES`, and it reaches that for
+`cluster-long` or `cluster-extent` only where the worker
+lists the profile in another class than `live` or `recovery`: the supervisor refuses the freeze of a
+profile that the listing lacks, and the script takes the profiles of those two classes as
+`PROFILES`. The worker's catalog lists both as live
+(`crates/kestrike/src/net/world_tests/catalog.rs`). For each
 profile of `PROFILES` and each batch of `WIDTH` roots up to `LAST`, it requires exactly one nonempty
 profile file `<profile>-<first>-<id>.profraw` under `SCRATCH/prof`, the batch's roots and
 no other among the blocks an `end:` line closes in `SCRATCH/out/<profile>-<first>.out`, each of `code`,
@@ -4743,22 +4788,31 @@ open at the end of the output is refused. A batch that fails one of these
 ends the tool with exit 2 and `measure.sh: <reason>` on standard error, and no file written. Behind the
 last batch it writes `SCRATCH/run.json`, the run's record on one line, `SCRATCH/merge.list`, the profile
 files one a line, and `SCRATCH/violations.txt`, one line for each root whose terminal opens with
-`complete violation`, and prints `<profile>: <passes> of <last> roots pass` for each profile. It exits 1
+`complete violation`, and prints `<profile>: <passes> of <last> roots pass` for each profile. The tool
+writes the three files one after the other and removes none: a
+write that fails, or an end between two of them, leaves the files written ahead of it, and where
+`SCRATCH` holds the three files of an earlier start of the tool, they stand
+behind a start that is refused. The script hands the tool a `SCRATCH` that it made new, and reads
+the files behind the tool's exit 0 alone. It exits 1
 with `reach-measure: <reason>` where the inline program ended in a traceback, and 2 with the usage for
 a command line of another form. The case
 `tools::reach_measure::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
 both words with 91 rows recorded from the script's two inline programs, and the cases of
 `verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
-starts this checkout's. Four differences stand: a last root or a width outside 64 bits is refused; a
-profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob; the
+starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
+profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob. NOT
+KEPT: on the recorded row `batches: a recovery profile and the long profile share a name`, whose
+operands state `restarts=7` for `upload` and whose manifest of `upload` states no `restarts`, the
+program ended with 0 and left three files, and the tool ends with exit 2 and leaves none
+(`tools::reach_measure::tests::the_recorded_row_of_a_recovery_sweep_without_its_count_ends_with_2_and_no_file`).
+The
 record holds a member for `cluster-extent`, the operand `EXTENT`, which the program did not take and
-which the replay takes out of each record ahead of its comparison; and the tool refuses a run whose
-profile ran under another count than the run states, where the program copied the operand and read
-no count from a manifest, so the replay states the count in the manifest of the one row whose
-recovery profile has batches. For a name that had no batch, one of `RECOVERY`, `cluster-long` or
-`cluster-extent` outside `PROFILES`, the count in the record is the operand as stated, held against
-nothing, and the script reaches that in no run: its recovery names come from the listing that gives
-its profiles, and the supervisor refuses the freeze of a profile that the listing lacks.
+which the replay takes out of each record ahead of its comparison. The program copied the operands
+into the record and read no count from a manifest or from a root, and the tool makes the two
+comparisons above; in the replay that one row's program is compared with the tool over the row's
+files with the count stated in the manifest.
+[The decision of 2027-01-02](../decisions/2027-01-02-0830-reach-measure-ends-a-run-whose-counts-differ.md)
+records what the tool turns away and why.
 
 ### The GenMC recipe's record
 
