@@ -178,6 +178,19 @@ fn run_root(shape: &'static Shape, root: u64) -> super::Ran {
     run_for(shape, root, RAISED.total, &mut ())
 }
 
+/// The outcome of the terminal that a cluster bundle's judge gives `ran`,
+/// or `None` where the judge ends the run as infrastructure. A case that
+/// selects a run by its end, or holds a run to its end, reads this beside
+/// the run's first failure: the judge ends a run with a defect as
+/// infrastructure whatever failure it recorded, and a run with a failed
+/// audit as a violation though its first failure names none.
+fn ended_as(ran: &super::Ran) -> Option<Outcome> {
+    match ran.judged() {
+        Terminal::Complete { outcome, .. } => Some(outcome),
+        Terminal::Infrastructure(_) => None,
+    }
+}
+
 /// `first_root` returns the smallest root in `1..=last` for which `holds`
 /// yields `Some(value)`, paired with `value`. It panics with a message
 /// containing `premise` when the search exhausts `1..=last`.
@@ -4725,12 +4738,15 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
 /// names the rule. The control holds its own premise: the same root's run
 /// without the plant passes, with no failure and a terminal that counts,
 /// so the planted run's failure is the plant's. A root whose plain run
-/// failed would end the case on that premise, under words that the
-/// expected panic does not match. The control holds the failure's class
-/// too: a first
-/// failure that carries the rule's text under another class than a
-/// violation of the history ends the case with no match of the expected
-/// panic.
+/// failed ends the case on that premise, under fixed words that hold the
+/// text of no rule and nothing of the failure: a plain run that itself
+/// breaks the routing rule, as under a driver that sends key 0 to the
+/// wrong owner with no plant, would else print that rule into the
+/// premise's panic, and the expected panic would match it. The rule's
+/// text reaches the case's panic from the planted run alone, behind two
+/// more holds of that run under fixed words: the end that a bundle's
+/// judge gives it is a violation, and its first failure is a violation of
+/// the history.
 #[test]
 #[should_panic(expected = "a key was served from an owner its routing contract does not name")]
 fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_broad_run() {
@@ -4742,11 +4758,17 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
     let plain = run_root(&PROFILES[0], 3);
     assert!(
         plain.failure.is_none() && plain.judged().counts(),
-        "the premise: the broad profile's run at root 3 passes without the plant, and it ended {:?} under {:?}",
+        "the premise: the broad profile's run at root 3 passes without the plant, and it ended {:?}, with a first failure: {}",
         plain.judged(),
-        plain.failure
+        plain.failure.is_some()
     );
-    let failure = run_root(&MISROUTED, 3).failure;
+    let planted = run_root(&MISROUTED, 3);
+    assert_eq!(
+        ended_as(&planted),
+        Some(Outcome::Violation),
+        "the planted run ends as another than a violation by the bundle's judge"
+    );
+    let failure = planted.failure;
     // A failure of another class that carries the rule's text ends the
     // case here, under words that the expected panic does not match.
     assert!(
