@@ -12,8 +12,9 @@
 //! - ONE-DIRECTORY: The case opens the state directory once, ahead of the cell's check, as the cell's check
 //!   admits its own, and under an instant it keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record, the trip record, the start
-//!   and tenure records and, for HELD-AHEAD, an open record and an endings record through that descriptor
-//!   alone, whatever the configured path names later. It judges
+//!   and tenure records and, for HELD-AHEAD, an open record, an endings record and the names of the held
+//!   start's ready and endings records through that descriptor alone, whatever the configured path names
+//!   later. It judges
 //!   a reading only where
 //!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
 //!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
@@ -29,7 +30,10 @@
 //!   and judges the start that stood last there ahead of it, by its ordinal and the digest of its record. It
 //!   reads the writes record and the trip record as the reading's judgment takes them, and takes the instant
 //!   from the one read the case made of its words. An endings record of the judged start takes the witness
-//!   away: it states an act that the start's tenure ended, and the cycle's steps send none. The cell's check
+//!   away: it states an act that the start's tenure ended, and the cycle's steps send none. An entry at the
+//!   held start's ready record or at its endings record takes the witness away as well, whatever became of
+//!   that start's open record: a ready entry is evidence that its open was accepted, and an endings entry
+//!   that it served a request. The cell's check
 //!   then judges the cycle as one that sent no act, and the case judges the reading and the held unit behind
 //!   its status of 0 as in every cycle under an instant.
 //! - NO-CRASH-CYCLE: The case gives no verdict over a cycle whose state directory holds a record of a crash
@@ -61,7 +65,9 @@ use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
+use super::super::cell::units::ready_name;
 use super::commands::{judging, usage, written};
+use super::endings;
 use super::hold::Armed;
 use super::instant::{self, Instant};
 use super::instants::crashless;
@@ -73,8 +79,9 @@ use super::takeover;
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left. The third seam is the case's own: its witness of a cycle whose first tenure was
-/// held ahead of its open ([`held_ahead`]), on which alone the cell's check judges a cycle with no pattern
-/// record. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
+/// held ahead of its open ([`held_ahead`]), on which alone the cell's check judges a warm or cold open with
+/// no pattern record where no takeover boundary inherits a former owner's ledger. A cycle that a takeover's
+/// word arms is [`super::crash`]'s to judge: this command exits
 /// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]). A cycle
 /// that holds a record of a crash exercise is that module's as well, and the command exits 2 ahead of the
 /// cell's check where its state directory holds one ([`crashless`]), and from inside that check, ahead of its
@@ -201,9 +208,20 @@ impl Witness {
     /// cycle's first entered tenure, bound by the digest of its start record, with no entered tenure between
     /// it and `last`. The trip record stands as the check takes it ([`reading::tripped`]): its publish is
     /// confirmed, it is of that tenure, and it states the hold that the writes record's last line states. The
-    /// writer left no open record. And no endings record of `last` stands ([`super::endings::read`]): its
+    /// writer left no open record, and no entry stands at the name of its ready record or of its endings
+    /// record ([`vacant`]): a ready entry with no open record of its start is evidence that the open was
+    /// accepted, and an endings entry that a request was served, so either states a tenure that opened. The
+    /// writer's took, end, loaded and status records are not asked, since an owner can leave each with no
+    /// accepted open. A cycle that holds a record of the recording disk or a hold record of the fixture
+    /// owner, which stand behind an accepted open as well, ends in the cell's check ahead of this ask.
+    /// And no endings record of `last` stands ([`endings::read`]): its
     /// tenure makes that record at the first fill or invalidation it ends, so an entry there states an act.
     /// A record that does not read shows none of this: the answer is false.
+    ///
+    /// The witness has three limits. It holds the workload, the seed and the key count of the writer's start
+    /// to those of `last` in no line. It holds the launch of the ready record of `last` to the launch of that
+    /// start's open record in none. And the case's judgment reads the writes record and the trip record once
+    /// more behind the cell's check ([`read`]), tied to the ones read here by nothing.
     fn held_ahead(&self, base: &Base, last: u64) -> bool {
         let Some((instant, Some(held))) = &self.under else {
             return false;
@@ -219,10 +237,13 @@ impl Witness {
         }
         let dir = pinned(&held.dir);
         replayed(&dir, &by, *instant, base.bytes).is_some_and(|replay| {
+            let writer = replay.header.ordinal;
             let held = matches!(reading::tripped(&dir, &replay), Ok(Some(_)));
-            let unopened = matches!(opening(&dir, replay.header.ordinal, base), Ok(None));
-            let unended = matches!(super::endings::read(&dir, last), Ok(None));
-            held && unopened && unended
+            let unopened = matches!(opening(&dir, writer, base), Ok(None));
+            let served = [ready_name(writer), record_name(endings::KIND, writer)];
+            let unserved = served.iter().all(|name| vacant(&dir, name));
+            let unended = matches!(endings::read(&dir, last), Ok(None));
+            held && unopened && unserved && unended
         })
     }
 
@@ -425,6 +446,15 @@ pub(crate) fn filed(dir: &Path, ordinal: u64) -> io::Result<Option<(u64, u64)>> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// `vacant` is whether no entry stands at `name` in `dir`, by one lookup of the name that follows no link.
+/// Only the lookup's answer that no entry stands reads so. An entry of any type stands, a link among them
+/// whatever it names, and a lookup that fails with another error states nothing of the name: both read
+/// false.
+pub(super) fn vacant(dir: &Path, name: &str) -> bool {
+    let looked = std::fs::symlink_metadata(dir.join(name));
+    matches!(looked, Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
 /// `tied` holds the directory and the start of `held` to the ones the cell's check judged, by what that check

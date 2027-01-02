@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
 use super::super::cell::commands::{self, Var, own_euid};
-use super::super::cell::exercise::{Exercise, record_name};
+use super::super::cell::exercise::{Exercise, open_record, record_name};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
@@ -20,7 +20,7 @@ use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::state;
 use super::check::{
     Held, READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened,
-    printed, resulted,
+    printed, resulted, stated,
 };
 use super::commands_tests::rebooted;
 use super::crash::filled;
@@ -28,6 +28,7 @@ use super::crash_tests::{Changing, Cycle, check_with, fill, tenure_over, untouch
 use super::instants::{Given, crashless};
 use super::owner_tests::{Doubled, rig, shape};
 use super::reading::{UNREAD, UNSTORED};
+use super::reading_tests::Hosted;
 use crate::storage::owner_fixture::TestPlatform;
 
 fn cell(ok: bool, reason: &str) -> Value {
@@ -716,6 +717,45 @@ fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_t
         "the exit and the lines, the lines and the runs of the cell's check, the requests it sent, and the \
          report"
     );
+}
+
+/// NO-CRASH-CYCLE, where the cell's check looks for the owner's socket. The cycle's one start was turned
+/// away at its open and no owner listens, so the cell's check asks the command's first seam and sends no
+/// request. A record of a crash exercise that comes behind the command's first look and ahead of that seam
+/// ends the command with 2 and no line, and no report stands. A command that handed the cell's check the
+/// bare look for the socket would print the cell's `RESULT` here and leave its report. Over the same cycle
+/// with no such record the command prints that `RESULT`, which fails as `check:open`, and leaves the report:
+/// the refusal is the seam's.
+#[test]
+fn the_command_exits_2_from_its_look_for_the_socket_over_a_crash_record_put_behind_its_first_look()
+{
+    let _hosted = Hosted::said();
+    let caller = (own_euid(), (0, &Host::system()));
+    for planted in [true, false] {
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        cycle.started(1, &Given::default());
+        let refused = open_record(cycle.base(), 1, &commands::refusal("custody"));
+        state::publish(dir, &record_name("open", 1), refused.as_bytes()).unwrap();
+        let (words, put) = (worded(exercise, dir, (None, None)), Cell::new(false));
+        // The first look reads the directory, the run and the cycle, and the cell's check the seed.
+        let var = |word: &str| {
+            if planted && word == "KESTRIKE_CELL_SEED" && !put.replace(true) {
+                std::fs::write(dir.join(record_name("ask", 1)), b"").unwrap();
+            }
+            words(word)
+        };
+        let mut out = Vec::new();
+        let exit = checked_for(&var, caller, &mut out);
+        let result = stated(&out);
+        let verdict = result.as_ref().map(|result| &result["reason_code"]);
+        let report = state::read(dir, &record_name("check", 1)).unwrap();
+        let gave = (exit, verdict, out.is_empty(), report.is_some());
+        match planted {
+            true => assert_eq!((put.get(), gave), (true, (2, None, true, false))),
+            false => assert_eq!(gave, (0, Some(&json!("check:open")), false, true)),
+        }
+    }
 }
 
 /// A cycle that holds no record of a crash exercise keeps its verdict to the byte. The cell's standing fill

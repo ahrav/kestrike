@@ -12,7 +12,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::super::channel::{Call, Reply};
-use super::super::commands::{Seam, UNLEDGERED, checked, patterned};
+use super::super::commands::{LIFECYCLE, Seam, UNLEDGERED, checked, patterned};
 use super::super::exercise::{Ended, Exercise, composing, end_record, record_name};
 use super::super::ledger::{Book, LEDGER};
 use super::super::ops::{Op, Request};
@@ -341,9 +341,9 @@ fn check_reads_the_ledger_of_a_held_cycle_with_no_write_and_refuses_a_torn_or_un
     assert_eq!(stands, (whole, DATED), "a whole ledger with no row");
 }
 
-/// The end record of the judged start comes ahead of the ledger for such a cycle as for every other. Behind
+/// The end record of the judged start comes ahead of the ledger for such a cycle. Behind
 /// the witness, a `check` whose owner has ended exits 1 in the end record's words, whatever the ledger
-/// holds: beside no ledger, beside one that ends in an unterminated row and beside one that holds a row,
+/// holds: beside no ledger, and beside one that ends in an unterminated row and one that holds a row,
 /// each of which ends the check with 2 behind a live owner. The check prints no `RESULT`, sends no request
 /// and leaves the state directory as it stood.
 #[test]
@@ -549,4 +549,62 @@ fn the_check_of_a_cycle_that_sent_no_act_refills_no_key_where_an_ordinary_check_
     let behind = std::fs::read(&ledger).unwrap();
     let stands = (behind.len(), behind);
     assert_eq!(stands, (read.len(), read), "the ledger behind the judgment");
+}
+
+/// An exit of 2 states that the check added no ledger. Where its read found no ledger, the check confirms
+/// that no pattern record stands under the lifecycle lock it takes for the ledger's creation, ahead of the
+/// link of the ledger's name. An entry that takes the pattern record's name behind the check's first read of
+/// none, a record that reads or an entry that does not, ends the check with 2 in the words of that entry,
+/// with no `RESULT`, no request and no report. The state directory then holds that entry, the file of the
+/// lifecycle lock, which a command that takes the lock may leave, and no other change: no entry stands at
+/// the ledger's name. A check that made its ledger first and confirmed behind
+/// it would end with 2 over a ledger of its own making. With the entry gone, the next check of the cycle
+/// finds no ledger, makes it with its header's line alone and judges the cycle.
+#[test]
+fn a_check_that_ends_with_2_at_the_pattern_record_s_confirmation_has_made_no_ledger() {
+    type Put = fn(&Path, &str);
+    let rows: [(&str, Put, Put, &str); 2] = [
+        (
+            "a record that reads",
+            |held, pattern| state::publish(held, "cell-pattern", pattern.as_bytes()).unwrap(),
+            |held, _| std::fs::remove_file(held.join("cell-pattern")).unwrap(),
+            "the pattern record was published behind check's read of its absence",
+        ),
+        (
+            "an entry that does not read",
+            |held, _| std::fs::create_dir(held.join("cell-pattern")).unwrap(),
+            |held, _| std::fs::remove_dir(held.join("cell-pattern")).unwrap(),
+            "the pattern record: InvalidData",
+        ),
+    ];
+    for (row, put, taken, words) in rows {
+        let (cell, mut mem) = unfilled(Opened::Cold, false);
+        let ledger = cell.dir().join(LEDGER);
+        let snapshot = cell.exercise.snapshot().unwrap();
+        let (pattern, _) = patterned(&cell.exercise, &snapshot).unwrap();
+        let before = tree(cell.dir());
+        let (held, record) = (cell.held(), pattern.clone());
+        UNLEDGERED.set(Some(Box::new(move || put(&held, &record))));
+        let over = judged(&cell, &mut mem, Some(true));
+        let unrun = UNLEDGERED.take().is_some();
+        assert!(!unrun, "{row}: the entry came behind the read of no ledger");
+        assert_eq!((over.exit, over.result), (2, None), "{row}: {}", over.out);
+        assert_eq!(over.told.as_deref(), Some(words), "{row}");
+        assert_eq!((over.out.as_str(), over.asked), ("", 1), "{row}");
+        assert!(over.sent.is_empty(), "{row}: no request: {:?}", over.sent);
+        let named = std::fs::symlink_metadata(&ledger).map(|_| ());
+        let named = named.map_err(|error| error.kind());
+        let absent = Err(std::io::ErrorKind::NotFound);
+        assert_eq!(named, absent, "{row}: the ledger's name");
+        taken(&cell.held(), &pattern);
+        let mut left = tree(cell.dir());
+        left.retain(|(path, ..)| !path.ends_with(LIFECYCLE));
+        assert_eq!(left, before, "{row}: the state directory, the entry gone");
+        let next = judged(&cell, &mut mem, Some(true));
+        let verdict = (next.exit, next.result);
+        assert_eq!(verdict, (0, passed("opened cold")), "{row}: the next check");
+        let header = serde_json::to_string(&cell.exercise.header()).unwrap() + "\n";
+        let stands = String::from_utf8(std::fs::read(&ledger).unwrap()).unwrap();
+        assert_eq!(stands, header, "{row}: the next check's ledger");
+    }
 }

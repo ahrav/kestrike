@@ -30,7 +30,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::ready_digest;
-use super::check::{READING_TAG, Witness, check_by, checked_for, filed, held_ahead};
+use super::check::{READING_TAG, Witness, check_by, checked_for, filed, held_ahead, vacant};
 use super::commands::{
     Cased, Records, Worded, admitted, counted, local_records, recorded, start_under, worded,
 };
@@ -8905,13 +8905,42 @@ fn workload_in(scratch: &Scratch) -> (std::path::PathBuf, String) {
     (workload, sha256_of(text.as_bytes()))
 }
 
-/// Makes at `to` a state directory of mode 0700 with a copy of each regular file of `dir`.
+/// What a check of the cycle finds in its state directory while the second start serves, by name: the
+/// cycle's records and the binding's files. The owner's socket is left out, and so is the record of its last
+/// status, which a thread of the serving owner publishes through a staging name.
+const SERVED: [&str; 22] = [
+    "assignment",
+    "authority",
+    "bind.lock",
+    "cell-gated.1",
+    "cell-gated.2",
+    "cell-identity",
+    "cell-loaded.2",
+    "cell-node.lock",
+    "cell-open.2",
+    "cell-reading",
+    "cell-ready.2",
+    "cell-start.1",
+    "cell-start.2",
+    "cell-tenure.1",
+    "cell-tenure.2",
+    "cell-took.2",
+    "cell-trip",
+    "cell-unstopped",
+    "cell-writes",
+    "host.key",
+    "mappings",
+    "soak-store",
+];
+
+/// Makes at `to` a state directory of mode 0700 with a copy of each regular file of `dir` that [`SERVED`]
+/// names.
 fn copied(dir: &Path, to: &Path) {
     state_dir(to);
-    for name in entries_of(dir) {
-        let from = dir.join(&name);
+    for name in SERVED {
+        let from = dir.join(name);
         if std::fs::symlink_metadata(&from).unwrap().is_file() {
-            std::fs::copy(&from, to.join(&name)).unwrap();
+            std::fs::copy(&from, to.join(name)).unwrap();
         }
     }
 }
@@ -8927,8 +8956,76 @@ fn stood(dir: &Path) -> Vec<(String, Option<Vec<u8>>, std::time::SystemTime)> {
     entries_of(dir).into_iter().map(entry).collect()
 }
 
+/// The word of a case that its thread runs in the host's PID namespace ([`IN_HOST_PID`]), which a command
+/// run whole asks of its caller. The word stands while this stands, and the drop puts the host's own
+/// answer back, on a return and on an unwind.
+pub(super) struct Hosted;
+
+impl Hosted {
+    pub(super) fn said() -> Self {
+        IN_HOST_PID.set(Some(true));
+        Self
+    }
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        IN_HOST_PID.set(None);
+    }
+}
+
+/// Leaves in `dir` the endings record of the start `start` with the line of one fill that its tenure ended.
+fn fill_ended(dir: &Path, start: u64) {
+    use super::super::cell::ops::{Op, Request};
+    use super::endings::{Ended, Ending, Record, filed, read};
+    let request = Request {
+        op: Op::Fill,
+        key: 0,
+        version: 1,
+        class: 0,
+    };
+    let refused = Ended {
+        request,
+        ending: Ending::Unstarted,
+        phase: None,
+    };
+    let mut record = Record::new(dir, (RUN, CYCLE), start, 7);
+    record.ended(refused, None);
+    record.written(&filed);
+    assert_eq!(record.latched(), None, "the record took its line");
+    let left = read(dir, start).unwrap().expect("the endings record");
+    assert_eq!((left.lines.len(), left.cut), (1, false));
+}
+
+/// Runs `tenure` on the caller's thread and `check` on a thread beside it, once the tenure calls the
+/// announcement it is handed. The announcement's sender lives in the scope's body alone, so it goes as the
+/// tenure returns and as it unwinds, ahead of the scope's join of the check's thread: a tenure that ends
+/// with no announcement, by either road, ends that thread's wait, and `check` does not run.
+fn beside<T, C: Send>(
+    tenure: impl FnOnce(&dyn Fn()) -> T,
+    check: impl FnOnce() -> C + Send,
+) -> (T, Option<C>) {
+    std::thread::scope(|threads| {
+        let (ready, opened) = mpsc::channel();
+        let client = threads.spawn(move || {
+            opened.recv().ok()?;
+            Some(check())
+        });
+        let announce = move || ready.send(()).expect("the check's thread");
+        let tenured = tenure(&announce);
+        drop(announce);
+        (tenured, client.join().expect("the check's thread"))
+    })
+}
+
+/// What the command gave beside the serving tenure: its exit and lines over each record that states that
+/// the held start's tenure opened, by the record's kind, with whether the state directory kept its entries
+/// across that check; and its exit and lines over the cycle with none of those records.
+type Beside = ([(&'static str, (i32, String), bool); 3], (i32, Vec<u8>));
+
 /// The cycle's second tenure over the simulated disk, with the gated check's command run beside it once the
-/// tenure has opened: [`checked_for`], the command as it is wired, for a caller of effective user 0 in the
+/// tenure has opened ([`beside`]): [`checked_for`], the command as it is wired, for a caller of effective
+/// user 0 in the
 /// host's PID namespace, under the words of the cycle's exercise with `instant` as the instant's word. The
 /// command's own reader reads those words, and the case hands the command no seam: the cell's check, its
 /// look for the owner's socket, its connection and the witness of a hold ahead of the first open are the
@@ -8938,14 +9035,20 @@ fn stood(dir: &Path) -> Vec<(String, Option<Vec<u8>>, std::time::SystemTime)> {
 /// tenure record of the start 2 and the ready record of the workload `loaded` under the launch the tenure is
 /// served under. The check begins behind that ready record as `start` reads it for that launch, and not at
 /// all where the tenure ends with no open. Ahead of the check the case copies the state directory's files to
-/// `copy`, as they stand while the owner serves. It returns the tenure's outcome with the check's exit and
-/// lines.
+/// `copy`, by name ([`SERVED`]), as they stand while the owner serves.
+///
+/// The command runs four times beside the owner. The first three run over a record at the held start's
+/// ordinal that the cycle did not leave and that states that its tenure opened: a confirmed ready record
+/// under the tenure's launch, then an endings record with the line of a fill, then an entry at the name of
+/// the hold record, which the fixture owner alone writes. The case takes each away
+/// behind its check, and the fourth runs over the cycle as it stands. It returns the tenure's outcome with
+/// what the four gave.
 fn checked_beside(
     setup: &Setup,
     rig: &mut Sim<'_>,
     doubled: &mut Doubled,
     (workload, loaded, instant, copy): (&Path, &str, Instant, &Path),
-) -> (Tenured, Option<(i32, Vec<u8>)>) {
+) -> (Tenured, Option<Beside>) {
     use std::os::unix::fs::MetadataExt;
     let dir = setup.state.as_path();
     let var = exercise_words(dir, workload, instant);
@@ -8964,32 +9067,15 @@ fn checked_beside(
         launch: Some(launch),
         ..exercise.base.clone()
     };
-    let (ready, opened) = mpsc::channel();
-    // The sender goes away with the tenure, so a tenure that ends with no open ends the check's wait.
-    let ready = RefCell::new(Some(ready));
-    let announced = |_: &Setup| {
-        let entered = tenure_record(&launched, 2);
-        state::publish(dir, &record_name("tenure", 2), entered.as_bytes()).unwrap();
-        readied(&launched, 2, loaded).unwrap();
-        let ready = ready.borrow();
-        let ready = ready.as_ref().expect("the tenure runs");
-        ready.send(()).expect("the check's thread");
-    };
     let requested = AtomicBool::new(false);
-    std::thread::scope(|threads| {
-        let (var, launched, requested) = (&var, &launched, &requested);
-        let client = threads.spawn(move || {
-            let _requested = Raised(requested);
-            opened.recv().ok()?;
-            let awaited = ready_digest(dir, 2, launched);
-            let awaited = awaited.as_ref().map(|digest| digest.as_deref());
-            assert_eq!(awaited, Ok(Some(loaded)), "the launch's ready record");
-            copied(dir, copy);
-            IN_HOST_PID.set(Some(true));
-            let mut out = Vec::new();
-            let caller = (own_euid(), (0, &Host::system()));
-            Some((checked_for(var, caller, &mut out), out))
-        });
+    let (launched, requested) = (&launched, &requested);
+    let tenure = |announce: &dyn Fn()| {
+        let announced = |_: &Setup| {
+            let entered = tenure_record(launched, 2);
+            state::publish(dir, &record_name("tenure", 2), entered.as_bytes()).unwrap();
+            readied(launched, 2, loaded).unwrap();
+            announce();
+        };
         let run = Run {
             pattern: counted(&acts()),
             requested: Some(requested),
@@ -8998,10 +9084,73 @@ fn checked_beside(
             opened: &announced,
             ..Run::of(2)
         };
-        let tenured = tenured_by(rig, doubled, setup, run);
-        ready.take();
-        (tenured, client.join().expect("the check's thread"))
-    })
+        tenured_by(rig, doubled, setup, run)
+    };
+    let check = || {
+        let _requested = Raised(requested);
+        let readied_for = |start: u64| {
+            let awaited = ready_digest(dir, start, launched);
+            let awaited = awaited.as_ref().map(|digest| digest.as_deref());
+            assert_eq!(awaited, Ok(Some(loaded)), "the launch's ready record");
+        };
+        readied_for(2);
+        copied(dir, copy);
+        let _hosted = Hosted::said();
+        let caller = (own_euid(), (0, &Host::system()));
+        let command = || {
+            let mut out = Vec::new();
+            (checked_for(&var, caller, &mut out), out)
+        };
+        // The serving owner publishes its status through a staging name while the case lists the entries.
+        let entries = || {
+            let status = record_name("status", 2);
+            let mut names = entries_of(dir);
+            names.retain(|name| !name.starts_with(&status));
+            names
+        };
+        let opened: [(&str, &dyn Fn()); 3] = [
+            ("ready", &|| {
+                readied(launched, 1, loaded).unwrap();
+                readied_for(1);
+            }),
+            ("endings", &|| fill_ended(dir, 1)),
+            ("hold", &|| {
+                std::fs::write(dir.join(record_name("hold", 1)), b"").unwrap();
+            }),
+        ];
+        let contrary = opened.map(|(kind, put)| {
+            put();
+            let before = entries();
+            let (ended, out) = command();
+            let kept = entries() == before;
+            std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+            (kind, (ended, String::from_utf8(out).unwrap()), kept)
+        });
+        (contrary, command())
+    };
+    beside(tenure, check)
+}
+
+/// The check beside a tenure waits for the tenure's open and for nothing else ([`beside`]). A tenure that
+/// unwinds ahead of its announcement ends the wait: the unwind reaches the caller, and the check does not
+/// run. A tenure that returns with no announcement ends it as well, with no check, and one that announces
+/// runs the check. A sender kept outside the scope would outlive the unwinding tenure, and the scope would
+/// wait on the check's thread without end.
+#[test]
+fn a_tenure_that_ends_with_no_open_by_a_return_or_an_unwind_ends_the_wait_of_the_check_beside_it() {
+    let ran = AtomicBool::new(false);
+    let check = || ran.store(true, Ordering::Release);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        beside::<(), ()>(|_| panic!("the tenure unwinds ahead of its open"), check)
+    }));
+    assert!(unwound.is_err(), "the tenure's unwind reaches the caller");
+    assert!(!ran.load(Ordering::Acquire), "no check behind an unwind");
+    let (_, checked) = beside(|_| (), check);
+    assert_eq!(checked, None, "no check behind a return with no open");
+    assert!(!ran.load(Ordering::Acquire), "no check behind a return");
+    let (_, checked) = beside(|announce| announce(), check);
+    assert_eq!(checked, Some(()), "the check, behind the open");
+    assert!(ran.load(Ordering::Acquire), "the check ran");
 }
 
 /// The open the cache gives behind each state whose hold stands in the cycle's first start, and the result
@@ -9023,8 +9172,18 @@ fn checked_beside(
 /// handed the cell's check no witness would exit 2 here. The check leaves the ledger with its header's line
 /// alone, read by the read that mends nothing, and writes no pattern record.
 ///
+/// Ahead of that check the command runs three times over the same cycle with one record more at the held
+/// start's ordinal, which states that its tenure opened: a confirmed ready record, then an endings record
+/// with the line of a fill, then an entry at the hold record's name. Each time it exits 2 with no line, and
+/// the state directory keeps its entries: it gains
+/// no ledger, no report and no pattern record. A witness that asked the held start's open record alone
+/// would pass the first two cycles with exit 0. The third never reaches the witness: the cell's check
+/// refuses a cycle that holds a hold record where the open it judges is a gated owner's.
+///
 /// ONE-DIRECTORY over HELD-AHEAD, through the command: the case copies the state directory while the owner
-/// serves, so the copy holds the records of the hold, the second start's open and no ledger. A command whose
+/// serves, so the copy holds the records of the hold, the second start's open and no ledger. The copy and
+/// the place the cycle's directory is put aside to are siblings of that directory in the case's own parent.
+/// A command whose
 /// hold stands on the cycle's directory, and whose cell's check then opens the copy, put at the configured
 /// name between the two, hands no witness for the copy: it exits 2 with no line, and the copy's entries keep
 /// their bytes and their times of change. A command that holds the copy from its own words reads the hold in
@@ -9087,7 +9246,8 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             (record.dev(), record.ino())
         };
         let began = entry("start");
-        let other = scratch.path().join("other");
+        let beside = dir.parent().expect("the case's own parent");
+        let other = beside.join("o");
         let cycle = (
             workload.as_path(),
             loaded.as_str(),
@@ -9096,7 +9256,13 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         );
         let (second, checked) = checked_beside(&setup, &mut rig, &mut doubled, cycle);
         assert_eq!(second.open, Opened::Cold, "{second:?}");
-        let (ended, out) = checked.expect("the check, beside the tenure that opened");
+        let (contrary, (ended, out)) = checked.expect("the check, beside the tenure that opened");
+        let vetoed = |kind| (kind, (2, String::new()), true);
+        assert_eq!(
+            contrary,
+            [vetoed("ready"), vetoed("endings"), vetoed("hold")],
+            "{name}: a record at the held start's ordinal that states an open"
+        );
         let open = state::read(&dir, &record_name("open", 2)).unwrap();
         let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
         assert_eq!(
@@ -9126,7 +9292,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             "KESTRIKE_CELL_LIMIT_S" => Some(OsString::from("1")),
             word => var(word),
         };
-        let (aside, put) = (scratch.path().join("aside"), Cell::new(false));
+        let (aside, put) = (beside.join("a"), Cell::new(false));
         // The command's hold has read the directory's name once its reader of the exercise reads the seed.
         let behind_the_hold = |word: &str| {
             if word == "KESTRIKE_CELL_SEED" && !put.replace(true) {
@@ -9136,7 +9302,7 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
             brief(word)
         };
         let before = stood(&other);
-        IN_HOST_PID.set(Some(true));
+        let _hosted = Hosted::said();
         let caller = (own_euid(), (0, &Host::system()));
         let mut out = Vec::new();
         let ended = checked_for(&behind_the_hold, caller, &mut out);
@@ -9157,7 +9323,6 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         };
         let mut out = Vec::new();
         let ended = checked_for(&own, caller, &mut out);
-        IN_HOST_PID.set(None);
         let unanswered = (ended, out.as_slice());
         assert_eq!(
             unanswered,
@@ -9241,14 +9406,19 @@ fn witnessed_in(
 /// HELD-AHEAD: the witness reads a hold ahead of the cycle's first open only by the records that tie the hold
 /// to the cycle's first tenure. For each of the two states whose write the open issues, it reads true over
 /// the records such a cycle leaves, under the event arm with that state's word, also where a start that
-/// entered no tenure stands between the held start and the judged one. It reads false under the control arm,
+/// entered no tenure stands between the held start and the judged one, and where the held start left its
+/// took, end, loaded and status records, which an owner can leave with no accepted open. It reads false
+/// under the control arm,
 /// with no word and under the other state's word; where an entry stands at the judged start's endings
 /// record, which its tenure makes at the first fill or invalidation it ends: one with a line of a fill, one
 /// with a cut line and one of no byte; where no trip record stands, where the
 /// trip record stands
 /// beside the mark of a pending publish, and where the start record at the writer's ordinal is another
 /// start's than the one the writes record's header states; where the held start left an entry at its open
-/// record's name, and where it left an open record that reads; where the writes record states a read past
+/// record's name, and where it left an open record that reads; where an entry stands at the held start's
+/// ready record or at its endings record, with no open record of that start: a confirmed ready record, a
+/// record of one fill, and at each of the two names an entry of no byte, a directory and a link that names
+/// no entry; where the writes record states a read past
 /// the bytes of the exercise, which replays under no cap and not under the exercise's; and where a start
 /// between the two entered a tenure. A state of a fill, whose hold stands
 /// behind an open, reads false over the same records.
@@ -9296,27 +9466,7 @@ fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_
             }),
             (
                 "a record of one fill that the judged start's tenure ended",
-                |dir| {
-                    use super::super::cell::ops::{Op, Request};
-                    use super::endings::{Ended, Ending, Record, filed, read};
-                    let request = Request {
-                        op: Op::Fill,
-                        key: 0,
-                        version: 1,
-                        class: 0,
-                    };
-                    let refused = Ended {
-                        request,
-                        ending: Ending::Unstarted,
-                        phase: None,
-                    };
-                    let mut record = Record::new(dir, (RUN, CYCLE), 2, 7);
-                    record.ended(refused, None);
-                    record.written(&filed);
-                    assert_eq!(record.latched(), None, "the record took its line");
-                    let left = read(dir, 2).unwrap().expect("the endings record");
-                    assert_eq!((left.lines.len(), left.cut), (1, false));
-                },
+                |dir| fill_ended(dir, 2),
             ),
             ("no trip record", |dir| {
                 std::fs::remove_file(dir.join(TRIP)).unwrap();
@@ -9374,6 +9524,53 @@ fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_
             let read = witnessed(scratch.path(), Some(instant), None, 2);
             assert!(!read, "{name}: {row}");
         }
+        let records: [(&str, Plant); 2] = [
+            ("a confirmed ready record of the held start", |dir| {
+                let loaded = sha256_of(b"a workload");
+                readied(&base(dir), 1, &loaded).unwrap();
+                let confirmed = ready_digest(dir, 1, &base(dir));
+                assert_eq!(confirmed, Ok(Some(loaded)), "the record reads");
+            }),
+            (
+                "a record of one fill that the held start's tenure ended",
+                |dir| fill_ended(dir, 1),
+            ),
+        ];
+        let entries: [(&str, Plant); 3] = [
+            ("an entry of no byte", |at| std::fs::write(at, b"").unwrap()),
+            ("a directory", |at| std::fs::create_dir(at).unwrap()),
+            ("a link that names no entry", |at| {
+                std::os::unix::fs::symlink("no-entry", at).unwrap();
+            }),
+        ];
+        let mut passed = Vec::new();
+        for (row, plant) in records {
+            let scratch = laid();
+            plant(scratch.path());
+            if witnessed(scratch.path(), Some(instant), None, 2) {
+                passed.push(row.to_owned());
+            }
+        }
+        for kind in ["ready", "endings"] {
+            for (entry, put) in entries {
+                let scratch = laid();
+                put(&scratch.path().join(record_name(kind, 1)));
+                if witnessed(scratch.path(), Some(instant), None, 2) {
+                    passed.push(format!("{entry} at the held start's {kind} record"));
+                }
+            }
+        }
+        let none: [&str; 0] = [];
+        assert_eq!(
+            passed, none,
+            "{name}: read true over the held start's entry"
+        );
+        let scratch = laid();
+        for kind in ["took", "end", "loaded", "status"] {
+            std::fs::write(scratch.path().join(record_name(kind, 1)), b"").unwrap();
+        }
+        let unasked = witnessed(scratch.path(), Some(instant), None, 2);
+        assert!(unasked, "{name}: the held start's other records");
     }
     let scratch = Scratch::new();
     held_first(scratch.path(), HELD);
@@ -9450,6 +9647,48 @@ fn the_check_s_witness_answers_for_the_directory_and_the_start_the_check_holds_a
     };
     let read = witnessed_in(&path, word, 2, &replaced);
     assert!(!read, "another start's record at the judged ordinal");
+}
+
+/// The witness asks the names of the held start's ready record and endings record by one lookup each, which
+/// follows no link, and only the lookup's answer that no entry stands reads as no entry ([`vacant`]). An
+/// entry of each type stands: a file, a directory, and a link whether or not it names an entry. A lookup
+/// that fails with another error states nothing of the name and does not read as no entry: under a path
+/// that is no directory the lookup of each name fails so. A lookup that followed a link would read no entry
+/// at a link that names none, and one that took each error for absence would read none under that path.
+#[test]
+fn only_a_lookup_that_finds_no_entry_reads_as_no_entry_at_a_name_of_the_held_start() {
+    let names = [record_name("ready", 1), record_name("endings", 1)];
+    let laid = || {
+        let scratch = Scratch::new();
+        std::fs::write(scratch.path().join("a-file"), b"").unwrap();
+        scratch
+    };
+    type Put = fn(&Path);
+    let entries: [(&str, Put); 4] = [
+        ("a file of no byte", |at| std::fs::write(at, b"").unwrap()),
+        ("a directory", |at| std::fs::create_dir(at).unwrap()),
+        ("a link that names no entry", |at| {
+            std::os::unix::fs::symlink("no-entry", at).unwrap();
+        }),
+        ("a link that names a file", |at| {
+            std::os::unix::fs::symlink("a-file", at).unwrap();
+        }),
+    ];
+    for name in &names {
+        let scratch = laid();
+        assert!(vacant(scratch.path(), name), "{name}: no entry");
+        let file = scratch.path().join("a-file");
+        let looked = std::fs::symlink_metadata(file.join(name)).map(|_| ());
+        let failed = looked.map_err(|error| error.kind());
+        let other = Err(io::ErrorKind::NotADirectory);
+        assert_eq!(failed, other, "{name}: under a path that is no directory");
+        assert!(!vacant(&file, name), "{name}: a lookup that failed so");
+        for (entry, put) in entries {
+            let scratch = laid();
+            put(&scratch.path().join(name));
+            assert!(!vacant(scratch.path(), name), "{name}: {entry}");
+        }
+    }
 }
 
 /// The guide states what the check does at the two states whose hold stands in the first start: it names

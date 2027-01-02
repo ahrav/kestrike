@@ -39,7 +39,7 @@ use super::hold::Journal;
 use crate::net::UploadOutcome;
 
 /// The kind of the record's name: the start of ordinal `n` writes `cell-endings.<n>`.
-const KIND: &str = "endings";
+pub(super) const KIND: &str = "endings";
 
 /// How a fill or an invalidation ended, ahead of the fold into the channel's outcome. The first four are the
 /// client's ends of a put and the next four the operations' own; `Acked` is an invalidation's, and `Unstarted`

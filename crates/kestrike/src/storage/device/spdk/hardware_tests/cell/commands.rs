@@ -3747,19 +3747,27 @@ pub(crate) fn ledgered(
 ) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let held = Book::open(&exercise.base.state, &exercise.header());
     let held = held.map_err(|reason| (2, reason))?;
-    booked(exercise, pattern, opening, peered, held)
+    booked(exercise, pattern, opening, peered, held, false)
 }
 
 /// `booked` holds the history of `pattern` to `held`, a check's one read of the ledger: the ledger with the
 /// book that holds its lock, or `None` where that read found no ledger. It judges over that book and opens
 /// the ledger's name no second time. Where the read found none it makes the ledger with no row, and a name
 /// that an entry took behind that read ends the check with [`LEDGER_TAKEN`] and status 2.
+///
+/// For `actless`, a check that judges a cycle that sent no act, it confirms that no pattern record stands
+/// ([`unpatterned`]), and ends the check with status 2 where one stands or does not read. Over a ledger
+/// that stood it confirms under that ledger's book. Where it makes the ledger it confirms under the
+/// lifecycle lock it holds for the creation, ahead of the link of the ledger's name: a `fill` publishes its
+/// pattern record under that lock and its book, so none is published between the confirmation and this
+/// check's hold of the new book, and a check that ends with 2 here has made no ledger.
 fn booked(
     exercise: &Exercise,
     pattern: &Pattern,
     opening: &Opening,
     peered: (Option<Peer<'_>>, Option<Boundary<'_>>),
     held: Option<(Ledger, Book)>,
+    actless: bool,
 ) -> Result<(Ledger, Book, Option<String>), (i32, String)> {
     let (dir, header) = (exercise.base.state.as_path(), exercise.header());
     let refused = |reason: String| (2, reason);
@@ -3783,15 +3791,24 @@ fn booked(
             Some(why)
         }
     };
+    let confirmed = || match actless {
+        true => unpatterned(dir).map_err(refused),
+        false => Ok(()),
+    };
     let (ledger, book) = match held {
-        Some(held) => held,
+        Some(held) => {
+            confirmed()?;
+            held
+        }
         None => {
             let admitted = roomed(&exercise.base, "check", CHECK_RESERVE)?;
             let created = match std::fs::symlink_metadata(dir.join(LEDGER)) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    Book::created(dir, &header).map_err(|(link, reason)| match link {
-                        Link::Ahead => (2, reason),
-                        Link::Behind => (1, format!("{reason}; {}", unknown_creation())),
+                    confirmed().and_then(|()| {
+                        Book::created(dir, &header).map_err(|(link, reason)| match link {
+                            Link::Ahead => (2, reason),
+                            Link::Behind => (1, format!("{reason}; {}", unknown_creation())),
+                        })
                     })
                 }
                 Err(error) => Err((1, format!("the ledger: {:?}", error.kind()))),
@@ -3843,7 +3860,8 @@ fn patternless(last: u64) -> String {
 /// event, whose rules would read a generation from a ledger's rows. And `held`, the caller's witness, reads
 /// that the cycle's first tenure was held ahead of its open, so that the judged open is the cycle's first
 /// ([`Unfilled`]). Behind them the check reads the end record of `last`, then the ledger, once, for a row
-/// ([`rowless`]), and confirms under the ledger's lock that no pattern record stands ([`unpatterned`]). The
+/// ([`rowless`]), and confirms that no pattern record stands ([`unpatterned`]), under the ledger's lock or,
+/// where it found no ledger, under the lifecycle lock ahead of the ledger it makes ([`booked`]). The
 /// exercise's steps send no `fill` behind that open, and these readings do not show that none was sent: a
 /// `fill` sent there against the steps is told by the pattern record it publishes under the ledger's lock
 /// ahead of its first act, by a row of the ledger, or by a hit, which rule 1 fails for any key under the
@@ -3892,9 +3910,10 @@ const PATTERN_PUBLISHED: &str =
     "the pattern record was published behind check's read of its absence";
 
 /// `unpatterned` confirms that no pattern record stands in `dir`, for a check that judges a cycle that sent
-/// no act ([`unsent`]) and holds the ledger's lock. A `fill` publishes the pattern record under the book it
-/// holds, ahead of its first act, so none publishes one while the check holds that lock, and a `fill` that
-/// came between the check's first read of the record and its hold of the ledger has published it by now.
+/// no act ([`unsent`]) and holds the ledger's lock, or the lifecycle lock where it is about to make the
+/// ledger. A `fill` publishes the pattern record under the lifecycle lock and the book it holds, ahead of
+/// its first act, so none publishes one while the check holds either, and a `fill` that
+/// came between the check's first read of the record and its hold has published it by now.
 ///
 /// # Errors
 ///
@@ -3950,9 +3969,10 @@ pub(crate) fn check_report(
 /// Behind a warm or cold open with no pattern record it exits 2, but for two cycles: one whose takeover boundary
 /// inherits a former owner's ledger, and one whose first tenure its caller's witness reads as held ahead of its
 /// open, over a ledger with no row, which it judges by the pattern with no act ([`unsent`]). For that cycle it
-/// reads the end record of the judged start ahead of the ledger, as for every other, reads the ledger once,
-/// under its lock and with no write ([`rowless`]), judges over the book of that read, and confirms under that
-/// lock that no pattern record stands ([`unpatterned`]).
+/// reads the end record of the judged start ahead of the ledger, reads the ledger once,
+/// under its lock and with no write ([`rowless`]), judges over the book of that read, and confirms that no
+/// pattern record stands ([`unpatterned`]): under that lock, or under the lifecycle lock ahead of the ledger
+/// it makes where it found none, so that its exit of 2 there has added no ledger ([`booked`]).
 ///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
@@ -4046,7 +4066,7 @@ pub(crate) fn checked<'p, C: Call>(
     // leaves no key whose last line is a fill, and a check refills no other key.
     let read = match actless {
         true => rowless(exercise, last)
-            .and_then(|held| booked(exercise, &pattern, &opening, (peered, boundary), held)),
+            .and_then(|held| booked(exercise, &pattern, &opening, (peered, boundary), held, true)),
         false => ledgered(exercise, &pattern, &opening, (peered, boundary)),
     };
     let (ledger, mut book, strayed) = match read {
@@ -4054,10 +4074,6 @@ pub(crate) fn checked<'p, C: Call>(
         Err((2, reason)) => return usage(&reason),
         Err((_, reason)) => return failed(&reason),
     };
-    // The check holds the ledger's lock from here, so a pattern record that a fill published stands by now.
-    if actless && let Err(reason) = unpatterned(dir) {
-        return usage(&reason);
-    }
     if let Some(why) = strayed {
         return failed(&why);
     }
