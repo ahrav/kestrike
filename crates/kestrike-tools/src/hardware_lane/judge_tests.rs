@@ -3227,6 +3227,30 @@ fn a_later_attempt(value: &Value) -> Value {
     })
 }
 
+/// `value` with every event `by` ordinals on, as the observer numbers the events of a run
+/// that it appends behind `by` earlier lines: each member `ordinal` and `acknowledges` of
+/// every object, and each member of an object `after`, which names the ordinal of a role's
+/// event.
+fn numbered_on(value: &Value, by: u64) -> Value {
+    let on = |ordinal: &Value| {
+        let ordinal: u64 = json::text(ordinal).parse().expect("an ordinal is a count");
+        Value::Integer((ordinal + by).into())
+    };
+    let frontier = |after: &Value| match after {
+        Value::Object(after) => {
+            let mut moved = Object::new();
+            for (role, at) in after.iter() {
+                moved.insert(role.clone(), on(at));
+            }
+            Value::Object(moved)
+        }
+        other => other.clone(),
+    };
+    let value = retold(value, "ordinal", &on);
+    let value = retold(&value, "acknowledges", &on);
+    retold(&value, "after", &frontier)
+}
+
 /// `receipt` with the exit event that the first recorded case of `other` holds under `end` as
 /// the `end` of its own first recorded case: a receipt that is given another run's exit event.
 fn given_the_end_of(receipt: &Value, other: &Value) -> Value {
@@ -3446,10 +3470,13 @@ fn exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run() {
 /// records. The first owner beside the second client is refused ahead of its files, by the
 /// pass: that client starts behind the owner's exit event. Beside the second owner each client
 /// is refused so as well: it
-/// acknowledges the first owner's readiness. A judge that asks the log for each recorded exit
-/// event alone credits the first owner's pairs, one that counts a case's exit lines refuses the
-/// repeated lines, and one that asks for a second attempt of the first recorded case alone
-/// credits the first owner's pairs beside the second client's events.
+/// acknowledges the first owner's readiness, and the second client's three observations name
+/// that readiness as their frontier behind the second owner's. Each of those refusals is the
+/// judge's whole line,
+/// in both orders of the receipts. A judge that asks the log for each recorded exit
+/// event alone credits the first attempt's pair, one that counts a case's exit lines refuses
+/// the repeated lines, and one that asks for a second attempt of the first recorded case alone
+/// credits the first attempt's pair beside the second owner's events.
 #[test]
 fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
     let mut written = Written::new();
@@ -3483,15 +3510,36 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
     ]);
     assert_eq!(judged_over(&head, [&first[0], &first[1]]), refused);
     assert_eq!(judged_over(&head, [&first[1], &first[0]]), refused);
-    let late = "role client does not start ahead of the exit event of the owner role's case whose \
-                readiness it acknowledges\n";
-    let (code, line, _) = judged_over(&head, [&first[0], &client_again]);
-    assert!(code == 1 && line.ends_with(late), "{line}");
+    let late = refused_by(&[
+        "role client does not start ahead of the exit event of the owner role's case whose \
+         readiness it acknowledges"
+            .to_owned(),
+    ]);
+    assert_eq!(judged_over(&head, [&first[0], &client_again]), late);
+    assert_eq!(
+        judged_over(&head, [&client_again, &first[0]]),
+        late,
+        "the later client's receipt first"
+    );
+    // The later client's three observations name the first owner's readiness, at the ordinal
+    // 2, as their frontier, and the later owner's readiness stands at 12, ahead of them.
+    let frontier =
+        |ordinal: u32| format!("event {ordinal} names a frontier its observer order contradicts");
     let unacknowledged =
-        "role client acknowledges no readiness the owner role recorded before its start\n";
-    for client in [&client_again, &first[1]] {
-        let (code, line, _) = judged_over(&head, [&owner_again, client]);
-        assert!(code == 1 && line.ends_with(unacknowledged), "{line}");
+        "role client acknowledges no readiness the owner role recorded before its start";
+    let contradicted = [15, 16, 17].map(frontier);
+    for (client, frontiers) in [
+        (&client_again, &contradicted[..]),
+        (&first[1], &contradicted[..0]),
+    ] {
+        let reasons = [frontiers, &[unacknowledged.to_owned()]].concat();
+        let refused = refused_by(&reasons);
+        assert_eq!(judged_over(&head, [&owner_again, client]), refused);
+        assert_eq!(
+            judged_over(&head, [client, &owner_again]),
+            refused,
+            "the client's receipt first"
+        );
     }
 }
 
@@ -3853,14 +3901,45 @@ fn end_events_of_two_attempts_of_a_judged_role_credit_no_pair() {
             &[refused_end("client", 1), refused_end("client", 2)],
         ),
     ] {
+        // The observer numbers the refusals first and the pair's events behind them.
         let mut written = Written::new();
         let head = paired_head(&mut written);
-        let log = resolved(&written.holder.0).join("observer/e1.jsonl");
-        appended(&log, refusals);
+        let count = u64::try_from(refusals.len()).expect("a count of lines");
         let places = [
-            lay_run(&written, "owner", &owner),
-            lay_run(&written, "client", &client),
+            lay_run(&written, "owner", &numbered_on(&owner, count)),
+            lay_run(&written, "client", &numbered_on(&client, count)),
         ];
+        assert_eq!(
+            both(&head, &places[0], &places[1]),
+            credited(),
+            "{what}: the pair alone, numbered behind as many lines"
+        );
+        let log = log_beside(&places[0]);
+        let run = planted_log(&log);
+        let ahead: String = refusals
+            .iter()
+            .zip(1_u64..)
+            .map(|(line, ordinal)| {
+                let Value::Object(mut event) = parsed(line) else {
+                    panic!("an event is an object")
+                };
+                event.insert("ordinal", Value::Integer(ordinal.into()));
+                json::line_sorted(&Value::Object(event)) + "\n"
+            })
+            .collect();
+        fs::write(&log, format!("{ahead}{run}")).expect("the log is written");
+        let told = planted_log(&log);
+        let refused: Vec<usize> = told
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(r#""status": 2"#))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(
+            refused,
+            (0..refusals.len()).collect::<Vec<usize>>(),
+            "the refusals are the log's first lines, ahead of every event of the pair"
+        );
         assert_eq!(
             both(&head, &places[0], &places[1]),
             twice(&places[0], &places[1], "client"),
@@ -6364,7 +6443,13 @@ fn a_peer_s_log_that_holds_a_start_event_behind_its_case_s_exit_event_credits_no
 /// reading of its first start event spelled so, it is refused by the start event; and with its
 /// first case's `exit` spelled `false` for the 0 of the exit event's status, by both values. A
 /// judge that compares a copy with the log's event by Python's `==` credits all three, and
-/// takes a start event so spelled out of its comparison of the two clock readings.
+/// takes a start event so spelled out of its comparison of the two clock readings. The float
+/// on the log's side is refused as well: with the first exit event's reading spelled as an
+/// equal float in the log alone, the receipt's integer is no copy of it; and with the ordinal
+/// that an observation of the paired client names in its `after` spelled so in the log alone,
+/// the client is refused by that observation. A judge that reads a float of the log as the
+/// integer of its value credits both, and one that compares the types of an event's own
+/// members and not those of an object in it credits the second.
 #[test]
 fn a_copy_of_an_event_with_a_number_of_another_type_is_not_the_log_s_event() {
     let run = stamped(10);
@@ -6405,6 +6490,55 @@ fn a_copy_of_an_event_with_a_number_of_another_type_is_not_the_log_s_event() {
     let (status, _) = judged(r#""exit":0"#, r#""exit":false"#);
     let other = format!("{id} exited False by its receipt and 0 by its exit event");
     assert_eq!(status, stopped_refused(&other), "an exit of false");
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, &run);
+    let log = resolved(&written.scratch.0).join("../observer");
+    let log = log.join(format!("{}.jsonl", string(member(section, "episode"))));
+    let events = planted_log(&log);
+    let floated = events.replacen(r#""monotonic_ns": 12,"#, r#""monotonic_ns": 12.0,"#, 1);
+    assert_ne!(
+        floated, events,
+        "the log holds the first exit event's reading"
+    );
+    fs::write(&log, floated).expect("the log is written");
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    let unheld = format!(
+        "{id} records an exit event that is not in the observer's log {}",
+        shown(&log)
+    );
+    assert_eq!(
+        (judged.code, judged.out, judged.err),
+        stopped_refused(&unheld),
+        "an integer reading in the receipt beside an equal float in the log"
+    );
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let log = log_beside(&client);
+    let events = planted_log(&log);
+    let frontier = r#""after": {"owner": 2}"#;
+    let pressure = |line: &&str| line.contains(r#""name": "pressure""#);
+    let pressure = events
+        .lines()
+        .find(pressure)
+        .expect("the log holds the observation");
+    let nested = pressure.replacen(frontier, r#""after": {"owner": 2.0}"#, 1);
+    assert_ne!(nested, pressure, "the observation names its frontier");
+    fs::write(&log, events.replacen(pressure, &nested, 1)).expect("the log is written");
+    let unheld = format!(
+        "records the event 'pressure' that the observer's log {} does not hold between the \
+         case's start event and its exit event",
+        shown(&log)
+    );
+    let refused = refused_by(&[uncredited("client", CLIENT_CASE, &unheld)]);
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused,
+        "a frontier's ordinal as an equal float in the log alone"
+    );
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
+        "that log, the client's receipt first"
+    );
 }
 
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
