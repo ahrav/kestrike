@@ -160,14 +160,32 @@ pub fn crate_dir() -> PathBuf {
 }
 
 /// Whether `messages`, the artifact messages a Cargo invocation printed,
-/// name `library` as a file of one of its units. Cargo prints a unit's
-/// message whether it compiled the unit or found it built. The path is
-/// compared as Cargo writes it in JSON, so a path that JSON escapes, one
-/// with a quote or a backslash, is not found.
+/// name `library` as a file of one of its units: the quoted path stands in
+/// a message's list of file names, behind `"filenames":[` and ahead of the
+/// list's end. A message that holds the path in another member alone, as
+/// its unit's source path or its executable, names no file of that path
+/// that the build made. Cargo prints a unit's message whether it compiled
+/// the unit or found it built. The path is compared as Cargo writes it in
+/// JSON, so a path that JSON escapes, one with a quote or a backslash, is
+/// not found. Cargo's writer escapes a quote, a backslash and a control
+/// character in a path and writes every other character as it stands, so
+/// where no path of a list holds one of the three each quote opens or
+/// closes a file name and the list ends at the first `]` with an even
+/// count of quotes ahead of it, and a target directory whose path holds
+/// one stands escaped in the library's path too and fails the build's
+/// check as before.
 pub fn names(messages: &str, library: &Path) -> bool {
     let file = format!("\"{}\"", library.display());
     messages.lines().any(|message| {
-        message.contains("\"reason\":\"compiler-artifact\"") && message.contains(&file)
+        message.contains("\"reason\":\"compiler-artifact\"")
+            && message.contains(&file)
+            && message
+                .split_once("\"filenames\":[")
+                .is_some_and(|(_, list)| {
+                    list.match_indices(']')
+                        .find(|(end, _)| list[..*end].matches('"').count().is_multiple_of(2))
+                        .is_some_and(|(end, _)| list[..end].contains(&file))
+                })
     })
 }
 

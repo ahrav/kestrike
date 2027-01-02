@@ -197,7 +197,12 @@ mod library {
     /// name opens with either library prefix finds that name in its map and
     /// prints a count other than 0 behind the version call's answer. The
     /// helper's reading of Cargo's artifact messages finds the library in a
-    /// message that names it and in no other.
+    /// message that names it among its file names, alone or beside others,
+    /// one with a bracket in its name among them, and in no other: not in
+    /// one of another reason, in one with no file name, in one whose only
+    /// file name is another path, or in one that holds the path as its
+    /// unit's source path and as its executable and not among its file
+    /// names.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let library = shipped::library();
@@ -253,6 +258,19 @@ mod library {
             "{\"reason\":\"compiler-artifact\",\"filenames\":[]}",
             library
         ));
+        let file = library.display();
+        let elsewhere = format!(
+            "{{\"reason\":\"compiler-artifact\",\"target\":{{\"src_path\":\"{file}\"}},\
+             \"filenames\":[\"{file}.d\"],\"executable\":\"{file}\"}}"
+        );
+        assert!(!shipped::names(&elsewhere, library));
+        let other = format!("{{\"reason\":\"compiler-artifact\",\"filenames\":[\"{file}.d\"]}}");
+        assert!(!shipped::names(&other, library));
+        let beside = format!(
+            "{{\"reason\":\"compiler-artifact\",\
+             \"filenames\":[\"{file}.[0]\",\"{file}\",\"{file}.d\"]}}"
+        );
+        assert!(shipped::names(&beside, library));
     }
 
     /// The loader runs the library's CPU check when it maps the library, at program start for
