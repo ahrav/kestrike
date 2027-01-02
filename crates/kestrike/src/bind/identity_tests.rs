@@ -10136,7 +10136,9 @@ pub(super) fn respelled() -> Fixture {
 /// place. A `tmpfs` over the board's asset tag below the whole `sysfs` then covers the tag, which reads under the
 /// same table without that mount. The `proc` base is judged the same way: a `tmpfs` over the `sys` directory of
 /// the whole `proc` covers the boot ID, which reads without it and under the admitted bind at that place. The
-/// binder's read of the instance and boot IDs gives the pair only where neither entry is covered.
+/// binder's read of the instance and boot IDs gives the pair only where neither entry is covered. The case
+/// states no mount for a held object, so a pair it reads shows the cover rule alone: the held read of a host
+/// turns such a base down, which `held_tie_tests` holds with the objects' mounts stated.
 #[test]
 fn a_base_whose_mount_the_table_names_under_another_spelling_is_judged_from_that_mount_s_place() {
     let fixture = respelled();

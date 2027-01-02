@@ -264,7 +264,7 @@
 //!   way ahead of the mount table's read, refuses an object that stands on
 //!   another mount than the one `Host::shown` accepted and an entry whose
 //!   held object's mount the table lists nowhere above it, and reads through
-//!   the descriptor it holds; it opens the entry's base through `openat2`. The
+//!   the descriptor it holds. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
