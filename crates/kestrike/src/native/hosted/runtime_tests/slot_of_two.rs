@@ -464,14 +464,7 @@ fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover
         fact_of(&reply, fact).to_owned()
     };
     let (seed, limit) = (WORDS_SEED, LIMIT);
-    let (fill, read) = (
-        Ask::Fill { seed, limit },
-        Ask::Get {
-            seed,
-            killed: false,
-            limit,
-        },
-    );
+    let (fill, read) = (Ask::Fill { seed, limit }, Ask::Get { seed, limit });
     // The facts of the fill set, whose four objects are numbered from 1 at the seed's generation, with the body lengths the exercise states.
     let numbered = [8_192, 15_743, 200_000, 241_011].into_iter().zip(1_u8..);
     let (published, filled): (Vec<_>, Vec<_>) = numbered
@@ -534,9 +527,9 @@ fn planted(handle: &Handle, key: [u8; 32], version: u64, bytes: &[u8]) {
 
 /// The program's own start of two owners reads a replaced key behind a takeover by what the standby holds. An owner stands at endpoint 0; the service fills, puts two objects and replaces the first by `replace` and the second by `purge-replace`, and a `get` names both `later`. The owner's process stops, the standby serves at the higher tenure, and a third `put` meets the change at endpoint 1.
 ///
-/// The standby holds nothing of the earlier tenure, so the `get` names both keys `missing`, counts two and passes. Then the standby answers the first key with its first bytes, which this case plants: the `get` reads `failed` with `check:earlier`, and told that the earlier owner was killed it reads `ok`, names the key `earlier` and counts it. The first bytes under the key that `purge-replace` put then fail the `get` with `check:purged` under that word as well. Each fact is formed here by the content generator and SHA-256 alone: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
+/// The standby holds nothing of the earlier tenure, so the `get` names both keys `missing`, counts two and passes. Then the standby answers the first key with its first bytes, which this case plants: the `get` reads `failed` with `check:earlier`, names the key `earlier` and counts it. The first bytes under the key that `purge-replace` put then fail the `get` with `check:purged`. Each fact is formed here by the content generator and SHA-256 alone: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
 ///
-/// The case rejects a `get` that fails a replaced key's miss behind a takeover, one that passes its first bytes with no word, one that fails them under the word, and one that passes a purged version.
+/// The case rejects a `get` that fails a replaced key's miss behind a takeover, one that passes its first bytes behind one, and one that passes a purged version.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -567,11 +560,7 @@ fn the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_w
         purge,
         limit,
     };
-    let get = |killed: bool| Ask::Get {
-        seed,
-        killed,
-        limit,
-    };
+    let get = Ask::Get { seed, limit };
     let generation = WORDS_SEED + WORDS_CYCLE;
     // An object's two writes and its key, by the content generator alone.
     let written = |number: u8| {
@@ -613,7 +602,7 @@ fn the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_w
         let reply = step(ask);
         assert!(reply.starts_with("ok "), "{ask:?} at the owner: {reply}");
     }
-    let got = step(get(false));
+    let got = step(get);
     assert!(got.starts_with("ok "), "{got}");
     assert_eq!(puts(&got), [named(100, "later"), named(101, "later")]);
     assert_eq!(fact_of(&got, "replaced"), "later:2,earlier:0,missing:0");
@@ -624,7 +613,7 @@ fn the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_w
     let met = step(put(2));
     assert!(met.starts_with("ok "), "the put behind the takeover: {met}");
     let third = read_fact(102, generation, 30_000);
-    let got = step(get(false));
+    let got = step(get);
     assert!(got.starts_with("ok "), "{got}");
     let missed = [named(100, "missing"), named(101, "missing"), third.clone()];
     assert_eq!(puts(&got), missed);
@@ -632,24 +621,17 @@ fn the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_w
     // The standby answers the first key with its first bytes.
     let (key, first, _) = written(100);
     planted(&handle, key, 1, &first);
-    let got = step(get(false));
+    let got = step(get);
     assert!(got.starts_with("failed code=check:earlier "), "{got}");
-    let got = step(get(true));
-    assert!(got.starts_with("ok "), "{got}");
     let earlier = [named(100, "earlier"), named(101, "missing"), third];
     assert_eq!(puts(&got), earlier);
     assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:1,missing:1");
     // And the purged key with its first bytes, at a version its purge did not name.
     let (key, first, _) = written(101);
     planted(&handle, key, 3, &first);
-    for killed in [false, true] {
-        let got = step(get(killed));
-        assert!(
-            got.starts_with("failed code=check:purged "),
-            "killed {killed}: {got}"
-        );
-        assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:2,missing:0");
-    }
+    let got = step(get);
+    assert!(got.starts_with("failed code=check:purged "), "{got}");
+    assert_eq!(fact_of(&got, "replaced"), "later:0,earlier:2,missing:0");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 

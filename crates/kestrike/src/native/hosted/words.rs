@@ -4,7 +4,7 @@
 //!
 //! - ONE LINE EACH WAY: a connection to the state directory's socket carries one request frame and one reply frame, in the containment channel's framing and through that channel's one reader, [`read_frame`]. A request's line is the words of its step, as the command line gave them, and the service reads them with the program's own reader of words, so the channel has no grammar of its own. A reply's line is `ok` or `failed` and then `key=value` pairs, as a record's line; a failed reply's first pair is `code`, `check:` with the name of the fact that did not hold. A reply that would pass the frame is answered by a failed one whose code is `check:frame`, and a step whose asker closed its end ahead of it is not run. The frame bounds what a start keeps as well: once the puts it keeps stand at the frame's length, every status reads `check:frame`, and a `put` is then refused ahead of its submit with that code, so neither the kept fact nor the objects it published grow further. A frame has one bound for all its reads or writes: at the service a request's frame from its accept and a reply's line from its first write, and on the asking side one bound for the whole exchange, the connect, the request's line and the reply. A word connects only to an entry it read through the directory it holds, with no link followed, that is a socket of root's or of its own user's and that neither its group nor others can write; and it takes a reply as passed only where its first word is `ok`, whole.
 //! - THE WORDS HOLD NO REQUEST LOGIC: every request is a call of the public [`Handle`], and the request driver behind it decides each outcome. A step submits, waits on the ticket and reads the completion. It submits again only what the contract says did not start: a call the table refused `Busy`, and a request that ended `OwnerUnavailable`, of which nothing was sent, each until the step's limit. The word `put` is beside that a caller that puts again by its own decision, as a service does behind an owner change: behind an attempt that ended otherwise than `Published`, `Stopped` or `Contained` it rests [`REST`] and submits the same key, version and bytes as a new write ([`again`]), and so it does behind an attempt that ended `Published` under a session it did not read, until one attempt ends `Published` with one session at both of the word's reads of it or the step's limit leaves no time for a further one ([`put_again`]). An attempt is one call of [`settled`], which offers again every [`AGAIN`] what did not start, and the word rests between two attempts. Neither the driver nor the handle sends a put again. The service is the one writer of its keys and sends the same bytes each time, so its new write has no other writer to be ordered with. The words `replace` and `purge-replace` send other bytes under a key, and the service orders them itself: a word names an object that no word replaced, so the later bytes go out under a key once; the owner grants one attempt of a key at a time, whatever its version ([`crate::storage::Storage::begin_fill`]), so the word's put begins behind the end of every attempt of the `put` ahead of it; and the word `put` is turned away for an object that a word replaced, so no first bytes follow the later ones.
-//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before. A key that the word `replace` or `purge-replace` put a second time stands once in that walk, at the place of its first put, and is held to its later bytes. Its fact names what came back, the later bytes, the first ones or nothing, and the step counts the three in its fact `replaced`. The first bytes fail the step: by `check:purged` behind a purge, whatever the step was told, since an acknowledged invalidate ends the service of its version for good, and by `check:earlier` behind a replace, unless the key may read what a cold owner gives and the step was told that the earlier owner was killed ([`fault`]).
+//! - WHAT A STEP PASSES ON: a put passes only as `Published`, a get only as `Complete` with the object's exact bytes and metadata length, and a miss only as `Missing`, which the owner decided. Every other ending fails its step: an expiry, a refusal and a failure are no miss. One `Missing` passes a `get`: once the service saw an owner change, a put published by another endpoint, under another owner boot nonce or under another tenure than the put before it, the step passes where each object put from that change on reads exact, at each place of the walk it stands at, and each other object, the fill set among them, reads exact or `Missing`. A cache's owner that starts cold holds nothing an earlier tenure held, and such a miss costs a read of the origin and loses nothing; every other ending, and other bytes, fail the step as before. A key that the word `replace` or `purge-replace` put a second time stands once in that walk, at the place of its first put, and is held to its later bytes. Its fact names what came back, the later bytes, the first ones or nothing, and the step counts the three in its fact `replaced`. The first bytes fail the step: by `check:purged` behind a purge, since an acknowledged invalidate ends the service of its version for good, and by `check:earlier` behind a replace, at a place that may read what a cold owner gives as at every other ([`fault`]).
 //! - THE SEED GIVES EVERY BYTE: an object's key and its bytes are the content generator's bytes for the object's number and generation ([`crate::soak::content`]), and the generation is the seed's, for a `put` the seed plus the cycle. The words `replace` and `purge-replace` put an object a second time under its key, with the generator's bytes behind those of its first put ([`Object::later`]). A step and `check requests` each derive them from their own words, so the check holds the service's reads to bytes it formed itself. The set of puts a start made is no word of the check: it takes that set from the status and holds each put to the generation its seed and cycle give. The owner behind a put is no word of the check either: the service reads it for each put it published, from the put's deciding endpoint and that endpoint's row, where the session is read ahead of the submit of the request that published and behind its completion, and its status states it for the last two such puts, which the check under an event arm holds to the owner change its arm names.
 //! - A LOADED STOP REPLIES BEHIND THE END RECORD: the word `loaded-stop` publishes one object for its gets to read, then submits its load, one put and then its gets, keeps their tickets, waits for no terminal of the load, and hands the tickets to the start, which stops its runtime by the one stop. The reply goes out once the release ran and the start made its attempt at the end record, with each request's outcome, whether its admission was published, and the three counts the start took; where the engine had not counted each get's first send ahead of the stop, the reply fails with `check:sent`, and where that attempt published no record, or the record's verdict is not `ok`, it fails with `check:end`. Where the stop returned on a containment's notice with no release, as where the port's stop stays unproven and the start's supervisor is asked, the start attempts no end record: the reply is the contained one, and it goes out ahead of the starter's park with no attempt at that record ahead of it. Where the stop joined its polling thread and its release shows no proven stop, the runtime is contained as well: the reply is the contained one, behind the start's attempt at its end record. Where the network function also stayed in reach there, the starter parks behind that attempt and ahead of the reply. One input takes the reply of a stop that returned on the notice away as well: a turn that unwound contained the runtime while the `serve` was up, and the release behind that unwind left the function read in reach, so the polling thread armed the starter's half of the hold. The loaded stop's stop then returns on the containment's notice, and the starter parks inside it with that half's notice, so the asker reads no reply.
 //! - A CONTAINED RUNTIME ANSWERS ONE ERROR: once the runtime is contained, every step's reply, `status` among them, is `failed` with the one code `check:contained` and no other pair, whatever the step's requests read: each of them ended `Contained` or was refused so, and no fact of a contained runtime is passed on as a step's own. The service reads the containment through its handle, behind the step, and submits nothing for the reading.
@@ -187,12 +187,8 @@ pub(crate) enum Ask {
         place: u8,
         limit: Duration,
     },
-    /// Reads the fill set and each object a `put` of this service published, a replaced one once; `killed` is the word that the earlier owner was killed.
-    Get {
-        seed: u32,
-        killed: bool,
-        limit: Duration,
-    },
+    /// Reads the fill set and each object a `put` of this service published, a replaced one once.
+    Get { seed: u32, limit: Duration },
     /// Puts the later bytes, at the later version, under the key of an object that a `put` of this service published and that it has not replaced; under `purge` it first invalidates the key's first version.
     Replace {
         seed: u32,
@@ -224,8 +220,7 @@ impl Ask {
     /// The words `step` takes beside `--state`; `None` for a first word that names no request.
     pub(crate) fn known(step: &str) -> Option<&'static [&'static str]> {
         Some(match step {
-            "fill" | "miss" => &["--seed", "--limit-ms"],
-            "get" => &["--seed", "--limit-ms", "--ended"],
+            "fill" | "get" | "miss" => &["--seed", "--limit-ms"],
             "put" | "replace" | "purge-replace" => &["--seed", "--cycle", "--place", "--limit-ms"],
             "concurrent-gets" => &["--seed", "--threads", "--gets", "--limit-ms"],
             "status" => &[],
@@ -273,7 +268,6 @@ impl Ask {
             },
             "get" => Self::Get {
                 seed: seed()?,
-                killed: killed(words)?,
                 limit: limit()?,
             },
             "miss" => Self::Miss {
@@ -339,18 +333,6 @@ pub(super) fn shape(words: &Words) -> Result<(u32, u32), String> {
         number(gets).filter(|gets| *gets >= threads)
     })?;
     Ok((threads, gets))
-}
-
-/// Whether `words` say that the earlier owner was killed, as `--ended killed` says it to the step `get` and to `check requests` alike. The word can be left out, and it takes `killed` alone: no text states what an orderly stop leaves, so no word names one.
-///
-/// # Errors
-///
-/// The word given twice or with another value, as a sentence.
-pub(super) fn killed(words: &Words) -> Result<bool, String> {
-    match words.all("--ended").next() {
-        Some(_) => words.parsed("--ended", |ended| (ended == "killed").then_some(true)),
-        None => Ok(false),
-    }
 }
 
 /// The instant `limit` from now on `handle`'s clock: the deadline of each request of a step.
@@ -991,11 +973,7 @@ impl Service {
                 purge,
                 limit,
             } => self.replace(handle, Object::put(seed, cycle, place), purge, limit),
-            Ask::Get {
-                seed,
-                killed,
-                limit,
-            } => {
+            Ask::Get { seed, limit } => {
                 let deadline_us = deadline(handle, limit);
                 // The walk copies no object: it takes the fill set and then each place of the published objects that [`walked`] names, a replaced key once.
                 let fill = Object::fill(seed);
@@ -1025,7 +1003,7 @@ impl Service {
                     let cold = self.changed.is_some_and(|changed| {
                         put.is_none_or(|put| cold(&self.published, &self.replaced, changed, put))
                     });
-                    fault(read.reading, *replace, cold, killed)
+                    fault(read.reading, *replace, cold)
                 };
                 let failed = verdict(reads.len() == count, reads.iter().map(judged));
                 let replaced = reads.iter().filter(|(.., replace)| replace.is_some());
@@ -1682,20 +1660,14 @@ fn cold(puts: &[Object], replaced: &[Replaced], changed: usize, at: usize) -> bo
     spared(puts, changed, at) && replace_of(replaced, &puts[at]).is_none_or(ahead)
 }
 
-/// WHAT A STEP PASSES ON, for one place of a walk of gets: the fact that `reading` does not hold, or `None` where it passes. `replace` is the replace of the place's key, where it was replaced; `cold` says that the place may read what a cold owner gives, behind an owner change; and `killed` is the word that the earlier owner was killed.
+/// WHAT A STEP PASSES ON, for one place of a walk of gets: the fact that `reading` does not hold, or `None` where it passes. `replace` is the replace of the place's key, where it was replaced, and `cold` says that the place may read what a cold owner gives, behind an owner change.
 ///
-/// The bytes the start holds last pass. `Missing` passes at a cold place alone. The first bytes of a replaced key never pass behind a purge: an acknowledged invalidate ends the service of the version it names, also behind a restart and a takeover, so the fact is `purged` under every word. Behind a replace with no purge they are `earlier`, unless the place is cold and the earlier owner was killed: recovery may then retain an earlier publication of a key that was not written since. Every other reading is the fact `get`, as for a key that was not replaced.
-fn fault(
-    reading: Reading,
-    replace: Option<Replaced>,
-    cold: bool,
-    killed: bool,
-) -> Option<&'static str> {
+/// The bytes the start holds last pass. `Missing` passes at a cold place alone. The first bytes of a replaced key never pass, at a cold place or at any other: the start's put of the later bytes was answered `Published`, so a get that returns the first bytes reads an answered put as gone, and a check that passed them would read good over a lost put. They are the fact `purged` behind a purge, since an acknowledged invalidate ends the service of the version it names, also behind a restart and a takeover, and the fact `earlier` behind a replace with no purge. Every other reading is the fact `get`, as for a key that was not replaced.
+fn fault(reading: Reading, replace: Option<Replaced>, cold: bool) -> Option<&'static str> {
     match (reading, replace) {
         (Reading::Exact, _) => None,
         (Reading::Missing, _) if cold => None,
         (Reading::Earlier, Some(replace)) if replace.purged => Some("purged"),
-        (Reading::Earlier, Some(_)) if cold && killed => None,
         (Reading::Earlier, Some(_)) => Some("earlier"),
         _ => Some("get"),
     }
@@ -1799,18 +1771,17 @@ fn owners(session: Option<&str>, puts: &[Object], arm: Arm) -> (bool, bool) {
 
 /// `check requests`: holds the facts of `status`, a served start's reply to `status`, to the facts this call derives from its own words, and returns the reason code of the first that was not read or does not hold, `check:` with the fact's name, or `None` where all hold. THE SEED GIVES EVERY BYTE: the bytes and the digests of the expected readings are formed here, from `seed` and `cycle` alone. Which puts the start made is the status's own word: the check takes the set of puts from the put fact, holds each to the generation this seed and cycle give, their sum, and asks a read of each.
 ///
-/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these, and behind a put each replace of its key that passed ([`written`]); `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `replaced`, the status's count of what its gets returned of the replaced keys; `purged` and `earlier`, no replaced key that returned its first bytes where they may not come back; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest, and behind them, as `atonce`, the most gets that were under way at one time, from 2 to the threads.
+/// The facts in order: `status`, a reply whose first word is `ok` and whose every other word is a pair of a key, not empty, given once, with a `first_hit_us` that is a number where it holds one; `fill`, the fill set's four puts, each `Published`; `put`, one put or more, each `Published` and each of an object of the generation this seed and cycle give, so a put of another seed and cycle with the same sum reads as one of these, and behind a put each replace of its key that passed ([`written`]); `session` and `tenure`, the owners of the start's last two puts as `arm` asks them ([`owners`]); `get`, the fill set and each of those objects, each `Complete` with the digest of its bytes; `replaced`, the status's count of what its gets returned of the replaced keys; `purged` and `earlier`, no replaced key that returned its first bytes; `miss`, the seed's absent key by its name with `Missing`; `concurrent`, `gets` gets from `threads` threads, each `Complete` with its object's digest, and behind them, as `atonce`, the most gets that were under way at one time, from 2 to the threads.
 ///
 /// An event arm, `restart` or `takeover`, asks two puts or more of the put fact, the put behind the change beside the one ahead of it, and asks of the gets what a cold owner gives: the last put's object `Complete` with its digest at each place it stands, and each other object so or `Missing` with no object. So `None` under an event arm says that the start's last put was published by the owner the arm names, under a tenure above that of the put before it, and that a get returned that put's bytes.
 ///
-/// A key that the put fact names as replaced ([`written`]) stands once among the gets ([`walked`]), and its reading is held to the three this call forms from the seed, each ending in its name: `Complete` with the digest of the later bytes and `:later`, `Complete` with the digest of the first bytes and `:earlier`, and `Missing` with `:missing`. Each is judged as the step `get` judges it ([`fault`]): under an event arm the last put stands behind the change, and `killed`, the word that the earlier owner was killed, says something under such an arm alone. The fact `replaced` is the status's own count of the three names, held to the count this call makes of the status's get fact; `purged` and `earlier` are the facts of a replaced key that read its first bytes.
+/// A key that the put fact names as replaced ([`written`]) stands once among the gets ([`walked`]), and its reading is held to the three this call forms from the seed, each ending in its name: `Complete` with the digest of the later bytes and `:later`, `Complete` with the digest of the first bytes and `:earlier`, and `Missing` with `:missing`. Each is judged as the step `get` judges it ([`fault`]): under an event arm the last put stands behind the change, and the first bytes fail under every arm. The fact `replaced` is the status's own count of the three names, held to the count this call makes of the status's get fact; `purged` and `earlier` are the facts of a replaced key that read its first bytes.
 pub(crate) fn check(
     status: Option<&str>,
     seed: u32,
     cycle: u32,
     (threads, gets): (u32, u32),
     arm: Arm,
-    killed: bool,
 ) -> Option<&'static str> {
     let Some(facts) = facts(status) else {
         return Some("check:status");
@@ -1850,7 +1821,7 @@ pub(crate) fn check(
             })
         });
     let judged = |(reading, replace, cold): &(Reading, Option<Replaced>, bool)| {
-        fault(*reading, *replace, *cold, killed)
+        fault(*reading, *replace, *cold)
     };
     let faults: Vec<&str> = readings.as_ref().map_or(Vec::new(), |readings| {
         readings.iter().filter_map(judged).collect()

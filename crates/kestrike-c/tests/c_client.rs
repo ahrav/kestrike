@@ -1621,28 +1621,27 @@ mod program {
     ///
     /// Then the owner answers with an earlier publication, by the stand-in's
     /// act `earlier`. Under the control no owner changed: the first bytes of
-    /// the key that `replace` put fail the `get` with `check:earlier`, with
-    /// the word `--ended killed` as without it, and the check reads the
-    /// same code with that word and without; a miss of both replaced keys
+    /// the key that `replace` put fail the `get` with `check:earlier`, and
+    /// the check reads the same code; a miss of both replaced keys
     /// fails the `get` and the check with `check:get`. Under `restart` and
     /// under `takeover` a fourth `put` meets the change: the first bytes
-    /// fail the `get` and the check without the word, and with it both
-    /// read `ok`, name the key `earlier` and count it. Behind the takeover
+    /// fail the `get` and the check as they do under the control, and both
+    /// name the key `earlier` and count it. Behind the takeover
     /// the standby holds nothing else of the earlier tenure, and the miss
-    /// of the key that `purge-replace` put passes under the name
-    /// `missing`. The first bytes of that key fail the `get` and the check
-    /// with `check:purged` under every arm, with the word as well.
+    /// of the key that `purge-replace` put is no fault of the `get`, whose
+    /// code stays `check:earlier`: it is named `missing` and counted. The
+    /// first bytes of that key fail the `get` and the check
+    /// with `check:purged` under every arm.
     ///
     /// A key whose first put stood ahead of the change and whose replace
     /// stands behind it is the third object, replaced behind the fourth
     /// put: its miss fails the `get` with `check:get`, and behind the
-    /// restart its first bytes fail it with `check:earlier`, each under
-    /// the word too.
+    /// restart its first bytes fail it with `check:earlier`.
     ///
     /// The case rejects a `get` that holds a replaced key to its first
-    /// bytes or reads it at no name, one that takes the word for leave
-    /// with no owner change seen, one that passes the first bytes behind a
-    /// change with no word or fails them under it, one that passes a
+    /// bytes or reads it at no name, one that passes the first bytes behind
+    /// a change, which reads good over a put that was answered and is gone,
+    /// one that passes a
     /// purged version, one that asks the place of a key's first put alone,
     /// a count of another reading, and a form of a pair or of a name that
     /// the hosted check does not read.
@@ -1654,7 +1653,6 @@ mod program {
             let at = |word: &str, place: u8| {
                 format!("{word} --seed 7 --cycle 2 --place {place} --limit-ms 1000")
             };
-            let killed = format!("{} --ended killed", line("get"));
             let us = |count: usize| vec!["1000"; count].join(",");
             let said = |line: &str, reply: String| (line.to_owned(), reply);
             let fill = filled(&scene.own);
@@ -1755,14 +1753,12 @@ mod program {
                     vec![
                         act("earlier:1"),
                         said(&line("get"), got("earlier", &stale, &one)),
-                        said(&killed, got("earlier", &stale, &one)),
                         said("status", unchanged(&stale, &one)),
                         check("", Some("check:earlier"), None, [1, 1, 0]),
-                        check("--ended killed", Some("check:earlier"), None, [1, 1, 0]),
                         act("earlier:2"),
-                        said(&killed, got("purged", &both, &two)),
+                        said(&line("get"), got("purged", &both, &two)),
                         said("status", unchanged(&both, &two)),
-                        check("--ended killed", Some("check:purged"), None, [0, 2, 0]),
+                        check("", Some("check:purged"), None, [0, 2, 0]),
                         act("gets:read,read,read,read,missing"),
                         said(&line("get"), got("get", &gone, &counts(0, 0, 2))),
                         said("status", unchanged(&gone, &counts(0, 0, 2))),
@@ -1779,25 +1775,18 @@ mod program {
                         act("restart earlier:1"),
                         put(3, 2),
                         said(&line("get"), got("earlier", &stale, &one)),
-                        said(&killed, got("", &stale, &one)),
                         said("status", changed(&stale, 8000, &one, "")),
                         check("--arm restart", Some("check:earlier"), Some(8), [1, 1, 0]),
-                        check("--arm restart --ended killed", None, Some(8), [1, 1, 0]),
-                        check("--ended killed", Some("check:session"), None, [1, 1, 0]),
+                        check("", Some("check:session"), None, [1, 1, 0]),
                         replaced(2),
                         act("gets:read,read,read,read,read,read,missing,read"),
-                        said(&killed, got("get", &miss, &counts(1, 1, 1))),
+                        said(&line("get"), got("get", &miss, &counts(1, 1, 1))),
                         act("gets:read earlier:3"),
-                        said(&killed, got("earlier", &second, &counts(1, 2, 0))),
+                        said(&line("get"), got("earlier", &second, &counts(1, 2, 0))),
                         act("earlier:2"),
-                        said(&killed, got("purged", &all, &counts(0, 3, 0))),
+                        said(&line("get"), got("purged", &all, &counts(0, 3, 0))),
                         said("status", changed(&all, 8000, &counts(0, 3, 0), fifth)),
-                        check(
-                            "--arm restart --ended killed",
-                            Some("check:purged"),
-                            Some(8),
-                            [0, 3, 0],
-                        ),
+                        check("--arm restart", Some("check:purged"), Some(8), [0, 3, 0]),
                     ]
                 }
                 _ => {
@@ -1807,20 +1796,18 @@ mod program {
                     let both = cold(&[earlier(0), earlier(1), named(2), first(3)]);
                     let fifth = ",102.9:replace:Published";
                     let (some, last) = (counts(0, 1, 1), counts(1, 2, 0));
-                    let words = "--arm takeover --ended killed";
+                    let words = "--arm takeover";
                     vec![
                         act("takeover earlier:1"),
                         put(3, 2),
                         said(&line("get"), got("earlier", &stale, &some)),
-                        said(&killed, got("", &stale, &some)),
                         said("status", changed(&stale, 12000, &some, "")),
-                        check("--arm takeover", Some("check:earlier"), Some(12), [0, 1, 1]),
-                        check(words, None, Some(12), [0, 1, 1]),
+                        check(words, Some("check:earlier"), Some(12), [0, 1, 1]),
                         replaced(2),
                         act("gets:missing,missing,missing,missing,read,missing,missing,read"),
-                        said(&killed, got("get", &miss, &counts(0, 1, 2))),
+                        said(&line("get"), got("get", &miss, &counts(0, 1, 2))),
                         act("gets:read earlier:2"),
-                        said(&killed, got("purged", &both, &last)),
+                        said(&line("get"), got("purged", &both, &last)),
                         said("status", changed(&both, 12000, &last, fifth)),
                         check(words, Some("check:purged"), Some(12), [1, 2, 0]),
                     ]

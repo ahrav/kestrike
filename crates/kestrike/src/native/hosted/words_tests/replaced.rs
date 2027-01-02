@@ -64,7 +64,6 @@ fn at(word: &str, place: u8) -> String {
 }
 
 const GET: &str = "get --seed 7 --limit-ms 30000";
-const GET_KILLED: &str = "get --seed 7 --limit-ms 30000 --ended killed";
 
 /// The readings of the put objects in a get's reply, behind the fill set's four, and the reply's count of the replaced keys.
 fn read_of(reply: &str) -> (Vec<&str>, &str) {
@@ -91,33 +90,31 @@ fn a_key_replaced_behind_an_owner_change_may_not_miss_though_its_first_put_stood
     assert!(!cold(&puts, &[behind], 1, 0));
     let judged = |replace: Replaced| {
         let cold = cold(&puts, &[replace], 1, 0);
-        fault(Reading::Missing, Some(replace), cold, true)
+        fault(Reading::Missing, Some(replace), cold)
     };
     assert_eq!(judged(ahead), None);
     assert_eq!(judged(behind), Some("get"));
 }
 
-/// WHAT A STEP PASSES ON, for the same key under the word that the earlier owner was killed: the first bytes of a key whose replace stood behind the owner change are the fact `earlier`, whatever the word says. Recovery may retain an earlier publication of a key that was not written since; this key was. The case stands at [`cold`] and [`fault`], as the case above does and for its reason.
+/// WHAT A STEP PASSES ON, for the first bytes of a replaced key: they are the fact `earlier` where the replace stood ahead of the owner change, at a place that may read what a cold owner gives, and where it stood behind the change. The start's put of the later bytes was answered `Published`, so a get that returns the first bytes reads an answered put as gone. The case stands at [`cold`] and [`fault`], as the case above does and for its reason.
 ///
-/// The case rejects a rule that asks the place of the key's first put alone: that place stands ahead of the change, and such a rule passes the first bytes under the word. It also holds the purge's rule at that function: the first bytes of a key that `purge-replace` put are the fact `purged` at a cold place and under the word as well.
+/// The case rejects a rule that passes the first bytes at a cold place, which reads good over a lost put. It also holds the purge's rule at that function: the first bytes of a key that `purge-replace` put are the fact `purged` at a cold place and at every other.
 #[test]
-fn a_key_replaced_behind_an_owner_change_may_not_return_its_first_bytes_though_the_owner_was_killed()
- {
+fn a_key_replaced_ahead_of_an_owner_change_or_behind_it_may_not_return_its_first_bytes() {
     let puts = [Object::put(SEED, CYCLE, 0), Object::put(SEED, CYCLE, 1)];
     let replace = |puts_ahead: usize, purged: bool| Replaced {
         object: puts[0],
         purged,
         puts: puts_ahead,
     };
-    let judged = |replace: Replaced, killed: bool| {
+    let judged = |replace: Replaced| {
         let cold = cold(&puts, &[replace], 1, 0);
-        fault(Reading::Earlier, Some(replace), cold, killed)
+        fault(Reading::Earlier, Some(replace), cold)
     };
-    assert_eq!(judged(replace(1, false), true), None);
-    assert_eq!(judged(replace(1, false), false), Some("earlier"));
-    assert_eq!(judged(replace(2, false), true), Some("earlier"));
-    assert_eq!(judged(replace(1, true), true), Some("purged"));
-    assert_eq!(judged(replace(2, true), false), Some("purged"));
+    assert_eq!(judged(replace(1, false)), Some("earlier"));
+    assert_eq!(judged(replace(2, false)), Some("earlier"));
+    assert_eq!(judged(replace(1, true)), Some("purged"));
+    assert_eq!(judged(replace(2, true)), Some("purged"));
     // A walk's code is the first of the three facts that one of its readings names, and `get` for a walk the deadline cut.
     let faults = [Some("earlier"), None, Some("purged")];
     assert_eq!(verdict(true, faults.into_iter()), Some("purged"));
@@ -170,15 +167,15 @@ fn owned(arm: Arm) -> String {
     format!("100.{PUTS}:0:{was}:1.2,101.{PUTS}:{later}")
 }
 
-/// `check requests` over a status of a replaced key, for each of the two words, under each arm, with the word that the earlier owner was killed and without it. The status holds two puts and the replace of the first key between them, so under an event arm the replace stands ahead of the change, and its gets read the first key once and the second put's object whole.
+/// `check requests` over a status of a replaced key, for each of the two words, under each arm. The status holds two puts and the replace of the first key between them, so under an event arm the replace stands ahead of the change, and its gets read the first key once and the second put's object whole.
 ///
-/// The later bytes pass everywhere. The first bytes of a key that `purge-replace` put give `check:purged` under every arm and either word. Those of a key that `replace` put give `check:earlier`, but under an event arm with the word, where they pass. `Missing` gives `check:get` under a control and passes under an event arm. The case rejects a check that passes the first bytes under a control with the word, one that passes them under an event arm without it, one that passes them behind a purge, and one that takes the word for leave to miss under a control.
+/// The later bytes pass everywhere. The first bytes of a key that `purge-replace` put give `check:purged` under every arm. Those of a key that `replace` put give `check:earlier` under every arm, behind a restart and behind a takeover as under a control. `Missing` gives `check:get` under a control and passes under an event arm. The case rejects a check that passes the first bytes under an event arm, which reads good over a put that was answered and is gone, one that passes them behind a purge, and one that passes a miss under a control.
 #[cfg_attr(
     miri,
     ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
 )]
 #[test]
-fn the_check_fails_the_first_bytes_of_a_replaced_key_by_its_word_its_arm_and_the_owner_s_end() {
+fn the_check_fails_the_first_bytes_of_a_replaced_key_under_each_word_and_each_arm() {
     let second = reading(101, PUTS, 30_000);
     for word in ["replace", "purge-replace"] {
         let purged = word == "purge-replace";
@@ -191,36 +188,34 @@ fn the_check_fails_the_first_bytes_of_a_replaced_key_by_its_word_its_arm_and_the
         for arm in [Arm::Control, Arm::Restart, Arm::Takeover] {
             let session = owned(arm);
             let event = arm != Arm::Control;
-            for killed in [false, true] {
-                let checked = |what: &str, counts: &str| {
-                    let reads = [named(100, what), second.clone()];
-                    let status = scripted(&puts, &reads, Some(counts), Some(&session));
-                    super::super::check(Some(&status), SEED, CYCLE, (4, 100), arm, killed)
-                };
-                let told = format!("{word} under {arm:?}, killed {killed}");
-                assert_eq!(
-                    checked("later", "later:1,earlier:0,missing:0"),
-                    None,
-                    "{told}"
-                );
-                let earlier = match (purged, event && killed) {
-                    (true, _) => Some("check:purged"),
-                    (false, true) => None,
-                    (false, false) => Some("check:earlier"),
-                };
-                let read = checked("earlier", "later:0,earlier:1,missing:0");
-                assert_eq!(read, earlier, "{told}");
-                let missing = (!event).then_some("check:get");
-                let read = checked("missing", "later:0,earlier:0,missing:1");
-                assert_eq!(read, missing, "{told}");
-            }
+            let checked = |what: &str, counts: &str| {
+                let reads = [named(100, what), second.clone()];
+                let status = scripted(&puts, &reads, Some(counts), Some(&session));
+                check(Some(&status), SEED, CYCLE, (4, 100), arm)
+            };
+            let told = format!("{word} under {arm:?}");
+            assert_eq!(
+                checked("later", "later:1,earlier:0,missing:0"),
+                None,
+                "{told}"
+            );
+            let earlier = if purged {
+                "check:purged"
+            } else {
+                "check:earlier"
+            };
+            let read = checked("earlier", "later:0,earlier:1,missing:0");
+            assert_eq!(read, Some(earlier), "{told}");
+            let missing = (!event).then_some("check:get");
+            let read = checked("missing", "later:0,earlier:0,missing:1");
+            assert_eq!(read, missing, "{told}");
         }
     }
 }
 
 /// `check requests` over statuses of a replaced key that a service does not state, or states of another run than the one its arm names, each with the code of the first fact that does not hold.
 ///
-/// The fact `replaced` is the status's own count, held to the names of its own get fact: a count of another reading, one that counts a key more, and a status that states none give `check:replaced`. A reading of a replaced key passes only by the one fact this file forms for it: the later digest with no name or under the name `earlier`, the first digest under the name `later`, a name behind the reading of a key that was not replaced, and a replaced key read at the second place of its object too give `check:get`. The puts' fact holds passing writes alone: a replace that ended otherwise than published, one that met an owner change, one whose purge was not acknowledged, one of an object that no put ahead of it published, a second one of one key and a put of a key behind its replace give `check:put`. And under an event arm a key whose replace stands behind the last put, the one behind the change, may neither miss nor return its first bytes under the word that the earlier owner was killed: the owner behind the change published it. The case rejects a check that reads the counts from the status alone, one that reads a name and no digest, and one that asks the place of the first put alone.
+/// The fact `replaced` is the status's own count, held to the names of its own get fact: a count of another reading, one that counts a key more, and a status that states none give `check:replaced`. A reading of a replaced key passes only by the one fact this file forms for it: the later digest with no name or under the name `earlier`, the first digest under the name `later`, a name behind the reading of a key that was not replaced, and a replaced key read at the second place of its object too give `check:get`. The puts' fact holds passing writes alone: a replace that ended otherwise than published, one that met an owner change, one whose purge was not acknowledged, one of an object that no put ahead of it published, a second one of one key and a put of a key behind its replace give `check:put`. And under an event arm a key whose replace stands behind the last put, the one behind the change, may neither miss nor return its first bytes: the owner behind the change published it. The case rejects a check that reads the counts from the status alone, one that reads a name and no digest, and one that asks the place of the first put alone.
 #[cfg_attr(
     miri,
     ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
@@ -306,27 +301,24 @@ fn the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_doe
     }
     // The replace behind the last put: the owner behind an event arm's change published the key.
     let behind = format!("{plain},100.{PUTS}:replace:Published");
-    let event = |puts: &str, what: &str, counts: &str, killed: bool| {
+    let event = |puts: &str, what: &str, counts: &str| {
         let reads = [named(100, what), second.clone()];
         let status = scripted(puts, &reads, Some(counts), Some(&owned(Arm::Restart)));
-        super::super::check(Some(&status), SEED, CYCLE, (4, 100), Arm::Restart, killed)
+        check(Some(&status), SEED, CYCLE, (4, 100), Arm::Restart)
     };
     let (missed, earlier) = ("later:0,earlier:0,missing:1", "later:0,earlier:1,missing:0");
-    assert_eq!(event(&behind, "later", one, false), None);
-    assert_eq!(event(&behind, "missing", missed, true), Some("check:get"));
-    assert_eq!(
-        event(&behind, "earlier", earlier, true),
-        Some("check:earlier")
-    );
-    assert_eq!(event(&ahead, "missing", missed, false), None);
-    assert_eq!(event(&ahead, "earlier", earlier, true), None);
+    assert_eq!(event(&behind, "later", one), None);
+    assert_eq!(event(&behind, "missing", missed), Some("check:get"));
+    assert_eq!(event(&behind, "earlier", earlier), Some("check:earlier"));
+    assert_eq!(event(&ahead, "missing", missed), None);
+    assert_eq!(event(&ahead, "earlier", earlier), Some("check:earlier"));
 }
 
 /// The two words over a loopback, with no owner change: beside the link's owner a service fills, puts two objects, and replaces the first by `replace` and the second by `purge-replace`. Each word's reply reads `ok` with its own pair, the puts' fact states the four writes in their order, and the next `get` reads each key once, at its put's place, with the digest of its later bytes under the name `later`, and counts two. The check holds that status, and its line counts the same.
 ///
-/// Then the owner answers with the earlier bytes, which a put of this file plants under each key in turn, at a version above both writes. Under the key that `replace` put, the `get` reads `failed` with `check:earlier` and counts one earlier, with the word that the earlier owner was killed as without it: this start saw no owner change. The check gives the same code under a control, with the word and without. Other bytes under that key read with no name and fail by `check:get`, as they did before. Under the key that `purge-replace` put, the first bytes give `check:purged`, which stands ahead of `check:earlier` where both keys read so.
+/// Then the owner answers with the earlier bytes, which a put of this file plants under each key in turn, at a version above both writes. Under the key that `replace` put, the `get` reads `failed` with `check:earlier` and counts one earlier, and the check gives the same code under a control. Other bytes under that key read with no name and fail by `check:get`, as they did before. Under the key that `purge-replace` put, the first bytes give `check:purged`, which stands ahead of `check:earlier` where both keys read so.
 ///
-/// The case rejects a `get` that holds a replaced key to its first bytes, one that names no reading, one that takes the word for leave with no owner change seen, and one that reads the purged key's first bytes as the replaced key's.
+/// The case rejects a `get` that holds a replaced key to its first bytes, one that names no reading, and one that reads the purged key's first bytes as the replaced key's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -369,21 +361,14 @@ fn a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get
     // The owner answers the first key with its first bytes.
     planted(&handle, 100, 3, &first(100));
     let one = "later:1,earlier:1,missing:0";
-    for line in [GET, GET_KILLED] {
-        let got = step(&mut service, &handle, line);
-        assert!(
-            got.starts_with("failed code=check:earlier "),
-            "{line}: {got}"
-        );
-        let reads = vec![named(100, "earlier"), named(101, "later")];
-        assert_eq!(read_of(&got).0, reads, "{line}");
-        assert_eq!(read_of(&got).1, one, "{line}");
-    }
+    let got = step(&mut service, &handle, GET);
+    assert!(got.starts_with("failed code=check:earlier "), "{got}");
+    let reads = vec![named(100, "earlier"), named(101, "later")];
+    assert_eq!(read_of(&got).0, reads);
+    assert_eq!(read_of(&got).1, one);
     let told = step(&mut service, &handle, "status");
-    for killed in [false, true] {
-        let read = super::super::check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control, killed);
-        assert_eq!(read, Some("check:earlier"), "killed {killed}: {told}");
-    }
+    let read = check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control);
+    assert_eq!(read, Some("check:earlier"), "{told}");
     assert_eq!(returned(Some(&told)), Some([1, 1, 0]));
 
     // Other bytes under it: the second object's first bytes, which are neither of its own writes.
@@ -403,19 +388,12 @@ fn a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get
     // The owner answers both keys with their first bytes: the purged key's code stands first.
     planted(&handle, 100, 5, &first(100));
     planted(&handle, 101, 3, &first(101));
-    for line in [GET, GET_KILLED] {
-        let got = step(&mut service, &handle, line);
-        assert!(
-            got.starts_with("failed code=check:purged "),
-            "{line}: {got}"
-        );
-        assert_eq!(read_of(&got).1, "later:0,earlier:2,missing:0", "{line}");
-    }
+    let got = step(&mut service, &handle, GET);
+    assert!(got.starts_with("failed code=check:purged "), "{got}");
+    assert_eq!(read_of(&got).1, "later:0,earlier:2,missing:0");
     let told = step(&mut service, &handle, "status");
-    for killed in [false, true] {
-        let read = super::super::check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control, killed);
-        assert_eq!(read, Some("check:purged"), "killed {killed}: {told}");
-    }
+    let read = check(Some(&told), SEED, CYCLE, (4, 100), Arm::Control);
+    assert_eq!(read, Some("check:purged"), "{told}");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
@@ -510,15 +488,15 @@ fn a_purge_that_does_not_end_acknowledged_is_followed_by_no_put() {
 
 /// Replaced keys behind an owner that was started again. A service puts three objects and replaces the first by `replace` and the second by `purge-replace`; the owner is then relaunched at its address from another boot nonce, over an empty store, and a fourth `put` meets the change. The `get` behind it passes over what the cold owner misses, names each replaced key `missing` and counts two, and the check holds the status under `restart`.
 ///
-/// Then the relaunched owner answers the first key with its first bytes, which this file plants. The `get` reads `failed` with `check:earlier`; told that the earlier owner was killed it reads `ok`, names the key `earlier` and counts it. The check does the same under `restart`, by its word. A key whose first put stood ahead of the change and whose replace stands behind it is another matter: the third object is replaced at the relaunched owner, which published the put ahead of that replace, so the step passes, and its first bytes fail the `get` and the check with `check:earlier` under the word too, while the first key's pass. Last, the first bytes under the key that `purge-replace` put fail both with `check:purged`, whatever the word says.
+/// Then the relaunched owner answers the first key with its first bytes, which this file plants. The `get` reads `failed` with `check:earlier`, names the key `earlier` and counts it, and the check gives the same code under `restart`: the key's replace stood ahead of the change, so its get may miss, and its first bytes fail all the same. A key whose first put stood ahead of the change and whose replace stands behind it is the third object, replaced at the relaunched owner, which published the put ahead of that replace, so the step passes: its first bytes fail the `get` and the check with `check:earlier` as the first key's do, and the count names both. Last, the first bytes under the key that `purge-replace` put fail both with `check:purged`.
 ///
-/// The case rejects a `get` that passes the first bytes with no word, one that fails them under the word behind a change it saw, one that asks the place of a key's first put alone and so takes the word for a key that was written behind the change, and one that passes a purged version under any word.
+/// The case rejects a `get` that passes the first bytes of a key behind a change it saw, which reads good over a put that was answered and is gone, one that fails a miss of such a key, and one that passes a purged version.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_only_under_the_word_that_the_owner_was_killed()
+fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_fail_the_get_and_the_check()
  {
     let gate: Arc<Gate> = Arc::default();
     let runtime = roomy(&gate);
@@ -537,9 +515,9 @@ fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_on
     let shard = active.expect("endpoint 0 holds a session").shard;
     ordered(&gate, Order::Relaunch(shard.get(), 2));
     went(&mut service, &handle, &at("put", 3));
-    let checked = |service: &mut Service, killed: bool| {
+    let checked = |service: &mut Service| {
         let told = step(service, &handle, "status");
-        super::super::check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart, killed)
+        check(Some(&told), SEED, CYCLE, (4, 100), Arm::Restart)
     };
 
     let got = went(&mut service, &handle, GET);
@@ -555,14 +533,12 @@ fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_on
         ]
     );
     assert_eq!(counts, "later:0,earlier:0,missing:2");
-    assert_eq!(checked(&mut service, false), None);
+    assert_eq!(checked(&mut service), None);
 
     // The relaunched owner answers the first key with its first bytes.
     planted(&handle, 100, 1, &first(100));
     let got = step(&mut service, &handle, GET);
     assert!(got.starts_with("failed code=check:earlier "), "{got}");
-    assert_eq!(checked(&mut service, false), Some("check:earlier"));
-    let got = went(&mut service, &handle, GET_KILLED);
     let (reads, counts) = read_of(&got);
     assert_eq!(
         reads,
@@ -574,15 +550,15 @@ fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_on
         ]
     );
     assert_eq!(counts, "later:0,earlier:1,missing:1");
-    assert_eq!(checked(&mut service, true), None);
-    assert_eq!(checked(&mut service, false), Some("check:earlier"));
+    assert_eq!(checked(&mut service), Some("check:earlier"));
 
-    // The third key's first put stood ahead of the change and its replace stands behind it: its first bytes pass under no word.
+    // The third key's first put stood ahead of the change and its replace stands behind it: its first bytes fail as the first key's do.
     went(&mut service, &handle, &at("replace", 2));
-    let got = went(&mut service, &handle, GET_KILLED);
+    let got = step(&mut service, &handle, GET);
+    assert!(got.starts_with("failed code=check:earlier "), "{got}");
     assert_eq!(read_of(&got).0[2], named(102, "later"));
     planted(&handle, 102, 3, &first(102));
-    let got = step(&mut service, &handle, GET_KILLED);
+    let got = step(&mut service, &handle, GET);
     assert!(got.starts_with("failed code=check:earlier "), "{got}");
     let (reads, counts) = read_of(&got);
     assert_eq!(
@@ -595,20 +571,15 @@ fn behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_on
         ]
     );
     assert_eq!(counts, "later:0,earlier:2,missing:1");
-    assert_eq!(checked(&mut service, true), Some("check:earlier"));
+    assert_eq!(checked(&mut service), Some("check:earlier"));
 
-    // The first bytes of the purged key pass under no word either.
+    // The first bytes of the purged key fail by the purge's code.
     planted(&handle, 102, 4, &later(102));
     planted(&handle, 101, 3, &first(101));
-    for line in [GET, GET_KILLED] {
-        let got = step(&mut service, &handle, line);
-        assert!(
-            got.starts_with("failed code=check:purged "),
-            "{line}: {got}"
-        );
-        assert_eq!(read_of(&got).1, "later:1,earlier:2,missing:0", "{line}");
-    }
-    assert_eq!(checked(&mut service, true), Some("check:purged"));
+    let got = step(&mut service, &handle, GET);
+    assert!(got.starts_with("failed code=check:purged "), "{got}");
+    assert_eq!(read_of(&got).1, "later:1,earlier:2,missing:0");
+    assert_eq!(checked(&mut service), Some("check:purged"));
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 

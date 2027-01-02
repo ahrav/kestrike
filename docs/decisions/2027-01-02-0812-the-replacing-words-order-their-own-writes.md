@@ -75,6 +75,14 @@ another owner published than the start's last `put` fails its step with
 `check:owner`, and only a step that passed replaces the key in the
 start's books.
 
+**The first bytes of a replaced key fail under every word.** `get` and
+`check requests` fail a replaced key that returned its first bytes,
+behind a restart and behind a takeover as with no owner change, since a
+check that passes them would read good over a lost put. Where the
+judges of 7 January 2027 say that an answered put may be gone behind a
+kill, that change brings the word `--ended killed` back with its own
+case.
+
 Reason: with that line of the engine the two words need no narrower
 rule. A `replace` that went on only behind a first put published at its
 first attempt would turn a key away for a cause that says nothing of

@@ -6084,26 +6084,26 @@
     {
       "id": "b-program-replaces-a-key",
       "property": "b-program-replaces-a-key",
-      "transition": "the request words replace and purge-replace of the program kestrike-client (crates/kestrike/src/native/hosted/words.rs Service::replace), the step get behind them with its word --ended killed, and check requests over the status they leave (words.rs check, fault, cold, walked): through one Service and the runtime's public handle beside an owner on the simulated link, which is relaunched over an empty store or ended for its standby, with an owner that answers a key with other bytes planted by a put of the case's own; and through the program's own process over scripted statuses. The exercise's C program (crates/kestrike-c/native/c_client.c replace) answers the same words; its cases stand in the required target c_client of its own crate, and this record cites none of them",
-      "invariant": "replace and purge-replace each put the later bytes of an object under its key at cache version 2, the content generator's bytes behind those of its first put, purge-replace only behind an acknowledged invalidate of version 1, and each sends no request for an object that no put of the start published or that it replaced already, as the word put sends none for an object that a word replaced; a word whose put another owner published than the start's last put fails its step; a replaced key stands once in the walk of get, and get and check requests name what came back under it as later, earlier or missing and count the three: the later bytes pass, a miss passes where a miss of a put passes and the replace too stood ahead of the owner change, the earlier bytes of a key that purge-replace put fail under every arm and either word, and the earlier bytes of a key that replace put fail unless the earlier owner was said to be killed and the replace stood ahead of an owner change the start saw or the arm names; check requests turns away a status whose own count is not the count of the names in its get fact, and states its count on its line as three numbers",
+      "transition": "the request words replace and purge-replace of the program kestrike-client (crates/kestrike/src/native/hosted/words.rs Service::replace), the step get behind them, and check requests over the status they leave (words.rs check, fault, cold, walked): through one Service and the runtime's public handle beside an owner on the simulated link, which is relaunched over an empty store or ended for its standby, with an owner that answers a key with other bytes planted by a put of the case's own; and through the program's own process over scripted statuses. The exercise's C program (crates/kestrike-c/native/c_client.c replace) answers the same words; its cases stand in the required target c_client of its own crate, and this record cites none of them",
+      "invariant": "replace and purge-replace each put the later bytes of an object under its key at cache version 2, the content generator's bytes behind those of its first put, purge-replace only behind an acknowledged invalidate of version 1, and each sends no request for an object that no put of the start published or that it replaced already, as the word put sends none for an object that a word replaced; a word whose put another owner published than the start's last put fails its step; a replaced key stands once in the walk of get, and get and check requests name what came back under it as later, earlier or missing and count the three: the later bytes pass, a miss passes where a miss of a put passes and the replace too stood ahead of the owner change, the earlier bytes of a replaced key fail under every arm, those of a key that purge-replace put as purged and those of a key that replace put as earlier, where the replace stood ahead of an owner change the start saw or the arm names as where it stood behind one or none was seen; check requests turns away a status whose own count is not the count of the names in its get fact, and states its count on its line as three numbers",
       "job": "workspace",
       "tests": [
         "native::hosted::words::tests::replaced::a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get_and_the_check",
-        "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_only_under_the_word_that_the_owner_was_killed",
+        "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_fail_the_get_and_the_check",
         "native::hosted::runtime_tests::slot_of_two::the_program_s_start_of_two_owners_reads_a_replaced_key_behind_a_takeover_by_what_the_standby_holds",
         "native::hosted::words::tests::replaced::a_word_sends_no_request_for_an_object_that_was_never_put_or_was_replaced_already",
         "native::hosted::words::tests::replaced::a_purge_that_does_not_end_acknowledged_is_followed_by_no_put",
         "native::hosted::words::tests::replaced::a_replace_that_another_owner_published_than_the_put_ahead_of_it_fails_by_its_own_code",
         "native::hosted::words::tests::replaced::a_key_replaced_behind_an_owner_change_may_not_miss_though_its_first_put_stood_ahead",
-        "native::hosted::words::tests::replaced::a_key_replaced_behind_an_owner_change_may_not_return_its_first_bytes_though_the_owner_was_killed",
+        "native::hosted::words::tests::replaced::a_key_replaced_ahead_of_an_owner_change_or_behind_it_may_not_return_its_first_bytes",
         "native::hosted::words::tests::replaced::a_replaced_key_is_walked_at_the_place_of_its_first_put_alone",
-        "native::hosted::words::tests::replaced::the_check_fails_the_first_bytes_of_a_replaced_key_by_its_word_its_arm_and_the_owner_s_end",
+        "native::hosted::words::tests::replaced::the_check_fails_the_first_bytes_of_a_replaced_key_under_each_word_and_each_arm",
         "native::hosted::words::tests::replaced::the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_does_not_hold",
-        "words::check_requests_counts_what_came_back_under_a_replaced_key_and_takes_the_word_that_the_owner_was_killed"
+        "words::check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm"
       ],
       "controls": [
         {
-          "test": "words::check_requests_counts_what_came_back_under_a_replaced_key_and_takes_the_word_that_the_owner_was_killed",
+          "test": "words::check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm",
           "violation": "check:purged"
         },
         {
@@ -6115,7 +6115,7 @@
           "violation": "failed code=check:purged "
         },
         {
-          "test": "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_pass_only_under_the_word_that_the_owner_was_killed",
+          "test": "native::hosted::words::tests::replaced::behind_a_relaunched_owner_a_replaced_key_may_miss_and_its_first_bytes_fail_the_get_and_the_check",
           "violation": "failed code=check:earlier "
         },
         {
@@ -6143,7 +6143,7 @@
           "violation": "check:put"
         }
       ],
-      "reference": "each key's later bytes, taken in the cases from the content generator (kestrike::soak::content) behind the key's 32 bytes and the first put's 30,048, and the digest of each reading by SHA-256, against the facts each get states and each status keeps, and from no function of the words' module; the replies of the two words, written out in the cases, against the service's; the owner's own answers, which publish a planted put of another version, refuse nothing of an object no word purged and relaunch over an empty store, against what a get then names and counts; the statuses of the check's cases, formed by hand for each word, arm and end of the earlier owner, against the code of the first fact that does not hold"
+      "reference": "each key's later bytes, taken in the cases from the content generator (kestrike::soak::content) behind the key's 32 bytes and the first put's 30,048, and the digest of each reading by SHA-256, against the facts each get states and each status keeps, and from no function of the words' module; the replies of the two words, written out in the cases, against the service's; the owner's own answers, which publish a planted put of another version, refuse nothing of an object no word purged and relaunch over an empty store, against what a get then names and counts; the statuses of the check's cases, formed by hand for each word and arm, against the code of the first fact that does not hold"
     },
     {
       "id": "b-program-words",

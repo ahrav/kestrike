@@ -2954,7 +2954,7 @@ mod words {
     #[test]
     fn each_request_word_sends_its_line_and_exits_by_its_reply() {
         let dir = scratch("words");
-        let table: [(&[&str], &str); 10] = [
+        let table: [(&[&str], &str); 9] = [
             (
                 &["fill", "--seed", "7", "--limit-ms", "5000"],
                 "fill --seed 7 --limit-ms 5000",
@@ -2986,18 +2986,6 @@ mod words {
                     "5000",
                 ],
                 "purge-replace --place 0 --seed 7 --cycle 2 --limit-ms 5000",
-            ),
-            (
-                &[
-                    "get",
-                    "--seed",
-                    "7",
-                    "--ended",
-                    "killed",
-                    "--limit-ms",
-                    "5000",
-                ],
-                "get --seed 7 --ended killed --limit-ms 5000",
             ),
             (
                 &[
@@ -3061,7 +3049,7 @@ mod words {
             ("ok", 0),
             ("okay", 1),
         ] {
-            let scripted = service(&dir, &[reply; 10]);
+            let scripted = service(&dir, &[reply; 9]);
             for (words, line) in table {
                 let output = word(&dir, words);
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3484,11 +3472,11 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Record `b-program-replaces-a-key`, `check requests` over scripted statuses of a replaced key: the line counts what the status's gets returned under the key, as three numbers behind its six members, and the word `--ended killed` passes the key's first bytes under an event arm alone. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
+    /// Record `b-program-replaces-a-key`, `check requests` over scripted statuses of a replaced key: the line counts what the status's gets returned under the key, as three numbers behind its six members, and the key's first bytes fail under every arm. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256: a key's later bytes are the generator's behind its key's 32 and its first write's 30,048.
     ///
-    /// The rows: the later bytes pass, with one counted later; the first bytes behind a `replace` read `check:earlier` under `restart`, pass under `restart` with the word, and read `check:earlier` under a control with the word; behind a `purge-replace` they read `check:purged` with the word; a miss passes under `takeover` and reads `check:get` under a control; and a status whose own count names another reading than its gets reads `check:replaced`, with the count the check made. A word `--ended` of another value, or given twice, ends the step at 2 with the usage and no line. The case rejects a check that takes the word under a control, one that passes a purged version, one that prints the status's count for its own, and one that takes a word of another value for the strict rule.
+    /// The rows: the later bytes pass, with one counted later; the first bytes behind a `replace` read `check:earlier` under `restart`, under `takeover` and under a control, each with one counted earlier; behind a `purge-replace` they read `check:purged` under `takeover`; a miss passes under `takeover` and reads `check:get` under a control; and a status whose own count names another reading than its gets reads `check:replaced`, with the count the check made. The case rejects a check that passes the first bytes behind an owner change, which reads good over a put that was answered and is gone, one that passes a purged version, and one that prints the status's count for its own.
     #[test]
-    fn check_requests_counts_what_came_back_under_a_replaced_key_and_takes_the_word_that_the_owner_was_killed()
+    fn check_requests_counts_what_came_back_under_a_replaced_key_and_fails_its_first_bytes_under_every_arm()
      {
         use sha2::Digest;
         let dir = scratch("twice");
@@ -3548,17 +3536,17 @@ mod words {
                 line(code, ["0", "1", "0"]),
             ),
             (
-                &["--arm", "restart", "--ended", "killed"],
-                status(replace, &earlier, stale, "restart"),
-                line("null", ["0", "1", "0"]),
+                &["--arm", "takeover"],
+                status(replace, &earlier, stale, "takeover"),
+                line(code, ["0", "1", "0"]),
             ),
             (
-                &["--ended", "killed"],
+                &[],
                 status(replace, &earlier, stale, "control"),
                 line(code, ["0", "1", "0"]),
             ),
             (
-                &["--ended", "killed", "--arm", "takeover"],
+                &["--arm", "takeover"],
                 status(purge, &earlier, stale, "takeover"),
                 line(purged, ["0", "1", "0"]),
             ),
@@ -3573,7 +3561,7 @@ mod words {
                 line("\"check:get\"", ["0", "0", "1"]),
             ),
             (
-                &["--arm", "restart", "--ended", "killed"],
+                &["--arm", "restart"],
                 status(replace, &earlier, one, "restart"),
                 line("\"check:replaced\"", ["0", "1", "0"]),
             ),
@@ -3600,16 +3588,6 @@ mod words {
             assert_eq!(printed, *line, "{more:?} over {status}");
             assert_eq!(scripted.join().unwrap(), ["status\n"]);
             fs::remove_file(dir.join("requests")).unwrap();
-        }
-        let twice: &[&str] = &["--ended", "killed", "--ended", "killed"];
-        for refused in [&["--ended", "stopped"][..], twice] {
-            let asked: Vec<&str> = words.into_iter().chain(refused.iter().copied()).collect();
-            let output = word(&dir, &asked);
-            assert_eq!(output.status.code(), Some(2), "{refused:?}");
-            assert!(output.stdout.is_empty(), "{refused:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let told = stderr.contains("--ended") && stderr.contains("usage:");
-            assert!(told, "{refused:?}: {stderr}");
         }
         let _ = fs::remove_dir_all(&dir);
     }

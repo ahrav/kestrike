@@ -532,7 +532,7 @@ pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client get --state <dir> --seed <n> --limit-ms <n> --ended killed\n       kestrike-client put|replace|purge-replace --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover] [--ended killed]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 2 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --ended killed says that the owner ahead of that change was killed, and a get or a check requests without it holds each replaced key to its later bytes; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put|replace|purge-replace --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 2 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, replace, purge-replace, get, miss, concurrent-gets, status, loaded-stop or format-set";
@@ -713,8 +713,7 @@ pub(crate) enum Step {
     },
     /// `check requests`: the facts of the service that listens in `state`,
     /// held to what `seed` and `cycle` give and, for the owners of its last
-    /// two puts, to the owner change `arm` names; `killed` is the word that
-    /// the owner ahead of that change was killed.
+    /// two puts, to the owner change `arm` names.
     CheckRequests {
         state: PathBuf,
         seed: u32,
@@ -722,7 +721,6 @@ pub(crate) enum Step {
         threads: u32,
         gets: u32,
         arm: words::Arm,
-        killed: bool,
     },
     /// The word `format-set`: the format set the program's build declares, which names no client and reads
     /// no state directory.
@@ -1155,7 +1153,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             "--threads",
             "--gets",
             "--arm",
-            "--ended",
         ];
         let words = Words::read(args, &known)?;
         if words.rest.is_some() {
@@ -1170,8 +1167,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             Some(_) => words.parsed("--arm", words::Arm::of)?,
             None => words::Arm::Control,
         };
-        // The word can be left out as well, and the step `get` reads it by the same reader.
-        let killed = words::killed(&words)?;
         return Ok(Step::CheckRequests {
             state,
             seed,
@@ -1179,7 +1174,6 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
             threads,
             gets,
             arm,
-            killed,
         });
     }
     let words = match step {
@@ -3765,7 +3759,6 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             threads,
             gets,
             arm,
-            killed,
         } => {
             // The check holds no lock: the service it reads is a start that is up. SIGNAL and STATUS, as for `check`.
             if !file_size_signal_blocked() {
@@ -3774,7 +3767,7 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             let status = admitted_state(&state)
                 .and_then(|(held, trusted)| words::asked(&held, &state, trusted, "status", TOLD));
             let told = status.as_deref().ok();
-            let reason = words::check(told, seed, cycle, (threads, gets), arm, killed);
+            let reason = words::check(told, seed, cycle, (threads, gets), arm);
             let (open, first_hit_ms) = words::opened(told, seed, arm);
             let further = replaced(words::returned(told));
             // The verdict's line goes out first; why no status was read follows on the error stream.

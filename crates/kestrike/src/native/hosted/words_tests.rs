@@ -92,17 +92,6 @@ fn line(status: &BTreeMap<&'static str, String>) -> String {
     format!("ok{}", pairs.collect::<String>())
 }
 
-/// The module's check with no word of how the earlier owner ended, as each case asks it that names no such word; a case of a replaced key names the word to [`super::check`] itself.
-fn check(
-    status: Option<&str>,
-    seed: u32,
-    cycle: u32,
-    shape: (u32, u32),
-    arm: Arm,
-) -> Option<&'static str> {
-    super::check(status, seed, cycle, shape, arm, false)
-}
-
 /// THE SEED GIVES EVERY BYTE: the fill set of a seed is four objects of the stated body lengths, numbered from 1 at the seed's generation, a put's object is numbered from 100 by its place at the seed plus its cycle, and the absent object is number 255; each key is the generator's first 32 bytes and each object the bytes behind them, 48 of metadata and the body. No two objects of a seed share a key, another seed gives other keys, and a fact's name gives its object back.
 #[cfg_attr(
     miri,
@@ -139,22 +128,7 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
     let seed = SEED;
     let read = [
         ("fill --seed 7 --limit-ms 5000", Ask::Fill { seed, limit }),
-        (
-            "get --limit-ms 5000 --seed 7",
-            Ask::Get {
-                seed,
-                killed: false,
-                limit,
-            },
-        ),
-        (
-            "get --seed 7 --ended killed --limit-ms 5000",
-            Ask::Get {
-                seed,
-                killed: true,
-                limit,
-            },
-        ),
+        ("get --limit-ms 5000 --seed 7", Ask::Get { seed, limit }),
         (
             "replace --seed 7 --cycle 3 --place 154 --limit-ms 5000",
             Ask::Replace {
@@ -233,11 +207,6 @@ fn each_word_s_line_reads_as_its_request_and_a_line_outside_the_words_is_refused
         "replace --seed 7 --cycle 3 --limit-ms 5000",
         "purge-replace --seed 7 --place 0 --limit-ms 5000",
         "purge-replace --seed 7 --cycle 3 --place 0 --limit-ms 0",
-        "replace --seed 7 --cycle 3 --place 0 --limit-ms 5000 --ended killed",
-        "get --seed 7 --limit-ms 5000 --ended stopped",
-        "get --seed 7 --limit-ms 5000 --ended",
-        "get --seed 7 --limit-ms 5000 --ended killed --ended killed",
-        "miss --seed 7 --limit-ms 5000 --ended killed",
         "concurrent-gets --seed 7 --threads 0 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 1 --gets 100 --limit-ms 5000",
         "concurrent-gets --seed 7 --threads 9 --gets 100 --limit-ms 5000",

@@ -7,7 +7,6 @@
 //!     --peer <owner IPv4>:<port> [--peer <second owner IPv4>:<port>] \
 //!     --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
-//! kestrike-client get --state <dir> --seed <n> --limit-ms <n> --ended killed
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
 //! kestrike-client replace|purge-replace --state <dir> --seed <n> --cycle <n> \
 //!     --place <n> --limit-ms <n>
@@ -15,7 +14,7 @@
 //!     --gets <n> --limit-ms <n>
 //! kestrike-client status --state <dir>
 //! kestrike-client check requests --state <dir> --seed <n> --cycle <n> \
-//!     --threads <n> --gets <n> [--arm control|restart|takeover] [--ended killed]
+//!     --threads <n> --gets <n> [--arm control|restart|takeover]
 //! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
@@ -534,10 +533,10 @@
 //!   `:earlier` for the bytes of its first put, or `:missing`, and the
 //!   reply and the status count the three as the pair `replaced`, three
 //!   zeroes where no key was replaced. The first bytes fail the step: with
-//!   `check:purged` under a key that `purge-replace` put, whatever the
-//!   step's words, and with `check:earlier` under one that `replace` put,
-//!   unless the start saw an owner change behind that replace and the
-//!   word `--ended killed` says that the earlier owner was killed. A miss
+//!   `check:purged` under a key that `purge-replace` put and with
+//!   `check:earlier` under one that `replace` put, whether the start saw
+//!   an owner change behind that replace or none: the put of the later
+//!   bytes was answered `Published`. A miss
 //!   of such a key passes where a miss of a put passes, and only where
 //!   the replace too stood ahead of the change.
 //! - `replace` puts an object that a `put` of this start published a
@@ -720,9 +719,7 @@
 //! the later bytes pass, a miss passes where an event arm passes one and
 //! the replace stands ahead of the last put, and the first bytes give
 //! `check:purged` behind a `purge-replace` and `check:earlier` behind a
-//! `replace`, unless `--ended killed` stands under an event arm and the
-//! replace stands ahead of the last put. `--ended` takes `killed` alone,
-//! and another value exits 2. `check:replaced` says that the status's own
+//! `replace`, under every arm. `check:replaced` says that the status's own
 //! count `replaced` is not the count of the names in its get fact. The
 //! three counts on the line are numbers, how many replaced keys returned
 //! their later bytes, their first bytes and none, zero for a run that

@@ -136,10 +136,10 @@
  * `:later`, `:earlier` for the bytes of the first write, or `:missing`; its
  * reply and the status count the three as the pair `replaced`, three zeroes
  * where no key was replaced. The first bytes fail the step, with
- * `check:purged` behind a purge under every word, and with `check:earlier`
- * behind a replace unless the start saw an owner change behind that replace
- * and the step's word `--ended killed` says that the earlier owner was
- * killed; a miss passes where the start passes one for a put, and only
+ * `check:purged` behind a purge and with `check:earlier` behind a replace,
+ * whether the start saw an owner change behind that replace or none: the
+ * put of the later bytes was answered as published. A miss passes where
+ * the start passes one for a put, and only
  * where the replace too stood ahead of the change.
  *
  * The step `concurrent-gets` shows that gets were under way at one time, as
@@ -727,10 +727,9 @@ static void add(struct line *line, const char *format, ...)
  * each with the most its number reads, and the eight steps, each with its words
  * as bits. A line is its step and then each of that step's words once, in any
  * order, with its value, a space apart, as the asking word's command line gave
- * them. One word reads no number and can be left out: `--ended`, which takes
- * `killed` alone and tells the step `get` that the earlier owner was killed.
+ * them.
  */
-enum { SEED, CYCLE, PLACE, THREADS, GETS, LIMIT_MS, ENDED, ASKS };
+enum { SEED, CYCLE, PLACE, THREADS, GETS, LIMIT_MS, ASKS };
 static const struct {
 	const char *name;
 	uint64_t most;
@@ -741,7 +740,6 @@ static const struct {
 	[THREADS] = { "--threads", ENTRIES },
 	[GETS] = { "--gets", UINT32_MAX },
 	[LIMIT_MS] = { "--limit-ms", UINT64_MAX },
-	[ENDED] = { "--ended", 1 },
 };
 enum { FILL_SET, PUT_ONE, REPLACE, PURGE_REPLACE, GET_ALL, MISS, CONCURRENT_GETS, STATUS, STEPS };
 static const struct {
@@ -752,7 +750,7 @@ static const struct {
 	[PUT_ONE] = { "put", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
 	[REPLACE] = { "replace", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
 	[PURGE_REPLACE] = { "purge-replace", 1 << SEED | 1 << CYCLE | 1 << PLACE | 1 << LIMIT_MS },
-	[GET_ALL] = { "get", 1 << SEED | 1 << LIMIT_MS | 1 << ENDED },
+	[GET_ALL] = { "get", 1 << SEED | 1 << LIMIT_MS },
 	[MISS] = { "miss", 1 << SEED | 1 << LIMIT_MS },
 	[CONCURRENT_GETS] = { "concurrent-gets",
 			      1 << SEED | 1 << THREADS | 1 << GETS | 1 << LIMIT_MS },
@@ -766,8 +764,7 @@ static const struct {
  * given twice, left out or with no value, or a number outside its range. The
  * threaded step takes two threads or more, since one thread's gets show
  * nothing of gets under way at one time, and no fewer gets than threads, and
- * a limit is above zero. The word `--ended` reads as 1 where it stands with
- * `killed` and as 0 where it was left out; any other value of it is refused.
+ * a limit is above zero.
  */
 static int asked(char *line, uint64_t *value)
 {
@@ -798,15 +795,10 @@ static int asked(char *line, uint64_t *value)
 			return -1;
 		text[word] = given;
 	}
-	for (word = 0; word < ASKS; word++) {
-		if (!(STEP[step].words >> word & 1))
-			continue;
-		if (word == ENDED && (text[word] == NULL || strcmp(text[word], "killed") == 0))
-			value[word] = text[word] != NULL;
-		else if (word == ENDED || text[word] == NULL ||
-			 !number(text[word], ASK[word].most, &value[word]))
+	for (word = 0; word < ASKS; word++)
+		if ((STEP[step].words >> word & 1) &&
+		    (text[word] == NULL || !number(text[word], ASK[word].most, &value[word])))
 			return -1;
-	}
 	if (((STEP[step].words >> LIMIT_MS & 1) && value[LIMIT_MS] == 0) ||
 	    (step == CONCURRENT_GETS && (value[THREADS] < TOGETHER || value[GETS] < value[THREADS])))
 		return -1;
@@ -1486,9 +1478,9 @@ static void replace(kestrike_handle_token handle, int step, struct object object
  * bytes; its fact names what came back, and the step counts the names in the
  * fact `replaced`, three zeroes where no key was replaced. The first bytes of
  * a replaced key fail the step: with the code `check:purged` behind a purge,
- * under every word, since an acknowledged invalidate ends the service of its
- * version for good, and with `check:earlier` behind a replace, unless the
- * place is cold and the step was told that the earlier owner was killed.
+ * since an acknowledged invalidate ends the service of its
+ * version for good, and with `check:earlier` behind a replace, at a cold
+ * place as at every other: the put of the later bytes was answered.
  * The code of a failed `get` is the first of `get`, `purged` and `earlier`
  * that one of its gets gives. A
  * walk of gets starts no read at or behind the step's deadline, and a walk the
@@ -1581,7 +1573,7 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			/* WHAT A STEP PASSES ON, for this place: the fact its get does not hold. */
 			if (ended.earlier && replaced[first].word == PURGE_REPLACE)
 				purged = 1;
-			else if (ended.earlier && (!cold(at) || !value[ENDED]))
+			else if (ended.earlier)
 				stale = 1;
 			else if (!ended.earlier && !ended.exact &&
 				 !(ended.outcome == KESTRIKE_OUTCOME_MISSING && cold(at)))
