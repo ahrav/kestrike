@@ -40,7 +40,7 @@ impl Exchange for Silent {
 ///
 /// The run reads its wall clock once a tick, ahead of the tick's reads, so those readings count the ticks begun.
 /// From the sixth tick on the sleep is the thread's own, as in the binary: behind its sixth status the service
-/// waits a tick period of real time for each further tick, and the parent's SIGTERM ends that wait.
+/// waits in real time for each further tick, and the parent's SIGTERM ends that wait.
 #[test]
 fn child() {
     let Some(scratch) = child_of("listed_disks::child") else {
@@ -121,9 +121,9 @@ fn start(disks: usize) -> (Scratch, ServiceChild) {
 /// The loop's clock is the one [`child`] reads. One thing on it is stepped and takes no real time: each sleep
 /// the service asks for between two of the six ticks, by the length asked. No thread sleeps in those waits, so a
 /// wake that the host delivers late lengthens none of them. Nothing else is stepped. A thread's wait for a
-/// processor counts, and so does all the service does: a tick has its period, less the charge of its store
-/// reads, for its computing and for what the host takes from it, and time that passes between two ticks behind
-/// a tick's deadline delays each later status.
+/// processor still counts against the tick and against the run, as all the service does counts: a tick has its
+/// period, less the charge of its store reads, for its computing and for such waits, and time that passes between
+/// two ticks behind a tick's deadline delays each later status.
 ///
 /// The tick's own bound turns away a service whose tick reads the store once for each listed disk, or computes,
 /// sleeps or stays blocked past the end of its period. The bound on the sixth status turns away a service whose
