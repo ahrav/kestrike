@@ -120,7 +120,7 @@ fn listed(dir: &Path) -> Result<Vec<String>, io::ErrorKind> {
 ///   reads so for as long as its lock is held. The count passes over this failure where `dir` fits `PATH_MAX`
 ///   with its terminator: a text that fails so is longer than `dir`, the one text the count compares, and the
 ///   link of each descriptor on `dir` reads whole. Where `dir` does not fit, the failure is the count's error.
-fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
+pub(crate) fn descriptors_of(dir: &Path) -> Result<usize, io::ErrorKind> {
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
     let dir_reads_whole = dir.as_os_str().len() < limit;
     let mut count = 0;

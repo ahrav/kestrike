@@ -658,6 +658,8 @@ pub use lock::{
     OverflowUserRefusal, OwnerLock, Unlent, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
+#[cfg(test)]
+pub(crate) use lock_directory_tests::descriptors_of;
 pub(crate) use mappings::DISPLACED_SUFFIX;
 #[cfg(test)]
 pub(crate) use mappings::{
