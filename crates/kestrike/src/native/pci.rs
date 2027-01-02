@@ -337,6 +337,11 @@ impl Command {
         let Some(express) = pci_express(&self.config)? else {
             return Err(io::ErrorKind::Unsupported.into());
         };
+        self.pending_awaited(express)
+    }
+
+    /// The wait of [`no_request_pending`](Self::no_request_pending) on the PCI Express capability at `express`: its reads of Device Status there, its pauses between them and its `TimedOut`. It reads nothing else of `config`, so which capability it waits on is its caller's to have found.
+    fn pending_awaited(&self, express: u64) -> io::Result<()> {
         for read in 0..PENDING_READS {
             if read > 0 {
                 self.pause()?;
@@ -597,23 +602,142 @@ fn pci_express(config: &File) -> io::Result<Option<u64>> {
     }
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
-    let mut next = byte[0];
+    let mut pointer = byte[0];
     // The 48 dwords past the header bound a well-formed list.
     for _ in 0..48 {
-        let at = next & !3;
-        // A next pointer of zero ends the list, and any other pointer below 0x40 points into the header.
-        if next == u8::MAX || at < 0x40 {
+        let Link::Entry { at, id, next } = link(config, pointer)? else {
             return Ok(None);
-        }
-        let mut entry = [0; 2];
-        config.read_exact_at(&mut entry, u64::from(at))?;
-        if entry[0] == u8::MAX {
-            return Ok(None);
-        }
-        if entry[0] == PCI_EXPRESS {
+        };
+        if id == PCI_EXPRESS {
             return Ok(Some(u64::from(at)));
         }
-        next = entry[1];
+        pointer = next;
     }
     Ok(None)
+}
+
+/// What a pointer of the capability list leads to: the first capability pointer, or the next pointer of an entry.
+enum Link {
+    /// The list's end: the pointer names offset zero once its low two bits are clear.
+    End,
+    /// Neither an end nor an entry: the pointer reads all ones, as a failed read of the configuration space reaches its reader, or it points into the header, or the entry it names has an id that reads all ones.
+    Unread,
+    /// The entry at the offset `at`, with its id and its own next pointer.
+    Entry { at: u8, id: u8, next: u8 },
+}
+
+/// Follows `pointer` by one link of the capability list, with one read of `config` where the pointer names an entry and none where it does not. Both walks of the list take their links from here, [`pci_express`] and the strict reading of the proof of a quiet controller, so a pointer or an entry that is unread for one of them is unread for the other.
+fn link(config: &File, pointer: u8) -> io::Result<Link> {
+    // A pointer of all ones is judged as it reads. Any other names the place at the pointer with its low two bits clear.
+    if pointer == u8::MAX {
+        return Ok(Link::Unread);
+    }
+    let at = pointer & !3;
+    // A pointer of zero ends the list, and any other pointer below 0x40 points into the header.
+    if at == 0 {
+        return Ok(Link::End);
+    }
+    if at < 0x40 {
+        return Ok(Link::Unread);
+    }
+    let mut entry = [0; 2];
+    config.read_exact_at(&mut entry, u64::from(at))?;
+    let [id, next] = entry;
+    if id == u8::MAX {
+        return Ok(Link::Unread);
+    }
+    Ok(Link::Entry { at, id, next })
+}
+
+/// The place of the PCI Express capability in a function's configuration space, as one reading of [`Command::flr_shown`] judged it. That reading alone makes one: the capability stood there in a list that read to its end, with its Device Capabilities and its Device Status whole below `0x100` and no other entry of the list beginning in the span that holds them, from the capability's offset plus 2 to plus `0x0b`.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Express(u64);
+
+/// The place as an offset in `config`, as the words of a refusal name it.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+impl std::fmt::Display for Express {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#04x}", self.0)
+    }
+}
+
+/// The shape of a function as the proof of a quiet controller reads it, which opens the function's device file only behind a function-level-reset bit that reads clear, and that proof's wait for Transactions Pending in the capability the shape was read in: reads of its own beside [`Command::flr`] and [`Command::no_request_pending`], so that every other reader of the list makes the reads it makes.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+impl Command {
+    /// Whether the function advertises function-level reset, with the place of the PCI Express capability the bit was read in: the answer of [`Command::flr`], held to one strict reading of the function's whole capability list. `false` stands behind these reads alone, each of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set; the first pointer and then each entry's id and next pointer, to the list's end at a pointer that names offset zero; one entry with the id of PCI Express among them, and no second; that capability at an offset that leaves the two registers the proof reads of it whole below `0x100`, Device Capabilities at its offset plus 4 to 7 and Device Status at plus `0x0a` to `0x0b`; no other entry of the list, ahead of the capability or behind it, beginning in the span from the capability's offset plus 2, behind its two header bytes, to plus `0x0b`; and Device Capabilities with bit 28 clear. The list is followed on that one sample: the status word is not read again. A word of all ones sets the capabilities bit and is refused all the same, since it is the value a read returns that did not reach the function. The list does not read to its end, and the function then shows no capability, at a pointer that reads all ones, which is judged as it reads and ahead of any mask, at a pointer into the header, at an entry whose id reads all ones, and at a pointer to a place the reading has read already: each place is read once, so a list holds 48 entries at the most, one at each dword behind the header, and a 49th would stand at a place read already. A second entry with the id of PCI Express is refused, since nothing says which of the two is the function's. A capability at `0xf4`, whose Device Status lies at `0xfe` to `0xff`, is the last that is read. One at `0xf8` is refused since its Device Status would lie at `0x102`, and one at `0xfc` since its Device Capabilities would begin at `0x100`: both past the 256 bytes that a capability list spans, where a word or a dword is no field of the capability. An entry that begins inside the span would lie over the capability's own registers, so the list does not show them as the capability's. An entry apart from the span is no reason to refuse, also where a link leads backwards to it. The reads show these values at these offsets, each at the time of its read: nothing here shows that a read reached the function, and a list that changes and changes back between two readings is seen by neither.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a read of `config` that fails. `InvalidData` where each read made succeeded and the function shows no PCI Express capability, and so neither answer: its capabilities bit reads clear, its list ends with no such capability, or its list does not read to its end. An error of kind `Other` that says in its own words what was read, where each read made succeeded and the shape is refused for another reason: the status word reads all ones; the list holds a second PCI Express capability, with both places; the capability's Device Capabilities or its Device Status would not lie whole below `0x100`, with the capability's place; or another entry of the list begins inside the span, with both places.
+    pub(crate) fn flr_shown(&self) -> io::Result<(Express, bool)> {
+        /// The end of the configuration space that a capability list spans.
+        const LISTED: u64 = 0x100;
+        let unshown = || io::Error::from(io::ErrorKind::InvalidData);
+        let status = read_u16(&self.config, STATUS)?;
+        if status == u16::MAX {
+            return Err(io::Error::other("the status word reads all ones"));
+        }
+        if status & CAPABILITIES_LISTED == 0 {
+            return Err(unshown());
+        }
+        let mut byte = [0; 1];
+        (self.config).read_exact_at(&mut byte, CAPABILITIES)?;
+        let mut pointer = byte[0];
+        // The offsets of the entries read so far, in the list's order, and the one among them that holds the id of PCI Express.
+        let (mut places, mut express) = (Vec::new(), None);
+        loop {
+            let (at, id, next) = match link(&self.config, pointer)? {
+                Link::End => break,
+                Link::Unread => return Err(unshown()),
+                Link::Entry { at, id, next } => (at, id, next),
+            };
+            // A list that leads to a place it has read runs in a circle. Each place is read once, so the 48 dwords past the header bound the list.
+            if places.contains(&at) {
+                return Err(unshown());
+            }
+            if id == PCI_EXPRESS {
+                if let Some(first) = express {
+                    let why = format!(
+                        "the capability list holds a second PCI Express capability at {at:#04x}, beside the one at {first:#04x}"
+                    );
+                    return Err(io::Error::other(why));
+                }
+                express = Some(at);
+            }
+            places.push(at);
+            pointer = next;
+        }
+        let Some(express) = express.map(u64::from) else {
+            return Err(unshown());
+        };
+        // The span in which no other entry may begin: from behind the capability's two header bytes to the end of Device Status. Device Status ends behind Device Capabilities, so the span's end bounds both registers.
+        let span = express + 2..express + DEVICE_STATUS + 2;
+        if span.end > LISTED {
+            let why = format!(
+                "the PCI Express capability at {express:#04x} does not hold Device Capabilities and Device Status whole below {LISTED:#x}"
+            );
+            return Err(io::Error::other(why));
+        }
+        let inside = |at: &u8| span.contains(&u64::from(*at));
+        if let Some(other) = places.into_iter().find(inside) {
+            let why = format!(
+                "another entry of the capability list begins at {other:#04x}, inside the registers of the PCI Express capability at {express:#04x}"
+            );
+            return Err(io::Error::other(why));
+        }
+        let mut caps = [0; 4];
+        (self.config).read_exact_at(&mut caps, express + DEVICE_CAPABILITIES)?;
+        Ok((Express(express), u32::from_le_bytes(caps) & FLR != 0))
+    }
+
+    /// The wait of [`Command::no_request_pending`] on Device Status of the capability at `express`, with no walk of the list and no read but the wait's own. Whether the function's list leads to that place is its caller's to read, ahead of the wait and behind it.
+    ///
+    /// # Errors
+    ///
+    /// `TimedOut` where the bit read set at every read of the wait, and the I/O error of a read that fails, as [`Command::no_request_pending`] gives them.
+    pub(crate) fn no_request_pending_in(&self, express: Express) -> io::Result<()> {
+        let Express(express) = express;
+        self.pending_awaited(express)
+    }
 }
