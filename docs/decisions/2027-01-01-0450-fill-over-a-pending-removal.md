@@ -35,8 +35,9 @@ log. That order rests on a reading of `capture_record` in
 
 All three append under the capture mutex, and a removal appends its record ahead
 of the store that ends the key's mapping, if it appends one; any refill record
-follows the clear, at publication or later. A member whose own record is still
-pending has none in the journal, and its removal appends none:
+follows the clear, at publication or later. An entry whose own record is still
+pending is not yet a member and has no record in the journal, and its removal
+appends none:
 `(step.cause()).filter(|_| capture.suffix.required() && !pending)` in
 `clear_member`.
 
