@@ -1047,45 +1047,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report
     }
 
-    /// The receive half of a turn and nothing else of it, for a caller that has polled at `now_us` in the same call, whose time the outcomes decided here take: one receive batch, handed to the cores as [`poll_into`](Self::poll_into) hands it, with `sink` for the GET fragments, then the shard-route check that ends the active session's requests once its route stops admitting its tenure. It expires no GET, runs no timer of a GET, of an upload or of the bootstrap, stages and sends no frame and makes no reclaim, so it hands the transport nothing and ends no request by time; where it accepted a datagram it gives the upload core the owner's word, which marks what the next poll sends for an ended upload that waited for it. The report counts `received`, `accepted`, `dropped`, `unrouted` and `holders` and gives `failed`, `other_version` and `withheld` as a poll's does; `sent` and `decided` stay zero and `blocked` false, so a GET that a frame read here decides counts in the fetch report alone.
-    #[cold]
-    pub(crate) fn read_into(&mut self, now_us: u64, sink: &mut impl Destinations) -> PollReport {
-        let mut report = PollReport::default();
-        self.receive_batch(now_us, &mut report, sink);
-        // THE OWNER'S WORD: an accepted datagram is told to the upload core here, as a poll's timer pass tells it, so an ended upload that waits for that word does not wait for a later poll's datagram.
-        if report.accepted != 0 {
-            self.upload.heard(&mut self.requests);
-        }
-        // THE ROUTE CHECK A SECOND TIME, as [`withhold_unrouted`](Self::withhold_unrouted) makes it, statement for statement: a call of that function from here would be its second, and the compiler then takes it out of line in every poll.
-        report.withheld = 'checked: {
-            if self.withheld {
-                self.withheld = match (self.shard, self.sessions.tenure(OWNER)) {
-                    // A session of another shard than the declared one stays withheld, whatever the table binds.
-                    (Some(shard), Some(tenure)) => {
-                        !(merges(self.declared, shard) && self.routes.binds(shard, tenure))
-                    }
-                    _ => self.sessions.active(OWNER).is_some(),
-                };
-                break 'checked false;
-            }
-            // A session the route admits is active and keeps its requests.
-            if self.routable() {
-                break 'checked false;
-            }
-            if let Some(session) = self.sessions.active(OWNER) {
-                end_requests(
-                    &mut self.fetch,
-                    &mut self.upload,
-                    &mut self.requests,
-                    session.epoch,
-                );
-                self.withheld = true;
-            }
-            self.withheld
-        };
-        report
-    }
-
     /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
     fn turn(&mut self, now_us: u64, report: &mut PollReport, sink: &mut impl Destinations) {
         let decided = self.fetch.decided();

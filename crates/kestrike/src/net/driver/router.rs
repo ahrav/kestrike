@@ -15,7 +15,6 @@
 //!
 //! The READY check rests on the engine client's own word: each client holds its slot's declared shard, hands the shared shard routes an activating READY of that shard alone, and gives its observer the shard of every activating READY, so this module reads the shard a READY named whether or not it reached a route. A READY of another shard reaches none, and neither do the responses of its session or an ownership frame of another shard, so no endpoint raises the route of a shard that its slot does not declare. A route keeps its place for the table's life, and the table can be shared with a client that no driver built, which hands it the frames of any shard. The driver's build therefore holds a place of the table for each slot's declared shard as its last refusal, ahead of its first turn, and refuses a table that cannot give each of them one. No frame of another shard takes a held place, whatever brings it: the shards no slot declares share the spare places, one for each endpoint in a table of slots plus endpoints, and the table refuses the frames of each further one. The router itself reads the table and never changes it.
 
-use std::ops::BitOrAssign;
 use std::sync::Arc;
 
 use crate::net::client::route::ShardRoutes;
@@ -89,40 +88,10 @@ pub(super) struct Router {
     routes: Arc<ShardRoutes>,
     /// THE ROWS' WORD, as the module's list states it: true from the build, set at each place that list names, and cleared by its take alone.
     rows_changed: bool,
-}
-
-/// What a turn's hand-offs of the passed time left, folded over its endpoints: whether a decision opened a session, and whether a silence deadline that stands due at a record that reads up was left unjudged. It is one byte of two bits, so the turn folds each hand-off's answer with one instruction, as it folds a `bool`, and tests the second bit once behind the last.
-#[derive(Clone, Copy)]
-pub(super) struct Passed(u8);
-
-impl Passed {
-    /// A due silence deadline was left unjudged.
-    const LEFT: Self = Self(2);
-
-    /// The fold's start: whether a decision ahead of the hand-offs opened a session.
-    #[inline(always)]
-    pub(super) fn of(opened: bool) -> Self {
-        Self(opened as u8)
-    }
-
-    /// Whether a decision opened a session.
-    #[inline(always)]
-    pub(super) fn opened(self) -> bool {
-        self.0 & 1 != 0
-    }
-
-    /// Whether a due silence deadline was left unjudged.
-    #[inline(always)]
-    pub(super) fn left(self) -> bool {
-        self.0 & Self::LEFT.0 != 0
-    }
-}
-
-impl BitOrAssign for Passed {
-    #[inline(always)]
-    fn bitor_assign(&mut self, other: Self) {
-        self.0 |= other.0;
-    }
+    /// Whether the last hand-off of the turn at hand left a due silence deadline unjudged: [`signal`](Self::signal) sets it in the arm that opens, and the driver's turn takes it behind that hand-off. It stands behind every other member, so no other member's place moves for it.
+    unjudged: bool,
+    /// Whether [`judge`](Self::judge) is handing a record its passed time, so the arm that opens carries the opening out.
+    judging: bool,
 }
 
 impl Router {
@@ -168,6 +137,8 @@ impl Router {
             peers,
             routes,
             rows_changed: true,
+            unjudged: false,
+            judging: false,
         }
     }
 
@@ -374,8 +345,7 @@ impl Router {
             .saturating_add(endpoints.saturating_mul(size_of::<Peer>() + size_of::<u32>()))
     }
 
-    /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record of an endpoint that holds no fault left up, the slot's STANDBY RECOVERY may begin, as [`recover`](Self::recover) states. Returns whether the decision opened a session.
-    #[inline(never)]
+    /// Gives the session policy `shown` for `endpoint` at `now_us`, keeps the record it returns, and carries its action out on the endpoint's client: the one place the driver opens a session or ends an opening. Where the record of an endpoint that holds no fault left up, the slot's STANDBY RECOVERY may begin, as [`recover`](Self::recover) states. Returns whether the decision opened a session, and true as well where the passed time's opening at a due silence deadline was left unjudged, which [`take_unjudged`](Self::take_unjudged) tells apart.
     pub(super) fn signal<'m, D: Datagrams<'m>>(
         &mut self,
         clients: &mut [Client<'m, D>],
@@ -383,67 +353,24 @@ impl Router {
         shown: Signal,
         now_us: u64,
     ) -> bool {
-        self.decided(clients, endpoint, shown, now_us, false)
-            .opened()
-    }
-
-    /// A turn's last hand-off to `endpoint`: gives its policy the passed time at `now_us` as [`signal`](Self::signal) gives a signal, but for one decision, which it leaves unjudged. Where the decision on the passed time opens a session from a record that reads up, which [`policy::decide`] does at a due silence deadline and nowhere else, it carries nothing out and the record stands as it stood: the driver's call reads on and then hands that record its passed time through [`judge`](Self::judge), as `Driver::turn` states. Returns whether the decision opened a session, or that it was left unjudged.
-    ///
-    /// It stands out of line as [`signal`](Self::signal) does, so the turn's hand-off stays one call for each endpoint.
-    #[inline(never)]
-    pub(super) fn tick<'m, D: Datagrams<'m>>(
-        &mut self,
-        clients: &mut [Client<'m, D>],
-        endpoint: usize,
-        now_us: u64,
-    ) -> Passed {
-        self.decided(clients, endpoint, Signal::Tick, now_us, true)
-    }
-
-    /// The judgment of a due silence deadline that [`tick`](Self::tick) left unjudged: gives `endpoint`'s policy the passed time at `now_us` through [`signal`](Self::signal) where its decision still opens a session from a record that reads up. It gives a record with no due silence deadline nothing, since each such record took its passed time in the turn's own hand-off, so no timer of the policy fires twice in a call. Returns whether it opened a session.
-    pub(super) fn judge<'m, D: Datagrams<'m>>(
-        &mut self,
-        clients: &mut [Client<'m, D>],
-        endpoint: usize,
-        now_us: u64,
-    ) -> bool {
-        self.due(endpoint, now_us) && self.signal(clients, endpoint, Signal::Tick, now_us)
-    }
-
-    /// Whether `endpoint`'s record reads up with its silence deadline due at `now_us`: the policy's decision on the passed time opens a session from it. The reading changes nothing.
-    fn due(&self, endpoint: usize, now_us: u64) -> bool {
-        let peer = &self.peers[endpoint];
-        let (_, action) = policy::decide(&peer.bounds, peer.record, Signal::Tick, now_us);
-        peer.record.up() && action == Some(Action::Open)
-    }
-
-    /// Whether any endpoint's record reads up with its silence deadline due at `now_us`. The driver's reading asks it behind each of its passes, and nothing else does.
-    pub(super) fn silent(&self, now_us: u64) -> bool {
-        (0..self.peers.len()).any(|endpoint| self.due(endpoint, now_us))
-    }
-
-    /// The body of [`signal`](Self::signal) and of [`tick`](Self::tick): `holds` says whether the opening at a due silence deadline is left unjudged, and is a constant of each of the two, so [`signal`](Self::signal) holds no test of it. In [`tick`](Self::tick) the test reads the decision and the record's standing, which the body reads for itself.
-    #[inline(always)]
-    fn decided<'m, D: Datagrams<'m>>(
-        &mut self,
-        clients: &mut [Client<'m, D>],
-        endpoint: usize,
-        shown: Signal,
-        now_us: u64,
-        holds: bool,
-    ) -> Passed {
         let peer = &mut self.peers[endpoint];
         let (next, action) = policy::decide(&peer.bounds, peer.record, shown, now_us);
-        // LEFT UNJUDGED: nothing is carried out and nothing is kept, so the record stands up with its deadline due.
-        if holds && action == Some(Action::Open) && peer.record.up() {
-            return Passed::LEFT;
-        }
         let left = peer.record.up() && !next.up() && peer.fault.is_none();
-        peer.record = next;
         match action {
-            Some(Action::Open) => clients[endpoint].session(now_us),
-            Some(Action::Abandon) => clients[endpoint].abandon_opening(),
-            None => {}
+            Some(Action::Open) => {
+                // LEFT UNJUDGED: the passed time opens a session from a record that reads up at a due silence deadline and nowhere else. A turn's hand-off carries nothing out there and keeps nothing, so the record stands up with its deadline due, and says so to the turn, which waits for a further turn of its call or judges through [`judge`](Self::judge), as `Driver::turn` states. The test stands in the arm that opens, so a signal that opens nothing runs what it ran.
+                if shown == Signal::Tick && peer.record.up() && !self.judging {
+                    self.unjudged = true;
+                    return true;
+                }
+                peer.record = next;
+                clients[endpoint].session(now_us);
+            }
+            Some(Action::Abandon) => {
+                peer.record = next;
+                clients[endpoint].abandon_opening();
+            }
+            None => peer.record = next,
         }
         // THE ROWS' WORD: each action is a call that writes its client's session. A signal that decides none changes the policy's record alone, which is no member of a row.
         self.rows_changed |= action.is_some();
@@ -452,7 +379,35 @@ impl Router {
         if left {
             self.recover(clients, endpoint, now_us);
         }
-        Passed::of(action == Some(Action::Open))
+        action == Some(Action::Open)
+    }
+
+    /// Whether the turn's last hand-off left a due silence deadline unjudged, which this call takes: the driver's turn asks it behind that hand-off, where a decision of the hand-off answered as an opening.
+    pub(super) fn take_unjudged(&mut self) -> bool {
+        std::mem::take(&mut self.unjudged)
+    }
+
+    /// The judgment of a due silence deadline that a turn's hand-off left unjudged: gives `endpoint`'s policy the passed time at `now_us` through [`signal`](Self::signal), which then carries the opening out, where its decision opens a session from a record that reads up. It gives a record with no due silence deadline nothing, since each such record took its passed time in the turn's own hand-off, so no timer of the policy fires twice in a turn. Returns whether it opened a session.
+    pub(super) fn judge<'m, D: Datagrams<'m>>(
+        &mut self,
+        clients: &mut [Client<'m, D>],
+        endpoint: usize,
+        now_us: u64,
+    ) -> bool {
+        if !self.due(endpoint, now_us) {
+            return false;
+        }
+        self.judging = true;
+        let opened = self.signal(clients, endpoint, Signal::Tick, now_us);
+        self.judging = false;
+        opened
+    }
+
+    /// Whether `endpoint`'s record reads up with its silence deadline due at `now_us`: the policy's decision on the passed time opens a session from it. The reading changes nothing.
+    fn due(&self, endpoint: usize, now_us: u64) -> bool {
+        let peer = &self.peers[endpoint];
+        let (_, action) = policy::decide(&peer.bounds, peer.record, Signal::Tick, now_us);
+        peer.record.up() && action == Some(Action::Open)
     }
 
     /// STANDBY RECOVERY begins behind the leaving of `endpoint`, whose record left up under no fault at `now_us`, where that leaving qualifies, as [`qualifies`](Self::qualifies) states. The slot then recovers: each other endpoint that reads up, none of which holds the route, is shown an unrouted refusal, the policy's decision alone, which returns no action and begins nothing of its own, and each other endpoint's record is hastened. The body runs at such a leaving alone, so it stands out of line, cold and never inlined: [`signal`](Self::signal) runs for every endpoint in every turn and holds none of this code.

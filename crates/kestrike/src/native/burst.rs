@@ -1338,8 +1338,6 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report.quarantine_released += 1;
     }
 
-    // IN LINE IN EACH CALLER: two callers hold this receive, the request driver's turn and a pass of its reading at a due silence deadline, and with no mark it stands out of line in both.
-    #[inline(always)]
     fn take_received<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
@@ -1487,8 +1485,6 @@ unsafe fn drop_chain(receive: &OpsState, head: *mut sys::rte_mbuf) {
 }
 
 impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
-    // IN LINE IN EACH CALLER: two callers hold this receive, the request driver's turn and a pass of its reading at a due silence deadline, and with no mark it stands out of line in both.
-    #[inline(always)]
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
@@ -1531,6 +1527,10 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
 
     fn recovered(&self) -> bool {
         self.recovered
+    }
+
+    fn recovery_due(&self) -> bool {
+        self.link == Link::Up && (self.poisoned() || self.latched == Some(Health::Reset))
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {

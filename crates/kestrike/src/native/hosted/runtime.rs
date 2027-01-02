@@ -1559,8 +1559,6 @@ impl<'s> PortBoard<'s> {
 
 /// The driver's side of the loan: each call borrows the transport for that call alone.
 impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
-    // IN LINE IN EACH CALLER: two callers hold this receive, the request driver's turn and a pass of its reading at a due silence deadline, and with no mark it stands out of line in both.
-    #[inline(always)]
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
@@ -1584,6 +1582,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
         if let Some((returns, _)) = self.halves {
             returns(&mut self.transport.borrow_mut());
         }
+    }
+
+    /// The loan's transport answers: the body makes the recovery half behind the turn, so a recovery that a poll of the turn found due stands due until the driver's call returns.
+    fn recovery_due(&self) -> bool {
+        self.transport.borrow().recovery_due()
     }
 
     fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
@@ -1695,6 +1698,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Tallied<D> {
 
     fn reclaim(&mut self) {
         self.transport.reclaim();
+    }
+
+    fn recovery_due(&self) -> bool {
+        self.transport.recovery_due()
     }
 
     fn egress_exceeded(&mut self) -> Poll<Option<u64>> {

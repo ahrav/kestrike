@@ -236,8 +236,6 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         }
     }
 
-    // IN LINE IN EACH CALLER: two callers hold this, the upload core's timer pass and the word that a pass of the request driver's reading gives, and with no mark it stands out of line in both.
-    #[inline(always)]
     pub(super) fn heard(&mut self) {
         if self.wires.heard() {
             self.releases.mark_left(self.table.slots());
@@ -734,8 +732,6 @@ impl Wires {
         raised
     }
 
-    // IN LINE IN EACH CALLER: two callers hold this, the upload core's timer pass and the word that a pass of the request driver's reading gives, and with no mark it stands out of line in both.
-    #[inline(always)]
     fn heard(&mut self) -> bool {
         let mut raised = false;
         for word in 0..self.armed.len() {

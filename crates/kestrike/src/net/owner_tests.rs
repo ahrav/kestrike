@@ -392,8 +392,6 @@ pub(crate) struct Mux<'a> {
     pub(super) room: Option<usize>,
     /// The count `egress_exceeded` answers with.
     pub(super) exceeded: Option<u64>,
-    /// While `Some`, the receive ring the multiplexer reports in place of the sum of its links' rings, for a case of a driver whose bound reads the ring at a call.
-    pub(super) ring: Option<u32>,
     /// The send calls each link was offered while [`SEND_BUDGET`] stood set, by endpoint.
     budgeted: Vec<u32>,
     reclaimed: bool,
@@ -419,7 +417,6 @@ impl<'a> Mux<'a> {
             due_behind: None,
             room: None,
             exceeded: None,
-            ring: None,
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
@@ -506,8 +503,11 @@ impl<'a> Datagrams<'a> for Mux<'a> {
     }
 
     fn rx_ring(&self) -> u32 {
-        let links = self.ends.iter().chain(&self.strangers);
-        (self.ring).unwrap_or_else(|| links.map(Datagrams::rx_ring).sum())
+        self.ends
+            .iter()
+            .chain(&self.strangers)
+            .map(Datagrams::rx_ring)
+            .sum()
     }
 
     /// The sum of its links' counts, each link a side of its own, which holds a lease the swallow dropped.

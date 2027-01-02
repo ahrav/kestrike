@@ -3,13 +3,14 @@
 //! Invariants owned by this module:
 //!
 //! - ONE QUEUE: every receive draws from the link end's one queue, and a datagram is the first endpoint's unless the case staged the call that draws it.
-//! - A STAGE LASTS ONE CALL: each receive call takes the first stage of [`Staging::stages`] on its entry, ahead of its draw, so the next call takes the next one also behind a draw that failed, and a call that finds no stage passes what it draws.
+//! - A STAGE LASTS ONE CALL: each receive call takes the first stage of [`Staging::stages`] on its entry, ahead of its draw, so the next call takes the next one also behind a draw that failed and behind a call that a latched reset kept from drawing, and a call that finds no stage passes what it draws.
 //! - A REFUSAL WRITES NO SLOT OF ITS CALLER: the refused frames are drawn into slots of the call's own, and the caller's leases and their metadata stand as the call found them.
 //! - EVERY CALL LEAVES ITS REPORT: [`Staging::gave`] holds, in call order, what each receive call whose draw succeeded drew and returned, a call that passed its frames among them, so its length is the count of those calls since a case last took it.
 //! - THE COUNT IS THE LINK END'S: [`Datagrams::rx_drawn`] gives the link end's count, which holds a frame this transport refused, as the seam requires of a transport that wraps another.
 //! - NO OWNER STANDS AT THE SECOND ENDPOINT: a send to it is taken whole and carried nowhere, so its client's openings draw no answer.
-//! - EVERY RECEIVE IS COUNTED AT ITS START: [`Staging::windows`] gains, at each reclaim, the count of the receive calls entered since the reclaim before it, a call that failed or drew nothing among them. A turn makes one reclaim for each endpoint behind its one receive and a pass makes none, so the list reads the receive calls call by call.
-//! - A RESET THAT A RECLAIM READ STANDS UNTIL ITS RECOVERY: once a case arms [`Staging::reset`], the next reclaim reads the reset and makes no reclaim of the link end, and from there each receive draws nothing and each send is answered [`DatagramError::RecoveryDue`] with nothing offered to the link end, until the case runs [`Staging::recover`] behind the driver's call. These are the answers of the hardware transport's burst between a reset that its cleanup half read and the recovery that its caller runs behind the turn.
+//! - EVERY RECEIVE IS COUNTED AT ITS START: [`Staging::windows`] gains, at each reclaim, the count of the receive calls entered since the reclaim before it, a call that failed or drew nothing among them. A turn makes one reclaim for each endpoint behind its one receive, a further turn of a call as its first, so the list reads the receive calls turn by turn.
+//! - A RESET THAT A RECLAIM READ STANDS UNTIL ITS RECOVERY: once a case arms [`Staging::reset`], the next reclaim reads the reset and makes no reclaim of the link end, and from there each receive draws nothing, each send of either endpoint is answered [`DatagramError::RecoveryDue`] with nothing offered to the link end, and [`Datagrams::recovery_due`] answers true, until the case runs [`Staging::recover`] behind the driver's call. These are the answers of the hardware transport's burst between a reset that its cleanup half read and the recovery that its caller runs behind the turn.
+//! - A RECLAIM THAT RECOVERS SAYS SO UNTIL THE NEXT: where a case sets [`Reset::Recovers`], the next reclaim makes the link end's reclaim and answers [`Datagrams::recovered`] true from its return to the head of the reclaim behind it, as a transport does whose whole reclaim runs its recovery inside its caller's call.
 //! - EVERY SEND IS LISTED: [`Staging::sent`] holds, in order, the kind of each datagram a send call was offered for the first endpoint and whether the link end took it.
 
 use std::cell::{Cell, RefCell};
@@ -50,6 +51,8 @@ pub(super) enum Reset {
     Armed,
     /// A reclaim read the reset, and no recovery has answered it.
     Read,
+    /// The next reclaim recovers the port inside its own call, as a transport does whose reclaim is whole.
+    Recovers,
 }
 
 /// What one receive call gave: the frames it drew from the link end, by the rise of the link end's count across its draw, the datagrams it returned to its caller, and how many of those it attributed to the second endpoint.
@@ -73,6 +76,8 @@ pub(super) struct Staging {
     pub(super) windows: RefCell<Vec<u32>>,
     /// The scripted reset of the port.
     pub(super) reset: Cell<Reset>,
+    /// Whether the latest reclaim recovered the port inside its call.
+    recovered: Cell<bool>,
     /// The kind byte of each datagram a send call was offered for the first endpoint, in order, and whether the link end took it.
     pub(super) sent: RefCell<Vec<(Option<u8>, bool)>>,
 }
@@ -130,10 +135,10 @@ impl<'m> Datagrams<'m> for Staged<'m> {
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
         self.staging.entered.set(self.staging.entered.get() + 1);
+        let stage = (self.staging.stages.borrow_mut().pop_front()).unwrap_or_default();
         if self.staging.reset.get() == Reset::Read {
             return Ok(0);
         }
-        let stage = (self.staging.stages.borrow_mut().pop_front()).unwrap_or_default();
         let before = self.end.rx_drawn();
         let returned = match stage {
             Stage::Pass => self.end.receive(pool, into, meta)?,
@@ -181,21 +186,40 @@ impl<'m> Datagrams<'m> for Staged<'m> {
     fn reclaim(&mut self) {
         let entered = self.staging.entered.replace(0);
         crate::instrument::unmeasured(|| self.staging.windows.borrow_mut().push(entered));
+        self.staging.recovered.set(false);
         match self.staging.reset.get() {
             Reset::Running => self.end.reclaim(),
             Reset::Armed => self.staging.reset.set(Reset::Read),
             Reset::Read => {}
+            Reset::Recovers => {
+                self.end.reclaim();
+                self.staging.recovered.set(true);
+                self.staging.reset.set(Reset::Running);
+            }
         }
     }
 
+    fn recovered(&self) -> bool {
+        self.staging.recovered.get()
+    }
+
+    fn recovery_due(&self) -> bool {
+        self.staging.reset.get() == Reset::Read
+    }
+
     fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
+        // The reset stands ahead of the endpoint: the port takes no datagram of either while its recovery is due.
+        if self.staging.reset.get() == Reset::Read {
+            let due = Err(DatagramError::RecoveryDue);
+            return match Self::beside(batch) {
+                true => due,
+                false => self.staging.list(batch, due),
+            };
+        }
         if Self::beside(batch) {
             return Ok(batch.len());
         }
-        let answer = match self.staging.reset.get() {
-            Reset::Read => Err(DatagramError::RecoveryDue),
-            Reset::Running | Reset::Armed => self.end.send(batch),
-        };
+        let answer = self.end.send(batch);
         self.staging.list(batch, answer)
     }
 
@@ -204,13 +228,17 @@ impl<'m> Datagrams<'m> for Staged<'m> {
         batch: &[Outgoing<'_, 'm>],
         resends: &[u8],
     ) -> Result<usize, DatagramError> {
+        if self.staging.reset.get() == Reset::Read {
+            let due = Err(DatagramError::RecoveryDue);
+            return match Self::beside(batch) {
+                true => due,
+                false => self.staging.list(batch, due),
+            };
+        }
         if Self::beside(batch) {
             return Ok(batch.len());
         }
-        let answer = match self.staging.reset.get() {
-            Reset::Read => Err(DatagramError::RecoveryDue),
-            Reset::Running | Reset::Armed => self.end.send_counted(batch, resends),
-        };
+        let answer = self.end.send_counted(batch, resends);
         self.staging.list(batch, answer)
     }
 }
