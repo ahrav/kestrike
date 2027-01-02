@@ -264,7 +264,8 @@ pub enum ActionKind {
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
 /// `saved` holds whether the record at admission named a checkpoint; a retry keeps its parent's `true`.
-/// `Gate::handoff` sets `saved` true for every transfer, and [`Gate::rebuild`] refuses a logged transfer without it.
+/// `Gate::handoff` sets `saved` true for every transfer, and [`Gate::rebuild`] sets it on each transfer that it adds
+/// from the log, which a later rebuild still compares as it was logged.
 /// `Gate::grade_all` sets a restart's `saved` true once `named_ahead` holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
@@ -1205,6 +1206,10 @@ struct Admitted {
     tenure_read: Option<(ShardGeneration, u32)>,
     fell: bool,
     ahead: Option<Answered>,
+    /// The transfer's row was logged without `saved`, and the rebuild that added it set `saved` for the grades.
+    /// [`Admitted::logged_saved`] reads the row as it was logged, until a tick's own reading sets `saved`
+    /// ([`named_ahead`]) and clears this.
+    logged_unsaved: bool,
 }
 
 /// - Taken: `read` sets it when the grade is `Grade::Unhealthy(Reason::Takeover)`, over any earlier value, and
@@ -1337,6 +1342,11 @@ impl Debt {
 }
 
 impl Admitted {
+    /// `saved` as the log, an admission or a tick gave it. A rebuild compares a logged row with this reading.
+    fn logged_saved(&self) -> bool {
+        self.action.saved && !self.logged_unsaved
+    }
+
     fn completes(&self, grade: Grade, observation: &Observation<'_>, backed: bool) -> bool {
         let (shard, _, attempts) = self.action.shard;
         let record = observation.shard(shard).and_then(|fact| fact.record);
@@ -1624,16 +1634,14 @@ impl Started {
 /// Why [`Gate::rebuild`] refused the controller's log. The gate stays unrebuilt and admits nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
-    /// A row fails a check of its form, or the log holds a transfer without `saved`, which every admission of a
-    /// transfer sets and its retry keeps. The first ends the rebuild at the row. The second ends it under the first
-    /// such row's identity, behind the comparison of each row and the two checks of each first retry, so a first
-    /// retry that the rebuild adds without `saved` under a parent that holds it ends `Conflict`.
+    /// A row fails a check of its form, which ends the rebuild at the row.
     Malformed(ExitOperation),
     /// A logged row does not repeat the row held at its identity ([`repeats`]), a first retry holds `saved` false
     /// under a parent that holds it true, or the rebuild adds the first retry of a verified or abandoned parent
     /// ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that repeats no
     /// row of the record. A log row is compared behind the checks of its form. The two checks of a first retry read
-    /// the staged rows behind the whole log, a row that the gate held among them.
+    /// the staged rows behind the whole log, a row that the gate held among them. Each check reads `saved` as the log,
+    /// an admission or a tick gave it, and not as a rebuild set it ([`Admitted::logged_saved`]).
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
@@ -1694,13 +1702,15 @@ fn retargeted_by(action: &Action, release: u64, digest: [u8; 32]) -> bool {
 
 /// Whether a logged row repeats the accounted `known` row: it is logged with the admission time `known` was logged
 /// with, and every other field is equal, but that a `known` row that holds `saved` repeats a row logged without it: a
-/// tick can set a restart's `saved` behind its admission.
+/// tick can set a restart's `saved` behind its admission. A `known` transfer whose `saved` the rebuild alone set
+/// compares as it was logged ([`Admitted::logged_saved`]).
 fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
     known.logged_us == logged_us
+        && (known.logged_saved() || !logged.saved)
         && known.action
             == Action {
                 admitted_us: known.action.admitted_us,
-                saved: known.action.saved || logged.saved,
+                saved: known.action.saved,
                 ..*logged
             }
 }
@@ -2462,7 +2472,6 @@ impl Gate {
             .map(|(at, admitted)| (admitted.action.id.bytes(), at))
             .collect();
         let mut added = Vec::new();
-        let mut unsaved = None;
         for (row, mut action) in ahead.into_iter().chain(log).enumerate() {
             if row >= 4 * MAX_HOSTS {
                 return Err(RebuildError::Length);
@@ -2473,11 +2482,6 @@ impl Gate {
             }
             if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
-            }
-            // A parent can stand behind its retry in the log, so a transfer without `saved` ends the rebuild behind
-            // the check of each first retry, also where it repeats a held row.
-            if target(&action).is_some() && !action.saved {
-                unsaved.get_or_insert(action.id);
             }
             let logged_us = action.admitted_us;
             action.admitted_us = now_us;
@@ -2507,6 +2511,7 @@ impl Gate {
                 tenure_read: None,
                 fell: false,
                 ahead: None,
+                logged_unsaved: false,
             });
         }
         if actions.iter().any(|admitted| admitted.action.retry > 0) {
@@ -2526,7 +2531,7 @@ impl Gate {
                 if !replaces(&parent.action, row) {
                     continue;
                 }
-                if parent.action.saved && !row.saved {
+                if parent.logged_saved() && !actions[by].logged_saved() {
                     return Err(RebuildError::Conflict(row.id));
                 }
                 // A newly added first retry conflicts with a verified or abandoned parent.
@@ -2542,10 +2547,13 @@ impl Gate {
                 }
             }
         }
-        if let Some(id) = unsaved {
-            return Err(RebuildError::Malformed(id));
-        }
         let held = self.actions.len();
+        // Every admission of a transfer sets `saved` and its retry keeps it, so a transfer logged without it is held
+        // with it. The comparison and the retry check above read each row as it was logged.
+        for row in &mut actions[held..] {
+            row.logged_unsaved = target(&row.action).is_some() && !row.action.saved;
+            row.action.saved |= row.logged_unsaved;
+        }
         if actions[held..]
             .iter()
             .any(|row| target(&row.action).is_none())
@@ -3447,8 +3455,9 @@ impl Gate {
         let back = WayBack::of(self.wave.as_ref(), &self.spells);
         let rows = self.actions.iter_mut().zip(backed).zip(owned).zip(sent);
         for (((admitted, backed), owned), sent) in rows {
-            if !admitted.action.saved && named_ahead(&admitted.action, observation) {
+            if !admitted.logged_saved() && named_ahead(&admitted.action, observation) {
                 admitted.action.saved = true;
+                admitted.logged_unsaved = false;
             }
             admitted.spend(observation);
             let transfer = target(&admitted.action).is_some();
@@ -5345,6 +5354,7 @@ impl Gate {
             tenure_read: Some((action.shard.1, action.shard.2)),
             fell: false,
             ahead,
+            logged_unsaved: false,
         });
         out.push(action);
     }

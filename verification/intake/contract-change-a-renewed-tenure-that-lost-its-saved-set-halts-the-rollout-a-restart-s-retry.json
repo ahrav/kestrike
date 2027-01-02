@@ -1,11 +1,11 @@
 {
   "id": "contract-change-a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout-a-restart-s-retry",
   "kind": "contract-change",
-  "changed": "The clause of a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout on a logged retry that reads false under a parent that reads true keeps every word. Behind it stands one mark \"not kept\" for a retry that repeats a held or a handed retry whose reading is set: a restart's is taken, before this change as behind it, and a transfer's is refused Malformed where a rebuild took it before. Behind the mark stands one clause: behind that check, a rebuild refuses Malformed the first other logged transfer that reads false. Before, a rebuild could take such a transfer. No other clause changes.",
+  "changed": "The clause of a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout on a logged retry that reads false under a parent that reads true keeps every word. Behind it stands one mark \"not kept\" for a retry that repeats a held or a handed retry whose reading is set: it is taken, before this change as behind it, a restart's and a transfer's alike. Behind the mark stands one clause: behind that check, a rebuild holds each transfer that it adds from the log with its reading set, also one that reads false there. Before, it held such a transfer as it was logged. No other clause changes.",
   "property_action": {
     "action": "added",
     "place": "obligation",
     "reference": "a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout",
-    "reason": "The listed case a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent holds a retry that reads false under a parent that reads true to Conflict, for a restart and for a transfer, in either order of the log and under a parent held from the record. It holds to Malformed a transfer's row that reads false by itself and one that repeats a held or a handed row that reads true, and it shows that a restart's row of the second kind is taken."
+    "reason": "The listed case a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent holds a retry that reads false under a parent that reads true to Conflict, for a restart and for a transfer, in either order of the log and under a parent held from the record, and it stands as it did before this change. That a transfer's row which reads false is held with its reading set is shown by failover::rollout::tests::rules::a_rebuild_holds_a_logged_transfer_with_its_checkpoint_reading_set_whatever_the_log_gives, which the record deploy-gate-admission-grading-and-halts lists."
   }
 }

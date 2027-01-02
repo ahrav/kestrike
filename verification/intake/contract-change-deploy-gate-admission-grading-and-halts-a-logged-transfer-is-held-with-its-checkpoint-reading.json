@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-logged-transfer-is-held-with-its-checkpoint-reading",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts gains two clauses at its end. Behind the comparison of each logged row and the check of each first retry, a rebuild holds each transfer that it adds from the log with its checkpoint reading set, also one whose logged row has it clear; a restart's row is held as it was logged. Before, a rebuild held such a transfer with the reading clear. And a rebuild refuses Malformed a logged row that holds no admission report, which stood in the code and in no clause. No log that a rebuild took before is refused, and a first retry whose row is clear under a parent whose reading is set ends Conflict as before. This row changes no other clause.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "A grade reads a cold open of the renewed tenure as load damage only under the reading, and the gate sets the reading at every transfer's admission. A gate rebuilt from a transfer's row without it graded a target that opened cold as if no checkpoint had been owed, until a tick set the reading. failover::rollout::tests::rules::a_rebuild_holds_a_logged_transfer_with_its_checkpoint_reading_set_whatever_the_log_gives rebuilds a new gate, the gate that admitted the transfer and a gate that takes its record from such a row, and finds the transfer held with the reading set on each; it replays a restart's row in the same way and finds it taken as a repeat, with the held reading kept. failover::rollout::tests::rules::a_gate_rebuilt_from_a_transfer_logged_without_its_checkpoint_reading_halts_on_a_cold_open halts a gate that was rebuilt from such a row at the target's cold open. failover::rollout::tests::rules::a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report_and_the_wave_s_target holds the row with no admission report."
+  }
+}

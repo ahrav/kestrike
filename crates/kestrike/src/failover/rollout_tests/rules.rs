@@ -1349,11 +1349,16 @@ fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_
 }
 
 /// A gate sets `saved` for each transfer it admits, and a grade reads a cold open of the target as load damage only
-/// under it. A rebuild refuses a logged transfer without it on a gate that holds no row, as a copy of the held row and
-/// as a copy of a handed row. A restart admitted ahead of its shard's first checkpoint is logged without it. Its row
-/// rebuilds a new gate, and it still repeats the held row once a tick has set that row's reading, which stays set.
+/// under it. A rebuild takes a logged transfer without it and holds it with it: on a gate that holds no row, as a copy
+/// of the held row and as a copy of a handed row. A zero boot still ends the rebuild `Malformed`. A restart admitted
+/// ahead of its shard's first checkpoint is logged without `saved`. Its row is held as it was logged, and it still
+/// repeats the held and the handed row once a tick has set that row's reading, which stays set.
 #[test]
-fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading() {
+fn a_rebuild_holds_a_logged_transfer_with_its_checkpoint_reading_set_whatever_the_log_gives() {
+    let readings = |gate: &Gate| -> Vec<_> {
+        let held = gate.unreleased();
+        held.map(|action| (action.id, action.saved)).collect()
+    };
     let mut world = World::new();
     let mut first = gate();
     let command = handoff(&world, 1, 7);
@@ -1373,7 +1378,7 @@ fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading
     let malformed = Err(RebuildError::Malformed(transfer.id));
     let rows = [
         ("the admitted row", transfer, Ok(())),
-        ("no checkpoint reading", unsaved, malformed),
+        ("no checkpoint reading", unsaved, Ok(())),
         ("a zero boot", unbooted, malformed),
     ];
     let mut failed = Vec::new();
@@ -1385,8 +1390,10 @@ fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading
         ];
         for (of, mut gate, handed) in gates {
             let rebuilt = gate.rebuild([row], [], handed, world.now_us);
-            if (rebuilt, gate.rebuilt()) != (expected, expected.is_ok()) {
-                failed.push(format!("{name}, {of}: {rebuilt:?}"));
+            let held = readings(&gate);
+            let taken = expected.is_err() || held == [(transfer.id, true)];
+            if (rebuilt, gate.rebuilt(), taken) != (expected, expected.is_ok(), true) {
+                failed.push(format!("{name}, {of}: {rebuilt:?}, held {held:?}"));
             }
         }
     }
@@ -1400,18 +1407,18 @@ fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading
     let mut restarted = Gate::new(bounds());
     let rebuilt = restarted.rebuild([restart], [], None, world.now_us);
     assert_eq!((rebuilt, restarted.rebuilt()), (Ok(()), true));
+    assert_eq!(readings(&restarted), [(restart.id, false)], "as logged");
 
     super::handed::checkpoint_shard_1(&mut world);
     world.later(1);
     tick(&mut admitting, &mut world, Vec::new());
-    let readings = |gate: &Gate| -> Vec<_> {
-        let held = gate.unreleased();
-        held.map(|action| (action.id, action.saved)).collect()
-    };
     assert_eq!(readings(&admitting), [(restart.id, true)], "the tick's");
-    let rebuilt = admitting.rebuild([restart], [], None, world.now_us);
-    assert_eq!((rebuilt, admitting.rebuilt()), (Ok(()), true));
-    assert_eq!(readings(&admitting), [(restart.id, true)]);
+    let heir = (Gate::new(bounds()), Some(admitting.handover()));
+    for (mut gate, handed) in [(admitting, None), heir] {
+        let rebuilt = gate.rebuild([restart], [], handed, world.now_us);
+        assert_eq!((rebuilt, gate.rebuilt()), (Ok(()), true));
+        assert_eq!(readings(&gate), [(restart.id, true)]);
+    }
 }
 
 #[test]
@@ -6755,6 +6762,98 @@ fn a_transfer_whose_target_opened_cold_halts_the_load_whatever_the_admitted_reco
     }
 }
 
+/// An action of shard 1 whose renewed tenure opened with no retention account and `metadata`, the gate that admitted
+/// it and a gate rebuilt from its row logged without `saved`. The record names no checkpoint. A transfer's owner has
+/// no fresh report, so no tick reads the planned exit, which sets `saved` on any row, ahead of that tenure.
+fn opened_without_an_account(
+    transfer: bool,
+    metadata: Option<Metadata>,
+) -> (World, Action, [Gate; 2]) {
+    let mut world = solo().current();
+    let mut admitting = gate();
+    let command = match transfer {
+        true => handoff(&world, 1, 7),
+        false => start(A, release(1, NEW)),
+    };
+    let action = tick(&mut admitting, &mut world, vec![command]).admitted[0];
+    assert_eq!(action.saved, transfer);
+    let logged = Action {
+        saved: false,
+        ..action
+    };
+    let mut rebuilt = Gate::new(bounds());
+    let taken = rebuilt.rebuild([logged], [], None, world.now_us);
+    assert_eq!(taken, Ok(()));
+    world.hosts.get_mut(&host(1)).unwrap().fresh = !transfer;
+    world.later(20);
+    world.complete(&action);
+    world.entry(1).retention = None;
+    world.entry(1).metadata = metadata;
+    world.assert_readable();
+    (world, action, [admitting, rebuilt])
+}
+
+/// The target of a transfer opens its renewed tenure cold. A gate rebuilt from the transfer's row logged without
+/// `saved` halts the load and keeps the slot, as the gate that admitted the transfer does. A restart's row that was
+/// admitted and logged without `saved`, and that no tick sets it on, is released on the same entry by both gates.
+#[test]
+fn a_gate_rebuilt_from_a_transfer_logged_without_its_checkpoint_reading_halts_on_a_cold_open() {
+    for transfer in [true, false] {
+        let (world, action, gates) = opened_without_an_account(transfer, Some(Metadata::Open));
+        let ends = gates.map(|mut gate| {
+            tick(&mut gate, &mut world.clone(), Vec::new());
+            let kept = gate.unreleased().any(|held| held.id == action.id);
+            (gate.halt(), kept)
+        });
+        let halted = transfer.then_some(Reason::LoadDamage);
+        assert_eq!(ends, [(halted, transfer); 2], "transfer {transfer}");
+    }
+}
+
+/// The target of a transfer reports its renewed tenure with no retention account and no metadata outcome, which tells
+/// no gate whether it opened cold. The gate that admitted the transfer and a gate rebuilt from its row logged without
+/// `saved` grade that entry inconclusive, and each keeps the slot, also once it read the owner's planned exit. Two
+/// readings end the wait: a report that holds the account releases the transfer, and an age past the progress bound
+/// halts `ProgressUnverified`, where an `Abandon` frees the slot.
+#[test]
+fn a_gate_rebuilt_from_a_transfer_logged_without_its_checkpoint_reading_waits_for_the_account() {
+    let (world, action, gates) = opened_without_an_account(true, None);
+    for (of, gate) in ["the gate that admitted it", "a rebuilt gate"]
+        .into_iter()
+        .zip(gates)
+    {
+        let (mut world, mut gate) = (world.clone(), gate);
+        let held = *gate.unreleased().next().unwrap();
+        let graded = grade(&held, &world.observation(), &bounds());
+        assert_eq!(graded, Grade::Inconclusive, "{of}");
+        for fresh in [false, true] {
+            world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
+            world.later(20);
+            tick(&mut gate, &mut world, Vec::new());
+            let waits = (gate.halt(), gate.unreleased().count());
+            assert_eq!(waits, (None, 1), "{of}, the owner's report fresh {fresh}");
+        }
+        let (mut reported, mut released) = (world.clone(), gate.clone());
+        reported.entry(1).retention = kept();
+        reported.entry(1).metadata = Some(Metadata::Open);
+        reported.later(20);
+        reported.assert_readable();
+        tick(&mut released, &mut reported, Vec::new());
+        let end = (released.halt(), released.unreleased().count());
+        assert_eq!(end, (None, 0), "{of}: a report with the account");
+        world.later(20_000);
+        tick(&mut gate, &mut world, Vec::new());
+        let end = (gate.halt(), gate.unreleased().count());
+        let overdue = (Some(Reason::ProgressUnverified), 1);
+        assert_eq!(end, overdue, "{of}: past the progress bound");
+        world.later(1);
+        let abandon = vec![Command::Abandon { id: action.id }];
+        let abandoned = tick(&mut gate, &mut world, abandon);
+        assert_eq!(abandoned.decisions, [Decision::Accepted], "{of}");
+        assert_eq!(gate.unreleased().count(), 0, "{of}: abandoned");
+    }
+}
+
 #[test]
 fn a_restart_admitted_ahead_of_its_first_checkpoint_halts_on_a_cold_open_once_a_tick_read_that_checkpoint()
  {
@@ -6820,14 +6919,43 @@ fn a_retry_keeps_the_checkpoint_reading_of_the_action_it_replaces_and_reads_the_
     }
 }
 
-/// A first retry that reads false under a parent that reads true ends the rebuild `Conflict`, a transfer's as well as
-/// a restart's, in either order of the log and under a parent held from the record. With a transfer's reading tested
-/// ahead of the comparison with its parent, the transfer's pair would end `Malformed`. A transfer that reads false
-/// beside no such parent, or that repeats a held or a handed row, ends `Malformed` under the identity of the log's
-/// first such row, and a restart that does is taken. An unrelated row with no admission report ends the rebuild
-/// `Malformed` under its own identity, behind such a transfer as well as ahead of it.
 #[test]
 fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
+    let (world, restart, retry) = retried();
+    let target = world.records[&shard(1)].standby.unwrap();
+    let kinds = [restart.kind, ActionKind::Transfer { target }];
+    for kind in kinds {
+        let row = |saved: bool, of: Action| Action { saved, kind, ..of };
+        let (parent, dropped) = (row(true, restart), row(false, retry));
+        let conflict = Err(RebuildError::Conflict(dropped.id));
+        for log in [[parent, dropped], [dropped, parent]] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), conflict);
+        }
+        let mut held = Gate::new(bounds());
+        held.rebuild([parent], [], None, world.now_us).unwrap();
+        let mut successor = Gate::new(bounds());
+        let taken = successor.rebuild([dropped], [], held.handover(), world.now_us);
+        assert_eq!(taken, conflict, "a parent held from the record");
+        for log in [
+            [row(false, restart), row(true, retry)],
+            [parent, row(true, retry)],
+        ] {
+            let mut rebuilt = Gate::new(bounds());
+            assert_eq!(rebuilt.rebuild(log, [], None, world.now_us), Ok(()));
+        }
+    }
+}
+
+/// A rebuild compares each logged row with the held or the handed one, and checks each first retry against its parent,
+/// with the checkpoint readings that the log gives. Behind both it sets the reading of each transfer that it adds and
+/// leaves a restart's as it was logged. So a retry without the reading ends the rebuild `Conflict` under a parent that
+/// holds it, in either order of the log, and is taken alone, beside a parent without it, and as a copy of a held or a
+/// handed retry. Each log that is taken leaves the retry alone unreleased: a transfer's with the reading, a restart's
+/// with the one that its row or the held row gives. An unrelated row with no admission report ends the rebuild
+/// `Malformed` under its own identity, behind a transfer without the reading as well as ahead of it.
+#[test]
+fn a_rebuild_sets_a_transfer_s_checkpoint_reading_behind_the_checks_of_each_row_as_it_was_logged() {
     let (world, restart, retry) = retried();
     let target = world.records[&shard(1)].standby.unwrap();
     let kinds = [restart.kind, ActionKind::Transfer { target }];
@@ -6842,10 +6970,7 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
         let (parent, dropped) = (row(true, restart), row(false, retry));
         let (unset, kept) = (row(false, restart), row(true, retry));
         let conflict = Err(RebuildError::Conflict(retry.id));
-        let unsaved = |first: Action| match kind {
-            ActionKind::Restart { .. } => Ok(()),
-            ActionKind::Transfer { .. } => Err(RebuildError::Malformed(first.id)),
-        };
+        let filled = matches!(kind, ActionKind::Transfer { .. });
         let (new, mut heir) = (Gate::new(bounds()), Gate::new(bounds()));
         let (mut held, mut both) = (new.clone(), new.clone());
         held.rebuild([parent], [], None, world.now_us).unwrap();
@@ -6855,19 +6980,19 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
         let on_new = vec![
             (vec![parent, dropped], conflict),
             (vec![dropped, parent], conflict),
-            (vec![dropped], unsaved(dropped)),
-            (vec![unset, dropped], unsaved(unset)),
-            (vec![dropped, unset], unsaved(dropped)),
-            (vec![unset, kept], unsaved(unset)),
+            (vec![dropped], Ok(filled)),
+            (vec![unset, dropped], Ok(filled)),
+            (vec![dropped, unset], Ok(filled)),
+            (vec![unset, kept], Ok(true)),
             (vec![unset, unreported], unread),
             (vec![unreported, unset], unread),
-            (vec![parent, kept], Ok(())),
+            (vec![parent, kept], Ok(true)),
         ];
         // Beside a record, a row that repeats none of its rows is refused, a retry that kept its parent's reading too.
         let beside_parent = vec![(vec![dropped], conflict), (vec![kept], conflict)];
         // A gate that took the record with an empty log compares a later log's retry with the parent it holds.
-        let under_parent = vec![(vec![dropped], conflict), (vec![kept], Ok(()))];
-        let repeated = vec![(vec![dropped], unsaved(dropped)), (vec![kept], Ok(()))];
+        let under_parent = vec![(vec![dropped], conflict), (vec![kept], Ok(true))];
+        let repeated = vec![(vec![dropped], Ok(true)), (vec![kept], Ok(true))];
         let gates = [
             ("a new gate", &new, None, on_new),
             ("the parent's record", &new, Some(&held), beside_parent),
@@ -6880,13 +7005,116 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
                 let rows: Vec<_> = log.iter().map(|row| (row.retry, row.saved)).collect();
                 let mut gate = gate.clone();
                 let rebuilt = gate.rebuild(log, [], earlier.map(Gate::handover), world.now_us);
-                if (rebuilt, gate.rebuilt()) != (expected, expected.is_ok()) {
-                    failed.push(format!("{kind:?}, {of}, rows {rows:?}: {rebuilt:?}"));
+                let held: Vec<_> = gate.unreleased().map(|row| (row.id, row.saved)).collect();
+                let taken = expected.is_ok_and(|saved| held == [(retry.id, saved)]);
+                let end = (rebuilt, gate.rebuilt(), taken);
+                if end != (expected.map(drop), expected.is_ok(), expected.is_ok()) {
+                    failed.push(format!(
+                        "{kind:?}, {of}, rows {rows:?}: {rebuilt:?}, held {held:?}"
+                    ));
                 }
             }
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A rebuild that sets a logged transfer's checkpoint reading still ends each later log by the readings that the rows
+/// were logged with. A tick stands between the two logs of a row, over a record that names no checkpoint or, in the
+/// last row, one at the admitted tenure, by which the tick sets the reading itself. A retry without the reading is
+/// taken beside its parent in one log, and in a later one. The transfer with the reading differs from the row logged
+/// without it, on the gate that took that row and on a gate that takes its record. Behind the tick that set the
+/// reading the retry without it ends the rebuild `Conflict`. Each log that is taken leaves every row with the reading.
+#[test]
+fn a_rebuild_ends_each_log_by_the_checkpoint_readings_that_its_rows_were_logged_with() {
+    let mut world = solo();
+    let command = handoff(&world, 1, 7);
+    let with = tick(&mut gate(), &mut world, vec![command]).admitted[0];
+    let without = Action {
+        saved: false,
+        ..with
+    };
+    let retry = Action {
+        id: super::super::gate::retry_identity(with.id, 1),
+        retry: 1,
+        ..without
+    };
+    let conflict = |row: Action| Err(RebuildError::Conflict(row.id));
+    let histories = [
+        (false, vec![vec![without, retry]], Ok(())),
+        (false, vec![vec![without], vec![without, retry]], Ok(())),
+        (false, vec![vec![without], vec![with]], conflict(with)),
+        (
+            true,
+            vec![vec![without], vec![without, retry]],
+            conflict(retry),
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (named, mut logs, expected) in histories {
+        let (mut world, mut gate) = (world.clone(), Gate::new(bounds()));
+        let last = logs.pop().unwrap();
+        for log in logs {
+            assert_eq!(gate.rebuild(log, [], None, world.now_us), Ok(()));
+            if named {
+                super::handed::checkpoint_shard_1(&mut world);
+            }
+            world.later(1);
+            tick(&mut gate, &mut world, Vec::new());
+        }
+        let rows: Vec<_> = last.iter().map(|row| (row.retry, row.saved)).collect();
+        let rebuilt = gate.rebuild(last, [], None, world.now_us);
+        let held: Vec<_> = gate
+            .unreleased()
+            .map(|row| (row.retry, row.saved))
+            .collect();
+        if rebuilt != expected || held.iter().any(|&(_, saved)| !saved) {
+            failed.push(format!(
+                "named {named}, rows {rows:?}: {rebuilt:?}, held {held:?}"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([without], [], None, world.now_us).unwrap();
+    for (row, expected) in [(with, conflict(with)), (without, Ok(()))] {
+        let mut heir = Gate::new(bounds());
+        let taken = heir.rebuild([row], [], gate.handover(), world.now_us);
+        assert_eq!(taken, expected, "a handed row, logged {}", row.saved);
+    }
+}
+
+/// A gate that holds a transfer logged without its checkpoint reading admits the transfer's retry with the reading, as
+/// a retry keeps its parent's. The log of the two rows is that gate's own, and it rebuilds the gate. It rebuilds a new
+/// gate and a gate rebuilt from the transfer's row alone as well, neither of which admitted the retry.
+#[test]
+fn a_gate_takes_the_log_of_the_retry_it_admitted_under_a_transfer_logged_without_its_checkpoint_reading()
+ {
+    let mut world = solo();
+    let command = handoff(&world, 1, 7);
+    let transfer = Action {
+        saved: false,
+        ..tick(&mut gate(), &mut world, vec![command]).admitted[0]
+    };
+    let (new, mut holder) = (Gate::new(bounds()), Gate::new(bounds()));
+    let taken = holder.rebuild([transfer], [], None, world.now_us);
+    assert_eq!(taken, Ok(()));
+    let mut admitting = holder.clone();
+    world.later(1);
+    world.entry(1).exit = exit(transfer.id, resumed());
+    tick(&mut admitting, &mut world, Vec::new());
+    world.later(100);
+    let admitted = tick(&mut admitting, &mut world, Vec::new()).admitted[0];
+    assert_eq!(admitted.retry, 1);
+    let retry = Action {
+        saved: true,
+        ..admitted
+    };
+    let ends = [admitting, new, holder]
+        .map(|mut gate| gate.rebuild([transfer, retry], [], None, world.now_us));
+    assert_eq!(ends, [Ok(()); 3]);
+    assert_eq!(admitted, retry, "the row as the gate handed it out");
 }
 
 #[test]
