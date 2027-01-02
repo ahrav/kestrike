@@ -114,11 +114,11 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
     };
     let stated = Stated {
         executable_sha256: &admission.executable_sha256,
-        serial: &admission.serial,
+        serial: &admission.node.serial,
         rate: admission.rate,
         load_start: load(),
     };
-    let named = (admission.serial.as_str(), admission.namespace.as_str());
+    let named = (admission.node.serial.as_str(), admission.namespace.as_str());
     let raw = Raw {
         table,
         inputs: &admission.inputs,
@@ -126,7 +126,7 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
         tools: &admission.tools,
         fio: &admission.fio,
         fio_sha256: &admission.fio_sha256,
-        rdev: admission.rdev,
+        rdev: admission.node.rdev,
         node: &|| node_of(&admission.host, named, &node_opened),
         childless: &|clock| adopted.childless(clock),
         boot: &admission.boot,

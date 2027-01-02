@@ -17,7 +17,7 @@ use super::alone::held_alone;
 use super::cell_form::serial_named;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, held_admitted};
-use super::node::{UNNAMED, node_of, node_opened};
+use super::node::{Held, UNNAMED, node_held, node_kept};
 use super::probe::probed;
 use super::reserved::{aliased, colliding_input, reserved_input, serial_reader, unlocked};
 use super::sums::Sums;
@@ -100,12 +100,11 @@ pub(super) struct Admission {
     pub(super) tools: Result<Tools, String>,
     pub(super) fio: PathBuf,
     pub(super) fio_sha256: String,
-    pub(super) serial: String,
     pub(super) namespace: String,
     pub(super) host: Host,
     pub(super) boot: String,
-    /// The device number of the volume's kernel node.
-    pub(super) rdev: u64,
+    /// The volume's kernel node, held open until this value is dropped, with the serial and the device number that the run states.
+    pub(super) node: Held,
     _guard: AdmittedDir,
     lock: OwnerLock,
 }
@@ -193,7 +192,8 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
     // The probed volume is held to the serial that the caller names, ahead of all that a run does to it.
     let device = probed(&inputs.base(), OsStr::new(named), &binder, &lock)?;
     let host = binder.host().clone();
-    let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;
+    // The node is held open from here to the run's end, so its number passes to no other volume in the run.
+    let node = node_held(&host, (&device.serial, &device.namespace), &node_kept)?;
     Ok(Admission {
         kind: workload.kind.clone(),
         rate: plan.rate,
@@ -205,11 +205,10 @@ pub(super) fn admission(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Admiss
         tools,
         fio,
         fio_sha256,
-        serial: device.serial,
         namespace: device.namespace,
         host,
         boot: device.boot,
-        rdev,
+        node,
         _guard: guard,
         lock,
         inputs,

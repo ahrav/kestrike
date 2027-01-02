@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 28] = [
+const CURED: [(&str, &str); 34] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -175,6 +175,28 @@ const CURED: [(&str, &str); 28] = [
         "libc::O_NOFOLLOW | libc::O_NONBLOCK; let mut options = std::fs::OpenOptions::new(); let opened",
         "libc::O_PATH | libc::O_NOFOLLOW; let mut options = std::fs::OpenOptions::new(); let opened",
     ),
+    // The node is held open until the run ends, so its number passes to no other volume in the run, and the serial that the run states is the one read under the number of the open node.
+    (
+        "let rdev = node_of(&host, (&device.serial, &device.namespace), &node_opened)?;",
+        "let node = node_held(&host, (&device.serial, &device.namespace), &node_kept)?;",
+    ),
+    (
+        "serial: device.serial, namespace: device.namespace, host,",
+        "namespace: device.namespace, host,",
+    ),
+    (
+        "boot: device.boot, rdev, _guard: guard,",
+        "boot: device.boot, node, _guard: guard,",
+    ),
+    (
+        "serial: &admission.serial,",
+        "serial: &admission.node.serial,",
+    ),
+    (
+        "let named = (admission.serial.as_str(), admission.namespace.as_str());",
+        "let named = (admission.node.serial.as_str(), admission.namespace.as_str());",
+    ),
+    ("rdev: admission.rdev,", "rdev: admission.node.rdev,"),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (
         r#"shown_attribute(sys, &sys.join("block").join(namespace).join("dev"))"#,
@@ -253,7 +275,7 @@ const PROBED: [(&str, &str); 6] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 30] = [
+const ADDED: [&str; 33] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -284,6 +306,9 @@ const ADDED: [&str; 30] = [
     "DISCARD",
     "acquired_numbers",
     "regular_opened",
+    "pinned_opened",
+    "node_kept",
+    "node_held",
 ];
 
 /// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.

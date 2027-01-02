@@ -1,8 +1,10 @@
 //! The volume and its kernel node.
 //!
 //! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
+//! - HELD-NUMBER: an admitted run holds that node open until it ends, and the kernel gives the number of a device that is held open to no other device. So a number that equals the held one behind the admission is the probed volume's, in the receipt as at the name.
 
 use std::ffi::OsStr;
+use std::fs::File;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -10,7 +12,7 @@ use super::super::cell::binding::Host;
 use super::super::cell::measure::node_serial;
 use super::super::cell::record::Binding;
 use super::cell_form;
-use super::pinned::regular_opened;
+use super::pinned::{pinned_opened, regular_opened};
 
 /// Refuses each step of the probe that reads a binding on record: a characterization runs on the kernel's node and returns no device.
 fn unbound(step: Binding) -> Result<(), String> {
@@ -52,6 +54,18 @@ pub(super) fn node_opened(path: &Path) -> Option<Node> {
     let opened = options.read(true).custom_flags(flags).open(path);
     let meta = opened.ok()?.metadata().ok()?;
     Some((meta.rdev(), meta.file_type().is_block_device()))
+}
+
+/// The entry at `path`, open for reading, with its number and its type. It is pinned with no link followed at the name, `admits` is asked of the pin's number and type, and the pin is what is then opened: an entry that `admits` refuses is not opened for data, and one that takes the name behind the pin is not the one that is opened. The open takes no exclusive claim of the device, since `fio-run` takes one.
+pub(super) fn node_kept(path: &Path, admits: &dyn Fn(Node) -> bool) -> Option<(File, Node)> {
+    let node = |file: &File| -> Option<Node> {
+        let meta = file.metadata().ok()?;
+        Some((meta.rdev(), meta.file_type().is_block_device()))
+    };
+    let admitted = |pin: &File| node(pin).is_some_and(admits);
+    let file = pinned_opened(path, libc::O_NOFOLLOW, admitted)?;
+    let node = node(&file)?;
+    Some((file, node))
 }
 
 /// The attribute at `path` below the sysfs root `sys`, less one final line feed and the spaces that then end it: a regular file of at most 4,096 bytes in UTF-8 on the mount of `sys`, with no link followed at the name, opened by [`regular_opened`] once its mount is compared. `sys` is a directory, and its mount is of sysfs where `sys` is that mount's root. `None` where a check or a read fails.
@@ -133,4 +147,34 @@ pub(super) fn node_of(
         true => Ok(rdev),
         false => Err(refused()),
     }
+}
+
+/// The volume's node as the admission left it, open until this value is dropped, as [HELD-NUMBER](self) asks.
+pub(super) struct Held {
+    /// The serial that the kernel shows under [`rdev`](Self::rdev), read behind the open.
+    pub(super) serial: String,
+    /// The device number of the open node.
+    pub(super) rdev: u64,
+    _open: Option<(File, Node)>,
+}
+
+/// The node `namespace` in the host's device directory, held open where it is the probed volume's. [`node_of`]'s three comparisons are made of the pin that `open` takes, ahead of its open for data, and once more of the open node. The number can pass to another volume between the two, and to none behind the second.
+///
+/// # Errors
+///
+/// The refusal of [`node_of`], where a comparison fails at either, and where `open` gives no node.
+pub(super) fn node_held(
+    host: &Host,
+    (serial, namespace): (&str, &str),
+    open: &dyn Fn(&Path, &dyn Fn(Node) -> bool) -> Option<(File, Node)>,
+) -> Result<Held, String> {
+    let compared = |node: Option<Node>| node_of(host, (serial, namespace), &|_| node);
+    let admits = |node| compared(Some(node)).is_ok();
+    let opened = open(&host.dev().join(namespace), &admits);
+    let rdev = compared(opened.as_ref().map(|&(_, node)| node))?;
+    Ok(Held {
+        serial: serial.to_owned(),
+        rdev,
+        _open: opened,
+    })
 }

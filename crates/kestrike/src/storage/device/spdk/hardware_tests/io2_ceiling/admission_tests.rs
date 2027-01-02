@@ -20,7 +20,9 @@ use super::cell_form::{refused, serial_named, supplied};
 use super::driver::characterized;
 use super::fio::{fio_named, fio_of, fio_placed};
 use super::held::{guarded_lock_beside, unmarked};
-use super::node::{node_of, node_opened, serial_admitted, serial_shown, volume_admitted};
+use super::node::{
+    node_held, node_kept, node_of, node_opened, serial_admitted, serial_shown, volume_admitted,
+};
 use super::pinned::regular_opened;
 use super::probe::probed;
 use super::reserved::{serial_reader, unlocked};
@@ -331,6 +333,80 @@ fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
             at += 16 + word(12) as usize;
         }
     }
+}
+
+/// The admission holds the node open from its check to the run's end, and the serial it states is the one that the kernel shows under the number of the node it then holds. The number can pass to another volume between the check and the open, and the kernel gives it to no other device behind the open. So a volume that took the number by then is refused, and so are an open that gives another number, no block device or nothing. A node that fails the check is not opened at all.
+#[test]
+fn a_number_that_passes_to_another_volume_ahead_of_the_hold_is_refused() {
+    let root = Dir::new();
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let (serial, other) = ("vol0123456789abcdef", "vol0000000000000000");
+    let shown = |entry: &str, text: &str| {
+        let entry = root.path().join("sys").join(entry);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(entry, text).unwrap();
+    };
+    shown("block/nvme1n1/dev", "259:1\n");
+    shown("dev/block/259:2/device/serial", &format!("{serial} \n"));
+    let node = root.path().join("dev/nvme1n1");
+    let (number, second) = (libc::makedev(259, 1), libc::makedev(259, 2));
+    let opened = std::cell::Cell::new(false);
+    // The serial under the number at the check and at the open, and what the open gives.
+    let held = |[checked, behind]: [&str; 2], gives: Option<(u64, bool)>| {
+        let under = |serial: &str| {
+            shown("dev/block/259:1/device/serial", &format!("{serial} \n"));
+        };
+        under(checked);
+        opened.set(false);
+        let open = |path: &Path, admits: &dyn Fn((u64, bool)) -> bool| {
+            assert_eq!(path, node, "the node that fio-run is handed");
+            if !admits((number, true)) {
+                return None;
+            }
+            opened.set(true);
+            under(behind);
+            Some((std::fs::File::open(root.path()).unwrap(), gives?))
+        };
+        node_held(&host, (serial, "nvme1n1"), &open).map(|held| (held.serial, held.rdev))
+    };
+    let own = Some((number, true));
+    let taken = held([serial, serial], own);
+    assert_eq!(taken, Ok(("vol0123456789abcdef".to_owned(), number)));
+    let refused = Err("KESTRIKE_CELL_DEVICE: the node at the device's name is no block device of the volume the probe read".to_owned());
+    assert_eq!(held([serial, other], own), refused, "a number that passed");
+    for gives in [Some((second, true)), Some((number, false)), None] {
+        assert_eq!(held([serial, serial], gives), refused, "{gives:?}");
+        assert!(opened.get(), "premise: the check took the node");
+    }
+    assert_eq!(held([other, serial], own), refused, "another volume");
+    assert!(!opened.get(), "an open of a node that the check refused");
+}
+
+/// A node is opened for data only behind a check of its number and its type on a pin, and through that pin: an entry that takes the name behind the check is not the one that is opened. The entries of the case are regular files, whose number reads 0.
+#[test]
+fn a_node_is_opened_for_data_through_the_pin_that_was_checked() {
+    let dir = Dir::new();
+    let (path, other) = (dir.path().join("node"), dir.path().join("other"));
+    std::fs::write(&path, "checked").unwrap();
+    let mut given = None;
+    let refusing = |node| {
+        assert_eq!(node, (0, false));
+        false
+    };
+    let opened = data_opened(&path, || {
+        given = Some(node_kept(&path, &refusing).is_none())
+    });
+    assert_eq!((given, opened), (Some(true), false), "a refused entry");
+    std::fs::write(&other, "behind").unwrap();
+    let replacing = |_| std::fs::rename(&other, &path).is_ok();
+    let (file, node) = node_kept(&path, &replacing).expect("the entry");
+    assert_eq!(std::io::read_to_string(file).unwrap(), "checked");
+    assert_eq!(node, (0, false));
+    let behind = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(behind, "behind", "premise: the name leads elsewhere");
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(node_kept(&link, &|node| node == (0, true)).is_none());
 }
 
 /// The read of an attribute takes a regular file of at most 4,096 bytes in UTF-8 on the mount of its root alone, with no link followed at the name, and a root that is a directory and, where it is its mount's root, of sysfs. An entry of another type is refused with no open for data.

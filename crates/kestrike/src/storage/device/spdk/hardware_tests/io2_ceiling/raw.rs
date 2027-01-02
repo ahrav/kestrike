@@ -41,7 +41,7 @@ pub(super) struct Raw<'r> {
     pub(super) fio: &'r Path,
     /// The digest of fio's file at the admission, which the file is held to again behind `fio-run`. The two reads do not pin the image that ran between them.
     pub(super) fio_sha256: &'r str,
-    /// The device number of the volume's node at the admission, which the receipt's device is held to.
+    /// The device number of the volume's node, which the admission holds open to the run's end and the receipt's device is held to.
     pub(super) rdev: u64,
     /// The admission's check of the node, made again behind `fio-run`.
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
