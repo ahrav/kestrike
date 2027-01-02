@@ -1426,9 +1426,9 @@ unsafe impl Port for EnaPort<'_> {
             return Err(Unproven);
         }
         if self.state != State::Stopped
-            && let Err((own, kernel)) = self.reset_device()
+            && let Err(error) = self.reset_device()
         {
-            let (own, kernel) = (Unallocated(&own), Unallocated(&kernel));
+            let (own, kernel) = (Unallocated(&error.0), Unallocated(&error.1));
             self.lost(format_args!("{own}; the kernel's reset: {kernel}"));
             return Err(Unproven);
         }
