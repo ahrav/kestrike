@@ -714,7 +714,8 @@ names what is missing and the first
 command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
 is of another start, states a played mark, states no pair of the former or states another pair than this host's as the
 successor's. A second host that opened cold gets exit 1 with no line too, behind its fence: the disk has published
-`cell-fence.<start>` by then, so `check` judges the cold open. Where no such record stands it exits 2: the
+`cell-fence.<start>` by then, so `check` judges the cold open: as `check:3` where that host missed no filled key of the
+former, and by the row of a missed fill, `check:missed-fill` or `check:6`, where it missed one that no rule excuses. Where no such record stands it exits 2: the
 former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
@@ -930,14 +931,14 @@ report.
 | --- | --- |
 | the boundary's `form` is not that of the judged start, or its `excluded_by` is `listing` | exit 2 |
 | the peer's ledger does not open with the bytes of `pending`, `last_seq` is not the last row inside them, or the whole file is not the one of `ledger` | exit 2 |
-| the fence record shows no takeover by this host: no Preempt-and-Abort that names the former's key and succeeded, between a Report that shows the former alone holding and one that shows nothing of it left, or another command there that can change the reservation and has no refusal on record, one with no terminal among them. The way in which this host opened is no part of that | no result. The reason names the first command that did not succeed, or the other command. No row below is asked, but `check:1` and `check:2` stand ahead of it |
+| the fence record shows no takeover by this host: no Preempt-and-Abort that names the former's key and succeeded, between a Report that shows the former alone holding and one that shows nothing of it left, or another command there that can change the reservation and has no refusal on record, one with no terminal among them. This host's own Register that laid its key and was granted is none of those: the preempt is granted to a registrant alone. The way in which this host opened is no part of that | no result. The reason names the first command that did not succeed, or the other command. No row below is asked, but `check:1` and `check:2` stand ahead of it |
 | the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal, its start record or, where the boundary and the open record are held to one another, its launch | `check:former`, in the place of each finding below. A failure under `check:3` with no key missed, as of a second host that opened cold, is that host's own and stays |
 | the ledger holds a row behind `pending`, or the replies hold an acknowledged fill, a hit or a mismatched get | `check:6` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
 | an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result where none failed and a command was never tried, or a whole read states no other byte and is not equal |
 | the former gave fewer than two replies, and its silence decides nothing: the boundary states no end of it, one with no cause or one behind a requested stop; or its end is one of the two below, and it had left an ask of `probe` unanswered, had given one reply or still listened when `mark` looked | no result, with the case named. A stop ends any tenure, an owner that still runs can still answer, and the other three can befall a former that the preempt deposed a moment later |
-| the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream. A record contradicts itself also where more than four writes met a status that deposes or have no terminal: the stream submits nothing behind the first such status |
+| the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, is of a further stream of its tenure, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream. `mark` refuses a further stream, so the check meets one only beside a boundary that an older `mark` wrote. A record contradicts itself also where more than four writes met a status that deposes or have no terminal: the stream submits nothing behind the first such status |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |
 | the former's ledger holds no fill inside `pending`, or the excused key missed | no result: no fill of the former is shown |
 | a pending record of the second host's own does not read, or states no store or no ledger | no result. That host need not have left one |
@@ -995,7 +996,7 @@ It is told and judges nothing:
 | --- | --- |
 | `aborted` | a write of the stream ended with the status that a Preempt-and-Abort gives a command that it ends (generic 0x1b): it was on its way at the preempt |
 | `outstanding` | fewer than four writes of the stream landed or failed with a status that deposes nobody. Four were out when `pending` printed its line, so one of those had no terminal on record at the preempt, and no more: the device can have ended a write whose terminal the disk did not take |
-| `not-shown` | neither. The stream ended and met the preempt as far as its record tells: it does not show a write that was on its way there, and beside one write with no terminal alone it can have ended ahead of the preempt, as the first point of the list below says |
+| `not-shown` | neither. The stream ended and met the preempt as far as its record tells: it does not show a write that was on its way there, and beside one to four writes with no terminal, and none that a status deposed, it can have ended ahead of the preempt, as the first point of the list below says |
 
 The record of `pending`'s line states no count of the stream's ends, so the count behind `outstanding` is the closing
 record's, of the whole stream. It is no lower than the count since the line, so the word holds where it stands. A stream
@@ -1016,9 +1017,13 @@ armed with none is the caller's to check.
 
 It leaves these open:
 
-- No record orders the end of the former's stream against the preempt. In the form `foreign` a stream whose writes landed,
-  but for one with no terminal, passes beside a former that asked for its volume to be retired: its disk leaves such a
-  write where its wait at the hand-back ends too.
+- No record orders the end of the former's stream against the preempt. In the form `foreign` a stream that ended with one
+  to four writes that have no terminal, and with no status that deposes, passes beside a former that asked for its volume
+  to be retired: its disk leaves such writes where its wait at the hand-back ends too, and that end can lie ahead of the
+  preempt. Such a cycle shows the fence that the device granted, no acknowledgment of the former behind the boundary and
+  a former that ended by a cause which the loss of its registration gives. It does not show that the preempt met a write
+  of the stream: `at_preempt` reads `outstanding` or `not-shown` there, and neither word says that a write was on its
+  way at the preempt. So it is not cited for a write that a preempt ended.
 - The three listings of the former's store and the provider's two listings of the attachments stay the caller's to
   compare.
 - The check reads no late record. `mark` holds the form `refused` to it on the former's host.

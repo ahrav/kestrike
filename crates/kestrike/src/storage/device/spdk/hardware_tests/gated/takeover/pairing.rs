@@ -382,7 +382,8 @@ impl Pairing {
     /// `unmet` is why the former's records give no pass, where they do not. The arm `control` gives none: the standing rules
     /// ask the former for nothing there. Nor do records that do not read, a silence that decides nothing, and a pending
     /// record that states no one reading of the ledger or another one than the boundary, that has no end on record, that is
-    /// another one than `mark` read, whose end shows no sign that the preempt met the stream ([`Pending::in_flight`]), or
+    /// another one than `mark` read, that is of a further stream of its tenure than the first, as a boundary of an older
+    /// `mark` can name one, whose end shows no sign that the preempt met the stream ([`Pending::in_flight`]), or
     /// that names other extents than `reads`, the rows of the judged host's records with [`EXTENTS`] for each. Last, no
     /// pass comes where no fill of the former is shown: its ledger holds none inside the boundary, a key of `result` is
     /// excused, or a `fill` ran on the second host, which can have put its own value in the place
@@ -428,6 +429,11 @@ impl Pairing {
             (
                 stream.digest() != carried.preempt.stream,
                 "the former's pending record is another one than mark read",
+            ),
+            // `mark` refuses such a stream. A boundary that an older one bound to it names the record that stands here.
+            (
+                stream.first != 1,
+                "the former's pending record is of a further stream of its tenure: the second host's start waited on the first one's answer",
             ),
             (
                 !stream.together || !stream.in_flight(),

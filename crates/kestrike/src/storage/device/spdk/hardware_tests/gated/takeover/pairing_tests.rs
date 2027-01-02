@@ -1424,7 +1424,9 @@ fn the_report_states_the_boundary_that_the_standing_verdict_was_read_from() {
 /// A second host that took the volume over and opened cold fails by the standing rule on the carried store, in the check that
 /// its command runs. No fence record stands as its `successor` first asks. That line refuses the cold open and prints
 /// nothing, behind the fence that the disk then publishes: one that refused ahead of its ask would leave the check no
-/// fence and so no result. With the fence the rule's finding is told, with no fill named as lost.
+/// fence and so no result. With the fence the rule's finding is told, with no fill named as lost. Where that host also
+/// misses a filled key of the former that no rule excuses, the word is the missed fill's and the result names the key: a
+/// judge that kept `check:3` there would name no lost fill.
 #[test]
 fn a_second_host_that_opened_cold_behind_its_takeover_fails_by_the_carried_store() {
     let crossing = Crossing::new(Form::Foreign, Plant::OpensCold);
@@ -1434,8 +1436,15 @@ fn a_second_host_that_opened_cold_behind_its_takeover_fails_by_the_carried_store
         (1, String::new()),
         "the line of successor"
     );
+    let (pattern, _) = crossing.acts();
+    let kept = |key: &u64| pattern.fate(*key) != Fate::Invalidated;
+    let key = (0..crossing.former().exercise.keys).find(kept);
+    let key = key.expect("a key whose last row is a fill");
     opened_cold(dir, || {
         assert_eq!(told(&crossing.checks(|_| {})), "check:3");
+        let missed = crossing.checks(|all| all.answers[key as usize].replied = Replied::Miss);
+        assert_eq!(told(&missed), "check:missed-fill");
+        assert_eq!(missed.1.unwrap()["inherited"]["missed"], json!([key]));
         let fenceless = crossing.changed("fence", &|_| None);
         withheld(&fenceless, "cell-fence.1 does not stand");
     });
@@ -1922,7 +1931,8 @@ fn the_arm_control_gives_no_pass_to_a_takeover_of_the_second_host() {
 }
 
 /// Each of these cycles holds by the standing rules, and its records contradict themselves, are another stream's than
-/// `mark` read, or show no fill of the former that the second host kept. None is a result.
+/// `mark` read, are of a further stream of the tenure, which a boundary of an older `mark` can name by the record's own
+/// digest, or show no fill of the former that the second host kept. None is a result.
 #[test]
 fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result() {
     let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
@@ -1931,6 +1941,8 @@ fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result
         all.pending["ask"] = (all.pending["ask"].as_u64().unwrap() + 1).into();
     });
     withheld(&other, "is another one than mark read");
+    let further = crossing.checks(|all| all.pending["first"] = 13.into());
+    withheld(&further, "is of a further stream of its tenure");
     let changes: [(&str, Value); 3] = [
         ("form", 2.into()),
         ("first", 0.into()),

@@ -34,21 +34,28 @@ directory. An end or a boundary that states no launch is still taken, so the
 records of an earlier build judge as they did.
 
 Between the two Reports of the fence each other command that can change the
-reservation needs a recorded refusal of the device. Reason: one with no
-terminal, or with a status that is no answer to such a command, may have been
-granted, and then the loss that the second Report shows is not known to be the
-preempt's.
+reservation needs a recorded refusal of the device, but for a Register of the
+second host that laid its own key, with no current key, and was granted. The
+device grants a preempt to a registrant alone, and where the Report ahead of
+the preempt does not list the second host's pair the rule asks for such a
+Register. Reason: another command with no terminal, or with a status that is
+no answer to such a command, may have been granted, and then the loss that the
+second Report shows is not known to be the preempt's.
 
 The standing rules, the takeover's rules and the report take one reading of the
 boundary record (`Seam::stating` in `cell/commands.rs`). Reason: a copy that
 changed between two readings gave a pass beside a report that contradicts it.
 
 The takeover's fence is asked for and read whichever way the second host opened,
-so a second host that opened cold is told as `check:3` and no longer as no
-result. That holds for the forms `foreign` and `refused` alone: a form that is
+so a second host that opened cold is told by a finding and no longer as no
+result: as `check:3` where it missed no filled key of the former, and as
+`check:missed-fill`, or `check:6` beside an act that the former acknowledged
+behind the boundary, where it missed one that no rule excuses. That holds for
+the forms `foreign` and `refused` alone: a form that is
 added later is held to a warm open until its own change says otherwise.
 
 One limit stays: no record orders the end of the former's stream against the
-preempt. In the form `foreign` a stream whose writes landed, but for one with no
-terminal, passes beside a former that asked for its volume to be retired. The
+preempt. In the form `foreign` a stream that ended with one to four writes
+that have no terminal, and with no status that deposes, passes beside a former
+that asked for its volume to be retired. The
 guide and the passing case state it.
