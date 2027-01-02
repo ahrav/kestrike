@@ -3178,6 +3178,119 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
     case.stopped();
 }
 
+/// The wrapper ends its arming where an earlier write over the range of the write its hold takes is
+/// still with a driver, and a driver lets go of a write only by its refusal, its completion or its
+/// proven stop. A record of one attach is one driver's, which read the range at the hold and so had
+/// not stopped. So such a record states no hold over a write with no terminal that shares a byte
+/// with the held range, for a hold that keeps its write and for one that lands it.
+///
+/// Under `activation-write` a write of the units 7 and 8 is with the driver, unpicked. The record
+/// that the wrapper has written by then, with the line of a kept hold at unit 8 behind it, does not
+/// replay: the wrapper's own line at that submit states that the arming ended. Under `header-landed`
+/// a payload write at unit 36 is with the driver, its completion held back, and a payload write at
+/// unit 40 completes. That record, with the line of a second write at unit 36 and the line of its
+/// landed hold behind it, does not replay, and the wrapper's own answer to that write is an `unheld`
+/// line. A replay that asked only what each write ahead was, and not whether it still lay over the
+/// held range, would read the cycle's held unit from a hold that the wrapper cannot have made.
+///
+/// A proven stop lets go of a driver's writes with no completion's line. The first driver takes the
+/// write of the units 7 and 8 and stops, a second driver attaches, and the wrapper's hold keeps its
+/// write at unit 8. That record, which the wrapper wrote, states the same write with no terminal
+/// ahead of the same hold, and replays with it: it states two attaches, and a kept hold is refused
+/// over a write with no terminal in a record of one attach alone.
+#[test]
+fn a_record_of_one_attach_states_no_hold_over_a_write_with_no_terminal() {
+    let over = "over a write with no terminal";
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize, count: u32| buffers[at].range(count * UNIT as u32).unwrap();
+    let with = |case: &Holding, behind: &[Value]| {
+        let mut record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        for line in behind {
+            record.extend_from_slice(format!("{line}\n").as_bytes());
+        }
+        let replayed = super::reading::replay(&record);
+        replayed.map(|replay| replay.parked.map(|hold| (hold.kept, hold.start)))
+    };
+    let hold = |instant: Instant, unit: u64| {
+        let kept = instant.keeps();
+        let status = (!kept).then(|| json!({ "kernel": UNIT }));
+        json!({ "held": {
+            "instant": instant.name(), "kept": kept, "start": unit * UNIT, "len": UNIT,
+            "status": status,
+        } })
+    };
+    let ended = |lines: &[Value]| {
+        let unheld = stated(lines, "unheld");
+        unheld
+            .first()
+            .and_then(|line| line["why"].as_str().map(str::to_owned))
+    };
+    let earlier = "an earlier write over the range is still with a driver";
+    {
+        let mut case = holding(Instant::ActivationWrite);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) }.unwrap();
+        let kept = with(&case, &[hold(Instant::ActivationWrite, 8)]);
+        let refused = kept.expect_err("a kept hold over a write with no terminal");
+        assert!(refused.contains(over), "{refused}");
+        case.stopped();
+    }
+    {
+        let mut case = holding(Instant::HeaderLanded);
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(1), units(36, 1), memory(0, 1)) }.unwrap();
+        case.control.hold(token(1));
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(40, 1), memory(1, 1)) }.unwrap();
+        assert_eq!(case.picked(), [2], "the write at unit 40");
+        let lines = case.lines();
+        let first = (lines.iter()).find(|line| line["write"] == json!(0));
+        let mut landing = first.expect("the line of the write at unit 36").clone();
+        landing["write"] = json!(2);
+        let landed = with(&case, &[landing, hold(Instant::HeaderLanded, 36)]);
+        let refused = landed.expect_err("a landed hold over a write with no terminal");
+        assert!(refused.contains(over), "{refused}");
+        // SAFETY: as above.
+        let passed = unsafe { case.held.submit_write(token(3), units(36, 1), memory(2, 1)) };
+        assert_eq!(passed, Ok(()), "the write passes on with the arming ended");
+        assert_eq!(ended(&case.lines()).as_deref(), Some(earlier));
+        case.stopped();
+    }
+    // The hold's turn ticks the driver that reads at the hold: the second one, once it is attached.
+    let second: Rc<RefCell<Option<SimControl>>> = Rc::default();
+    let reads = Rc::clone(&second);
+    let turn = move |first: &SimControl| match &*reads.borrow() {
+        Some(other) => other.tick(64),
+        None => first.tick(64),
+    };
+    let mut case = holding_over(Instant::ActivationWrite, |disk| disk, turn);
+    // SAFETY: as above; the first driver's stop is proven ahead of the second driver's attach.
+    unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) }.unwrap();
+    case.stopped();
+    let (disk, other) = attached(config_for(31));
+    *second.borrow_mut() = Some(other.clone());
+    let mut next = HoldAt::new(disk, Rc::clone(&case.writes));
+    // SAFETY: as above; the second driver reaches the buffer until the stop below.
+    let kept = unsafe { next.submit_write(token(2), units(8, 1), memory(1, 1)) };
+    assert!(kept.is_err(), "the activation record's write is kept");
+    let lines = case.lines();
+    let count = |member: &str| stated(&lines, member).len();
+    let counts = (
+        count("facts"),
+        count("write"),
+        count("completed"),
+        count("held"),
+    );
+    assert_eq!(counts, (2, 1, 0, 1), "{lines:?}");
+    assert_eq!(ended(&lines), None, "{lines:?}");
+    assert_eq!(with(&case, &[]), Ok(Some((true, 8 * UNIT))), "{lines:?}");
+    other.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(next.quiesce(), QuiesceStatus::Stopped);
+}
+
 /// A write whose submit unwinds in the driver may be with the driver: the driver's contract lets a submit
 /// that unwinds have been accepted. The hold names its write by the writes a driver took ahead of it, so
 /// behind such a submit it can no longer name it, and the arming is void. Under `suffix-write` the
