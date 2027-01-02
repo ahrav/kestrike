@@ -5528,7 +5528,7 @@ fn a_receipt_is_read_from_a_regular_file_alone_and_its_open_waits_for_no_writer(
 fn a_receipt_that_does_not_open_is_refused_by_what_stands_at_its_name() {
     let scratch = Scratch::new("hardware-lane-receipt-absent");
     let socket = scratch.0.join("socket.json");
-    let _bound = std::os::unix::net::UnixListener::bind(&socket).expect("the socket is bound");
+    let _bound = crate::genmc::case::tests::bound_at(&socket);
     let file = scratch.0.join("file");
     fs::write(&file, "").expect("the file is written");
     let looped = scratch.0.join("loop.json");

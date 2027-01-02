@@ -123,6 +123,7 @@
 mod cancel;
 mod clock;
 mod devices;
+mod figures;
 mod lock;
 mod piped;
 mod place;
@@ -322,14 +323,20 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let started = Plan::new(destination, cancel::check);
     cancel::check()?;
     let mut plan = started.map_err(|failure| refused(&failure))?;
+    let mut unbased = Vec::new();
     for line in &lines {
-        let mut noted = Ok(());
+        let (mut noted, mut based) = (Ok(()), true);
         let planned = plan.line(&argument(line), |skipped| {
+            based = false;
             noted = say(&format!("pre-push: {skipped}"));
         });
         cancel::check()?;
         noted?;
         planned.map_err(|failure| refused(&failure))?;
+        if !based {
+            let ids = Plan::object_ids(&argument(line)).map_err(|failure| refused(&failure))?;
+            unbased.extend(ids.map(|(tip, _)| tip));
+        }
     }
     let environ = plan.environ();
     let mut failures = Vec::new();
@@ -354,6 +361,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
             ));
         }
     }
+    failures.extend(figures::failures(&plan, &unbased)?);
     let stderr = io::stderr();
     for commit in plan.sent() {
         let said = say(&format!(
