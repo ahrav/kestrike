@@ -1040,3 +1040,64 @@ fn a_record_moved_back_whose_sync_failed_is_settled_by_the_thread_s_next_lock() 
     assert_eq!([text_at(&record), text_at(&aside)], [None, None]);
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
+
+/// Behind an unlink that ran, the removal syncs its directory whatever the count of links shows. Another file
+/// takes the removal's own name between the removal's last look and its unlink, so the count does not show the
+/// file that was read to have lost its name. In the first row the sync answers, and the release's refusal holds
+/// the count's words alone. In the second the sync fails, the refusal holds the words of both failures, and the
+/// thread keeps the device's lock.
+///
+/// A removal that ends on the count ahead of its sync leaves an unlink that no sync followed and tells nothing
+/// of it.
+#[test]
+fn a_removal_whose_unlink_ran_syncs_its_directory_whatever_the_count_shows() {
+    for synced in [true, false] {
+        let (fixture, binder, record, text) = interface();
+        let aside = record.with_file_name(REMOVING);
+        let [other, kept] = ["other-file", "read-record"].map(|name| fixture.root.join(name));
+        record_at(&other, &text).unwrap();
+        let ahead = ahead_of("recordUnlink", move || {
+            fs::rename(&aside, &kept).unwrap();
+            fs::rename(&other, &aside).unwrap();
+        });
+        let fault = match synced {
+            true => Vec::new(),
+            false => vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+        };
+        let (released, reached) = scripted_run(&fault, |_| {}, || binder.release(&[]));
+        drop(ahead);
+        let told = match &released {
+            Err(BindError::Step {
+                step: "mappings",
+                error: Some(error),
+                ..
+            }) => error.to_string(),
+            other => {
+                panic!("synced {synced}: a release whose removal unlinked another file: {other:?}")
+            }
+        };
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert!(
+            steps.ends_with(&[
+                RecordStep::Unlink,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync
+            ]),
+            "synced {synced}: the removal's steps end with the unlink and the directory's sync: {steps:?}"
+        );
+        let words = [
+            "does not show",
+            "the sync of the directory behind that unlink failed as well",
+        ];
+        assert_eq!(
+            words.map(|word| told.contains(word)),
+            [true, !synced],
+            "synced {synced}: the words of the count and of the sync: {told}"
+        );
+        let lock = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).map(drop);
+        assert!(
+            synced || lock.is_err(),
+            "the thread keeps the device's lock behind a sync that failed"
+        );
+    }
+}

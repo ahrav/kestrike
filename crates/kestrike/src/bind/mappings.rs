@@ -36,6 +36,7 @@
 //!   to the record's name with its inode and its bytes. The kernel unlinks by a name and takes no file, so the
 //!   removal cannot bind its unlink to the file that it looked at. It reads the held file's count of links
 //!   ahead of the unlink and behind it, and refuses where the count does not show that file to have lost a name.
+//!   Behind an unlink that ran it syncs the directory whatever the count shows.
 //!   What stays is a limit. For the record of a state directory: a
 //!   party that puts a file at `mappings.removing` between that look and the unlink loses that file. Where it
 //!   put the file there by a rename over the entry, that rename took the read file's name, the count falls by
@@ -1200,13 +1201,21 @@ fn removal_taken(aside: &OsStr, taken: io::Error) -> io::Error {
 pub(crate) struct Unlinked {
     name: OsString,
     ahead: u64,
-    behind: u64,
+    /// The count behind the unlink, or the words of the read of it that failed.
+    behind: Result<u64, String>,
+    /// The words of the directory's sync that failed behind the unlink, where it did.
+    unsynced: Option<String>,
 }
 
 impl Unlinked {
     /// Returns the cause when `error` directly wraps an `Unlinked`.
     pub(crate) fn of(error: &io::Error) -> Option<&Self> {
         error.get_ref()?.downcast_ref()
+    }
+
+    fn unsynced(mut self, unsynced: &io::Error) -> Self {
+        self.unsynced = Some(unsynced.to_string());
+        self
     }
 }
 
@@ -1216,13 +1225,29 @@ impl std::fmt::Display for Unlinked {
             name,
             ahead,
             behind,
+            unsynced,
         } = self;
-        write!(
-            f,
-            "the removal unlinked an entry at its own name {name:?}, and the count of links of the file that was \
-             read, {ahead} ahead of the unlink and {behind} behind it, does not show that entry to be the file \
-             that was read"
-        )
+        match behind {
+            Ok(behind) => write!(
+                f,
+                "the removal unlinked an entry at its own name {name:?}, and the count of links of the file that \
+                 was read, {ahead} ahead of the unlink and {behind} behind it, does not show that entry to be the \
+                 file that was read"
+            )?,
+            Err(unread) => write!(
+                f,
+                "the removal unlinked an entry at its own name {name:?}, and the count of links of the file that \
+                 was read, {ahead} ahead of the unlink, did not read behind it ({unread}), so nothing shows that \
+                 entry to be the file that was read"
+            )?,
+        }
+        match unsynced {
+            Some(unsynced) => write!(
+                f,
+                "; the sync of the directory behind that unlink failed as well: {unsynced}"
+            ),
+            None => Ok(()),
+        }
     }
 }
 
@@ -2557,19 +2582,31 @@ impl Mappings {
     /// error of a look, of the move or of the unlink. Behind the move, the error of a move back that failed, with
     /// a text that names the removal's name, where the entry may stand. Behind the unlink, an error that carries
     /// [`Unlinked`] where the count of links does not show `read` to be the file that lost its name. An error
-    /// from opening or syncing `directory` follows a completed unlink or a completed move back.
+    /// from opening or syncing `directory` follows a completed unlink or a completed move back. Behind an unlink
+    /// that ran the directory is synced whatever the count shows, and where the count and the sync both fail the
+    /// error carries [`Unlinked`] with the sync's failure in its text.
     pub(crate) fn discard_read(
         directory: &HeldDirectory,
         name: &OsStr,
         read: &File,
     ) -> io::Result<()> {
-        step(RecordStep::Unlink, || {
+        let shown = step(RecordStep::Unlink, || {
             Self::unlink_read(directory, name, read)
         })?;
-        Self::sync_in(directory)
+        match (shown, Self::sync_in(directory)) {
+            (Ok(()), synced) => synced,
+            (Err(unshown), Ok(())) => Err(io::Error::other(unshown)),
+            (Err(unshown), Err(unsynced)) => Err(io::Error::other(unshown.unsynced(&unsynced))),
+        }
     }
 
-    fn unlink_read(directory: &HeldDirectory, name: &OsStr, read: &File) -> io::Result<()> {
+    /// The answer of an unlink that ran is what the count of links shows of it; an error is of a removal whose
+    /// unlink did not run.
+    fn unlink_read(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        read: &File,
+    ) -> io::Result<Result<(), Unlinked>> {
         use std::os::unix::fs::MetadataExt;
         let holds = |at: &OsStr| match directory.links(at, read) {
             Ok(true) => Ok(()),
@@ -2606,17 +2643,16 @@ impl Mappings {
                 return Err(kept);
             }
         };
-        match links()? {
-            behind if behind.checked_add(1) == Some(ahead) => Ok(()),
-            behind => {
-                let name = aside;
-                Err(io::Error::other(Unlinked {
-                    name,
-                    ahead,
-                    behind,
-                }))
-            }
-        }
+        let name = aside;
+        Ok(match links() {
+            Ok(behind) if behind.checked_add(1) == Some(ahead) => Ok(()),
+            behind => Err(Unlinked {
+                name,
+                ahead,
+                behind: behind.map_err(|unread| unread.to_string()),
+                unsynced: None,
+            }),
+        })
     }
 
     /// REMOVES-READ: whether a removal can set the record `name` of `directory` aside, which it can where the
