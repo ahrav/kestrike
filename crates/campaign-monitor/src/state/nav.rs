@@ -149,7 +149,12 @@ impl App {
         let signal = &before.signals[old];
         let jobs = before.named[old].iter();
         let jobs = jobs.map(|&job| &before.snapshot.jobs[job].id);
-        if let Some(row) = d.successor(signal.detector, &signal.subjects, jobs) {
+        if let Some(row) = d.successor(
+            signal.detector,
+            before.group_key(signal),
+            &signal.subjects,
+            jobs,
+        ) {
             mark.identity = self.identity(tab, row).map(str::to_owned);
         }
     }

@@ -270,10 +270,10 @@ impl App {
     }
 
     /// Whether the snapshot held while paused is another observation than the
-    /// one shown, newer or older, or the same one with other signals, failure
-    /// groups or findings. A source that gives the shown one again is held as
-    /// well, and a resume then shows the same one. [`App::apply`] compares the
-    /// two once, when it holds the snapshot, so a frame does not read the lists.
+    /// one shown, newer or older, or the same one with another fact or another
+    /// signal in it. A source that gives the shown one again is held as well, and
+    /// a resume then shows the same one. [`App::apply`] compares the two once,
+    /// when it holds the snapshot, so a frame does not read the lists.
     pub fn holding(&self) -> bool {
         self.holding
     }

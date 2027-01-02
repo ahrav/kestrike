@@ -156,12 +156,16 @@ fn input_draws_at_once_and_snapshots_wait_for_the_frame_budget() {
 
 /// A screen in memory. Each frame notes the job that the Jobs pane shows and
 /// whether it names a pending refresh, and queues the next messages of `script`
-/// for the loop, a fetch among them as one that returns then; the frame behind
-/// the last of them drops the sender, which ends the loop.
+/// for the loop, a fetch among them as one that returns then, for which the
+/// poller first takes the request that waits for it; the frame behind the last of
+/// them drops the sender, which ends the loop.
 struct Scripted {
     terminal: Terminal<TestBackend>,
     script: VecDeque<Vec<Msg>>,
     tx: Option<SyncSender<Msg>>,
+    requested: Receiver<Instant>,
+    /// For each fetch, whether a request waited for it.
+    taken: Vec<bool>,
     shown: String,
     pending: Vec<bool>,
     /// Each copied text behind the job that the last frame ahead of it showed.
@@ -171,10 +175,13 @@ struct Scripted {
 /// Runs the loop over `app` and `script` until the script ends.
 fn play(app: &mut App, script: Vec<Vec<Msg>>) -> Scripted {
     let (tx, rx) = mpsc::sync_channel(2 * CHANNEL_CAPACITY);
+    let (refresh, requested) = mpsc::sync_channel(1);
     let mut screen = Scripted {
         terminal: Terminal::new(TestBackend::new(120, 40)).unwrap(),
         script: script.into(),
         tx: Some(tx),
+        requested,
+        taken: Vec::new(),
         shown: String::new(),
         pending: Vec::new(),
         copied: Vec::new(),
@@ -184,7 +191,6 @@ fn play(app: &mut App, script: Vec<Vec<Msg>>) -> Scripted {
         keymap: Keymap::default_map(),
         panic_probe: false,
     };
-    let (refresh, _requested) = mpsc::sync_channel(1);
     let ended = event_loop(&mut screen, app, &ui, &rx, &refresh);
     assert!(matches!(ended, Ok(None)), "the script ends the loop");
     screen
@@ -202,6 +208,7 @@ impl Screen for Scripted {
             (Some(messages), Some(tx)) => {
                 for mut message in messages {
                     if let Msg::Fetched(fetch) = &mut message {
+                        self.taken.push(self.requested.try_recv().is_ok());
                         fetch.completed = Instant::now();
                     }
                     tx.try_send(message).expect("the queue has room");
@@ -221,7 +228,8 @@ impl Screen for Scripted {
 /// `r` asks for a refresh, its fetch returns, and a second `r` stands behind it
 /// in the same batch: that one is still owed a fetch, and the next one that
 /// returns answers it. Rejects a frame that takes the end of the fetch behind
-/// the second `r`, whose answer it then is, and a request that no fetch ends.
+/// the second `r`, whose answer it then is, a request that no fetch ends, and a
+/// second request that stays on screen and never reaches the poller.
 #[test]
 fn a_refresh_asked_behind_a_returned_fetch_waits_for_the_next_one() {
     let press = |c: char| Msg::Input(Event::Key(KeyEvent::from(KeyCode::Char(c))));
@@ -245,7 +253,9 @@ fn a_refresh_asked_behind_a_returned_fetch_waits_for_the_next_one() {
         vec![fetched(10_015_000), press('r')],
         vec![fetched(10_030_000)],
     ];
-    assert_eq!(play(&mut app, script).pending, [false, true, true, false]);
+    let played = play(&mut app, script);
+    assert_eq!(played.pending, [false, true, true, false]);
+    assert_eq!(played.taken, [true, true]);
 }
 
 /// `settling` is the one job that is not settled, so Jobs lists it alone under

@@ -50,10 +50,11 @@ pub(crate) enum Target {
         variant: String,
     },
     /// A signal, by [`Signal::key`], which can change with its `subjects`,
-    /// and its detector.
+    /// and its detector. A failure group's signal keeps the key of its `group`.
     Signal {
         key: String,
         detector: &'static str,
+        group: Option<String>,
         subjects: Vec<String>,
     },
     /// A failure group, by [`crate::snapshot::FailureGroup::key`].
@@ -115,7 +116,8 @@ impl App {
     /// Resolves the active focus and every focus on the back stack against
     /// the snapshot shown. Each snapshot that is shown has to pass through
     /// here: where a signal's key is gone, the jobs of the last match, or the
-    /// findings of a failure group, choose the row that takes its place.
+    /// key or the findings of a failure group, choose the row that takes its
+    /// place.
     ///
     /// At most `2 * BACK_DEPTH + 1` focuses are resolved. A match copies its
     /// job ids and its subjects. A signal whose key is gone first marks each
@@ -147,6 +149,7 @@ impl App {
         if let Target::Signal {
             key,
             detector,
+            group,
             subjects,
         } = &mut focus.target
         {
@@ -154,11 +157,12 @@ impl App {
             let row = keys
                 .iter()
                 .position(|row| row == key)
-                .or_else(|| d.successor(detector, subjects, &focus.jobs));
+                .or_else(|| d.successor(detector, group.as_ref(), subjects, &focus.jobs));
             let Some(row) = row else {
                 return;
             };
             key.clone_from(&keys[row]);
+            *group = d.group_key(&d.signals[row]).cloned();
             subjects.clone_from(&d.signals[row].subjects);
             focus.label.clone_from(&d.signals[row].title);
         }
@@ -277,6 +281,7 @@ impl App {
                     Target::Signal {
                         key: d.keys[Tab::Signals.index()][selected].clone(),
                         detector: signal.detector,
+                        group: d.group_key(signal).cloned(),
                         subjects: signal.subjects.clone(),
                     },
                 )

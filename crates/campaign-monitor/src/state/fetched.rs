@@ -162,14 +162,11 @@ pub(super) fn same_observation(a: &Derived, b: &Derived) -> bool {
     a.snapshot.observed_ms == b.snapshot.observed_ms
 }
 
-/// Whether `a` and `b` are one observation that gives the same signals and the
-/// same failure groups and findings, and with them the same target, decision and
-/// evidence on the Findings tab.
+/// Whether `a` and `b` are one observation that says the same throughout: the
+/// signals, and each fact that a person can act on, as a job, a target, a
+/// decision, the state's path, or whether an operand can be copied.
 fn alike(a: &Derived, b: &Derived) -> bool {
-    same_observation(a, b)
-        && a.signals == b.signals
-        && a.snapshot.failure_groups == b.snapshot.failure_groups
-        && a.snapshot.findings == b.snapshot.findings
+    a.snapshot == b.snapshot && a.signals == b.signals && a.altered == b.altered
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {

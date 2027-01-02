@@ -812,6 +812,7 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     app.feed(next, Duration::from_millis(3));
     let shown = screen(&app, 120, 40);
     assert!(!shown.contains("fewer than two samples"), "{shown}");
+    assert!(!shown.contains("collecting samples"), "{shown}");
     assert!(
         shown.contains("last 2 samples · finished attempts 1-2"),
         "{shown}"
@@ -1432,6 +1433,34 @@ fn visible_members_include_the_replay_targets_updated_triage() {
             let rest = format!("  {} more findings", 40 - listed);
             assert!(listed > 2 && shown.contains(&rest), "{width}: {shown}");
         }
+    }
+}
+
+/// A failure group names two findings whose ids read alike once the tab of one
+/// is expanded. Rejects a list that leaves out each member that reads like the
+/// target, and counts it as one that a larger pane would show.
+#[test]
+fn two_members_that_read_alike_each_have_their_line() {
+    let clean = "a       b";
+    for ids in [["a\tb", clean], [clean, "a\tb"]] {
+        let rows = ids.map(|id| {
+            json!({"id": id, "triage": null,
+                   "verified": {"kind": "violation", "admission": {"job": {"experiment": {
+                       "profile": "get", "run": 3}}}}})
+        });
+        let group = json!({"kind": "violation", "identity": "02aa", "findings": ids,
+                           "profiles": ["get"], "runs": [3], "unresolved": 2});
+        let mut app = app(
+            Vec::new(),
+            json!({"findings": rows, "failure_groups": [group]}),
+        );
+        app.tab = Tab::Findings;
+        let shown = screen(&app, 120, 40);
+        for marker in ["▸", " "] {
+            let member = format!("│{marker} {clean} · get run 3 · triage none");
+            assert_eq!(shown.matches(&member).count(), 1, "{marker:?}: {shown}");
+        }
+        assert!(!shown.contains("more findings"), "{shown}");
     }
 }
 
@@ -2265,6 +2294,31 @@ fn ascii_replay_text_names_the_same_state_as_the_copy_key() {
     }
 }
 
+/// A state directory's name holds a middle dot with a variation selector behind
+/// it, and nothing marks the path as literal: in the title of the pane on a
+/// small screen, and in the line that names the source. Rejects `--ascii` that
+/// takes the selector off, which names another directory, and one that no longer
+/// redraws the separators beside the path.
+#[test]
+fn ascii_keeps_a_dot_with_its_selector_in_a_compact_path() {
+    let state = "/runs·\u{fe0e}west";
+    let mut extra = findings();
+    extra["state"] = json!(state);
+    let mut app = app(vec![job(0, "get", "violation")], extra);
+    app.source = format!("campaign status --state {state}");
+    app.tab = Tab::Findings;
+    let theme = Theme::resolve(ColorDepth::Ansi16, Glyphs::Ascii);
+    let terminal = styled(&app, 60, 16, &theme);
+    let cells = terminal.backend().buffer().content.iter();
+    let shown: String = cells.map(|cell| cell.symbol()).collect();
+    for line in [
+        format!(" group - paths under {state} "),
+        format!(" - campaign status --state {state} "),
+    ] {
+        assert!(shown.contains(&line), "lacks {line:?}: {shown}");
+    }
+}
+
 /// The layout is a pure function of the frame size and the state: below
 /// the minimum the compact view takes the frame, the header and footer
 /// keep their rows at every size, and the Overview drops its outcome band
@@ -2438,10 +2492,12 @@ fn a_repeat_with_another_signal_is_noted_while_paused() {
 const SIZES: [(u16, u16); 4] = [(60, 16), (80, 24), (120, 40), (200, 55)];
 
 /// The source gives the shown observation again with the same signals, and what
-/// the Findings tab says to do next differs: the other finding of the group is
-/// the open one, the open one has a decision, its replay has a result, or a
-/// resolved group lists its findings in another order. Rejects a comparison of
-/// the stamps and the signals alone, a note for each repeat, and a comparison
+/// a person can do next differs: the other finding of the group is the open one,
+/// the open one has a decision, its replay has a result, a resolved group lists
+/// its findings in another order, a job came, the commands name another state
+/// directory, or an id that reads the same holds a tab, so its command is
+/// refused. Rejects a comparison of the stamps and the signals alone, or of the
+/// groups and the findings beside them, a note for each repeat, and a comparison
 /// that a frame makes again: the last frame meets lists that differ, and says
 /// what the receipt of the repeat found.
 #[test]
@@ -2468,6 +2524,13 @@ fn a_repeat_with_another_target_decision_or_evidence_is_noted_while_paused() {
     replayed["triage"] = json!({"stalled": false, "limit_hit": null,
                                 "latest": {"state": "complete", "status": "reproduced"}});
     let order = ["a-0001", "b-0001"];
+    let resolved = read([&a_resolved, &b], order);
+    let (mut joined, mut moved) = (resolved.clone(), resolved.clone());
+    joined.jobs = parsed(json!({"jobs": [job(0, "get", "pass")]}))
+        .jobs
+        .clone();
+    moved.state = "/moved".into();
+    let spelled = |id: &str| read([&finding(id, false), &b], [id, "b-0001"]);
     let top = |app: &App| screen(app, 180, 24).lines().next().unwrap().to_owned();
     for (shown, others) in [
         (
@@ -2479,9 +2542,10 @@ fn a_repeat_with_another_target_decision_or_evidence_is_noted_while_paused() {
             ],
         ),
         (
-            read([&a_resolved, &b], order),
-            vec![read([&a_resolved, &b], ["b-0001", "a-0001"])],
+            resolved,
+            vec![read([&a_resolved, &b], ["b-0001", "a-0001"]), joined, moved],
         ),
+        (spelled("a       b"), vec![spelled("a\tb")]),
     ] {
         let mut app = Monitor::new();
         app.feed(shown.clone(), Duration::ZERO);

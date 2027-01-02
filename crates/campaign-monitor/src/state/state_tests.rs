@@ -484,11 +484,6 @@ fn snapshot(jobs: Vec<serde_json::Value>) -> Snapshot {
     parsed(json!({"jobs": jobs}))
 }
 
-/// The observation after the one that [`loaded`] shows.
-fn next_snapshot(jobs: Vec<serde_json::Value>) -> Snapshot {
-    parsed(json!({"observed_ms": 10_015_000, "jobs": jobs}))
-}
-
 /// Four finished attempts seen at `observed_ms`. At 7,200,000 one finish is
 /// too old for the last hour, two bound it and one is later than the
 /// observation; at 10,800,001 all but the last are too old.
@@ -1464,39 +1459,45 @@ fn a_view_search_without_a_match_stays_on_its_origin_and_backspace_searches_agai
     );
 }
 
+/// The workload stands in an ordinary campaign, or in a calibration where one of
+/// its two runs alone is a control. Rejects a comparison that opens no job or
+/// another workload's, also where its runs are of two classes.
 #[test]
 fn a_seed_sensitive_signal_flags_and_opens_only_its_workload() {
-    let workload = |n: usize, variant: &str, class: &str| {
-        json!({"id": id(n), "profile": "p", "campaign": "c", "run": n, "variant": variant,
-               "seed": n, "state": "settled", "result": {"attempt": 1, "class": class},
-               "attempts": [{"number": 1, "attempt": format!("{}-0001", id(n))}]})
-    };
-    let mut app = Monitor::new();
-    let jobs = vec![
-        workload(1, "v", "pass"),
-        workload(2, "v", "violation"),
-        workload(3, "w", "pass"),
-    ];
-    app.feed(snapshot(jobs), Duration::ZERO);
-    let Some(row) = app
-        .signals()
-        .iter()
-        .position(|signal| signal.detector == "seed-sensitive")
-    else {
-        panic!("{:?}", app.signals());
-    };
-    assert!(
-        app.naming(&id(1))
-            .any(|signal| signal.detector == "seed-sensitive")
-    );
-    assert!(app.flag(&id(3)).is_none());
-    app.tab = Tab::Signals;
-    app.select(row);
-    assert!(app.can_drill());
-    press(&mut app, KeyCode::Enter);
-    let mut listed = listed_ids(&app);
-    listed.sort();
-    assert_eq!(listed, vec![id(1), id(2)]);
+    for (campaign, class) in [("c", None), ("calibration", Some("control"))] {
+        let workload = |n: usize, variant: &str, class: Option<&str>, end: &str| {
+            json!({"id": id(n), "profile": "p", "campaign": campaign, "run": n,
+                   "variant": variant, "class": class, "seed": n, "state": "settled",
+                   "result": {"attempt": 1, "class": end},
+                   "attempts": [{"number": 1, "attempt": format!("{}-0001", id(n))}]})
+        };
+        let mut app = Monitor::new();
+        let jobs = vec![
+            workload(1, "v", class, "pass"),
+            workload(2, "v", None, "violation"),
+            workload(3, "w", None, "pass"),
+        ];
+        app.feed(snapshot(jobs), Duration::ZERO);
+        let Some(row) = app
+            .signals()
+            .iter()
+            .position(|signal| signal.detector == "seed-sensitive")
+        else {
+            panic!("{:?}", app.signals());
+        };
+        assert!(
+            app.naming(&id(1))
+                .any(|signal| signal.detector == "seed-sensitive")
+        );
+        assert!(app.flag(&id(3)).is_none());
+        app.tab = Tab::Signals;
+        app.select(row);
+        assert!(app.can_drill());
+        press(&mut app, KeyCode::Enter);
+        let mut listed = listed_ids(&app);
+        listed.sort();
+        assert_eq!(listed, vec![id(1), id(2)], "{campaign}");
+    }
 }
 
 #[test]
@@ -1648,6 +1649,57 @@ fn a_failure_group_s_signal_is_followed_to_its_own_group_alone() {
             let selected = &app.signals()[app.selected()];
             assert_eq!(&selected.subjects[0], wanted, "{route}, {polls:?}");
         }
+    }
+}
+
+/// The signal of a failure group is selected, opened and returned to, or left by
+/// a search. The next saved snapshot holds the same group with two other
+/// findings, one of the same job, and ahead of it a group of another identity
+/// with a third finding of that job. Rejects a group that counts as gone since
+/// it keeps none of its findings, and the other group as its successor by the
+/// job.
+#[test]
+fn a_failure_group_s_signal_is_followed_by_the_key_of_its_group() {
+    let finding = |n: usize, child: &str| format!("{}-{child}", id(n));
+    let jobs: Vec<_> = (1..4).map(|n| settled(n, "p", "violation")).collect();
+    let named = |identity: &str, profile: &str, findings: &[String]| {
+        let mut row = group("violation", identity, findings);
+        row["profiles"] = json!([profile]);
+        row
+    };
+    let other = named("02cc", "q", &[finding(3, "0001")]);
+    let first = vec![named("02bb", "p", &[finding(1, "0001-a")]), other.clone()];
+    let next = vec![
+        named("02aa", "o", &[finding(1, "0003-c")]),
+        named("02bb", "p", &[finding(1, "0002-b"), finding(2, "0001")]),
+        other,
+    ];
+    for route in ["selection", "return", "search"] {
+        let mut app = Monitor::new();
+        app.feed(with_groups(jobs.clone(), first.clone()), Duration::ZERO);
+        app.tab = Tab::Signals;
+        assert_eq!(app.signals()[0].subjects, [finding(1, "0001-a")]);
+        if route == "return" {
+            press(&mut app, KeyCode::Enter);
+        }
+        if route == "search" {
+            press(&mut app, KeyCode::Char('/'));
+            keys(&mut app, "in q");
+            assert_eq!(app.selected(), 1);
+        }
+        app.feed(with_groups(jobs.clone(), next.clone()), Duration::ZERO);
+        if route == "return" {
+            let mut listed = listed_ids(&app);
+            listed.sort();
+            assert_eq!(listed, [id(1), id(2)]);
+            control(&mut app, 'o');
+        }
+        if route == "search" {
+            press(&mut app, KeyCode::Esc);
+        }
+        let selected = &app.signals()[app.selected()];
+        let wanted = [finding(1, "0002-b"), finding(2, "0001")];
+        assert_eq!(selected.subjects, wanted, "{route}");
     }
 }
 
@@ -1844,10 +1896,7 @@ fn pause_holds_snapshots_until_resume_applies_the_newest() {
     assert!(app.paused);
     let jobs = (0..5).map(|n| settled(n, "p", "violation")).collect();
     app.feed(snapshot(jobs), Duration::ZERO);
-    app.feed(
-        next_snapshot(vec![settled(7, "q", "violation")]),
-        Duration::ZERO,
-    );
+    app.feed(snapshot(vec![settled(7, "q", "violation")]), Duration::ZERO);
     assert!(app.holding());
     assert_eq!(app.derived().unwrap().snapshot.jobs.len(), 3);
     press(&mut app, KeyCode::Char('p'));
@@ -1916,17 +1965,14 @@ fn a_snapshot_held_while_paused_still_clears_the_shown_fetch_error() {
     press(&mut app, KeyCode::Char('p'));
     app.fail("ssh: connection refused", Duration::ZERO);
     assert_eq!(app.error.as_deref(), Some("ssh: connection refused"));
-    app.feed(
-        next_snapshot(vec![settled(7, "q", "violation")]),
-        Duration::ZERO,
-    );
+    app.feed(snapshot(vec![settled(7, "q", "violation")]), Duration::ZERO);
     assert!(
         app.paused && app.holding(),
         "the snapshot is held, not shown"
     );
     assert_eq!(app.derived().unwrap().snapshot.jobs.len(), 3);
     assert_eq!(app.error, None, "the latest fetch succeeded");
-    let mut derived = app.derive(next_snapshot(vec![settled(8, "q", "violation")]));
+    let mut derived = app.derive(snapshot(vec![settled(8, "q", "violation")]));
     Arc::get_mut(&mut derived).unwrap().history_error = Some("history not recorded: x".into());
     app.apply(Fetch::now(Ok(derived), Duration::ZERO));
     assert!(app.paused && app.holding());

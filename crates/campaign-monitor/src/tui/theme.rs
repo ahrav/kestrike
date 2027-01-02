@@ -92,9 +92,11 @@ const ASCII: [(&str, &str); 21] = [
 ];
 
 impl Glyphs {
-    /// The zero-width character, a text variation selector, that marks a
-    /// drawn symbol as literal text until [`Glyphs::apply`] takes it off.
-    const LITERAL: char = '\u{fe0e}';
+    /// The zero-width character that marks a drawn symbol as literal text until
+    /// [`Glyphs::apply`] takes it off: the last of the variation selectors, which
+    /// no symbol of `ASCII` has a form for. A path can hold one that is in use,
+    /// as U+FE0E, behind a middle dot, and such a pair is drawn as it is.
+    const LITERAL: char = '\u{e01ef}';
 
     /// `text` marked so that [`Glyphs::apply`] leaves it as written. A
     /// command needs it: with a stand-in in its state path it would name
@@ -110,7 +112,7 @@ impl Glyphs {
         marked
     }
 
-    /// Whether `symbol`, less its variation selectors, has a stand-in.
+    /// Whether `symbol`, less its marks, has a stand-in.
     fn redrawn(symbol: &str) -> bool {
         Self::ascii(symbol.trim_end_matches(Self::LITERAL)).is_some()
     }

@@ -80,9 +80,8 @@ impl Derived {
     /// file-backed history, which can wait for another writer's lock and
     /// reloads what another monitor wrote), detects signals in `snapshot`
     /// against the samples that `history` then has for its stamp, sanitizes the
-    /// snapshot and
-    /// signal text, and derives the rest from the sanitized text. Detection
-    /// and the sample read the text as fetched; both history-reading
+    /// snapshot and signal text, and derives the rest from the sanitized text.
+    /// Detection and the sample read the text as fetched; both history-reading
     /// detectors skip samples at or after the snapshot's own time, so neither
     /// compares with the sample recorded first. Appending to a full history
     /// displaces the oldest visible sample; if that was the only sample with
@@ -317,18 +316,44 @@ impl Derived {
         mask
     }
 
+    /// The key of the failure group that `signal` reports, which stays the same
+    /// when its findings change; `None` for a signal of another detector.
+    pub(crate) fn group_key(&self, signal: &Signal) -> Option<&String> {
+        if signal.detector != "failure-group" {
+            return None;
+        }
+        let groups = &self.snapshot.failure_groups;
+        let row = groups
+            .iter()
+            .position(|group| group.findings == signal.subjects)?;
+        self.keys[Tab::Findings.index()].get(row)
+    }
+
     /// The row that takes the place of a signal whose key is gone: a key
-    /// changes with the subjects of its signal, so it is the first row of the
+    /// changes with the subjects of its signal. The signal of a failure group is
+    /// found by the key of its `group` first. Else it is the first row of the
     /// same `detector` that names one of its `jobs`. A job can have findings in
     /// several failure groups, and a finding stands in one, so the signal of a
-    /// group is found by its `subjects`, the findings of the group, alone. So is
-    /// a triage signal: it names one finding, and nothing follows it.
+    /// group is then found by its `subjects`, the findings of the group, alone.
+    /// So is a triage signal: it names one finding, and nothing follows it.
     pub(crate) fn successor<'a>(
         &self,
         detector: &str,
+        group: Option<&String>,
         subjects: &[String],
         jobs: impl IntoIterator<Item = &'a String>,
     ) -> Option<usize> {
+        let own = group.and_then(|key| {
+            let keys = &self.keys[Tab::Findings.index()];
+            let row = keys.iter().position(|held| held == key)?;
+            let findings = &self.snapshot.failure_groups[row].findings;
+            self.signals
+                .iter()
+                .position(|signal| signal.detector == detector && signal.subjects == *findings)
+        });
+        if own.is_some() {
+            return own;
+        }
         let jobs = self.job_mask(jobs);
         let findings: Option<BTreeSet<&String>> =
             matches!(detector, "failure-group" | "triage").then(|| subjects.iter().collect());

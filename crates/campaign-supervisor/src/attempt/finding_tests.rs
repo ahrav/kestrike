@@ -2131,7 +2131,10 @@ fn pending_held_entries_preserve_intact_findings_and_unbound_watchdogs_are_visib
 /// another run, so neither can be that evidence. Rejects an example that names
 /// no commit or no case, a token that is longer than a commit's name, and a
 /// paragraph that turns either sentence round. A case whose name holds `replay`
-/// or the path of its module is as good as another.
+/// or the path of its module is as good as another. The check holds the spelling
+/// of this one example. It is no grammar of test names, of which it refuses
+/// sound ones, as one with a capital letter, and it runs no case and looks up no
+/// commit.
 #[test]
 fn the_guide_s_evidence_of_a_fix_is_a_case_that_fails_at_its_parent() {
     let hex = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');

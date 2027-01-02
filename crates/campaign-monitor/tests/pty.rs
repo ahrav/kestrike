@@ -21,8 +21,10 @@ fn monitor(name: &str, env: &[(&str, &str)]) -> (Harness, std::path::PathBuf) {
 
 /// The saved snapshot was observed 10,000 s into 1 January 1970, so its age
 /// is today's date in days and hours, and it is overdue, at the first frame
-/// that shows it. Rejects an age that counts from the read of the file, one
-/// that no clock gives, and a header that calls the file current.
+/// that shows it. The clock can be stepped back while the monitor starts, so the
+/// hours between its two reads count in either order. Rejects an age that counts
+/// from the read of the file, one that no clock gives, and a header that calls
+/// the file current.
 #[test]
 fn startup_then_2_shows_signals_and_q_exits_cleanly() {
     let hours = || {
@@ -36,10 +38,11 @@ fn startup_then_2_shows_signals_and_q_exits_cleanly() {
     assert!(h.parser.screen().bracketed_paste());
     let screen = h.parser.screen().contents();
     let header = screen.lines().next().unwrap();
-    let old = (before..=hours())
+    let after = hours();
+    let old = (before.min(after)..=before.max(after))
         .map(|hours| format!(" snapshot {}d{:02}h old STALE ", hours / 24, hours % 24))
         .any(|age| header.contains(&age));
-    assert!(old, "{before} hours: {header}");
+    assert!(old, "{before} to {after} hours: {header}");
     h.send(b"2");
     h.wait_until("the Signals tab", |s| {
         s.contains(" detail ") && !s.contains("settled by outcome")

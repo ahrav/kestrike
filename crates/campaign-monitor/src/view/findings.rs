@@ -154,11 +154,12 @@ pub(super) fn group_detail(
     let altered = target
         .zip(app.derived())
         .is_some_and(|(finding, d)| d.altered.command(app.selected(), finding));
-    let target = target.and_then(|index| group.findings.get(index)).cloned();
+    let first = target.filter(|&index| index < group.findings.len());
+    let target = first.map(|index| &group.findings[index]);
     let mut commands: Option<[Line<'static>; 3]> = None;
     let mut evidence = None;
     let mut notice = None;
-    match &target {
+    match target {
         Some(id) if altered => {
             notice = Some(
                 Line::from(format!(
@@ -239,12 +240,11 @@ pub(super) fn group_detail(
         lines.push(identity);
     }
     let members = || {
-        let others = group.findings.iter();
-        target
-            .iter()
-            .chain(others.filter(|id| target.as_ref() != Some(id)))
+        let others = (0..group.findings.len()).filter(|&index| first != Some(index));
+        first.into_iter().chain(others)
     };
-    let member = |id: &String, named: bool| {
+    let member = |index: usize, named: bool| {
+        let id = &group.findings[index];
         let row = app.finding(id);
         let profile = row.and_then(|row| row.profile()).unwrap_or("?");
         let run = row
@@ -257,11 +257,7 @@ pub(super) fn group_detail(
             .unwrap_or_default();
         let triage = row.map_or("?", |row| row.triage_state());
         let decision = row.and_then(|row| row.decision()).unwrap_or("undisposed");
-        let marker = if target.as_ref() == Some(id) {
-            "▸"
-        } else {
-            " "
-        };
+        let marker = if first == Some(index) { "▸" } else { " " };
         vec![Line::from(format!(
             "{marker} {} · {} run {run}{build} · triage {triage} · {}",
             clip(id, 17),
@@ -270,9 +266,9 @@ pub(super) fn group_detail(
         ))]
     };
     let total = group.findings.len();
-    let named = members().map(|id| member(id, true));
+    let named = members().map(|index| member(index, true));
     let shown = fill(&mut lines, named, total, room, width);
-    let rest = members().skip(shown).map(|id| member(id, false));
+    let rest = members().skip(shown).map(|index| member(index, false));
     let shown = shown + fill(&mut lines, rest, total - shown, room, width);
     if shown < total && rows_of(&lines, width) < room {
         lines.push(Line::from(format!("  {} more findings", total - shown)).style(t.muted));
