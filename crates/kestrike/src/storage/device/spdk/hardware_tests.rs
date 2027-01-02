@@ -63,6 +63,8 @@ macro_rules! unit_test {
 mod batch;
 mod cell;
 #[cfg(test)]
+mod entered_tests;
+#[cfg(test)]
 mod fence_premise;
 #[cfg(not(test))]
 mod gated {
@@ -144,51 +146,6 @@ pub fn measure() -> ! {
         Entered::Acts => siblings::acts_main(),
         Entered::Cell => cell::subcommands::main(),
         Entered::Listed(list, status) => cell::subcommands::listed(&list, status),
-    }
-}
-
-/// `kestrike-measure` with no subcommand, and with `--help`, enters nothing: [`entered`], which `measure`
-/// asks, gives the line this case states and the status 2. That line names every word the program enters, the
-/// two readers' among them: typed as the one word behind the program's name, each word of the line enters a
-/// reader or the cell, one word of the line enters each reader, and the line holds the word of each
-/// subcommand of the cell.
-///
-/// The case rejects a line that leaves out a word of the cell's table, a line of which no word, or more than
-/// one, enters one of the two readers, as no word of the cell's own list enters either, and a line one of
-/// whose words enters nothing. A further variant of [`Entered`] requires another match arm.
-#[test]
-fn the_program_s_line_names_each_word_its_dispatch_enters_and_no_other() {
-    const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, \
-                        check, kinds-measure, kinds-owner, kinds-start, kinds-stop, kinds-prepare, siblings, \
-                        siblings-acts";
-    let given = |words: &[&str]| {
-        let words: Vec<_> = words.iter().map(std::ffi::OsString::from).collect();
-        words.into_iter()
-    };
-    let listed = Entered::Listed(LINE.to_owned(), 2);
-    assert_eq!(entered(|| given(&["/x/kestrike-measure"])), listed);
-    let helped = entered(|| given(&["/x/kestrike-measure", "--help"]));
-    assert_eq!(helped, listed, "--help");
-    let words = LINE.strip_prefix("kestrike-measure: give one subcommand of ");
-    let words: Vec<&str> = words.expect("the line's opening").split(", ").collect();
-    let (mut pairs, mut acts) = (Vec::new(), Vec::new());
-    for word in &words {
-        match entered(|| given(&["/x/kestrike-measure", word])) {
-            Entered::Siblings => pairs.push(*word),
-            Entered::Acts => acts.push(*word),
-            Entered::Cell => {}
-            Entered::Listed(..) => panic!("{word}, a word of the line, enters nothing"),
-        }
-    }
-    let readers = (pairs.len(), acts.len());
-    assert_eq!(
-        readers,
-        (1, 1),
-        "{pairs:?} enter the reader of pairs and {acts:?} the reader of acts"
-    );
-    for sub in cell::subcommands::Subcommand::ALL {
-        let word = sub.word();
-        assert!(words.contains(&word), "the line leaves out {word}");
     }
 }
 
