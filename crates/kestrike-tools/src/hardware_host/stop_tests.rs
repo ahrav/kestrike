@@ -638,6 +638,28 @@ fn each_walk_reads_the_table_as_it_stands_then() {
     assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
 }
 
+/// `reaped_at` puts at `record` a link to the record of a process of the kernel's table that
+/// has been reaped. It starts a child, opens the child's record while the child is unreaped,
+/// reaps the child and links `record` to that descriptor, which stays open while the test
+/// process lives. A read through the link opens the same record, and the kernel fails it with
+/// `ESRCH`: the process is gone, and its number names nothing the read could reach.
+fn reaped_at(record: &Path) {
+    use std::os::fd::IntoRawFd;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", ":"])
+        .spawn()
+        .expect("a child starts");
+    let kept = fs::File::open(format!("/proc/{}/stat", child.id()));
+    let kept = kept.expect("the child's record opens");
+    child.wait().expect("the child is reaped");
+    let kept = kept.into_raw_fd();
+    fs::remove_file(record).expect("the record is removed");
+    std::os::unix::fs::symlink(format!("/proc/self/fd/{kept}"), record)
+        .expect("the link takes the record's name");
+    let read = fs::read(record).expect_err("the read of a reaped process's record fails");
+    assert_eq!(read.raw_os_error(), Some(libc::ESRCH), "{read}");
+}
+
 /// A member that ran at the walk ahead of the limit and whose record cannot be read at the limit,
 /// for another cause than its absence, refuses the proof. Each row stands member 9 as running
 /// beside the stopped leader 7 and changes the table at the reading that stands at the limit,
@@ -650,8 +672,18 @@ fn each_walk_reads_the_table_as_it_stands_then() {
 ///
 /// The case rejects a proof that takes a read that failed for a member or a task that is gone:
 /// its last walk lists no running member in each row, which reads as every member stopped, and
-/// the close then asks the controller. The control row removes the member's entry at that
-/// reading: a member that is gone leaves an empty list.
+/// the close then asks the controller. The control rows change the table at that reading to
+/// what a read finds absent, and each leaves an empty list and a proof that passes. The first
+/// removes the member's entry whole. The second keeps the member's directory and removes its
+/// record alone, and the third restates the member as stopped and removes the record of its one
+/// task alone, so the walk lists the member's name and the read finds no record. The last two
+/// put a link to a record of the kernel's table whose process has been reaped at the member's
+/// record and at its task's ([`reaped_at`]): the kernel fails the read with `ESRCH`, as it does
+/// for a process that ends between a listing and a read.
+///
+/// The control rows reject a proof that takes an absent record for a fault: one that fails on a
+/// record missing under a listed name, which the first row alone never reads, and one that takes
+/// `ENOENT` alone for absence.
 #[test]
 fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refuses_the_proof() {
     type Change = fn(&Path);
@@ -673,11 +705,27 @@ fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refu
         fs::write(&list, "").expect("a file takes the task list's name");
     };
     let gone: Change = |proc| fs::remove_dir_all(proc.join("9")).expect("the member goes");
-    let rows: [(&str, Change, Option<i32>); 4] = [
+    let record_gone: Change = |proc| {
+        fs::remove_file(proc.join("9/stat")).expect("the member's record is removed");
+    };
+    let task_gone: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        fs::remove_file(proc.join("9/task/9/stat")).expect("the task's record is removed");
+    };
+    let record_reaped: Change = |proc| reaped_at(&proc.join("9/stat"));
+    let task_reaped: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        reaped_at(&proc.join("9/task/9/stat"));
+    };
+    let rows: [(&str, Change, Option<i32>); 8] = [
         ("member", member, Some(libc::EISDIR)),
         ("task", task, Some(libc::EISDIR)),
         ("tasks", tasks, Some(libc::ENOTDIR)),
         ("gone", gone, None),
+        ("record-gone", record_gone, None),
+        ("task-gone", task_gone, None),
+        ("record-reaped", record_reaped, None),
+        ("task-reaped", task_reaped, None),
     ];
     let mut wrong = Vec::new();
     for (name, change, refusal) in rows {

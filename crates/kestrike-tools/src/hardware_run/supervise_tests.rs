@@ -2388,14 +2388,17 @@ fn a_deadline_passed_on_the_turn_the_kill_point_falls_due_stops_the_case_as_a_de
 }
 
 /// What a case of the kill point sets apart by a turn of the lane. `first` stands ahead of the
-/// lane's first turn: the case holds the clock's first reading until it holds. Behind that turn,
-/// ahead of the lane's first sleep, the case runs `between`, gives the role its cue ([`cued`])
-/// and waits until `second` holds, so what `second` waits for stands from the second turn on and
-/// on no turn ahead of it.
+/// lane's first turn: the case holds the clock's first reading until it holds. In the lane's
+/// sleep `at`, counted from 0, the case runs `between`, gives the role its cue ([`cued`]) and
+/// waits until `second` holds, so what `second` waits for stands from the turn behind that
+/// sleep on and on no turn ahead of it. With `at` 0 that is the lane's second turn; with `at`
+/// one below the count of sleeps ahead of the turn the kill point falls due, it is that turn
+/// alone.
 struct Steps {
     first: Box<dyn Fn() -> bool>,
     between: Box<dyn Fn()>,
     second: Box<dyn Fn() -> bool>,
+    at: usize,
 }
 
 impl Steps {
@@ -2406,6 +2409,7 @@ impl Steps {
             first: Box::new(printed(early, first)),
             between: Box::new(|| ()),
             second: Box::new(printed(late, second)),
+            at: 0,
         }
     }
 }
@@ -2434,11 +2438,12 @@ fn withheld_at_the_kill_point(
         first,
         between,
         second,
+        at,
     } = steps;
     gated(&mut clocks, first);
     let cue = run.directory.join(CUE);
     clocks.on_sleep = Box::new(move |earlier| {
-        if earlier != 0 {
+        if earlier != at {
             return;
         }
         between();
@@ -2522,59 +2527,136 @@ fn the_kill_point_withholds_the_kill_of_a_case_whose_output_holds_a_custody_noti
 
 /// A case whose output the lane cannot read when its kill point falls due keeps its process as
 /// well: the lane knows nothing of what such a case wrote. The role prints the readiness line on
-/// standard output, and the case unlinks the file of its standard error behind the turn that
-/// noted the readiness, so the stream gives no text from the lane's second turn on. The watch
-/// ends the case as a supervision stop with a sentence of its own.
+/// standard output, and the case unlinks the file of one of its streams behind the turn that
+/// noted the readiness, so that stream gives no text from then on. The rows take each stream in
+/// turn, standard error and standard output, and unlink it in the lane's first sleep and in its
+/// last sleep ahead of the turn the kill point falls due. The watch ends each row as a
+/// supervision stop with a sentence of its own.
 ///
 /// The case rejects a read that takes a stream it cannot read for an empty one: it finds no notice
 /// and ends the case as [`Ended::Kill`]. It rejects a watch that keeps what it read of the output
-/// on the turn it noted the readiness as well: both streams gave their text on that turn.
+/// on the turn it noted the readiness as well: both streams gave their text on that turn. The
+/// rows of standard output reject a watch that holds standard error alone to its file, and the
+/// rows of the last sleep one that keeps what it read on the turn ahead of the due one, on which
+/// both streams still gave their text.
 #[test]
 fn the_kill_point_withholds_the_kill_of_a_case_whose_output_cannot_be_read() {
-    let place = Place::new("run-kill-unread");
-    let (error, gone) = (place.stderr().to_owned(), place.stderr().to_owned());
-    let steps = Steps {
-        first: Box::new(printed(place.stdout(), "READY\n")),
-        between: Box::new(move || fs::remove_file(&error).expect("the stream's file is unlinked")),
-        second: Box::new(move || !gone.exists()),
-    };
-    let sentence = "kill withheld: the case's output cannot be read";
-    withheld_at_the_kill_point(&place, "ready", steps, 2, sentence);
+    for (label, output, at) in [
+        ("run-kill-unread", false, 0),
+        ("run-kill-unread-out", true, 0),
+        ("run-kill-unread-late", false, 1),
+        ("run-kill-unread-out-late", true, 1),
+    ] {
+        let place = Place::new(label);
+        let stream = if output {
+            place.stdout()
+        } else {
+            place.stderr()
+        };
+        let (unlinked, gone) = (stream.to_owned(), stream.to_owned());
+        let steps = Steps {
+            first: Box::new(printed(place.stdout(), "READY\n")),
+            between: Box::new(move || {
+                fs::remove_file(&unlinked).expect("the stream's file is unlinked");
+            }),
+            second: Box::new(move || !gone.exists()),
+            at,
+        };
+        let sentence = "kill withheld: the case's output cannot be read";
+        withheld_at_the_kill_point(&place, "ready", steps, 2, sentence);
+    }
 }
 
 /// The kill point reads the files the lane made for the case, whatever stands at their names.
 /// The role prints the readiness line on standard output. Behind the turn that noted the
-/// readiness the case moves the file of the role's standard error to another name and puts a
+/// readiness the case moves the file of one of the role's streams to another name and puts a
 /// file of its own, one line that is no notice, at the stream's name; the role then writes its
 /// custody notice to the file it was given, on the case's cue. When the kill point falls due
 /// the stream's name so holds a file that reads and holds no notice, and the notice stands in
-/// the file the lane made. The watch takes the stream as one that gives no text and withholds
-/// the kill under the sentence of an output that cannot be read.
+/// the file the lane made. The rows take standard error and standard output in turn, and
+/// replace the file in the lane's first sleep and in its last sleep ahead of the turn the kill
+/// point falls due. The watch takes the stream as one that gives no text and withholds the kill
+/// under the sentence of an output that cannot be read.
 ///
 /// The case rejects a watch that reads the streams by their names: both reads succeed, neither
 /// holds the notice, and the watch ends the case as [`Ended::Kill`], whose caller sends SIGKILL
-/// to a process that keeps custody.
+/// to a process that keeps custody. The rows of standard output reject a watch that holds
+/// standard error alone to the file the lane made, and the rows of the last sleep one that keeps
+/// what it read on the turn ahead of the due one, on which each name still held the lane's file.
 #[test]
 fn the_kill_point_withholds_the_kill_of_a_case_whose_stream_s_name_holds_another_file() {
     const ENDS: &str = "none of them proves the device contained\n";
     const OTHER: &str = "a line of another file\n";
-    let place = Place::new("run-kill-replaced");
-    let (name, moved) = (place.stderr().to_owned(), place.scratch.0.join("err.moved"));
-    let given = moved.clone();
-    let steps = Steps {
-        first: Box::new(printed(place.stdout(), "READY\n")),
-        between: Box::new(move || {
-            fs::rename(&name, &moved).expect("the stream's file takes another name");
-            fs::write(&name, OTHER).expect("another file takes the stream's name");
-        }),
-        second: Box::new(printed(&given, ENDS)),
-    };
-    let sentence = "kill withheld: the case's output cannot be read";
-    withheld_at_the_kill_point(&place, "ready-held", steps, 2, sentence);
-    let at_the_name = fs::read_to_string(place.stderr()).expect("the stream's name reads");
-    assert_eq!(at_the_name, OTHER, "the file at the stream's name");
-    let given = fs::read_to_string(&given).expect("the file the case was given reads");
-    assert_eq!(given, notice(CAUSE), "the file the case was given");
+    for (label, output, at) in [
+        ("run-kill-replaced", false, 0),
+        ("run-kill-replaced-out", true, 0),
+        ("run-kill-replaced-late", false, 1),
+        ("run-kill-replaced-out-late", true, 1),
+    ] {
+        let place = Place::new(label);
+        let (stream, mode, ahead) = if output {
+            let harness = format!("\nrunning 1 test\ntest {CASE} ... READY\n");
+            (place.stdout(), "ready-held-out", harness)
+        } else {
+            (place.stderr(), "ready-held", String::new())
+        };
+        let (name, moved) = (stream.to_owned(), place.scratch.0.join("stream.moved"));
+        let given = moved.clone();
+        let steps = Steps {
+            first: Box::new(printed(place.stdout(), "READY\n")),
+            between: Box::new(move || {
+                fs::rename(&name, &moved).expect("the stream's file takes another name");
+                fs::write(&name, OTHER).expect("another file takes the stream's name");
+            }),
+            second: Box::new(printed(&given, ENDS)),
+            at,
+        };
+        let sentence = "kill withheld: the case's output cannot be read";
+        withheld_at_the_kill_point(&place, mode, steps, 2, sentence);
+        let at_the_name = fs::read_to_string(stream).expect("the stream's name reads");
+        assert_eq!(at_the_name, OTHER, "{label}: the file at the stream's name");
+        let given = fs::read_to_string(&given).expect("the file the case was given reads");
+        let written = format!("{ahead}{}", notice(CAUSE));
+        assert_eq!(given, written, "{label}: the file the case was given");
+    }
+}
+
+/// A custody notice in one stream withholds the kill under the notice's sentence also where
+/// the other stream gives no text. The role prints the readiness line on standard output. In
+/// the lane's last sleep ahead of the turn the kill point falls due the case unlinks the file
+/// of the stream that will hold no notice, and the role then writes its notice to the other
+/// stream, on the case's cue: to standard error beside an unlinked standard output in the
+/// first row, and to standard output beside an unlinked standard error in the second.
+///
+/// The case rejects a watch that decides on a stream that gives no text ahead of a notice it
+/// read: it withholds the kill under the sentence of an output that cannot be read, and the
+/// close's marker then names no custody notice where the case wrote one.
+#[test]
+fn the_kill_point_names_a_custody_notice_beside_a_stream_that_gives_no_text() {
+    const ENDS: &str = "none of them proves the device contained\n";
+    for (label, mode, on_error) in [
+        ("run-kill-held-beside-out", "ready-held", true),
+        ("run-kill-held-beside-err", "ready-held-out", false),
+    ] {
+        let place = Place::new(label);
+        let (noticed, peer) = if on_error {
+            (place.stderr(), place.stdout())
+        } else {
+            (place.stdout(), place.stderr())
+        };
+        let unlinked = peer.to_owned();
+        let steps = Steps {
+            first: Box::new(printed(place.stdout(), "READY\n")),
+            between: Box::new(move || {
+                fs::remove_file(&unlinked).expect("the peer's file is unlinked");
+            }),
+            second: Box::new(printed(noticed, ENDS)),
+            at: 1,
+        };
+        let sentence = "kill withheld: the case's output holds a custody notice";
+        withheld_at_the_kill_point(&place, mode, steps, 2, sentence);
+        assert!(!peer.exists(), "{label}: the peer's name holds no file");
+    }
 }
 
 /// The park of the cache crate ends the last line of its cause with the words the kill point

@@ -633,18 +633,24 @@ impl<C: Clocks> Lane<'_, C> {
     /// the group holds is not known: `end` then holds a row for the group, `unknown: the stop of
     /// process group <pgid> is not proven: <error>; the group is left for an operator`, with the
     /// entry's `device_stop` behind it where the entry holds one, writes the device marker
-    /// through [`Lane::unheld`] where no written one stands for the case, with its row under
+    /// through [`Lane::unheld`] where the case has no marker, with its row under
     /// group 0, and returns the error; a row gives the role the exit of a held host. One error
     /// of a `hold` takes no row and no marker, [`StopError::Entry`]: the error of the group
     /// marker's write for an entry that lacks a member or holds a `custody` that is no text.
     ///
-    /// Where [`Lane::close`] read the case clean and left no written device marker, `end` takes
+    /// Where [`Lane::close`] read the case clean and attempted no device marker, `end` takes
     /// that result as final only where it passes and holds no row for the group. On every other
     /// end, a group it holds, a member its probe finds and each other error among them, `end`
     /// writes the device marker through [`Lane::unconfirmed`] and holds its row under group 0,
     /// ahead of its return: the close's census can miss a member, and the group's marker goes
-    /// with the group. Behind a marker whose write at the close failed, that write names the
-    /// marker's first cause, and its row takes the place of the first write's.
+    /// with the group. Where the step's hold laid the marker first, it stands with the hold's
+    /// cause.
+    ///
+    /// A device marker whose last write failed ahead of the step is outstanding, whatever the
+    /// close read: at each of its ends, also where it passes and holds no row for the group,
+    /// `end` writes it once more through [`Lane::outstanding`], for its first cause, and the
+    /// row of that write takes the place of the earlier write's. No other marking point of
+    /// the step writes such a marker.
     ///
     /// After `end` succeeds, another call with the same `supervised` returns
     /// `Ok(())` immediately on the same lane. Another lane returns `Error::Refused`. `end` leaves the
@@ -686,6 +692,13 @@ impl<C: Clocks> Lane<'_, C> {
             entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
         let rows = self.held.len();
+        // A marker whose write failed ahead of this step is written once more at its end.
+        let outstanding = supervised
+            .device
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|device| !device.written());
         let ended = if supervised.in_custody || supervised.left_killed.load(Ordering::Relaxed) {
             Ok(())
         } else {
@@ -702,13 +715,15 @@ impl<C: Clocks> Lane<'_, C> {
             }
         };
         let outcome = now.map(drop).and(ended);
-        if supervised.unconfirmed.load(Ordering::Relaxed)
+        let device = supervised
+            .device
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if outstanding {
+            self.outstanding(&supervised.case_id, pid, device);
+        } else if supervised.unconfirmed.load(Ordering::Relaxed)
             && (outcome.is_err() || self.held.len() > rows)
         {
-            let device = supervised
-                .device
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
             self.unconfirmed(&supervised.case_id, pid, entry, device);
         }
         supervised.ending = if outcome.is_ok() {
@@ -725,7 +740,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// it finds the group alive. Where the leader is refused or that hold returns an error, the
     /// group's stop is not proven and what the group holds is not known: `hold` pushes a row for
     /// the group that names the error, writes the device marker through [`Lane::unheld`] where
-    /// no written one stands for the case, with its row under group 0, and returns the error as
+    /// the case has no marker, with its row under group 0, and returns the error as
     /// it was. The group's marker goes with the group, so the device marker is what then holds
     /// the host. [`StopError::Entry`] alone takes no row and no marker: it is the error of the
     /// group marker's write for an entry that lacks a member or holds a `custody` that is no

@@ -190,12 +190,18 @@ pub fn unmark_custody(directory: &Path, pgid: u32) {
     let _ = fs::remove_file(marker_path(directory, &pgid.to_string()));
 }
 
-/// Removes `<directory>/<sentinel>.json`; a removal that fails leaves the entry as it stands, and a
-/// `sentinel` that holds `/` removes nothing. An empty `directory` names the working directory, as
-/// for [`write_custody_marker`].
-pub fn unmark_sentinel(directory: &Path, sentinel: &str) {
-    if !sentinel.contains('/') {
-        let _ = fs::remove_file(marker_path(directory, sentinel));
+/// Removes `<directory>/<sentinel>.json` and returns whether the removal left no entry at that
+/// name: true where it removed the entry and where the name held none. A removal that fails for
+/// another cause leaves the entry as it stands and returns false. A `sentinel` that holds `/`
+/// removes nothing and returns true: [`write_custody_marker`] writes no marker under such a
+/// name. An empty `directory` names the working directory, as for [`write_custody_marker`].
+pub fn unmark_sentinel(directory: &Path, sentinel: &str) -> bool {
+    if sentinel.contains('/') {
+        return true;
+    }
+    match fs::remove_file(marker_path(directory, sentinel)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
     }
 }
 
