@@ -83,9 +83,13 @@
     "removes a segment file whose size is not the segment's 80 bytes",
     "reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line",
     "that chronyd takes reads `maxclockerror 50`, the last `maxslewrate` line reads `maxslewrate 100` and chronyd takes no `refclock PHC` line",
+    "a chronyd that its own unit starts with `-f` and another file, or with directives on its command line, runs on other settings, and the check passes all the same",
     "that clock runs at most 200 ppm too slow or too fast, with every correction by the time service included (`rate_error_ppb` of `CLOCK` in `crates/kestrike/src/host/plan.rs`)",
+    "While the clock stays inside the contract, its error makes an object late by at most 200 ppm of its life",
     "While that is more than 5 ms, a reading is wider than the 10 ms that the contract takes, so fills store no deadline, and a start waits",
+    "only on a host on which no owner has started yet or every owner is stopped, lower the first number of that line in `/etc/chrony.conf` itself",
     "A `makestep` line in `/etc/chrony.d/90-kestrike-clock.conf` has no effect there",
+    "On a host whose owners run, the distribution's line stays.",
     "No code of the owner measures the rate of its clock.",
     "while chronyd has no good one, as in the first updates of a chronyd with no drift file, the steady clock can run further off than the contract allows, with both lines in place",
     "Each source that chronyd can select therefore has `maxpoll` 6 or less",
@@ -115,7 +119,10 @@
     "takes the read by hand, behind the change and ahead of chronyd's restart",
     "the last `maxslewrate` line reads `maxslewrate 100`, and it prints no line that opens with `refclock PHC`",
     "For `maxslewrate` a stop of the daemon is not enough",
-    "Go on once its `Skew` reads below 50 ppm and its `Leap status` is not `Not synchronised`.",
+    "`ps -o args= -p \"$(systemctl show -p MainPID --value chronyd.service)\"`. That line holds no `-f` and no directive",
+    "Start the owner once its `Skew` reads below 30 ppm, its `Leap status` reads `Normal` and its `Reference ID` names a source of the network.",
+    "make the read again behind each start of the daemon, ahead of an owner's next start, and behind a loss of chronyd's drift file",
+    "come to less than 192 of the contract's 200",
     "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
@@ -154,7 +161,7 @@
     "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
     "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
    ],
-   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`"]
+   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`", "Read `/run/kestrike-clock-writer`", "read `chronyc tracking`"]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
