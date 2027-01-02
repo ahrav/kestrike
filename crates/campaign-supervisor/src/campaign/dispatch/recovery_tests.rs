@@ -301,35 +301,60 @@ fn a_crash_after_attempt_publication_and_before_charge_is_recovered() {
     drop(custody);
     drop(store);
     drop(baseline);
-    let host = Host::new("pre-charge");
-    let store = Store::open(&host.case.state).unwrap();
-    host.config(&store, &[("slots", 1)]);
-    let job = host.job(&store, 0, "upload", Purpose::Campaign, 1);
-    let mut custody = host.custody();
-    step::install(Some(Script {
-        nth: Some((Step::Sync, index, Outcome::Kill)),
-        ..Script::default()
-    }));
-    let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dispatch(&store, &mut custody, &host.options())
-    }));
-    step::install(None);
-    assert!(
-        killed
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.is::<step::Killed>())
-    );
-    drop(custody);
-    drop(store);
-    let store = Store::open(&host.case.state).unwrap();
-    let mut custody = host.custody();
-    let report = dispatch(&store, &mut custody, &host.options()).unwrap();
-    assert_eq!(report.exit(), crate::exit::Supervisor::Success);
-    assert_eq!(report.started, 0);
-    assert!(attempt_path(&host, &job).join("attempt").exists());
-    assert!(!attempt_path(&host, &job).join("reservation").exists());
-    assert!(attempt_path(&host, &job).join("finished").exists());
+    // The job's allowed attempts, the attempts that the next `dispatch`
+    // starts, and the completions that it lists. With an attempt left no
+    // final result reports the cut one, so the list holds it because
+    // recovery found it charged.
+    for (attempts, started, ended) in [
+        (1, 0, &[crate::record::Class::Interrupted][..]),
+        (
+            2,
+            1,
+            &[
+                crate::record::Class::Interrupted,
+                crate::record::Class::Incomplete,
+            ],
+        ),
+    ] {
+        let host = Host::new(&format!("pre-charge-{attempts}"));
+        let store = Store::open(&host.case.state).unwrap();
+        host.config(&store, &[("slots", 1)]);
+        let job = host.job(&store, 0, "upload", Purpose::Campaign, attempts);
+        let mut custody = host.custody();
+        step::install(Some(Script {
+            nth: Some((Step::Sync, index, Outcome::Kill)),
+            ..Script::default()
+        }));
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch(&store, &mut custody, &host.options())
+        }));
+        step::install(None);
+        assert!(
+            killed
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.is::<step::Killed>())
+        );
+        let path = attempt_path(&host, &job);
+        assert!(path.join("attempt").exists());
+        for record in ["reservation", "intent", "started", "finished"] {
+            assert!(!path.join(record).exists(), "{record}");
+        }
+        drop(custody);
+        drop(store);
+        let store = Store::open(&host.case.state).unwrap();
+        let mut custody = host.custody();
+        let report = dispatch(&store, &mut custody, &host.options()).unwrap();
+        assert_eq!(report.exit(), crate::exit::Supervisor::Success);
+        assert_eq!(report.started, started, "{report:?}");
+        assert!(attempt_path(&host, &job).join("attempt").exists());
+        assert!(!attempt_path(&host, &job).join("reservation").exists());
+        assert!(attempt_path(&host, &job).join("finished").exists());
+        assert!(!path.join("started").exists());
+        let listed: Vec<_> = report.completed.iter().map(|ended| ended.class).collect();
+        assert_eq!(listed, ended, "{report:?}");
+        assert_eq!(report.counts["interrupted"], 1, "{report:?}");
+    }
 }
 
 /// A census counts every numbered directory as one concluded attempt. A
@@ -363,23 +388,25 @@ fn a_removed_directory_leaves_no_charge_in_the_census() {
 /// record alone. No intent stands, so no cgroup and no worker of that
 /// attempt exist. The next `dispatch` starts the other job, finishes it and
 /// ends with success. It removes the `minted` directory and starts that
-/// number anew, and it ends the `published` attempt behind a reservation
-/// that it writes, with no worker run.
+/// number anew, and it ends the `published` attempt as interrupted behind
+/// a reservation that it writes, with no worker run. Each job has two
+/// attempts, so the window lists the cut attempt's completion once by its
+/// own account and by no final result.
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_kill_ahead_of_one_attempt_s_reservation_leaves_the_other_job_to_start() {
     let _processes = processes();
     // The cut, whether it holds the `attempt` record, and the attempts the
-    // next `dispatch` starts: both jobs' behind `minted`, the other job's
-    // alone behind `published`.
-    for (cut, published, started) in [("minted", false, 2), ("published", true, 1)] {
+    // next `dispatch` starts: both of each job's behind `minted`, and the
+    // cut job's second with both of the other job's behind `published`.
+    for (cut, published, started) in [("minted", false, 4), ("published", true, 3)] {
         let host = Host::new(&format!("pre-reservation-{cut}"));
         let store = Store::open(&host.case.state).unwrap();
         host.config(&store, &[("slots", 1)]);
         let paths = [0, 1].map(|run| {
             attempt_path(
                 &host,
-                &host.job(&store, run, "upload", Purpose::Campaign, 1),
+                &host.job(&store, run, "upload", Purpose::Campaign, 2),
             )
         });
         let seen = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -435,6 +462,25 @@ fn a_kill_ahead_of_one_attempt_s_reservation_leaves_the_other_job_to_start() {
         assert_eq!(report.started, started, "{cut}: {report:?}");
         assert!(other.join("worker-ran").exists(), "{cut}");
         assert_eq!(held.join("worker-ran").exists(), !published, "{cut}");
+        assert_eq!(held.join("started").exists(), !published, "{cut}");
+        let job = held.parent().unwrap().file_name().unwrap();
+        let attempt = format!("{}-0001", job.to_str().unwrap());
+        let ended: Vec<_> = report
+            .completed
+            .iter()
+            .filter(|finished| finished.attempt.as_str() == attempt)
+            .map(|finished| finished.class)
+            .collect();
+        let class = if published {
+            crate::record::Class::Interrupted
+        } else {
+            crate::record::Class::Incomplete
+        };
+        assert_eq!(ended, [class], "{cut}: {report:?}");
+        assert!(
+            held.with_file_name("0002").join("finished").exists(),
+            "{cut}"
+        );
         for path in [held, other] {
             assert!(path.join("finished").exists(), "{cut}");
             assert!(!path.join("reservation").exists(), "{cut}");
