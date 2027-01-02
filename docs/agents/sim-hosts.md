@@ -80,7 +80,8 @@ an envelope without `confirmed` and `commit`; `report` prints `unknown`
 for both and raises no flag for it. The snapshot's digest covers
 `confirmed` and `commit`, so a runner that stores them for the first time
 uploads each of its roots' three objects once more, at the next pass over a
-root whose digest changed. A
+root whose digest changed. Do not count an upgrade as uploaded for a root until
+its changed snapshot is stored. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
 `sweep-status` or `findings` fails, or a root's count, list or binary
@@ -895,12 +896,15 @@ builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
 with the names joined by commas and one `--set` for each count, waits at
 most 600 seconds on the
 monotonic clock for each command, and tries to remove `probe/` when the
-command ends. A new pair waits for a running probe to end. The probe of a
-document without `counts` judges the profiles alone. The sweep's other
+command ends. A build from before `--set` answers the counts with its usage and
+is asked once more about the profiles alone, so the probe of a document with
+counts can take up to 1,200 seconds. A new pair waits for a running probe to
+end. The probe of a document without `counts` asks once, about the profiles
+alone. The sweep's other
 refusals then still end the
 sweep itself: another manifest version or other recorder constraints, a
-cluster line without its generator or minima, a control that the archive
-does not list or
+cluster line without its generator or minima, a default count outside its
+listed range, a control that the archive does not list or
 that declares no failure, or, under a listing below
 version 4, a history that expects no pass: such a listing declares no
 failure for it. A listing of version 4 or later holds a `fails` line
@@ -911,7 +915,7 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | Probe | What follows |
 | --- | --- |
 | exit 0 | the pair is admitted |
-| exit 2 with a line that opens with `usage: campaign sim` on standard error and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
+| exit 2 with `usage: campaign sim` at the start of standard error, or behind nothing but warnings of the system's loader, and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
 | any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
 | any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
@@ -1377,7 +1381,7 @@ runner's `INTERRUPTED`.
 | 0, with a dispatch other than `interrupted` | `idle` | a dispatch other than `queue_empty` is retried after one stint length |
 | 0, with dispatch `interrupted` or no readable report | unchanged | the next `confirm` waits one stint length |
 | 4, its standard output reporting only the `backlog` hold | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
-| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends as the first or the third row states |
+| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends as the first row states, or as the third where the hold was not for the room under `artifact_bytes` or `artifact_inodes` |
 | any other code, a signal, or a `confirm` that does not start | `failed` | the sweep continues; the next `confirm` waits one stint length |
 
 A root whose build fails its check against `builds/<build>/record.json`
@@ -1392,13 +1396,17 @@ the limits, so a report of the `backlog` hold alone has passed those: the
 root is then `backlog`, and the sweep
 continues as for any full backlog. That report says nothing of what the
 dispatch asks behind the backlog: the room under `artifact_bytes` and
-`artifact_inodes`, the limits once more, and the start of the attempt. A
-hold for one of these leaves the record though its cause can still stand,
+`artifact_inodes`, the limits once more, and the start of the attempt. So a
+hold for that room, which the refusal `exhausted and collect reclaims nothing`
+names, stays with its reason through each outcome but the first row's, and
+while the backlog is full it ends only once a finding is disposed of. A hold
+for one of the other two leaves the record though its cause can still stand,
 and only a later dispatch that reaches the failing check reports it again.
 A disposition alone starts no `confirm` of the current root. A `confirm`
 the runner signalled
 to stop changes no confirmation: its exit and its root are still recorded,
-and what it wrote before stands. One that exited before the signal keeps its
+and what it wrote before stands. Read the cursor before assuming no work was
+done. One that exited before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The
 current root held on `backlog` keeps its queued jobs until a new suspect
@@ -1830,7 +1838,9 @@ run again: `admit` answers with that job. Read in `status` that an attempt
 ran and how it ended, and not the findings alone: a run that passed leaves
 none, and one that was killed at its limit can leave none. A suspect line is
 what a sweep saw and no finding yet; a run that fails here with a finding
-records it. `admit` refuses a control
+records it. Call it a reproduction only if the historical limits are known and
+the recorded ending matches; otherwise record an approximate or non-reproduced
+run. `admit` refuses a control
 profile's run and a history whose expected result is not a pass, as step 2
 of that README section states.
 
@@ -2402,7 +2412,8 @@ profile, a zero byte and the key, followed for a key that takes the build by
 a zero byte, the build's id and `: `, so that the hashed bytes of such a
 key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
 contract, and a change to it announces again each identity that is still
-listed and whose id it changes. The id of a key that ends in `: ` took the
+listed and whose id it changes. For a complete migration audit, enumerate the
+known ids separately; do not infer completeness from new events. The id of a key that ends in `: ` took the
 build first, and that of the key `other` later; a
 watch of an earlier binary derived the id of such a key from the profile
 and the key alone. The records it stored stay in the

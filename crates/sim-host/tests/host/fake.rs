@@ -15,6 +15,8 @@ pub const CASE: &str = "SIM_HOST_FAKE";
 pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
 
 pub const BACKLOG: &str = "backlog holds 64 failure pins without a resolved disposition at limit 64; dispose findings or raise backlog";
+pub const ROOM: &str =
+    "artifact_inodes exhausted and collect reclaims nothing; raise it with configure";
 
 static TERMINATED: AtomicBool = AtomicBool::new(false);
 
@@ -506,10 +508,14 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     let window = complete_lines(&root.join("suspects.jsonl"));
     let pause = scripted(case, "confirm.ms", index, 0);
     wait(Instant::now() + Duration::from_millis(pause));
-    // The file holds the index of the first confirm that waits for its end, or nothing for each one.
+    // The file holds the index of the first confirm that waits for its end, or nothing for each one. Where no
+    // file stands none waits, and a file that cannot be read ends the case.
     let hold = case.join("confirm.hold");
-    let goes =
-        || fs::read_to_string(&hold).map_or(true, |from| index < from.trim().parse().unwrap_or(0));
+    let goes = || match fs::read_to_string(&hold) {
+        Ok(from) => index < from.trim().parse().unwrap_or(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => panic!("{}: {error}", hold.display()),
+    };
     wait_until(
         Instant::now() + Duration::from_secs(120),
         Duration::from_millis(10),
@@ -557,6 +563,13 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
                 .expect("the root is under the state directory");
             fs::remove_file(state.join("logs/confirm.err")).expect("the error log is removed");
         }
+    } else if code == 4 && scripted(case, "confirm.room", index, 0) == 1 {
+        println!(
+            "{}",
+            json!({"dispatch": "held", "refusals": [ROOM, "job x: a later refusal"], "rejections": [],
+                   "findings": findings(case)})
+        );
+        eprintln!("campaign confirm: {ROOM}\ncampaign confirm: job x: a later refusal");
     } else {
         eprintln!("campaign confirm: a scripted hold with code {code}; raise backlog");
     }
@@ -952,6 +965,11 @@ fn git(case: &Path, args: &[String]) -> u64 {
                     eprintln!("Auto packing the repository for optimum performance.");
                     eprintln!("error: task 'gc' failed");
                     return 1;
+                }
+                if failure == "first" {
+                    eprintln!("fatal: unable to access the remote");
+                    eprintln!("Auto packing the repository for optimum performance.");
+                    return 128;
                 }
                 eprintln!("error: the helper ended");
                 eprintln!(

@@ -18,10 +18,20 @@ stopped a host until a person disposed findings. The dispatch asks for room in
 the backlog behind its probe, its reconciliation and its first look at the
 limits, and any other refusal of the dispatch makes the report another one. So
 a `confirm` whose dispatch comes to the full backlog's look and reports that
-alone has passed those steps. A `failed` exit still keeps the hold. What is
-given up: a hold for what the dispatch asks behind the backlog, the room for
-artifacts and the start of an attempt, leaves the record, and only a later
-dispatch that reaches that check reports it again.
+alone has passed those steps. A `failed` exit still keeps the hold.
+
+A hold for the room under `artifact_bytes` or `artifact_inodes` is another
+matter: the dispatch asks for that room behind the backlog, so a report of the
+backlog alone says nothing of it. Such a hold stays, with its reason, until a
+`confirm` exits 0 or holds for the room again. The host knows it by the text of
+the refusal, which every build since the first has printed, and not by an order
+of its own: a host sweeps builds of earlier days, whose `confirm` no change here
+reaches. Rejected for that cause: to have `confirm` ask for the room ahead of
+the backlog. What is given up: with the room spent and the backlog full, one
+passing hold of this kind stops the root until a finding is disposed of; and a
+hold for the start of an attempt, which the dispatch tries last, still leaves
+the record by a full backlog, and only a later dispatch that reaches the start
+reports it again.
 
 **The key `other` is an identity of its build.** It counts the suspects past a
 profile's key table and names none of them, as a key that carries a class alone

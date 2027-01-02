@@ -42,8 +42,10 @@ command cannot tell it from one that asks for a document without any. So the
 other refusals of a sweep stay with the sweep where a document sets no count.
 
 **A launcher that predates `--set` is asked twice about a document with
-counts.** It answers the counts with its usage text, which a warning can stand
-ahead of, and one that takes `--profile` must not lose its profile rule by it.
+counts.** It answers the counts with its usage text, ahead of which the system's
+loader can print a warning and the launcher prints nothing, and one that takes
+`--profile` must not lose its profile rule by it. A usage text behind any other
+line is a refusal: a launcher that knows counts can print it behind one.
 The counts stay unjudged and no warning names them: this is how every build
 stood until now, and a note would put each host that sets a count into a warning
 until the next build. On exit 2, with the protocol's single JSON object on

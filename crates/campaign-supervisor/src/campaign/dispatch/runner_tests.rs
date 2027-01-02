@@ -332,6 +332,7 @@ fn artifact_exhaustion_requires_an_empty_finished_pass() {
                         "{names} exhausted and collect reclaims nothing; raise it with configure"
                     )
                 );
+                assert!(sim_host::runner::is_room_hold(&error.to_string()));
             }
         }
     }
@@ -344,6 +345,10 @@ fn artifact_exhaustion_requires_an_empty_finished_pass() {
     assert!(error.to_string().ends_with(
         "; collection kept probes/probe-kept: unlisted entry; inspect the held evidence"
     ));
+    assert!(
+        sim_host::runner::is_room_hold(&error.to_string()),
+        "the host runner reads {error} as the hold for the room"
+    );
     for dimension in ["artifact_bytes", "artifact_inodes", "disk", "disk_inodes"] {
         assert!(storage(dimension));
     }

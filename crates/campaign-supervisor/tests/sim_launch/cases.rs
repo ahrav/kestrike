@@ -2121,7 +2121,9 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
 /// against each scheduled history too: `replacing` alone would take 12
 /// actors, and the history `h6-get` holds 13. It is held against each
 /// scheduled control as well, which the second listing has at 14, and a
-/// control that the listing lacks is refused. Without `--set` nothing but
+/// control that the listing lacks is refused. A key given twice has its last
+/// count, as for a sweep, which reads its settings with the same function.
+/// Without `--set` nothing but
 /// the profile rule is asked.
 ///
 /// The listing is one that a worker printed, with the control of `replacing`
@@ -2163,6 +2165,12 @@ pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
             &["actors=13", "turns=64"],
         ),
         ("counts-control-taken", &wide, "replacing", &["actors=14"]),
+        (
+            "counts-last-taken",
+            &alike,
+            "replacing",
+            &["actors=12", "actors=13"],
+        ),
     ] {
         run(name, listing, profile, sets).class(0, "counts");
     }
@@ -2214,6 +2222,14 @@ pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
         refused.class(2, "rejected");
         assert_eq!(refused.reason(), reason, "{name}");
     }
+    let name = "count-last-refused";
+    let refused = run(name, &alike, "replacing", &["actors=13", "actors=12"]);
+    refused.class(2, "rejected");
+    assert_eq!(
+        refused.reason(),
+        "history h6-get: actors lies outside 13..=18446744073709551615",
+        "{name}"
+    );
 }
 
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {

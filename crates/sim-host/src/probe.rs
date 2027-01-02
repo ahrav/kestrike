@@ -13,9 +13,11 @@ use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
 
-/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when a line
-/// of standard error starts with `USAGE`, the opening words of the launcher's
-/// usage text. A warning can stand ahead of it.
+/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when
+/// standard error opens with `USAGE`, the opening words of the launcher's
+/// usage text, behind warnings of the system's loader alone
+/// ([`loaders`]). The launcher prints no line of its own ahead of its usage,
+/// so a usage text behind another line belongs to another refusal.
 const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
@@ -67,6 +69,15 @@ fn stated(output: &Output) -> Option<String> {
     line.ok().map(|line| line.reason)
 }
 
+/// Whether `line` is one of the two warnings that the system's loader prints
+/// ahead of a program's own output and behind which the program runs: a
+/// preload that it ignores, and a library that lacks version information.
+fn loaders(line: &[u8]) -> bool {
+    let line = String::from_utf8_lossy(line);
+    line.starts_with("ERROR: ld.so: object '") && line.ends_with(": ignored.")
+        || line.contains(": no version information available (required by ") && line.ends_with(')')
+}
+
 /// Exit 0 and exit 2 give a [`Verdict`]. Where no `reason` is stated,
 /// [`Output::reason`] stands in for it.
 ///
@@ -76,7 +87,10 @@ fn stated(output: &Output) -> Option<String> {
 fn judge(output: &Output) -> Result<Verdict, String> {
     let mut lines = output.stderr.split(|byte| *byte == b'\n');
     let stated = stated(output);
-    let usage = stated.is_none() && lines.any(|line| line.starts_with(USAGE.as_bytes()));
+    let usage = stated.is_none()
+        && lines
+            .find(|line| !loaders(line))
+            .is_some_and(|line| line.starts_with(USAGE.as_bytes()));
     let reason = || stated.unwrap_or_else(|| output.reason());
     match output.code {
         0 => Ok(Verdict::Admitted),
@@ -185,11 +199,21 @@ mod tests {
         let usage =
             "usage: campaign sim archive --output DIR [--cargo PATH]\n       campaign sim run\n";
         assert_eq!(judge(&output(2, "", usage)), Ok(Verdict::Unprobed));
+        let warned = "ERROR: ld.so: object '/a/b.so' from LD_PRELOAD cannot be preloaded (cannot open \
+                      shared object file): ignored.\n\
+                      campaign: /lib/libz.so.1: no version information available (required by campaign)\n";
         assert_eq!(
-            judge(&output(2, "", &format!("campaign sim: a warning\n{usage}"))),
+            judge(&output(2, "", &format!("{warned}{usage}"))),
             Ok(Verdict::Unprobed),
-            "a warning stands ahead of the usage"
+            "warnings of the loader stand ahead of the usage"
         );
+        for line in ["campaign sim: bad archive", "campaign sim: a warning", ""] {
+            assert_eq!(
+                judge(&output(2, "", &format!("{line}\n{usage}"))),
+                Ok(Verdict::Refused("       campaign sim run".to_owned())),
+                "a usage behind {line:?}, which no launcher prints ahead of its own"
+            );
+        }
         assert_eq!(
             judge(&output(
                 2,
@@ -201,11 +225,13 @@ mod tests {
             )),
             "a refusal that names the usage inside a line"
         );
-        assert_eq!(
-            judge(&output(2, &line(), &format!("campaign sim: x\n{usage}"))),
-            Ok(Verdict::Refused(REFUSAL.to_owned())),
-            "a stated refusal stands beside the usage"
-        );
+        for stderr in [usage.to_owned(), format!("campaign sim: x\n{usage}")] {
+            assert_eq!(
+                judge(&output(2, &line(), &stderr)),
+                Ok(Verdict::Refused(REFUSAL.to_owned())),
+                "a stated refusal stands beside the usage: {stderr}"
+            );
+        }
         assert_eq!(
             judge(&output(0, "{}\n", usage)),
             Ok(Verdict::Admitted),

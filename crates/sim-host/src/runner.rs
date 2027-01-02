@@ -172,6 +172,14 @@ pub fn is_backlog_hold(refusal: &str) -> bool {
         && refusal.ends_with("; dispose findings or raise backlog")
 }
 
+/// Whether `refusal` is `campaign confirm`'s hold for the room under
+/// `artifact_bytes` or `artifact_inodes`. Its dispatch asks for that room
+/// behind its look at the backlog. It reads the text's shape only.
+pub fn is_room_hold(refusal: &str) -> bool {
+    refusal.contains("artifact_")
+        && refusal.contains(" exhausted and collect reclaims nothing; raise it with configure")
+}
+
 fn backlog_only(report: Option<&Report>, stderr: Option<&str>) -> bool {
     let (
         Some(Report {
@@ -1795,10 +1803,17 @@ impl Runner {
         }
         let report = report(confirming.child.stdout_path());
         let dispatch = report.as_ref().and_then(|report| report.dispatch.clone());
-        let reason = format!(
-            "campaign confirm exited {code}: {}",
-            confirming.child.reason()
-        );
+        // The last line of standard error can name another refusal than the room's, and the hold for
+        // the room is known by its reason.
+        let room = report.as_ref().and_then(|report| {
+            let refusals = report.refusals.as_deref().unwrap_or_default();
+            refusals.iter().find(|refusal| is_room_hold(refusal))
+        });
+        let said = match room {
+            Some(refusal) if code == 4 => refusal.chars().take(512).collect(),
+            _ => confirming.child.reason(),
+        };
+        let reason = format!("campaign confirm exited {code}: {said}");
         let outcome = match code {
             0 => dispatch
                 .as_deref()
@@ -1825,8 +1840,19 @@ impl Runner {
             let settled = outcome.is_some();
             if let Some(outcome) = outcome {
                 // A failure says nothing of a hold, so it keeps one. A report of the full backlog
-                // alone has passed each step ahead of the backlog's look, and ends it.
+                // alone has passed each step ahead of the backlog's look, and ends a hold of one of
+                // them. It did not ask for the room, so a hold for the room stands, with its reason,
+                // until a dispatch ends 0 or holds for the room again.
                 root.confirmation = match (&root.confirmation, outcome) {
+                    (
+                        Confirmation::Held(room),
+                        Confirmation::Backlog(_) | Confirmation::Failed(_),
+                    ) if is_room_hold(room) => Confirmation::Held(room.clone()),
+                    (Confirmation::Held(room), Confirmation::Held(other))
+                        if is_room_hold(room) && !is_room_hold(&other) =>
+                    {
+                        Confirmation::Held(room.clone())
+                    }
                     (Confirmation::Held(_), Confirmation::Failed(reason)) => {
                         Confirmation::Held(reason)
                     }

@@ -979,6 +979,21 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         "a document that left two roots out reads as complete"
     );
     let program = build::campaign(&fixture.state, &fixture.build);
+    // Where a shell reads each character of both paths as itself, they stand in the advice with no quotes.
+    let plain = |path: &Path| {
+        path.to_str()
+            .expect("a text path")
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    };
+    let past = |phrase: &str, state: &Path| {
+        format!(
+            "the listings of this call hold 76 bytes {phrase}, past their total of 75: list \
+             this root by itself with {} findings --state {}",
+            program.display(),
+            state.display()
+        )
+    };
     let rows = document["roots"].as_array().expect("the rows");
     assert_eq!(rows.len(), 3, "every root keeps its row");
     assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
@@ -996,6 +1011,9 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
             )
         );
         assert_eq!(command, listing_of(&program, state));
+        if plain(&program) && plain(state) {
+            assert_eq!(row["error"], past(phrase, state));
+        }
         assert!(row["listing"].is_null(), "a listing kept past the total");
     }
     assert_eq!(
@@ -1016,6 +1034,7 @@ fn shell_words(words: &str) -> Vec<String> {
         .args(["-c", &format!("set -- {words}; printf '%s\\0' \"$@\"")])
         .output()
         .expect("a shell");
+    assert!(shell.status.success(), "{words}: {shell:?}");
     let words = String::from_utf8(shell.stdout).expect("text");
     words.split_terminator('\0').map(str::to_owned).collect()
 }
