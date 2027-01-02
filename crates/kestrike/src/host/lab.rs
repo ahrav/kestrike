@@ -65,7 +65,8 @@
 //! - [`lab_zone_word`]: the word a lab host gives its zone's service, that it is a lab host of that zone: the
 //!   host's number in the zone's directory with the instance, the volume and the zone of the locked state
 //!   directory's verified assignment, sealed under the report key of the host key that assignment verified
-//!   under. It makes none for an assignment that names another instance than the one its caller's host shows. It
+//!   under. It makes none for an assignment that names another instance than the one its caller's host shows, or
+//!   another volume than the one that host's mappings bind. It
 //!   returns the word's bytes alone, so neither the key nor the assignment reaches its caller, and
 //!   it writes nothing and constructs no gate.
 //!

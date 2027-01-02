@@ -4073,15 +4073,18 @@ kestrike-owner zone-word --config FILE --host N --out PATH
 The command takes the state directory's owner lock, asks the host whether it
 built the binary, holds the state directory's mappings to the instance and
 the boot that the host shows, verifies the assignment under the host key
-beside it, requires that assignment to name the instance the host shows, and
+beside it, requires that assignment to name the instance the host shows and
+the volume those mappings bind, and
 writes the word to `PATH` as one new file. It puts nothing in the place of
 an entry that stands at `PATH`. It ends at status 1 for a host whose
 instance or boot cannot be read, for a held lock, for a binary that another
-host built, for mappings of another instance or boot, for an assignment that
-does not verify or that names another instance, and
+host built, for mappings of another instance or boot or with no volume, for
+an assignment that does not verify or that names another instance or another
+volume, and
 for a file it did not write, and at status 2 for another command line and
 for a configuration it refuses. So a state directory that is carried to
-another machine gives no word there. The host key and the assignment leave the
+another machine gives no word there, and a word names the volume that its
+host holds at the making. The host key and the assignment leave the
 host in no form. `N` is the number under which the zone's directory lists
 this host. A word under another host's number reads as a seal that does not
 hold for that host and as no word for this one, so no harm comes of a wrong

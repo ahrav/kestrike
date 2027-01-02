@@ -2109,11 +2109,13 @@ fn the_act_words_run_over_the_state_directory_s_store_and_report_its_versions() 
 /// assignment that does not verify under the host key beside it, an absent one and one whose key file holds
 /// another key; for a host whose instance or boot cannot be read; for mappings of another boot than the host
 /// shows; for an assignment that names another instance than the host shows, over mappings that are that
-/// host's own, as a state directory carried to another machine reads there; for a binary that the host's own
+/// host's own, as a state directory carried to another machine reads there; for mappings of this host and boot
+/// that bind another volume than the assignment names, or none; for a binary that the host's own
 /// answer says another host built; and at a path where an entry
 /// stands, a file, which keeps its bytes, or a link that names nothing, which is followed to no new file. A
-/// command that skips the host's answer, takes an unverified assignment or one of another instance, or opens
-/// its file over one that stands writes a word in one of these rows.
+/// command that skips the host's answer, takes an unverified assignment, one of another instance or one of
+/// a volume the host's mappings do not bind, or opens its file over one that stands writes a word in one of
+/// these rows.
 #[test]
 fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_that_stands() {
     let _locks = locking();
@@ -2214,17 +2216,28 @@ fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_t
     // The mappings become another machine's own, and the assignment still names the machine `init` ran on.
     let other = "i-0fedcba9876543210";
     let mapped = kestrike::bind::mappings_path(&state);
-    let moved = |instance: &str| {
+    let own = {
         let lock = OwnerLock::acquire(&state).expect("the owner lock");
-        let mut mappings = lock.mappings().expect("the mappings");
-        drop(lock);
-        mappings.instance = instance.into();
+        lock.mappings().expect("the mappings")
+    };
+    let put = |mappings: &Mappings| {
         std::fs::remove_file(&mapped).expect("the mappings' removal");
         mappings.write(&mapped).expect("the mappings");
     };
-    moved(other);
+    put(&Mappings {
+        instance: other.into(),
+        ..own.clone()
+    });
     short(Some((other, BOOT)), "the assignment: Instance");
-    moved(INSTANCE);
+    // The mappings are this host's from this boot and bind another volume than the assignment names, or none.
+    let mut elsewhere = own.clone();
+    elsewhere.nvme.as_mut().expect("a controller").volume = STRAY.into();
+    put(&elsewhere);
+    short(Some((INSTANCE, BOOT)), "the assignment: Volume");
+    std::fs::remove_file(&mapped).expect("the mappings' removal");
+    record(&state, None);
+    short(Some((INSTANCE, BOOT)), "the mappings record no volume");
+    put(&own);
 
     // This test build names no instance that this host shows, so the host's own answer refuses it.
     let (host, trees) = identity_host(Some((INSTANCE, BOOT)));

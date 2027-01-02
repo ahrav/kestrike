@@ -14,7 +14,8 @@ word that holds. Its answer says whether it names a volume.
   the declaration and the maker in its seventh clause.
 - The maker, `lab_zone_word`, is a lab item behind the lab door. It reads the
   host key and the assignment through the owner lock's one read, makes a
-  word only where the assignment names the instance the host shows, and
+  word only where the assignment names the instance the host shows and the
+  volume the host's mappings bind, and
   returns the word's bytes alone. `kestrike-owner zone-word --config FILE
   --host N --out PATH` calls it behind `BuiltHere::ask`, holds the mappings
   to the host's instance and boot as a start of `run` does, and writes one
