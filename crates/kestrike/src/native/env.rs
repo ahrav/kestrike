@@ -480,6 +480,7 @@ pub(crate) fn probed(log: &str, bdf: &str) -> bool {
 unsafe extern "C" {
     static mut stderr: *mut libc::FILE;
     fn flockfile(stream: *mut libc::FILE);
+    fn ftrylockfile(stream: *mut libc::FILE) -> libc::c_int;
     fn funlockfile(stream: *mut libc::FILE);
     fn __fpending(stream: *mut libc::FILE) -> libc::size_t;
 }
@@ -667,11 +668,21 @@ impl Locked {
         unsafe { flockfile(stream) };
         Self(stream)
     }
+
+    /// The guard of `stream`'s lock where no other thread holds it, with no wait for a thread that does.
+    ///
+    /// # Safety
+    ///
+    /// `stream` is an open C stream and stays open until the guard drops.
+    pub(super) unsafe fn tried(stream: *mut libc::FILE) -> Option<Self> {
+        // SAFETY: the caller keeps `stream` open.
+        (unsafe { ftrylockfile(stream) } == 0).then_some(Self(stream))
+    }
 }
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        // SAFETY: `new` took the lock on this thread, and its caller keeps the stream open until this drop.
+        // SAFETY: `new` or `tried` took the lock on this thread, and its caller keeps the stream open until this drop.
         unsafe { funlockfile(self.0) };
     }
 }

@@ -47,7 +47,8 @@
 //!   behind an entry that ended no line, as the first part of a line whose
 //!   last part the queue refused, it takes a line feed ahead of it. A count
 //!   that stands as [`written`] begins is offered at each look of that
-//!   wait, until the queue takes it or the wait ends.
+//!   wait that finds the stream's lock free, until the queue takes it or
+//!   the wait ends.
 //! - ORDER: the stream's lock orders the lines of every thread and of both
 //!   libraries, and the queue's one writer keeps that order.
 //! - FOR THE PROCESS: the destination is set up once, ahead of the first
@@ -330,7 +331,7 @@ pub(super) const LAST_LINES: Duration = Duration::from_secs(2);
 /// How long [`written`] sleeps between two reads of the queue's counts.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look, under the stream's lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
+/// Waits until the queue's thread has written, or failed, every line the queue took, for at most [`LAST_LINES`]. A count of dropped lines that stands is offered at each look that finds the stream's lock free, under that lock, until the queue takes it, and the wait ends ahead of its bound only where no count stands (ONE BOUNDED WAIT, COUNTED). Where another thread holds the lock through the whole wait, the wait ends at its bound with the count unwritten. An initialization that returns a refusal, the environment's finish and the C boundary's start refused at its environment's stage call it, on their own thread, which polls no port there. With the error stream full it waits out its bound. With no destination it returns at once.
 pub(super) fn written() {
     let Some(Ok(destination)) = DESTINATION.get() else {
         return;
@@ -339,9 +340,11 @@ pub(super) fn written() {
     let began = Instant::now();
     loop {
         if queue.dropped.load(Ordering::Acquire) > 0 {
+            // The lock is tried and never waited for: a thread that holds it past this wait's bound holds no end of the process. A look that finds it held offers no count, and the next look tries again.
             // SAFETY: the stream stays open for the process, and its lock orders this count among the lines of every logging thread.
-            let _locked = unsafe { Locked::new(destination.stream) };
-            queue.count();
+            if let Some(_locked) = unsafe { Locked::tried(destination.stream) } {
+                queue.count();
+            }
         }
         let counted = queue.dropped.load(Ordering::Acquire) == 0;
         let tally = queue.lines.tally();

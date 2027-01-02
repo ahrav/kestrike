@@ -156,6 +156,7 @@ const LEFT: &[Row] = &[
     ("mod.rs", "mod exact_child", 1, SPAWNER),
     ("native/env.rs", "__fpending", 1, DECLARED),
     ("native/env.rs", "flockfile", 1, DECLARED),
+    ("native/env.rs", "ftrylockfile", 1, DECLARED),
     ("native/env.rs", "funlockfile", 1, DECLARED),
     ("native/env_init_tests.rs", "spdk_log", 1, DECLARED),
     ("native/env_tests.rs", "flockfile", 1, DECLARED),
