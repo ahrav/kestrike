@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::bind::HeldDirectory;
+use kestrike::bind::{HeldDirectory, sync_named};
 use kestrike::storage::store::{
     FileLog, Key, LogReading, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
@@ -147,8 +147,9 @@ pub struct State {
     handle: HeldDirectory,
 }
 
-/// Syncs the directory that holds the entry `path`, so the entry's creation is durable. The root has no parent, and
-/// for it the call returns at once.
+/// Syncs the directory that holds the entry `path`, behind the entry's creation. The root has no parent, and for it
+/// the call returns at once. `Ok` says that this one sync answered with success, and not that the entry stands behind
+/// the next boot: [`LockedState::create`] asks the directory it made once more behind it.
 fn sync_parent(path: &Path) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -193,6 +194,11 @@ impl LockedState {
     /// `open` returns the `InvalidData` error of `reaches_held` as [`StateError::Io`], ahead of the lock.
     /// `reaches_held` fails when `/proc/thread-self/fd/<n>/.` reaches another directory than the opened one.
     pub fn open(path: &Path) -> Result<Self, StateError> {
+        Self::locked(path).map(|(_, state)| state)
+    }
+
+    /// [`open`](Self::open), with the descriptor that it opened and locked.
+    fn locked(path: &Path) -> Result<(File, Self), StateError> {
         let directory = opened(path).map_err(StateError::Io)?;
         let meta = directory.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
@@ -207,22 +213,23 @@ impl LockedState {
         }
         // The duplicate shares the locked open file description, so the `flock` outlives `directory`.
         let handle = HeldDirectory::duplicate(directory.as_fd()).map_err(StateError::Io)?;
-        Ok(Self {
+        let state = Self {
             identity: (meta.dev(), meta.ino()),
             state: State {
                 path: path.to_owned(),
                 handle,
             },
-        })
+        };
+        Ok((directory, state))
     }
 
-    /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent so
-    /// the directory's entry is durable, whether this call or an earlier one made it, then opens it as
-    /// [`LockedState::open`] does.
+    /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent behind
+    /// the directory's entry, whether this call or an earlier one made it, then opens and locks it as
+    /// [`LockedState::open`] does and asks the directory that it locked once more behind that sync ([`sync_named`]).
     ///
     /// # Errors
     ///
-    /// [`StateError::Io`] for a failed create or parent sync, then [`LockedState::open`]'s errors.
+    /// [`StateError::Io`] for a failed create, parent sync or `sync_named`, and [`LockedState::open`]'s errors.
     pub fn create(path: &Path) -> Result<Self, StateError> {
         match DirBuilder::new().mode(0o700).create(path) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -231,7 +238,9 @@ impl LockedState {
             _ => {}
         }
         sync_parent(path).map_err(StateError::Io)?;
-        Self::open(path)
+        let (directory, state) = Self::locked(path)?;
+        sync_named(&directory).map_err(StateError::Io)?;
+        Ok(state)
     }
 
     pub fn holds(&self, directory: (u64, u64)) -> bool {

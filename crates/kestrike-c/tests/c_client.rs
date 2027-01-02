@@ -156,7 +156,10 @@ fn entries(directory: &Path) -> Vec<String> {
 /// under the library's file name, where the service's run path finds it.
 /// The stand-in's start answers with no runtime behind it, and its `poll`
 /// holds back the answer for the service's first line as a run's script says.
-fn scripted(own: &Path) -> PathBuf {
+/// The stand-in is compiled with `defined` besides: [`RECORD`] for the two
+/// cases that fail a call of a record, and nothing for every other, so the
+/// service makes the C library's own calls there.
+fn scripted(own: &Path, defined: &[&str]) -> PathBuf {
     let source = |name: &str| shipped::crate_dir().join(name);
     let compiler = || {
         let mut compile = Command::new("cc");
@@ -165,7 +168,7 @@ fn scripted(own: &Path) -> PathBuf {
         compile
     };
     let mut library = compiler();
-    library.args(["-shared", "-fPIC"]);
+    library.args(["-shared", "-fPIC"]).args(defined);
     library.arg(source("tests/c_client/scripted.c"));
     shipped::output(library.arg("-o").arg(own.join("libkestrike_c.so")));
     let mut service = compiler();
@@ -238,6 +241,21 @@ fn ignores(id: u32) -> u64 {
     u64::from_str_radix(set.trim(), 16).expect("the set is hexadecimal")
 }
 
+/// Returns the status of `process`, or `None` where a signal ended it or where it is up at `limit`, which kills it.
+fn ended_by(process: &mut Child, limit: Instant) -> Option<i32> {
+    loop {
+        if let Some(status) = process.try_wait().expect("the process is waited for") {
+            return status.code();
+        }
+        if Instant::now() > limit {
+            let _ = process.kill();
+            let _ = process.wait();
+            return None;
+        }
+        thread::sleep(TURN);
+    }
+}
+
 /// Sends the process `id` the service manager's stop, SIGTERM, through the
 /// shell's `kill`.
 fn stopped(id: u32) {
@@ -303,15 +321,22 @@ fn unit(
 /// so the line's write returns later than that half and `late` behind that
 /// read, whatever the host's load makes of either process.
 ///
+/// `record` is the run's script of a record's calls: the calls that fail, or
+/// none where it is empty.
+///
 /// # Panics
 ///
 /// Panics where a step of the run fails, where the first byte of a late
 /// run is no filler's, with what the service left, and where the service
 /// is still up at [`LIMIT`], which ends it.
-fn served(scene: &Scene, service: &Path, late: Option<Duration>) -> Served {
+fn served(scene: &Scene, service: &Path, late: Option<Duration>, record: &str) -> Served {
     let script = if late.is_some() { "late" } else { "inside" };
     let words = scene.words(&scene.key);
-    let (mut unit, manager, mut out) = unit(&words, service, &[("KESTRIKE_SCRIPT_READY", script)]);
+    let scripts = [
+        ("KESTRIKE_SCRIPT_READY", script),
+        ("KESTRIKE_SCRIPT_RECORD", record),
+    ];
+    let (mut unit, manager, mut out) = unit(&words, service, &scripts);
     if let Some(late) = late {
         let mut first = [0];
         if out.read_exact(&mut first).is_err() || first != *b"\n" {
@@ -592,6 +617,22 @@ impl Scene {
 /// The bytes of a case's own `end` record.
 const SEED: &str = "a record of the case\n";
 
+/// The define under which the stand-in answers for the calls of a record.
+const RECORD: &[&str] = &["-DSCRIPTED_RECORD"];
+
+/// The script under which the staged entry of an earlier start cannot be taken away.
+const EARLIER: &str = "unlinkat:c_client.tmp";
+
+/// How long a case waits for the stop's call beside a full error stream.
+const STOPS: Duration = Duration::from_secs(30);
+
+/// The service's word of the entry `name` that it could not take away behind a failed write.
+fn stands(name: &str) -> String {
+    format!(
+        "c_client: the write failed and `{name}` may stand; do not use that name as confirmation\n"
+    )
+}
+
 fn keyed(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).expect("the key file is written");
     let mode = fs::Permissions::from_mode(mode);
@@ -675,7 +716,7 @@ fn idle() -> String {
 /// act's reply is the empty line. The time the threaded step states is the
 /// host's own and is cut from its reply.
 fn replied(scene: &Scene, script: &[(String, String)]) {
-    let service = scripted(&scene.own);
+    let service = scripted(&scene.own, &[]);
     let second = ["--peer", "10.0.2.8:9000", "--endpoint", "2"].map(str::to_owned);
     let words = [&scene.words(&scene.key)[..], &second[..]].concat();
     let acts = scene.acts();
@@ -823,14 +864,17 @@ mod program {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::Instant;
 
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink, valued,
+        EARLIER, HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RECORD, SEED, STATED, STOPS,
+        Scene, Served, TURN, WRITE_SIGNALS, asked, bound, checked, client, complete, ended_by,
+        entries, filled, held, idle, keyed, nonce, probed, ran, reload, replied, scripted, served,
+        serving, sessionless, shipped, stands, symlink, unit, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1232,7 +1276,7 @@ mod program {
     #[test]
     fn the_service_manager_is_told_ready_only_behind_a_line_that_went_out_inside_its_bound() {
         let scene = Scene::made();
-        let service = scripted(&scene.own);
+        let service = scripted(&scene.own, &[]);
         let recorded = |pair: &str| {
             let end = fs::read_to_string(scene.state.join("end"));
             let end = end.expect("the end record is read");
@@ -1243,15 +1287,124 @@ mod program {
                 .first()
                 .is_some_and(|line| line.starts_with("READY "))
         };
-        let control = served(&scene, &service, None);
+        let control = served(&scene, &service, None, "");
         assert_eq!(control.told, ["READY=1"], "the control: {control:?}");
         assert!(lined(&control), "the control's line: {control:?}");
         assert!(recorded("ready=true"), "the control's record: {control:?}");
-        let late = served(&scene, &service, Some(bound() / 2 + PAST));
+        let late = served(&scene, &service, Some(bound() / 2 + PAST), "");
         assert_eq!(late.told, [""; 0], "a late line was told: {late:?}");
         assert!(lined(&late), "the late line: {late:?}");
         assert!(recorded("ready=false"), "the late start's record: {late:?}");
         assert_eq!((late.status, late.err.as_str()), (Some(1), ""));
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A `serve` tells ready only behind a `ready` record of which each call
+    /// answered with success. A sync or a close that fails while the file
+    /// bears its staged name keeps the name `ready` from standing, and the
+    /// `end` record's goes the same way. Behind the rename the directory's
+    /// sync, the setting of its times and its second sync each fail the
+    /// record as well, and its name is taken away. Where that fails too the
+    /// name stands, and the service names it on its error stream.
+    ///
+    /// The stand-in fails a call by the name that the file bears at the
+    /// call. So the case rejects a service that closes the file behind the
+    /// rename alone: no close under the staged name is made, and that start
+    /// tells ready. It rejects one that renames all the same behind a close
+    /// that failed and then takes the name away: where that removal fails
+    /// too, the name stands. It rejects one that leaves out the directory's
+    /// sync or either call behind it, and one that keeps a name to itself
+    /// which it could not take away, the staged one of an earlier start among
+    /// them.
+    #[test]
+    fn a_serve_tells_ready_only_where_each_call_of_its_ready_record_succeeded() {
+        let built = Scene::made();
+        let service = scripted(&built.own, RECORD);
+        for (record, err, left) in [
+            ("", String::new(), &["ready", "end"][..]),
+            ("fsync:c_client.tmp", String::new(), &[]),
+            ("close:c_client.tmp", String::new(), &[]),
+            ("close:c_client.tmp,unlinkat:ready", String::new(), &[]),
+            ("fsync:state", String::new(), &[]),
+            ("futimens:state", String::new(), &[]),
+            ("again:state", String::new(), &[]),
+            ("again:state,unlinkat:ready", stands("ready"), &["ready"]),
+            (EARLIER, stands("c_client.tmp").repeat(2), &["c_client.tmp"]),
+        ] {
+            let scene = Scene::made();
+            if record == EARLIER {
+                fs::write(scene.state.join("c_client.tmp"), SEED).expect("an earlier entry stands");
+            }
+            let run = served(&scene, &service, None, record);
+            if record.is_empty() {
+                assert_eq!(run.told, ["READY=1"], "the control: {run:?}");
+            } else {
+                assert_eq!(run.told, [""; 0], "{record}: {run:?}");
+                assert_eq!(run.status, Some(1), "{record}: {run:?}");
+            }
+            assert_eq!(run.err, err, "{record}");
+            let mut stood = entries(&scene.state);
+            stood.retain(|name| ["ready", "end", "c_client.tmp"].contains(&name.as_str()));
+            let mut left = left.to_vec();
+            left.sort_unstable();
+            assert_eq!(stood, left, "{record}");
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
+        fs::remove_dir_all(&built.own).expect("the programs' directory is removed");
+    }
+
+    /// A start whose `ready` record failed, and whose name could not be
+    /// taken away, gives up the word that says so where its error stream
+    /// takes none, and ends. The stand-in fills the pipe at the error stream
+    /// at the start and makes a file at the stop. Nobody reads that pipe
+    /// until the service and a `stop` of its state directory are gone. A
+    /// service that waits for a reader of its word, ahead of its stop or
+    /// behind it, holds its lock for as long and is up at the limit, and so
+    /// is the `stop`.
+    ///
+    /// The `stop` starts behind that file. The service can have ended by
+    /// then, and the `stop` then finds its lock free: that a `stop` waited
+    /// beside the word is not shown.
+    #[test]
+    fn a_start_whose_error_stream_takes_no_word_gives_it_up_and_ends_as_does_a_later_stop() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own, RECORD);
+        let called = scene.own.join("stopped");
+        let scripts = [
+            ("KESTRIKE_SCRIPT_RECORD", "again:state,unlinkat:ready"),
+            (
+                "KESTRIKE_SCRIPT_FULL",
+                called.to_str().expect("the path is text"),
+            ),
+        ];
+        // The pipe of the service's standard output stays open to its end: its line is left unread.
+        let (mut unit, manager, _out) = unit(&scene.words(&scene.key), &service, &scripts);
+        let began = Instant::now();
+        while !called.exists() && began.elapsed() < STOPS {
+            thread::sleep(TURN);
+        }
+        let state = scene.state.to_str().expect("the path is text");
+        let mut stop = Command::new(&service);
+        stop.args(["stop", "--state", state, "--", "true"]);
+        let mut stop = stop.stderr(Stdio::null()).spawn().expect("the stop starts");
+        let ended = [&mut stop, &mut unit].map(|process| ended_by(process, began + STOPS));
+        assert!(called.exists(), "premise: the runtime was stopped");
+        assert_eq!(
+            ended,
+            [Some(1); 2],
+            "the stop, and the service with its error stream full"
+        );
+        let run = unit
+            .wait_with_output()
+            .expect("the service's error stream is read");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(said.trim_matches('\n'), "", "the word was given up");
+        let still = manager.set_nonblocking(true);
+        still.expect("the notify socket's wait is taken off");
+        assert!(
+            manager.recv(&mut [0; 64]).is_err(),
+            "nothing was told ready"
+        );
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
@@ -1269,8 +1422,8 @@ mod program {
     #[test]
     fn a_serve_that_is_up_ignores_the_three_signals_a_write_can_raise() {
         let scene = Scene::made();
-        let service = scripted(&scene.own);
-        let run = served(&scene, &service, None);
+        let service = scripted(&scene.own, &[]);
+        let run = served(&scene, &service, None, "");
         assert_eq!(
             run.told,
             ["READY=1"],
@@ -1314,7 +1467,7 @@ mod program {
     fn a_serve_whose_stop_reads_the_contained_outcome_keeps_its_process_alive() {
         for (stop, line, recorded) in [("contained", HOLDS, true), ("noticed", NOTICED, false)] {
             let scene = Scene::made();
-            let service = scripted(&scene.own);
+            let service = scripted(&scene.own, &[]);
             let said = held(&scene, &service, stop);
             let last: Vec<&str> = said
                 .iter()
@@ -1366,7 +1519,7 @@ mod program {
     #[test]
     fn the_start_of_a_line_of_two_peers_is_given_both_a_client_for_each_and_one_slot_of_both() {
         let scene = Scene::made();
-        let service = scripted(&scene.own);
+        let service = scripted(&scene.own, &[]);
         let one = scene.words(&scene.key);
         let first = valued(&one, "--endpoint", "9");
         let with = |more: [&str; 4]| [&first[..], &more.map(str::to_owned)[..]].concat();
@@ -1415,7 +1568,7 @@ mod program {
     #[test]
     fn status_answers_the_peers_rows_member_for_member_and_its_code_where_their_read_fails() {
         let scene = Scene::made();
-        let service = scripted(&scene.own);
+        let service = scripted(&scene.own, &[]);
         let words = scene.words(&scene.key);
         let answered = |script: Option<&str>, lines: &[&str]| {
             let script = script.map(|answers| ("KESTRIKE_SCRIPT_PEERS", answers));

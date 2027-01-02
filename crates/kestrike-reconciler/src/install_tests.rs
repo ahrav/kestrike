@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,6 +59,11 @@ impl Placing for Recorded {
         Real.sync(file, step)
     }
 
+    fn sync_named(&mut self, file: &File, step: Step) -> io::Result<()> {
+        self.note(format!("named {step:?}"), file)?;
+        Real.sync_named(file, step)
+    }
+
     fn link(&mut self, file: &File, directory: &File, name: &OsStr, kind: Name) -> io::Result<()> {
         self.note(format!("link {kind:?}"), file)?;
         Real.link(file, directory, name, kind)
@@ -69,14 +75,16 @@ impl Placing for Recorded {
     }
 }
 
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 9] = [
     "sync Kept",
     "link Kept",
     "sync New",
     "sync Entries",
+    "named Entries",
     "link Stage",
     "rename",
     "sync Placed",
+    "named Placed",
 ];
 
 fn sha256sum(path: &Path) -> String {
@@ -233,7 +241,9 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
     let copy = place(&kept);
     assert_eq!(
         placing.files,
-        [copy, copy, new, directory, new, directory, directory],
+        [
+            copy, copy, new, directory, copy, new, directory, directory, new
+        ],
         "the file each call reached, read from the entries behind the install"
     );
     assert!(
@@ -288,6 +298,57 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
     expected.push(kept_name);
     expected.sort();
     assert_eq!(names, expected, "no staging name stays behind");
+}
+
+/// From its kept copy on, an install over a standing file holds four descriptors at most: its two locks, the kept copy
+/// and the new file. The candidate's goes ahead of them. The limit takes hold at the copy's sync and leaves room for
+/// four, so an install that keeps the candidate open beside both files ends at the new one with `EMFILE`.
+///
+/// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
+#[test]
+fn an_install_over_a_standing_file_holds_four_descriptors_at_most_from_its_kept_copy_on() {
+    const ID: &str = "install::tests::an_install_over_a_standing_file_holds_four_descriptors_at_most_from_its_kept_copy_on";
+    if !crate::state::tests::alone(ID) {
+        return;
+    }
+    let site = Site::new("install-descriptors");
+    let (candidate, digest) = site.candidate(raised);
+    let (former, next) = (
+        fs::read(&site.configured).unwrap(),
+        fs::read(&candidate).unwrap(),
+    );
+    let kept = site.kept(&site.configured, 0);
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for one `rlimit`.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    let free = [(); 4].map(|()| File::open(&site.lock).unwrap());
+    let four = libc::rlimit {
+        rlim_cur: libc::rlim_t::try_from(free[3].as_raw_fd()).unwrap() + 1,
+        ..limit
+    };
+    drop(free);
+    let mut placing = Recorded::hooked(move |call| {
+        if call == ORDER[0] {
+            // SAFETY: `four` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &four) }, 0);
+        }
+        Ok(())
+    });
+    let installed = site.install(&candidate, &digest, &Words::default(), &mut placing);
+    // SAFETY: `limit` is one initialized `rlimit`.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert_eq!(
+        installed.map(drop).map_err(|error| error.to_string()),
+        Ok(())
+    );
+    assert_eq!(fs::read(&site.configured).unwrap(), next);
+    assert_eq!(fs::read(&kept).unwrap(), former);
 }
 
 #[test]
@@ -512,10 +573,11 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
         "the copy of the former file",
         "the sync of the new file",
         "the sync of the directory ahead of the placing",
+        "the sync of the directory ahead of the placing",
         "the placing of the new file",
         "the placing of the new file",
     ];
-    for (at, step) in ORDER[..6].iter().zip(steps) {
+    for (at, step) in ORDER[..7].iter().zip(steps) {
         let site = Site::new("install-unplaced");
         let (candidate, digest) = site.candidate(raised);
         let former = fs::read(&site.configured).unwrap();
@@ -575,13 +637,19 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
 
 #[test]
 fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_second_run_syncs_it() {
+    for (at, calls) in [("sync Placed", 8), ("named Placed", 9)] {
+        an_unconfirmed_placing_stands(at, &ORDER[..calls]);
+    }
+}
+
+fn an_unconfirmed_placing_stands(at: &'static str, calls: &[&str]) {
     let site = Site::new("install-unconfirmed");
     let (candidate, digest) = site.candidate(raised);
     let kept = site.kept(&site.configured, 0);
     let was = sha256sum(&site.configured);
     let former = fs::read(&site.configured).unwrap();
     let words = Words::default();
-    let mut placing = Recorded::failing("sync Placed");
+    let mut placing = Recorded::failing(at);
     let stopped = site
         .install(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
@@ -595,7 +663,7 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
             kept.display()
         )
     );
-    assert_eq!(placing.calls, ORDER);
+    assert_eq!(placing.calls, calls);
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), former);
     let mut placing = Recorded::new();
@@ -679,7 +747,10 @@ fn a_first_file_goes_in_place_only_where_no_entry_stands_at_the_configured_name(
     let installed = site
         .install(&candidate, &digest, &words, &mut placing)
         .unwrap();
-    assert_eq!(placing.calls, [&first[..], &["sync Placed"]].concat());
+    assert_eq!(
+        placing.calls,
+        [&first[..], &["sync Placed", "named Placed"]].concat()
+    );
     assert!(matches!(installed.checked.change, Change::First(_)));
     assert_eq!(installed.kept, None);
     assert_eq!(sha256sum(&site.configured), digest);
@@ -998,5 +1069,5 @@ fn a_parent_path_that_comes_to_name_another_directory_is_not_reported_as_install
     assert_eq!(sha256sum(&first.join("directory.json")), digest);
     let directory = place(&first);
     assert_eq!(placing.files[3], directory, "sync Entries");
-    assert_eq!(placing.files[6], directory, "sync Placed");
+    assert_eq!(placing.files[7], directory, "sync Placed");
 }

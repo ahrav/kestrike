@@ -1135,7 +1135,8 @@ fn a_failed_write_over_another_writer_s_file_is_not_reported_as_this_run_s_publi
 /// file, syncs its directory first and writes the two files behind it. On a second host, a failure at the
 /// host key and at the assignment, of its staging file and of the sync behind its rename, stops the provision
 /// with the files ahead of it standing, and the run behind the last of them writes nothing and leaves an
-/// assignment the host key verifies. Each line says why the provision ended and which files stand.
+/// assignment the host key verifies. A run sets no time of a directory where it keeps every file, since root can own
+/// that directory. Each line says why the provision ended and which files stand.
 #[test]
 fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provision() {
     let rig = Rig::new();
@@ -1203,8 +1204,13 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         )),
         "kept"
     );
+    let above = fs::File::open(rig.files.path("")).unwrap();
+    let past = std::time::UNIX_EPOCH;
+    above.set_modified(past).unwrap();
     let (wrote, reached) = run(&[]);
     assert_eq!(wrote, Ok([false, true, true]));
+    let time = above.metadata().unwrap().modified().unwrap();
+    assert_eq!(time, past, "the kept file's directory keeps its time");
     let first = |step| reached.iter().position(|(at, _)| *at == step);
     let (Some(synced), Some(created)) =
         (first(RecordStep::DirectorySync), first(RecordStep::Create))
@@ -1288,7 +1294,11 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
              these stand: the principal key file, the host key"
         ))
     );
+    let above = fs::File::open(rig.state.path("")).unwrap();
+    above.set_modified(past).unwrap();
     assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));
+    let time = above.metadata().unwrap().modified().unwrap();
+    assert_eq!(time, past, "the kept files' directory keeps its time");
     lock.verified_assignment()
         .expect("the host key verifies the assignment signed behind the failures");
     assert_eq!(

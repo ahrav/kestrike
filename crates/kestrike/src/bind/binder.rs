@@ -1323,7 +1323,10 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// path above it passes [`private_state_dir`], and the whole path passes
 /// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor, so each
-/// level's own parent is checked.
+/// level's own parent is checked. Behind each level that it finds missing and
+/// then creates, it syncs the level's parent and opens the level for reading,
+/// so the caller must be able to read a directory that it makes under its
+/// umask.
 ///
 /// # Errors
 ///
@@ -1409,6 +1412,10 @@ pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
 }
 
+/// Creates the directory `state_dir` alone, with mode `0o700`, where no entry stands there, and checks the directory
+/// above it ahead of that and the whole path behind it, with the errors of [`prepare_state_dir`]. Behind the creation
+/// it syncs the parent and opens the new directory for reading, so the caller must be able to read a directory that it
+/// makes under its umask.
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
@@ -1439,11 +1446,18 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private_to(trusted, state_dir)
 }
 
-/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
-/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
-/// and syncs it again.
+/// `named` syncs the parent of `made`, a directory its caller created, and then asks the directory that it finds at
+/// `made` ([`sync_named`](super::sync_named)), ahead of the first record in it. It opens `made` as a directory, for
+/// reading, and follows no link there. Where a call fails it tries to remove the empty directory. Where that worked and
+/// the name is still free, the next call creates and syncs it again. After a failed create or confirmation, if the level
+/// remains, do not count an existing-directory success as a retry of the failed sync: confirm the named directory or
+/// escalate.
 fn named(made: &Path) -> io::Result<()> {
-    Mappings::sync_directory_of(made).inspect_err(|_| {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let synced = Mappings::sync_directory_of(made)
+        .and_then(|()| super::held_directory::opened_path(made.components().as_path(), flags, 0))
+        .and_then(|made| super::record_step::sync_named(&made));
+    synced.inspect_err(|_| {
         let _ = fs::remove_dir(made);
     })
 }
@@ -2527,8 +2541,8 @@ impl<K: Kernel> Binder<K> {
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
                         lookup if absent(&lookup) => {
-                            // The sync makes an earlier unlink in that directory durable.
-                            Mappings::sync_in(&held).map_err(|error| {
+                            // The sync and the two calls behind it confirm an earlier unlink in that directory.
+                            Mappings::sync_entries_in(&held).map_err(|error| {
                                 let text = format!(
                                     "no record stands in {} and that directory's sync failed: {error}",
                                     state_dir.display()
@@ -3379,15 +3393,15 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
-    /// When the record is absent, a successful directory sync makes any earlier unlink in that directory
-    /// durable. `absent_synced` then drops the device locks this thread kept for the directory.
+    /// When the record is absent, the directory's sync and the two calls behind it confirm any earlier unlink in that
+    /// directory. `absent_synced` then drops the device locks this thread kept for the directory.
     ///
     /// # Errors
     ///
-    /// If the directory open or sync fails, `absent_synced` returns `Mappings(Io(..))` with kind `Other` and the
-    /// underlying error text. The thread retains the locks.
+    /// If the directory's open or one of the three calls fails, `absent_synced` returns `Mappings(Io(..))` with kind
+    /// `Other` and the underlying error text. The thread retains the locks.
     fn absent_synced(&self, lock: &OwnerLock) -> Result<(), BindError> {
-        Mappings::sync_in(lock.directory()).map_err(|error| {
+        Mappings::sync_entries_in(lock.directory()).map_err(|error| {
             let text = format!("the record is absent and its directory's sync failed: {error}");
             BindError::Mappings(MappingsError::Io(io::Error::other(text)))
         })?;

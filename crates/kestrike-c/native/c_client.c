@@ -166,6 +166,7 @@
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1389,10 +1390,21 @@ static size_t lined(char *pairs)
  * the state directory `state`, one pair a line: staged under one name of this
  * program's own, an entry removed and then made anew so that no entry another
  * left there is written through, synced and renamed, and the directory
- * synced. Returns whether the record stands: a staged entry is not left
- * behind a failure, nor a record whose directory did not sync.
+ * synced. A directory's sync can succeed over an entry that a failed device
+ * lost, so behind it the directory's times are set and it is synced once
+ * more. It is asked itself, and not the record's file: the descriptor that
+ * wrote the file is closed ahead of the rename, so a close that reports a
+ * lost write keeps the name from standing at all, and a record takes that
+ * one descriptor and no second.
+ *
+ * Returns whether each of these calls succeeded. Behind a failure the final
+ * name may be visible. Its presence is not a readiness acknowledgment. Then
+ * it tries to unlink the staged entry, or the record where the rename
+ * went through. Where an unlink fails, that one or the one of an earlier
+ * staged entry, `*left` is the name that may stand, and else NULL. It writes
+ * no word of it: the caller may have a runtime to stop first.
  */
-static int recorded(int state, const char *name, const char *pairs)
+static int recorded(int state, const char *name, const char *pairs, const char **left)
 {
 	static const char staged[] = "c_client.tmp";
 	char text[RECORD + 1];
@@ -1401,17 +1413,41 @@ static int recorded(int state, const char *name, const char *pairs)
 
 	strcpy(text, pairs);
 	length = lined(text);
-	if (unlinkat(state, staged, 0) != 0 && errno != ENOENT)
+	*left = NULL;
+	if (unlinkat(state, staged, 0) != 0 && errno != ENOENT) {
+		*left = staged;
 		return 0;
+	}
 	file = openat(state, staged, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (file < 0)
 		return 0;
 	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
 	written = close(file) == 0 && written && renameat(state, staged, state, name) == 0;
-	if (written && fsync(state) == 0)
+	if (written && fsync(state) == 0 && futimens(state, NULL) == 0 && fsync(state) == 0)
 		return 1;
-	(void)unlinkat(state, written ? name : staged, 0);
+	name = written ? name : staged;
+	if (unlinkat(state, name, 0) != 0 && errno != ENOENT)
+		*left = name;
 	return 0;
+}
+
+/*
+ * Says on standard error which name of a failed record may stand, where
+ * `recorded` gave one. It makes one attempt, and a stream that shows no room
+ * gets no word: the caller holds the state directory's lock, for which a
+ * `stop` beside it waits without a bound. A pipe shows room only with a page
+ * of it free, which takes the whole line. Limit: the write itself has no
+ * bound where the stream shows room and can still block, as a file on a
+ * frozen file system does, or a stream that another writer fills between the
+ * look and the write.
+ */
+static void left_standing(const char *left)
+{
+	struct pollfd room = { STDERR_FILENO, POLLOUT, 0 };
+
+	if (left != NULL && poll(&room, 1, 0) > 0 && (room.revents & POLLOUT) != 0)
+		fprintf(stderr, "c_client: the write failed and `%s` may stand; do not use that name as confirmation\n",
+			left);
 }
 
 /*
@@ -1578,7 +1614,7 @@ static int serve(struct start *start)
 	struct sockaddr_un address = { AF_UNIX, { 0 } };
 	struct sigaction asked = { 0 };
 	char run[40] = "", counts[3][COUNT], held[12] = "none", pairs[RECORD];
-	const char *why = credential_read(start), *reason;
+	const char *why = credential_read(start), *reason, *left = NULL;
 	kestrike_start_result result;
 	kestrike_handle_token handle;
 	kestrike_stop_report report;
@@ -1676,7 +1712,7 @@ static int serve(struct start *start)
 	 * unreported serves nothing and goes on to its stop.
 	 */
 	ready = kestrike_handle(result.runtime, &handle) == KESTRIKE_OK &&
-		recorded(state, "ready", pairs) && listen(listener, SOMAXCONN) == 0 &&
+		recorded(state, "ready", pairs, &left) && listen(listener, SOMAXCONN) == 0 &&
 		printed("READY", pairs) && notified();
 	if (ready)
 		served = service(listener, handle) == 0;
@@ -1684,6 +1720,7 @@ static int serve(struct start *start)
 	close(listener);
 
 	answer = kestrike_stop(result.runtime, &report);
+	left_standing(left);
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
@@ -1704,7 +1741,8 @@ static int serve(struct start *start)
 	reason = ready && !served ? "Service" : pool ? "none" : "Pool";
 	ok = end_pairs(pairs, run, ready ? "true" : "false", reason, held, counts,
 		       (int64_t)backing_pages(start));
-	ok = recorded(state, "end", pairs) && ok;
+	ok = recorded(state, "end", pairs, &left) && ok;
+	left_standing(left);
 	/*
 	 * A report that reads the contained outcome shows no stop of the port
 	 * proven: the record's attempt comes first, and the process stays.

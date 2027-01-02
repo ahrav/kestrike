@@ -575,7 +575,7 @@ impl OwnerLock {
         let absent = match probed {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Mappings::sync_in(self.directory())
+                Mappings::sync_entries_in(self.directory())
             }
             Err(error) => Err(error),
         };
@@ -601,7 +601,7 @@ impl OwnerLock {
         let probe = || step(RecordStep::Probe, || self.directory().link_metadata(entry));
         let removed = match probe() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Mappings::sync_in(self.directory())
+                Mappings::sync_entries_in(self.directory())
             }
             Err(error) => Err(error),
             Ok(_) => self.unlink_hold(entry).inspect_err(|_| {
@@ -619,6 +619,9 @@ impl OwnerLock {
 
     /// If `name` names an entry when `create_hold` attempts exclusive creation, `create_hold` preserves the entry
     /// and returns `AdmissionError::DurableWrite`.
+    ///
+    /// The hold's file is closed behind its own sync, and behind the directory's sync the directory is asked in its
+    /// place. So the create takes one descriptor at a time, and it can still run where the staged write lacked a second.
     fn create_hold(&self, name: &OsStr, record: &LocalRecord) -> Result<(), AdmissionError> {
         use super::record_step::{StepWriter, step};
         use std::io::Write;
@@ -633,7 +636,7 @@ impl OwnerLock {
             reached = RecordStep::FileSync;
             step(RecordStep::FileSync, || file.sync_all())
         })
-        .and_then(|()| Mappings::sync_in(self.directory()));
+        .and_then(|()| Mappings::sync_entries_in(self.directory()));
         written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, failed_step(reached), &error))
     }
 
@@ -641,7 +644,7 @@ impl OwnerLock {
         use super::record_step::step;
         let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
         step(RecordStep::Unlink, || self.directory().unlink(name))?;
-        super::record_step::sync_directory(&directory)
+        super::record_step::sync_entries(&directory)
     }
 
     fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {

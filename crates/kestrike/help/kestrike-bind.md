@@ -199,7 +199,15 @@ user than this tool: the directory's owner is that owner's user, and the
 tool reads no record in a directory that its group or other users can
 write or whose owner reads as the overflow user ID, and takes a mappings
 file there only where root or the directory's owner owns it and neither
-its group nor other users can write it. A release, and a bind with
+its group nor other users can write it. Where such a directory holds no
+mappings file, the tool syncs it, asks for its modification time to be set
+and syncs it again, and goes on only where none of the three fails; the rule
+for them stands at `sync_named` in the tool's source. A record
+removed there then stays removed behind a power cut, as far as the disk and
+its file system report a lost write. This wants a mount that can be written,
+and a caller who owns that directory or has `CAP_FOWNER`; without them a bind
+or release that reaches this check fails, before any driver write as well. A
+release, and a bind with
 `--earlier-boot`, take the mappings file of their own state directory
 under the same rule, with root and the state directory's owner: the tool
 writes that file with mode 0600, and a file that another user owns or
@@ -207,7 +215,9 @@ can write could hold another user's lines. A
 release whose own state directory holds no mappings file ends ahead of
 every read of an `--other-state-dir`: with neither `--volume` nor
 `--record` it prints
-`nothing to release` and exits 0.
+`nothing to release` and exits 0, at once where the directory holds no
+`bind.lock` either, and else only once it has confirmed the absence under
+that lock by the three calls. Where one of them fails it exits 1.
 The manifest names the approved write-combining kernel and VFIO modules;
 `--wc-manifest` names the manifest file itself, which the tool opens with
 `O_NOFOLLOW`. The deployment that approves the host's kernel and VFIO
@@ -1668,9 +1678,12 @@ also for an empty one, `directory`, `symbolic link`, `FIFO`, `socket`,
 `block device` or `character device`. The line holds no `sha256` for an
 entry that is no regular file, and `sha256 unread (<why>)` for a regular
 file that is longer or that the run could not read. Behind the last rename
-the run syncs each directory, also where it moved nothing, so that a
-rename which an earlier run made and did not sync stands across a power
-cut. The run ends in one of three ways:
+the run syncs each directory, asks for its modification time to be set and
+syncs it again, also where it moved nothing. Where none of the three fails,
+a rename which an earlier run made and did not sync stands across a power
+cut, if that rename is still reflected in the directory this run syncs, on a
+disk and a file system that report a lost write through these calls. The run
+ends in one of three ways:
 
 - Exit 0, with the last line `move-kept: <count> moved; "<dir>" synced`
   on standard output: every entry at a staging name is moved aside, a

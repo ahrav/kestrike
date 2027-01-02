@@ -584,7 +584,7 @@ impl LocalStore {
                     write_slot(&file, &slot(at, &item), at)?;
                 }
                 sync_slots(&file)?;
-                self.named(key)?;
+                self.named(key, &file)?;
             }
         }
         self.settled.insert(*key, (at, item.version));
@@ -652,14 +652,16 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// If opening the directory fails, `named` returns the error and leaves `unnamed` unchanged. If the sync fails,
-    /// `named` returns the error and moves every key in `unnamed` to `unsynced`.
-    fn named(&mut self, key: &Key) -> io::Result<()> {
+    /// If opening the directory fails, `named` returns the error and leaves `unnamed` unchanged. If the sync fails, or
+    /// the look at `file`, the record of `key`, behind it ([`sync_named`](crate::bind::sync_named)), `named` returns
+    /// the error and moves every key in `unnamed` to `unsynced`.
+    fn named(&mut self, key: &Key, file: &File) -> io::Result<()> {
         if !self.unnamed.contains(key) {
             return Ok(());
         }
         let readable = step(RecordStep::DirectoryOpen, || self.held.readable())?;
-        if let Err(error) = Mappings::synced(Ok(readable)) {
+        let synced = Mappings::synced(Ok(readable)).and_then(|()| crate::bind::sync_named(file));
+        if let Err(error) = synced {
             self.unsynced.append(&mut self.unnamed);
             return Err(error);
         }
@@ -1164,7 +1166,7 @@ impl Store for LocalStore {
                     true => Ok(()),
                     false => write_slot(file, &slot(at, &held), at).and_then(|()| sync_slots(file)),
                 };
-                if let Err(error) = based.and_then(|()| self.named(key)) {
+                if let Err(error) = based.and_then(|()| self.named(key, file)) {
                     return self.unsent(key, &error);
                 }
                 write_slot(file, &bytes, target)
@@ -1414,7 +1416,10 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
     if !made && empty && unmade(lock, &dir).map_err(failed)? {
         return held_dir(lock, Hold(Ok(None)));
     }
-    Mappings::sync_in(lock.directory()).map_err(failed)?;
+    Mappings::sync_in(lock.directory())
+        .and_then(|()| dir.held()?.readable())
+        .and_then(|made| crate::bind::sync_named(&made))
+        .map_err(failed)?;
     Ok((dir, owner))
 }
 
@@ -3316,7 +3321,7 @@ pub(crate) fn emptied_with(
     }
     reset_order(&mut names, &listed, shard, watermark)?;
     let synced = || {
-        Mappings::sync_in(&held).map_err(|error| {
+        Mappings::sync_entries_in(&held).map_err(|error| {
             format!(
                 "soak store: the store directory's sync failed, so a removal ahead of it is unconfirmed; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"
             )
@@ -3451,7 +3456,7 @@ impl<'d> LocalRecords<'d> {
 
     fn gone(&self, name: &std::ffi::OsString, stands: &str) -> Result<(), String> {
         let removed = pinned_unlink(self.state, name, &self.judged[name])
-            .and_then(|()| Mappings::sync_in(self.state));
+            .and_then(|()| Mappings::sync_entries_in(self.state));
         removed.map_err(|error| {
             format!(
                 "local records: the entry {name:?} is not removed or its removal is unconfirmed, and {stands}; a further reset removes what stands and proves nothing of a removal whose sync failed, which the next mount of the file system shows: {error}"

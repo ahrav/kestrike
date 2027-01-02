@@ -123,6 +123,20 @@
  *   the case holds back for the bound's other half and a little more. So the
  *   wait and the write pass the bound only together, and neither alone.
  *
+ * Compiled with SCRIPTED_RECORD, for the record-fault cases, the stand-in
+ * also answers for four calls of a record's publication, in the C library's
+ * place. They fail as the word of KESTRIKE_SCRIPT_RECORD says: a list of
+ * `<call>:<name>`, a comma apart, each a call of `close`, `fsync`,
+ * `futimens` or `unlinkat` and the name that the file bears in its directory
+ * when the call is made. Such a call answers EIO. A `close` closes the
+ * descriptor all the same, and an `unlinkat` fails only over an entry that
+ * stands. So a case tells a close ahead of the rename from one behind it by
+ * the name alone. An `fsync` of the file whose times were set last is the
+ * call `again`, so a case tells the two syncs of one directory apart. There
+ * too, where KESTRIKE_SCRIPT_FULL names a file, the start fills the pipe at
+ * the error stream and the stop makes that file, so a case sees that the
+ * stop was called while no word can leave.
+ *
  * Where the pipe could not be filled the stand-in ends the process with
  * SCRIPTED_UNFILLED, so the case reads no line as late that nothing held.
  */
@@ -138,6 +152,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -449,6 +465,8 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	return completion;
 }
 
+static void filled(const char *stream);
+
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
 {
@@ -459,6 +477,10 @@ int32_t kestrike_start(const kestrike_config *config,
 		told(config);
 	if (acts != NULL)
 		owner_started(acts, config->peers_count);
+#ifdef SCRIPTED_RECORD
+	if (getenv("KESTRIKE_SCRIPT_FULL") != NULL)
+		filled("/proc/self/fd/2");
+#endif
 	memset(result, 0, sizeof *result);
 	result->runtime.generation = 1;
 	result->held_present = KESTRIKE_ABSENT;
@@ -478,6 +500,12 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 {
 	const char *script = getenv("KESTRIKE_SCRIPT_STOP");
 
+#ifdef SCRIPTED_RECORD
+	const char *full = getenv("KESTRIKE_SCRIPT_FULL");
+
+	if (full != NULL)
+		close(open(full, O_WRONLY | O_CREAT | O_CLOEXEC, 0600));
+#endif
 	(void)runtime;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
@@ -844,16 +872,16 @@ int nanosleep(const struct timespec *wait, struct timespec *left)
 }
 
 /*
- * Fills the pipe at standard output through an open of this function's own,
+ * Fills the pipe at `stream`, a path of `/proc/self/fd`, through an open of this function's own,
  * which does not block and so leaves the service's stream as it stood: line
  * feeds up to the pipe's capacity. A full pipe turns back one byte more; one
  * that takes it has room for a line, and so has a stream that cannot be
  * opened so or is no pipe, and each ends the process.
  */
-static void filled(void)
+static void filled(const char *stream)
 {
 	char feeds[4096];
-	int second = open("/proc/self/fd/1", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	int second = open(stream, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
 	long room = second < 0 ? -1 : (long)fcntl(second, F_GETPIPE_SZ);
 	ssize_t took = 1;
 
@@ -908,11 +936,83 @@ int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 			waited(INSIDE_MS);
 		if (strcmp(script, "late") == 0) {
 			waited(timeout / 2);
-			filled();
+			filled("/proc/self/fd/1");
 		}
 	}
 	return ready;
 }
+
+#ifdef SCRIPTED_RECORD
+/* Whether the script of a record's calls fails `call` on a file that bears `name`. */
+static int recorded(const char *call, const char *name)
+{
+	const char *script = getenv("KESTRIKE_SCRIPT_RECORD");
+	size_t first = strlen(call), second = strlen(name);
+
+	for (; script != NULL; script = strchr(script, ',') == NULL ? NULL : strchr(script, ',') + 1)
+		if (strncmp(script, call, first) == 0 && script[first] == ':' &&
+		    strncmp(script + first + 1, name, second) == 0 &&
+		    strchr(",", script[first + 1 + second]) != NULL)
+			return 1;
+	return 0;
+}
+
+/* `recorded` for an open file, by the name that the kernel gives it at the call. */
+static int recorded_open(const char *call, int file)
+{
+	char link[40], path[4096];
+	ssize_t length;
+
+	snprintf(link, sizeof link, "/proc/self/fd/%d", file);
+	length = readlink(link, path, sizeof path - 1);
+	if (length < 0)
+		return 0;
+	path[length] = '\0';
+	return strrchr(path, '/') != NULL && recorded(call, strrchr(path, '/') + 1);
+}
+
+/* The answer of a call that the script fails. */
+static int refused(void)
+{
+	errno = EIO;
+	return -1;
+}
+
+int close(int file)
+{
+	int fails = recorded_open("close", file);
+	int closed = (int)syscall(SYS_close, file);
+
+	return fails ? refused() : closed;
+}
+
+/* The descriptor whose times `futimens` set last, until its sync. */
+static int timed = -1;
+
+int fsync(int file)
+{
+	const char *call = file == timed ? "again" : "fsync";
+
+	timed = -1;
+	return recorded_open(call, file) ? refused() : (int)syscall(SYS_fsync, file);
+}
+
+int futimens(int file, const struct timespec times[2])
+{
+	timed = file;
+	return recorded_open("futimens", file) ? refused() :
+						 (int)syscall(SYS_utimensat, file, NULL, times, 0);
+}
+
+int unlinkat(int directory, const char *name, int flags)
+{
+	struct stat entry;
+
+	if (recorded("unlinkat", name) && fstatat(directory, name, &entry, AT_SYMLINK_NOFOLLOW) == 0)
+		return refused();
+	return (int)syscall(SYS_unlinkat, directory, name, flags);
+}
+#endif
 
 /*
  * The call in which a service that keeps itself alive stays, which tells the

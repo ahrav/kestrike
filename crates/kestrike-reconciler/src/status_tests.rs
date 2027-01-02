@@ -5,7 +5,7 @@ use std::io;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{
     Context, DirectoryRead, Held, JSON, Run, SEALED, Unread, Unstamped, document, line, name,
-    publish, sealed_stamp,
+    publish, published, sealed_stamp,
 };
 use crate::check;
 use crate::directory::DirectoryError;
@@ -1133,6 +1133,45 @@ fn a_publish_that_fails_to_stage_leaves_the_previous_files() {
     }
 }
 
+/// Each directory sync of a publish answers with success, and what is asked of the directory behind it fails. The
+/// publish is unconfirmed in the name of the file whose rename or removal that sync followed. Behind the first of the
+/// two the old document still stands, and behind the second the new one does. A publish that takes the directory
+/// sync's answer alone succeeds, and one that asks another file than the directory fails at the comparison.
+#[test]
+fn a_publish_whose_directory_fails_behind_its_sync_is_unconfirmed_in_the_changed_file_s_name() {
+    let seal = Some(&b"sealed-2"[..]);
+    for (seal, failing, name, tick) in [
+        (seal, 1, SEALED, 1),
+        (seal, 2, JSON, 2),
+        (None, 1, SEALED, 1),
+    ] {
+        for errno in [libc::ENOSPC, libc::EIO] {
+            let scratch = Scratch::new("publish-unconfirmed");
+            let directory = open(scratch.path());
+            publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+            let held = fs::metadata(scratch.path()).unwrap();
+            let mut calls = 0;
+            let mut lost = |asked: &fs::File| {
+                let asked = asked.metadata().unwrap();
+                assert_eq!((asked.dev(), asked.ino()), (held.dev(), held.ino()));
+                calls += 1;
+                match calls == failing {
+                    true => Err(io::Error::from_raw_os_error(errno)),
+                    false => Ok(()),
+                }
+            };
+            let document = json!({ "tick": 2 });
+            let published = published(&directory, &document, seal, &mut lost);
+            let error = published.unwrap_err();
+            let told = format!("{name}: {}", io::Error::from_raw_os_error(errno));
+            assert_eq!(error.to_string(), told);
+            assert_eq!(tick_of(&scratch.path().join(JSON)), json!(tick));
+            let stands = fs::read(scratch.path().join(SEALED)).ok();
+            assert_eq!(stands.as_deref(), seal);
+        }
+    }
+}
+
 /// `publish` installs the sealed status before the document. A directory at `status.sealed` fails the seal's rename
 /// and its removal, and each failed publish leaves `status.json` at the previous tick.
 #[test]
@@ -1157,7 +1196,9 @@ fn a_publish_that_fails_at_the_sealed_status_leaves_the_previous_document() {
 /// `publish` syncs the directory after it installs or removes the sealed status and before it renames the
 /// document. `publish` can create, rename, and remove entries relative to an `O_PATH` directory descriptor, but
 /// `fsync` on that descriptor fails with `EBADF`. The publish returns that error under the sealed status's name
-/// and leaves `status.json` at the previous tick.
+/// and leaves `status.json` at the previous tick. The setting of a time fails on that descriptor as well, so a tick
+/// with no seal would give the same answer with the sync's error passed over: the second run shows that nothing is
+/// asked behind a sync that failed.
 #[test]
 fn a_publish_whose_directory_sync_fails_behind_the_sealed_status_leaves_the_previous_document() {
     let scratch = Scratch::new("publish-unsynced");
@@ -1181,6 +1222,14 @@ fn a_publish_whose_directory_sync_fails_behind_the_sealed_status_leaves_the_prev
         assert!(text.contains("Bad file descriptor"), "{text}");
         assert_eq!(fs::read(&sealed).ok().as_deref(), seal);
         assert_eq!(tick_of(&scratch.path().join(JSON)), json!(1));
+        let mut asked = 0;
+        let mut follows = |_: &fs::File| {
+            asked += 1;
+            Ok(())
+        };
+        let error = published(&directory, &json!({ "tick": 2 }), seal, &mut follows);
+        assert_eq!(error.unwrap_err().to_string(), text);
+        assert_eq!(asked, 0, "nothing is asked behind a sync that failed");
     }
 }
 
@@ -1278,8 +1327,8 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
 /// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
-/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
-/// lowest free descriptor.
+/// Each staged file opens at descriptor 0, so a publish that keeps one open beside the other fails. Duplication fails
+/// with `EMFILE` because `RLIMIT_NOFILE` equals the lowest free descriptor.
 #[test]
 fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
     const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";

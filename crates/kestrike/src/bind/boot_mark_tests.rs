@@ -1331,17 +1331,21 @@ fn a_lay_replaces_no_entry_and_links_nothing_behind_a_failed_step() {
 #[test]
 fn a_lay_whose_directory_sync_fails_removes_the_mark_it_linked() {
     let state = State::new();
-    for (failed, ahead) in [
-        (RecordStep::DirectorySync, 6),
-        (RecordStep::DirectoryOpen, 5),
+    let fails = Scripted::Errno(libc::ENOSPC);
+    let [time, sync] = Scripted::behind(libc::ENOSPC);
+    for (failed, outcome, ahead) in [
+        (RecordStep::DirectorySync, fails, 6),
+        (RecordStep::DirectorySync, time, 6),
+        (RecordStep::DirectorySync, sync, 6),
+        (RecordStep::DirectoryOpen, fails, 5),
     ] {
-        let script = [(failed, Scripted::Errno(libc::ENOSPC))];
+        let script = [(failed, outcome)];
         let (laid, reached) = scripted_run(&script, |_| {}, || state.lock.lay_boot_mark(BOOT));
-        assert_eq!(told(laid), "directory sync: StorageFull", "{failed:?}");
+        assert_eq!(told(laid), "directory sync: StorageFull", "{outcome:?}");
         assert_eq!(
             steps(&reached),
             [&LAY[..ahead], &REMOVAL[..]].concat(),
-            "{failed:?}"
+            "{outcome:?}"
         );
         assert_eq!(state.entries(), [], "{failed:?}");
         assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok", "{failed:?}");
@@ -2169,13 +2173,17 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         );
         assert_eq!(state.entries(), stands, "lift: {lift}");
 
-        let state = State::new();
-        let (_, _, run) = removal(&state, lift);
-        let script = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
-        let (answer, reached) = scripted_run(&script, |_| {}, run);
-        assert_eq!(told(answer), "removal: StorageFull", "lift: {lift}");
-        assert_eq!(steps(&reached), REMOVAL, "lift: {lift}");
-        assert_eq!(state.entries(), [], "lift: {lift}");
+        let [time, sync] = Scripted::behind(libc::ENOSPC);
+        for outcome in [Scripted::Errno(libc::ENOSPC), time, sync] {
+            let state = State::new();
+            let (_, _, run) = removal(&state, lift);
+            let script = [(RecordStep::DirectorySync, outcome)];
+            let (answer, reached) = scripted_run(&script, |_| {}, run);
+            let case = format!("lift: {lift}, {outcome:?}");
+            assert_eq!(told(answer), "removal: StorageFull", "{case}");
+            assert_eq!(steps(&reached), REMOVAL, "{case}");
+            assert_eq!(state.entries(), [], "{case}");
+        }
 
         let state = State::new();
         let (own, bytes, run) = removal(&state, lift);
@@ -2199,8 +2207,8 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         // Behind the pin of the look at the process's name the removal's file is unlinked there, and the
         // removal looks at that name once more. The rows: the name links nothing; the other writer's mark
         // stands there; the look fails by an errno, with no entry at the name; that mark is found on
-        // another mount; and the name links nothing and the directory's sync fails. A name that links
-        // nothing is synced behind the look, and no step follows a refusal there.
+        // another mount; and the name links nothing and the directory's sync fails, or one of the two calls behind
+        // it. A name that links nothing is synced behind the look, and no step follows a refusal there.
         let displaced = format!(
             "{set_aside}: its name links another file than the one this process laid or read, which stays \
              as it stands"
@@ -2219,12 +2227,15 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
         let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
         let unsynced = format!("StorageFull: {MARK}: directory sync: {full}");
         let failing = [(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))];
-        let lost: [Lost; 5] = [
+        let behind = [time, sync].map(|outcome| [(RecordStep::DirectorySync, outcome)]);
+        let lost: [Lost; 7] = [
             (false, false, &[], "ok", &REMOVAL[4..]),
             (true, false, &[], &displaced, &[]),
             (false, false, &refusing, &unlooked, &[]),
             (true, true, &[], &apart, &[]),
             (false, false, &failing, &unsynced, &REMOVAL[4..]),
+            (false, false, &behind[0], &unsynced, &REMOVAL[4..]),
+            (false, false, &behind[1], &unsynced, &REMOVAL[4..]),
         ];
         for (replaced, mounted, script, said_as, behind) in lost {
             let state = State::new();

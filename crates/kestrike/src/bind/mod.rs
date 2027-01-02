@@ -499,6 +499,7 @@ mod record_reads_tests;
 #[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
+pub use record_step::sync_named;
 #[cfg(test)]
 pub(crate) mod refusal_marker_tests;
 #[cfg(test)]

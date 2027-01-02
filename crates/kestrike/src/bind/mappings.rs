@@ -56,7 +56,7 @@ use super::held_directory::{HeldDirectory, reopened_regular};
 use super::host::{InstanceMark, STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{IDENTITIES, format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
-use super::record_step::{RecordStep, StepWriter, step};
+use super::record_step::{RecordStep, StepWriter, step, sync_named};
 use super::wc::{WcManifest, WcModule, sha256};
 use crate::net::MAX_PEERS;
 
@@ -279,7 +279,7 @@ pub(crate) fn swept(
             Err(cause) => kept.push(KeptStaging(Kept::Entry(name, cause))),
         }
     }
-    if removed && let Err(error) = Mappings::sync_in(directory) {
+    if removed && let Err(error) = Mappings::sync_entries_in(directory) {
         kept.push(KeptStaging(Kept::Sweep(Failure::Unsynced(error))));
     }
     kept
@@ -1780,12 +1780,15 @@ impl Mappings {
     /// | behind the exchange, ahead of the look or of the unlink of `R` | `W` | none | `R` |
     /// | behind the look at `X`, ahead of the swap back | `W` | none | `X` |
     /// | behind the swap back, ahead of the unlink of `W` | `X` | none | `W` |
-    /// | behind either unlink, ahead of the directory sync | `W`, or `X` | none | none |
-    /// | behind the directory sync | `W` | none | none |
+    /// | behind either unlink, ahead of the confirmed publication | `W`, or `X` | none | none |
+    /// | behind the confirmed publication, on a stack that reports a loss through its checks | `W` | none | none |
     ///
-    /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
-    /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
-    /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
+    /// The publication is confirmed where the directory's sync and the two calls of [`sync_named`] behind it succeed.
+    /// No rename of the write is synced by itself, so a power cut ahead of that can leave any
+    /// earlier row. A refusal before the directory step makes no directory sync, so behind its return a power cut can
+    /// leave any row that stood ahead of the refusal. A confirmation that failed is another end: its directory sync
+    /// can have succeeded, and it leaves open which row stands behind a power cut. Behind a crash the owner's next
+    /// staging sweep removes a whole
     /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
     /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party
@@ -1861,13 +1864,14 @@ impl Mappings {
             Some(_) => Self::installed(directory.borrow(), name, &file),
             None => directory.borrow().links(name, &file),
         };
-        Self::settled(directory, installed)?;
+        Self::settled(directory, installed, &file)?;
         Ok(file)
     }
 
     pub(super) fn settled(
         directory: impl std::borrow::Borrow<HeldDirectory>,
         installed: io::Result<bool>,
+        file: &File,
     ) -> io::Result<()> {
         // A directory passed by value closes when this closure returns, ahead of the directory's sync.
         let opened = step(RecordStep::DirectoryOpen, move || {
@@ -1879,7 +1883,9 @@ impl Mappings {
             Err(looked) if Unconfirmed::of(looked) != absent => Unlooked::error,
             _ => Unsynced::error,
         };
-        let synced = Self::synced(opened).map_err(|failed| unsynced(failed, ran));
+        let synced = Self::synced(opened)
+            .and_then(|()| sync_named(file))
+            .map_err(|failed| unsynced(failed, ran));
         Self::confirmed(installed, synced)
     }
 
@@ -1920,7 +1926,8 @@ impl Mappings {
         )
         .map(|file| {
             let installed = directory.links(name, &file);
-            (file, Self::settled(directory, installed))
+            let settled = Self::settled(directory, installed, &file);
+            (file, settled)
         });
         if let Some(removed) = removed {
             told(removed.located(parent, "").to_string());
@@ -1968,7 +1975,8 @@ impl Mappings {
         if !matches!(installed, Ok(false)) {
             *reached = RecordStep::DirectorySync;
         }
-        Self::confirmed(installed, Self::sync_in(directory))
+        let synced = Self::sync_in(directory).and_then(|()| sync_named(&file));
+        Self::confirmed(installed, synced)
     }
 
     /// `installed_in` syncs `file` before linking it, so the staging link it creates exposes the complete write
@@ -2071,7 +2079,7 @@ impl Mappings {
         )?;
         let file = Self::exchanged(directory, (&staging, name), read, file)?;
         file.unlock()?;
-        Self::settled(directory, Self::installed(directory, name, &file))?;
+        Self::settled(directory, Self::installed(directory, name, &file), &file)?;
         Ok(file)
     }
 
@@ -2369,7 +2377,7 @@ impl Mappings {
     /// syncing `directory` follows a completed unlink.
     pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
         step(RecordStep::Unlink, || directory.unlink(name))?;
-        Self::sync_in(directory)
+        Self::sync_entries_in(directory)
     }
 
     /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of
@@ -2385,12 +2393,27 @@ impl Mappings {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        Self::sync_in(directory)
+        Self::sync_entries_in(directory)
     }
 
-    /// Syncs `directory` through a readable descriptor of it, opened through the held one.
+    /// Syncs `directory` through a readable descriptor of it, opened through the held one. `Ok` alone does not show
+    /// that an entry of `directory` stands behind the next boot: a caller asks that of the file it wrote, behind this
+    /// call ([`sync_named`]). Behind a removal or an absence [`sync_entries_in`](Self::sync_entries_in) stands in its
+    /// place.
     pub(crate) fn sync_in(directory: &HeldDirectory) -> io::Result<()> {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
+    }
+
+    /// Syncs `directory` as [`sync_in`](Self::sync_in) does and asks the directory itself once more behind it
+    /// ([`sync_named`]): for a removal and for an absence. It sets the directory's modification time to a given value,
+    /// which its owner or a holder of `CAP_FOWNER` can do, on a mount that can be written.
+    ///
+    /// # Errors
+    ///
+    /// The error of the directory's open, of either sync or of the setting of the time.
+    pub(crate) fn sync_entries_in(directory: &HeldDirectory) -> io::Result<()> {
+        let readable = step(RecordStep::DirectoryOpen, || directory.readable())?;
+        super::record_step::sync_entries(&readable)
     }
 
     pub(crate) fn synced(readable: io::Result<File>) -> io::Result<()> {
@@ -2398,8 +2421,9 @@ impl Mappings {
         super::record_step::sync_directory(&readable)
     }
 
-    /// Syncs the directory holding `path`, so a rename into it or an unlink
-    /// from it is durable.
+    /// Syncs the directory holding `path`, behind a rename into it or an unlink from it. `Ok` says that this one sync
+    /// answered with success, and not that the name's change stands behind the next boot: a caller that says so asks
+    /// the file the name leads to, or the directory, once more behind it ([`sync_named`]).
     ///
     /// # Errors
     ///

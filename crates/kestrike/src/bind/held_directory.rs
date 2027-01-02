@@ -271,6 +271,12 @@ impl HeldDirectory {
         self.0.sync_all()
     }
 
+    /// The held directory as a file, for a call that takes one, as [`sync_named`](super::sync_named) does. It takes no
+    /// descriptor of its own.
+    pub fn file(&self) -> &File {
+        &self.0
+    }
+
     /// The returned `Self` keeps the directory open after the caller closes `directory`.
     pub fn duplicate(directory: std::os::fd::BorrowedFd<'_>) -> io::Result<Self> {
         let held = Self(File::from(directory.try_clone_to_owned()?));

@@ -25,11 +25,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 
-use kestrike::bind::HeldDirectory;
+use kestrike::bind::{HeldDirectory, sync_named};
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::Host;
 use kestrike::failover::report::ReportError;
@@ -699,7 +700,8 @@ fn named(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
 
 /// Publishes one tick's status into the open state directory `directory`. A sealed status there is the same tick
 /// as `status.json` or a newer one: the new seal replaces the old before the new document does, and a tick without
-/// a seal removes the old one first. `publish` returns `Ok(())` only after both directory syncs succeed.
+/// a seal removes the old one first. `publish` returns `Ok(())` only after both directory syncs succeed, each with
+/// the directory asked once more behind it ([`sync_named`]).
 ///
 /// # Errors
 ///
@@ -709,6 +711,19 @@ pub fn publish(
     directory: &HeldDirectory,
     document: &Value,
     sealed: Option<&[u8]>,
+) -> io::Result<()> {
+    published(directory, document, sealed, &mut sync_named)
+}
+
+/// [`publish`], with its caller's `sync_named`. It is asked of the held directory behind each of the two syncs, and
+/// not of a staged file: each of those is closed behind its own sync, so a publish takes one descriptor at a time. The
+/// two are made before the first change of `status.sealed` or `status.json`, and no descriptor is taken behind them, so
+/// a tick that lacks one leaves both as they stood. A staging entry can already have changed then.
+fn published(
+    directory: &HeldDirectory,
+    document: &Value,
+    sealed: Option<&[u8]>,
+    sync_named: &mut dyn FnMut(&File) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
@@ -728,10 +743,12 @@ pub fn publish(
         },
     }
     directory.sync().map_err(named(SEALED))?;
+    sync_named(directory.file()).map_err(named(SEALED))?;
     directory
         .rename(OsStr::new(&json), OsStr::new(JSON))
         .map_err(named(JSON))?;
-    directory.sync().map_err(named(JSON))
+    directory.sync().map_err(named(JSON))?;
+    sync_named(directory.file()).map_err(named(JSON))
 }
 
 #[cfg(test)]
