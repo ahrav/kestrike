@@ -30,6 +30,8 @@ use kestrike_tools::temp_dir::{TempDirError, make_temp_dir};
 pub use crate::pre_push_checks::push::executable;
 
 use super::standins;
+#[cfg(target_env = "gnu")]
+use super::tracer::Trace;
 use crate::process_support::{Pinned, Stat, marker};
 use crate::restart::{Start, role_needs_its_token, shell_token, started_by_shell};
 
@@ -65,6 +67,10 @@ pub const MAKE_TEMP: &str = "RED_GREEN_MAKE_TEMP";
 pub const SPAWN: &str = "RED_GREEN_SPAWN";
 /// The file to which the role's `signal` start appends the runner's process ID.
 pub const SPAWNED: &str = "RED_GREEN_SPAWNED";
+/// The marker prefix of a [`Place`] under which the role names the thread that runs the tool to
+/// the case and waits for the case's word on its trace of that thread, ahead of the run:
+/// [`standins::await_tracer`].
+pub const TRACED: &str = "RED_GREEN_TRACED";
 /// The program the role's legs start in the place of the built binary.
 pub const PROGRAM: &str = "RED_GREEN_PROGRAM";
 
@@ -89,7 +95,7 @@ pub fn root() -> PathBuf {
 
 /// The role runs the tool in a process of its own: the file [`ARGS`] names holds the top and the tool's
 /// arguments, each ended by a NUL, and the variables [`UID`], [`RUN_NAME`], [`MADE`], [`MAKE_TEMP`],
-/// [`SPAWN`] and [`PROGRAM`] set its facts. The wrapper hands the caller's standard output over as
+/// [`SPAWN`], [`TRACED`] and [`PROGRAM`] set its facts. The wrapper hands the caller's standard output over as
 /// descriptor 3 while libtest writes its own output to `/dev/null`.
 #[test]
 fn role() {
@@ -166,6 +172,9 @@ fn role() {
     // it and opened descriptor 3, which nothing else in the process owns, as the caller's standard
     // output.
     unsafe { restored(3, 1) };
+    if let Some(marker) = std::env::var_os(TRACED) {
+        standins::await_tracer(Path::new(&marker));
+    }
     let code = run_with(Path::new(top), rest, &facts);
     std::process::exit(i32::from(code));
 }
@@ -1179,6 +1188,61 @@ impl Running {
             .unwrap_or_else(|error| panic!("{}: {error}", fresh.display()));
     }
 
+    /// `traced` seizes the thread that runs the tool in this run, which the role names in the
+    /// `thread` mark of `place`, calls `ahead`, and gives the role its word: `traced` behind the
+    /// seize, or `untraced` where the host refuses it. The role starts the run only behind that
+    /// word, so what `ahead` finds is the state that a trace stands ahead of, each leg's start
+    /// among it.
+    ///
+    /// # Errors
+    ///
+    /// The host's refusal of the seize: `EPERM`, `EACCES` or `ENOSYS`. `ahead` is not called.
+    #[cfg(target_env = "gnu")]
+    pub fn traced(&self, place: &Place, ahead: impl FnOnce()) -> std::io::Result<Trace> {
+        let named = place.mark("thread");
+        wait_for(&named);
+        let thread = read(&named);
+        let thread = thread.trim().parse().expect("the role names its thread");
+        let seized = Trace::seize(self.pid(), thread);
+        let word = match &seized {
+            Ok(_) => {
+                ahead();
+                "traced"
+            }
+            Err(refused) => {
+                let host = [libc::EPERM, libc::EACCES, libc::ENOSYS];
+                let code = refused.raw_os_error();
+                assert!(
+                    code.is_some_and(|code| host.contains(&code)),
+                    "the seize of the thread {thread}: {refused}"
+                );
+                "untraced"
+            }
+        };
+        write(&place.mark(word), "");
+        seized
+    }
+
+    /// `signal_traced` sends `signal` to the run while `trace` holds its thread ahead of an
+    /// open, as [`Running::signal_at`] sends it while a stand-in holds `place`, and leaves the
+    /// marks that a lessor leaves there: `signalled`; `released`, since the signal was sent
+    /// while the trace held the thread; and `freed` where the run still lives 200 ms behind the
+    /// signal, when the detach lets the hold go. A run that ended at the signal, ahead of its
+    /// read, is a zombie by then and leaves no `freed`. The thread is untraced from the detach
+    /// on.
+    #[cfg(target_env = "gnu")]
+    pub fn signal_traced(&self, place: &Place, signal: i32, trace: Trace) {
+        self.signal(signal);
+        write(&place.signalled(), self.pid().to_string());
+        write(&place.released(), "");
+        std::thread::sleep(Duration::from_millis(200));
+        let lived = state_of(self.pid()).is_some_and(|state| state != 'Z');
+        trace.release();
+        if lived {
+            write(&place.freed(), "");
+        }
+    }
+
     /// `signal_ahead_of_exit` sends `signal` to the run so that the run finds it recorded when the step
     /// of the shell stand-in at `place` has ended. The stand-in closes its output ahead of its hold, so
     /// the run's readers end and the run's one thread takes the signal. This waits up to 10 s for the
@@ -1421,8 +1485,9 @@ impl Drop for Lessor {
 }
 
 /// The extensions of a [`Place`]'s marks: the three of every stand-in, the name under which the
-/// case writes `signalled`, the stub's `ready`, and the four more that a lessor leaves.
-const PLACE_MARKS: [&str; 9] = [
+/// case writes `signalled`, the stub's `ready`, the four more that a lessor leaves, and the
+/// three of a trace: the role's `thread` and the case's `traced` or `untraced`.
+const PLACE_MARKS: [&str; 12] = [
     "reached",
     "signalled",
     "signalling",
@@ -1432,6 +1497,9 @@ const PLACE_MARKS: [&str; 9] = [
     "unleasable",
     "failed",
     "freed",
+    "thread",
+    "traced",
+    "untraced",
 ];
 
 /// A place in a run where a stand-in waits for the case's signal. The stand-in creates the mark
@@ -1441,7 +1509,10 @@ const PLACE_MARKS: [&str; 9] = [
 /// stand-in that holds a write lease on a leg's attempt output, reads that output's path from the
 /// stub's mark `ready` and leaves `held` once it has its lease, or `unleasable` on a mount that
 /// grants none, or `failed` with the call and its error where a call of its own failed, and
-/// `freed` where the run still lived when it let the lease go behind the signal.
+/// `freed` where the run still lived when it let the lease go behind the signal. Where the
+/// case holds the place by a trace of the role's thread ([`Running::traced`]), the role leaves
+/// `thread`, the case answers `traced` or `untraced`, and the case leaves `signalled`,
+/// `released` and `freed` itself, by [`Running::signal_traced`].
 pub struct Place(PathBuf);
 
 impl Place {
@@ -1472,7 +1543,7 @@ impl Place {
     /// holds: a lessor whose own call failed is a broken fixture, and no mount's refusal. The
     /// waits of this place call it, so a case fails with the lessor's reason ahead of the bound
     /// of its wait; the lessor's exit, which [`Lessor::finish`] asks, holds every failed call.
-    fn refuse_failed(&self) {
+    pub fn refuse_failed(&self) {
         if let Ok(fault) = fs::read_to_string(self.mark("failed")) {
             panic!("the lessor of {} failed: {fault}", self.0.display());
         }
@@ -1493,6 +1564,25 @@ impl Place {
     /// `freed` is the lessor's mark of a run that still lived when the lease was let go.
     pub fn freed(&self) -> PathBuf {
         self.mark("freed")
+    }
+
+    /// The prefix of this place's marks, as a role takes it under [`TRACED`].
+    #[cfg(target_env = "gnu")]
+    pub fn prefix(&self) -> &OsStr {
+        self.0.as_os_str()
+    }
+
+    /// Whether `path` names the attempt output that the leg's stub named in the `ready` mark:
+    /// the two resolve to one path. No path is that output while the stub has named none.
+    #[cfg(target_env = "gnu")]
+    pub fn names_output(&self, path: &Path) -> bool {
+        let Ok(named) = fs::read_to_string(self.mark("ready")) else {
+            return false;
+        };
+        match (fs::canonicalize(named), fs::canonicalize(path)) {
+            (Ok(named), Ok(opened)) => named == opened,
+            _ => false,
+        }
     }
 
     /// The lessor's decision on its lease, where it has made one: whether it holds a write lease.

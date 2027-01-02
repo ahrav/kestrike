@@ -9,11 +9,15 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::standins::{STANDIN_STARTS, recorder_child, recorder_exec, stub_runner};
+#[cfg(target_env = "gnu")]
+use super::support::TRACED;
 use super::support::{
     Call, Done, Fixture, HOOKLESS, Lessor, MADE, MAKE_TEMP, PROGRAM, Place, Running, SPAWN,
     SPAWNED, assert_alive, assert_gone, at, keys, not_run, pid_in, read, state_of, text, wait_for,
     write,
 };
+#[cfg(target_env = "gnu")]
+use super::tracer::Trace;
 use crate::process_support::{Pinned, Stat};
 use crate::restart::shell_word;
 
@@ -526,7 +530,7 @@ fn signal_during_the_base_s_read(refused: bool) {
 /// finishes judging the base and stops before the head leg starts. The read is held by a write lease
 /// on the leg's standard output, for whose holder the read waits: the run still lives when the
 /// lease is let go behind the signal. On a mount that grants no lease that arm is not run, and
-/// says so. SIGTERM during runner execution stops the leg.
+/// says so; the case below holds the read there. SIGTERM during runner execution stops the leg.
 #[test]
 fn a_signal_waits_once_the_runner_has_exited() {
     signal_during_the_base_s_read(false);
@@ -542,25 +546,29 @@ fn a_signal_waits_once_the_runner_has_exited() {
     assert_gone(pid_in(&fx.state.join("grandchild.pid")));
 }
 
-/// Sends SIGTERM during the read of the last leg's evidence, behind its runner's exit, for the
-/// head leg of a proven run and for the base leg of a run refused for a passing base, and holds
-/// each run to its whole end. With `refused` the lessor takes no lease, as on a mount that
-/// grants none.
+/// The two runs whose last leg's read a case holds: the leg, the fixture's plan, the run's exit
+/// code and the opening of its line on standard output. The head leg of a proven run, and the
+/// base leg of a run refused for a passing base.
+const LAST_LEGS: [(&str, &str, i32, &str); 2] = [
+    (
+        "head",
+        r#"{"base": {"stub": "real"}, "head": {"stub": "leased"}}"#,
+        0,
+        "red-green: ",
+    ),
+    (
+        "base",
+        r#"{"base": {"stub": "leased", "attempt": "pass"}}"#,
+        1,
+        "red-green refused: the test passes on the base",
+    ),
+];
+
+/// Sends SIGTERM during the read of the last leg's evidence, behind its runner's exit, for each
+/// run of [`LAST_LEGS`], and holds each run to its whole end. With `refused` the lessor takes
+/// no lease, as on a mount that grants none.
 fn signal_during_the_last_leg_s_read(refused: bool) {
-    for (last, plan, code, line) in [
-        (
-            "head",
-            r#"{"base": {"stub": "real"}, "head": {"stub": "leased"}}"#,
-            0,
-            "red-green: ",
-        ),
-        (
-            "base",
-            r#"{"base": {"stub": "leased", "attempt": "pass"}}"#,
-            1,
-            "red-green refused: the test passes on the base",
-        ),
-    ] {
+    for (last, plan, code, line) in LAST_LEGS {
         let fx = Fixture::new();
         fx.plan(plan);
         let place = fx.place(&format!("{last}-leased"));
@@ -600,34 +608,161 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
     signal_during_the_last_leg_s_read(false);
 }
 
-/// The variable under which [`an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body`]
-/// starts itself again as an arm whose lessor takes no lease: `base` for the arm of the base
-/// leg's read, `last` for the two of a last leg's read.
+/// The thread of `running` that runs the tool, traced from ahead of the run's first step, so
+/// that the case can hold that thread at its open of a leg's standard output where no lease
+/// holds the read. At the seize no leg has started. Where the host lets no process trace its
+/// child nothing holds the read, and the arm is not run, by [`not_run`].
+#[cfg(target_env = "gnu")]
+fn traced(fx: &Fixture, running: &Running, place: &Place, leg: &str) -> Option<Trace> {
+    let unstarted = || assert_eq!(fx.build_legs(), Vec::<String>::new(), "{leg}");
+    let refused = match running.traced(place, unstarted) {
+        Ok(trace) => return Some(trace),
+        Err(refused) => refused,
+    };
+    not_run(&format!(
+        "no lease holds the read of the {leg}'s evidence, and the host lets no process trace its \
+         child: {refused}"
+    ));
+    None
+}
+
+/// Runs the traced thread to the regular-file reader's open of the attempt output that the
+/// leg's stub named, and sends SIGTERM while the trace holds the thread ahead of that open. The
+/// held call is that open by its path, as the call gives it. The lessor holds no lease, and no
+/// process that the thread started on its way is traced: the trace reaches the one thread. The
+/// trace is off when this returns, ahead of the case's assertions on the run.
+#[cfg(target_env = "gnu")]
+fn signal_at_the_traced_open(running: &Running, lessor: &mut Lessor, place: &Place, trace: Trace) {
+    let mut trace = trace;
+    let held = trace.run_to_open(|path| place.names_output(path), || place.refuse_failed());
+    assert!(held.ends_with("attempt-1.stdout"), "{}", held.display());
+    assert!(!lessor.leased(place), "no lease holds the read");
+    let started = trace.children().to_vec();
+    assert!(!started.is_empty(), "the traced thread started its runner");
+    let untraced = started.iter().all(|(_, tracer)| *tracer == 0);
+    assert!(
+        untraced,
+        "a process the thread started is traced: {started:?}"
+    );
+    running.signal_traced(place, libc::SIGTERM, trace);
+}
+
+/// The arm of [`signal_during_the_base_s_read`] on a mount that grants no lease: the lessor
+/// takes none, and the case's trace of the role's thread holds the read.
+#[cfg(target_env = "gnu")]
+fn signal_during_the_base_s_traced_read() {
+    let fx = Fixture::new();
+    fx.plan(r#"{"base": {"stub": "leased"}}"#);
+    let place = fx.place("base-leased");
+    let mut lessor = fx.lessor(&place, true);
+    let running = fx.spawn(&Call {
+        env: Some(stub_env(&fx, &[(TRACED, place.prefix())])),
+        ..Call::default()
+    });
+    let Some(trace) = traced(&fx, &running, &place, "base") else {
+        running.finish();
+        lessor.finish();
+        return;
+    };
+    signal_at_the_traced_open(&running, &mut lessor, &place, trace);
+    let done = running.finish();
+    lessor.finish();
+    stopped(&fx, &done, libc::SIGTERM);
+    assert!(place.released().exists());
+    assert!(place.freed().exists());
+    assert_eq!(fx.build_legs(), ["base"]);
+}
+
+/// The read of the base leg's evidence is held where no lease holds it, so the signal is sent
+/// during that read on a mount that grants no lease as well. The lessor takes no lease, as on
+/// such a mount, and the case traces the one thread of the role that runs the tool, from ahead
+/// of the run's first step, and stops it at the regular-file reader's open of the leg's
+/// standard output. SIGTERM is sent while the thread stands there: red-green finishes judging
+/// the base and stops before the head leg starts, and the run lives behind the detach. The
+/// runner that the thread started is not traced. A case that sends its signal only under a
+/// lease ends this arm with no signal sent.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_signal_waits_once_the_runner_has_exited_where_no_lease_holds_the_read() {
+    signal_during_the_base_s_traced_read();
+}
+
+/// The read of the last leg's evidence is held where no lease holds it: the lessor takes no
+/// lease, and the case's trace of the role's thread stops it at the reader's open of the leg's
+/// standard output while SIGTERM is sent. Red-green finishes the run, for the head leg of a
+/// proven run and for the base leg of a run refused for a passing base. A case that sends its
+/// signal only under a lease ends both arms with no signal sent.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_signal_after_the_last_runner_exits_lets_the_run_finish_where_no_lease_holds_the_read() {
+    for (last, plan, code, line) in LAST_LEGS {
+        let fx = Fixture::new();
+        fx.plan(plan);
+        let place = fx.place(&format!("{last}-leased"));
+        let mut lessor = fx.lessor(&place, true);
+        let running = fx.spawn(&Call {
+            env: Some(stub_env(&fx, &[(TRACED, place.prefix())])),
+            ..Call::default()
+        });
+        let Some(trace) = traced(&fx, &running, &place, last) else {
+            running.finish();
+            lessor.finish();
+            continue;
+        };
+        signal_at_the_traced_open(&running, &mut lessor, &place, trace);
+        let done = running.finish();
+        lessor.finish();
+        assert_eq!(done.code, code, "{last}: {}", done.shown());
+        assert!(done.stdout.starts_with(line), "{last}: {}", done.shown());
+        assert!(place.released().exists(), "{last}");
+        assert!(place.freed().exists(), "{last}");
+        let (_, receipt) = fx.receipt(&done);
+        assert_eq!(
+            text(at(&receipt, "result")) == "proven",
+            code == 0,
+            "{last}"
+        );
+        fx.assert_checkout_unchanged();
+    }
+}
+
+/// The variable under which [`an_arm_that_nothing_holds_is_not_run_and_fails_a_run_that_asks_for_its_body`]
+/// starts itself again as an arm that nothing holds: `lease` for the arm of a lessor that takes
+/// no lease, `trace` for the arm of a trace that the host refuses.
 const UNHELD: &str = "RED_GREEN_UNHELD_ARM";
 
-/// On a mount that grants no write lease nothing holds the read of a leg's evidence, so an arm
-/// that sends its signal during that read is not run: it says so, and a run that asks for each
-/// case's body fails there. The case starts itself as a child for the arm of the base leg's
-/// read and for the two of a last leg's read, each with a lessor that takes no lease, as on
-/// such a mount. The child with no `KESTRIKE_REQUIRE_BODY` ends well, and its standard error
-/// says `not run` with the leg. The child under `KESTRIKE_REQUIRE_BODY` fails by the words of a
-/// body that was required. An arm that ends quietly where nothing held its read passes under
-/// both and counts as a case that sent its signal.
+/// Where nothing holds the read of a leg's evidence, an arm that sends its signal during that
+/// read is not run: it says so, and a run that asks for each case's body fails there. The case
+/// starts itself as a child for two arms of the base leg's read. In the first the lessor takes
+/// no lease, as on a mount that grants none. In the second it takes none either, and a filter
+/// on the child's thread answers `ptrace` with `EPERM`, as a host that lets no process trace
+/// its child does. The child with no `KESTRIKE_REQUIRE_BODY` ends well, and its standard error
+/// says `not run` with the reason. The child under `KESTRIKE_REQUIRE_BODY` fails by the words
+/// of a body that was required. An arm that ends quietly where nothing held its read passes
+/// under both and counts as a case that sent its signal.
 #[test]
-fn an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body() {
+fn an_arm_that_nothing_holds_is_not_run_and_fails_a_run_that_asks_for_its_body() {
     match std::env::var(UNHELD).as_deref() {
-        Ok("base") => return signal_during_the_base_s_read(true),
-        Ok(_) => return signal_during_the_last_leg_s_read(true),
-        Err(_) => {}
+        Ok("lease") => return signal_during_the_base_s_read(true),
+        #[cfg(target_env = "gnu")]
+        Ok(_) => {
+            crate::process_support::call_answered(libc::SYS_ptrace, libc::EPERM);
+            return signal_during_the_base_s_traced_read();
+        }
+        _ => {}
     }
     let name = "red_green::signals::\
-                an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body";
-    let unheld = |leg: &str| {
-        format!(
-            "the mount grants no write lease, so nothing holds the read of the {leg}'s evidence"
-        )
-    };
-    for (arm, leg) in [("base", "base"), ("last", "head")] {
+                an_arm_that_nothing_holds_is_not_run_and_fails_a_run_that_asks_for_its_body";
+    let lease = "the mount grants no write lease, so nothing holds the read of the base's evidence";
+    #[cfg(target_env = "gnu")]
+    let trace = "no lease holds the read of the base's evidence, and the host lets no process \
+                 trace its child: Operation not permitted";
+    let arms = [
+        ("lease", lease),
+        #[cfg(target_env = "gnu")]
+        ("trace", trace),
+    ];
+    for (arm, reason) in arms {
         for required in [false, true] {
             let mut child = Command::new(std::env::current_exe().expect("the test executable"));
             child
@@ -639,12 +774,11 @@ fn an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body(
             }
             let done = Running::start(child).finish();
             let (code, said) = match required {
-                false => (0, format!("not run: {}", unheld(leg))),
+                false => (0, format!("not run: {reason}")),
                 true => (
                     101,
                     format!(
-                        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {}",
-                        unheld(leg)
+                        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
                     ),
                 ),
             };
@@ -654,10 +788,6 @@ fn an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body(
                 "{arm} {required}: {}",
                 done.shown()
             );
-            if arm == "last" && !required {
-                let base = format!("not run: {}", unheld("base"));
-                assert!(done.stderr.contains(&base), "{arm}: {}", done.shown());
-            }
         }
     }
 }

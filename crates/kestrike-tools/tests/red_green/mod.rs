@@ -16,4 +16,7 @@ mod rejected;
 mod signals;
 mod standins;
 mod support;
+// The trace makes its requests through the pre-push cases' `try_trace`, which compiles for glibc.
+#[cfg(target_env = "gnu")]
+mod tracer;
 mod trees;

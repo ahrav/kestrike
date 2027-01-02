@@ -1543,3 +1543,24 @@ fn lessor() {
         mark("freed", "");
     }
 }
+
+/// The role's part of a trace of its thread, which the case makes through `Running::traced`.
+/// The role names the thread that runs the tool, its own, in `MARKER.thread`, and waits up to
+/// [`WAIT`] for the case's word: `MARKER.traced` once the case traces that thread, or
+/// `MARKER.untraced` where the host refused the trace. The role calls this ahead of the run, so
+/// a trace that stands does so ahead of the run's first step and of each leg's start.
+pub(crate) fn await_tracer(marker: &Path) {
+    let task = fs::read_link("/proc/thread-self").expect("the kernel names the role's thread");
+    let thread = task.file_name().expect("the thread's entry has a name");
+    published(&marked(marker, "thread"), &thread.to_string_lossy());
+    let decided = || {
+        ["traced", "untraced"]
+            .iter()
+            .any(|kind| marked(marker, kind).exists())
+    };
+    let begun = Instant::now();
+    while !decided() {
+        assert!(begun.elapsed() < WAIT, "the case decides its trace");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
