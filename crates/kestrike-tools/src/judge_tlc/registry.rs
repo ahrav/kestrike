@@ -215,6 +215,16 @@ pub fn read_json(top: &Path, below: &Path) -> Result<(Value, String), Error> {
 }
 
 fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String), Error> {
+    let (digest, value) = digested_read(top, below, bound)?;
+    Ok((value?, digest))
+}
+
+/// The digest of the file's bytes, and the value that they hold.
+fn digested_read(
+    top: &Path,
+    below: &Path,
+    bound: u64,
+) -> Result<(String, Result<Value, Error>), Error> {
     if below.as_os_str().is_empty()
         || !below
             .components()
@@ -228,7 +238,10 @@ fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String),
     let path = Text::from_os(shown(top, below).as_os_str());
     let unreadable = |words: String| tool_failure(format!("unreadable {path}: {words}"));
     let bytes = read_below(top, below, bound).map_err(unreadable)?;
-    let digest = python::hexdigest(&bytes);
+    Ok((python::hexdigest(&bytes), parsed(bytes, unreadable)))
+}
+
+fn parsed(bytes: Vec<u8>, unreadable: impl Fn(String) -> Error) -> Result<Value, Error> {
     let decoded = String::from_utf8(bytes).map_err(|error| {
         unreadable(format!(
             "the bytes are not UTF-8 from byte {}",
@@ -247,7 +260,7 @@ fn read_bounded(top: &Path, below: &Path, bound: u64) -> Result<(Value, String),
             json::DEPTH_REASON
         )));
     }
-    Ok((value, digest))
+    Ok(value)
 }
 
 /// `deeper_than` tells whether `value` nests arrays and objects more than `bound` levels, `[]` being one
@@ -322,14 +335,24 @@ fn sorted_names(names: impl Iterator<Item = Text>) -> String {
 /// `registry` returns each error of [`read_json`], and reports `<path> holds <type name>, not a JSON
 /// object` for other JSON values, using Python's type name.
 pub fn registry(top: &Path) -> Result<(Object, String), Error> {
-    match read_json(top, Path::new(REGISTRY))? {
-        (Value::Object(declared), digest) => Ok((declared, digest)),
-        (other, _) => Err(tool_failure(format!(
+    let (digest, declared) = registry_read(top)?;
+    Ok((declared?, digest))
+}
+
+/// `registry_read` returns the digest of the bytes of [`REGISTRY`] under `top`, and [`registry`]'s object or
+/// its error for these bytes. Its own error is one for a file whose bytes it could not read.
+pub(super) fn registry_read(top: &Path) -> Result<(String, Result<Object, Error>), Error> {
+    let below = Path::new(REGISTRY);
+    let (digest, value) = digested_read(top, below, READ_BOUND)?;
+    let declared = value.and_then(|value| match value {
+        Value::Object(declared) => Ok(declared),
+        other => Err(tool_failure(format!(
             "{} holds {}, not a JSON object",
-            Text::from_os(shown(top, Path::new(REGISTRY)).as_os_str()),
+            Text::from_os(shown(top, below).as_os_str()),
             python::type_name(&other)
         ))),
-    }
+    });
+    Ok((digest, declared))
 }
 
 pub fn model_files(top: &Path) -> Result<Vec<PathBuf>, Error> {

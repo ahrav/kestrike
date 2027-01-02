@@ -40,7 +40,8 @@
  * and elsewhere replays none of it, which is no promise of silence there:
  * the
  * capture takes the environment's log stream and no other sink, and where
- * it cannot be set up the initialization runs with that stream as it stood)
+ * it cannot be set up the start returns KESTRIKE_START_STAGE_ENVIRONMENT
+ * ahead of the initialization)
  * and from the thread of a call that panics (the panic's report, ahead of
  * the guard's return). On AArch64 the load of the library writes one line
  * there and ends the process with status 126 where the CPU lacks a feature
@@ -170,7 +171,10 @@ extern "C" {
  * KESTRIKE_START_STARTED where one did. KESTRIKE_START_CONFIG_RECORD is the
  * record itself: its size or its version is not the library's own, so the
  * program was built against another header. Every other number names the
- * member the refusal is corrected at.
+ * member whose check refused first. A check that holds one member to another
+ * names one of the two, and the cure can lie in either: a client's `batch`
+ * above `reserve` returns KESTRIKE_START_CONFIG_CLIENTS_BATCH where
+ * `reserve` is the one that is wrong.
  *
  * The numbers KESTRIKE_START_STAGE_*: a stage of the start refused, behind
  * the release of what the start acquired. What a stage's number that the
@@ -182,12 +186,18 @@ extern "C" {
  * initialization, or the function's bus mastering read off with no
  * request of its own pending: by the library's own clear read back where
  * that initialization returned and the start then refused its
- * environment, and otherwise by reads where the library made no write.
+ * environment, with the function's reset read back as well where that
+ * refusal is a page hold that left the environment live and not ready,
+ * and otherwise by reads where the library made no write.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
  * of the port, by the library's own clear read back, or by a read where
- * the library made no write. The
+ * the library made no write. A start that its registration or its port's
+ * attach refused returns its number only behind the function's reset as
+ * well, read back through a port of this start's environment, ahead of
+ * everything its release gave back: a clear alone returns no such start,
+ * and neither does a read of a function that no port holds. The
  * library clears a function's bus mastering only where a port of this
  * start's environment holds the function; where none does, it writes
  * nothing and reads the function's command register once. So behind each
@@ -199,7 +209,11 @@ extern "C" {
  * the memory of the held stage and of every stage behind it for the life
  * of the process, and returns its stage's number too: the number does not
  * show that such a release ended, and it does not show that native memory
- * was released. A function whose bus mastering reads off can still hold
+ * was released. A release held at the port's stop behind a refused
+ * registration, a refused port's attach or a refused page hold that
+ * left the environment live and not ready is no such return: that start
+ * ends held and returns KESTRIKE_START_CONTAINED, and the host then wants
+ * a reboot by a platform reset. A function whose bus mastering reads off can still hold
  * what a probe programmed into it: a number shows what the function does
  * now, and nothing of what its next user finds programmed. A later start
  * in the process may return KESTRIKE_START_STARTED.
@@ -209,7 +223,7 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_RECORD 100
 /* `nodes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_NODES 101
-/* `pools` */
+/* `pools`; kestrike_pool states the least `buffer_len` of each kind */
 #define KESTRIKE_START_CONFIG_DATAPLANE_POOLS 102
 /* `recovery_us` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_RECOVERY 103
@@ -217,7 +231,10 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_TEARDOWN 104
 /* `port` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_PORT 105
-/* `peers` */
+/*
+ * `peers`, also where its count is not that of `clients` or where the port
+ * ranges of two peers at one address meet
+ */
 #define KESTRIKE_START_CONFIG_DATAPLANE_PEERS 106
 /* `hugepage_dir` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_HUGEPAGE_DIR 107
@@ -243,13 +260,22 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US 115
 /* a client's `fetch_attempts` */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS 116
-/* a client's `bootstrap_attempts` */
+/* a client's `bootstrap_attempts`: 3 or more */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS 117
-/* a client's `bootstrap_retry_us` */
+/*
+ * a client's `bootstrap_retry_us`: zero, or so large that
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us` passes 64 bits
+ */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US 118
-/* `backoff_ceiling_us` */
+/*
+ * `backoff_ceiling_us`: below a client's
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us`
+ */
 #define KESTRIKE_START_CONFIG_BACKOFF_CEILING_US 119
-/* `silence_floor_us` */
+/*
+ * `silence_floor_us`: below the larger of a client's `fetch_retry_us` and
+ * `upload_retry_us`
+ */
 #define KESTRIKE_START_CONFIG_SILENCE_FLOOR_US 120
 /* `metadata_cap` and `body_cap`, both zero */
 #define KESTRIKE_START_CONFIG_BODY_CAP 121
@@ -530,7 +556,14 @@ extern "C" {
 /* The bytes of the principal's credential. */
 #define KESTRIKE_KEY_LEN 32
 
-/* One pool of the arena: `count` buffers of `buffer_len` bytes each. */
+/*
+ * One pool of the arena: `count` buffers of `buffer_len` bytes each. A
+ * `buffer_len` is a power of two of 4096 or more that divides the size of
+ * `page`. One buffer of KESTRIKE_POOL_READ_RESPONSE holds up to 8192 bytes of
+ * a put, so its least `buffer_len` is 8192. One of KESTRIKE_POOL_PACKET_RECEIVE
+ * holds the frame around them, so its least `buffer_len` is 16384. A body may
+ * be shorter than either.
+ */
 typedef struct kestrike_pool {
 	uint32_t kind; /* a KESTRIKE_POOL_* value */
 	uint32_t count;
@@ -542,8 +575,9 @@ typedef struct kestrike_pool {
  * port, a number in the host's byte order as the record's `port`, the
  * client's own base port, is: 9000 is written 9000, with no htons, and a
  * program that copies from a sockaddr_in passes ntohs(sin_port). A start
- * takes a base port of 0 through 65528 and refuses one only where the
- * eight ports from it pass 65535. So a start does not catch a port that
+ * takes a base port of 0 through 65528. It refuses one where the eight ports
+ * from it pass 65535, and two peers at one address whose eight ports meet:
+ * their base ports lie 8 or more apart. So a start does not catch a port that
  * went through htons: on a host whose byte order is little-endian the swap
  * turns all but six of the ports a start takes into a port it takes as
  * well, and but for a port whose two bytes are equal the client then
@@ -959,8 +993,12 @@ uint32_t kestrike_version(void);
  *                               its own pending: by the library's own
  *                               clear read back where that initialization
  *                               returned and the start then refused its
- *                               environment, and otherwise by reads where
- *                               the library made no write. Where neither
+ *                               environment, with the function's reset
+ *                               read back as well where that refusal is
+ *                               a page hold that left the environment
+ *                               live and not ready, and otherwise by
+ *                               reads where the library made no write.
+ *                               Where neither
  *                               holds, the call returns
  *                               KESTRIKE_START_CONTAINED
  *     KESTRIKE_START_STAGE_REGISTRATION through
@@ -970,7 +1008,18 @@ uint32_t kestrike_version(void);
  *                               own pending, by a proven stop of the
  *                               port, by the library's own clear read
  *                               back, or by a read where the library made
- *                               no write. Where none shows it, the call
+ *                               no write. A start that its registration
+ *                               or its port's attach refused returns its
+ *                               number only behind the function's reset
+ *                               as well, read back through a port of
+ *                               this start's environment: a clear alone
+ *                               returns no such start, and neither does
+ *                               a read of a function that no port holds:
+ *                               such a start ends held and returns
+ *                               KESTRIKE_START_CONTAINED, and the host
+ *                               then wants a reboot by a platform reset.
+ *                               Where none shows
+ *                               it, the call
  *                               returns KESTRIKE_START_CONTAINED
  *     KESTRIKE_START_CONTAINED  stays alive: the hosted client returned
  *                               the start as contained, and `result`
@@ -1036,8 +1085,17 @@ uint32_t kestrike_version(void);
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register
  * once. Behind either it reads the function's Transactions Pending bit
- * until it reads clear, at most 100 times, 10 ms apart. Where bus
- * mastering is not shown off, or that bit stays set or cannot be read, a
+ * until it reads clear, at most 100 times, 10 ms apart. Inside the
+ * release of a start that its registration or its port's attach refuses,
+ * or whose environment a refused page hold left live and not ready,
+ * it then resets the function through that port and reads the reset
+ * back, ahead of everything the release gives back: a clear alone
+ * returns no such start, and a function that is quiet and has no port
+ * returns none either. Such a start ends held, and the host then wants
+ * a reboot by a platform reset. Where bus
+ * mastering is not shown off, or that bit stays set or cannot be read, or
+ * that reset is not shown, as where no port of the start's environment
+ * holds the function, a
  * thread of the library's
  * own tells the containment and parks for the life of the process, and the
  * call returns on that notice and joins nothing. Ahead of the park that
@@ -1047,8 +1105,10 @@ uint32_t kestrike_version(void);
  * function is not shown stopped, which takes its bus mastering off and no
  * request of its own pending; custody stays held until the host is
  * contained`, in the same words where no clear was made, where a clear
- * was made and is not shown, and where bus mastering was shown off and a
- * request of the function's own stayed pending or could not be read. The
+ * was made and is not shown, where bus mastering was shown off and a
+ * request of the function's own stayed pending or could not be read, and
+ * where a refused start's release showed the function stopped and did not
+ * show its reset. The
  * attempt is skipped where that thread cannot first block the three
  * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
  * action would end the process there, and SIGTTOU, whose default action

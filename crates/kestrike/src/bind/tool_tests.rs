@@ -1695,7 +1695,11 @@ fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_
             // Whether the capture's first read of standard output came ahead of the deadline.
             let mut ahead = None;
             let (answer, acts) = answered(
-                &statements(libc::SYS_read, Some(output), libc::SECCOMP_RET_USER_NOTIF),
+                &statements(
+                    libc::SYS_read,
+                    Some((0, output)),
+                    libc::SECCOMP_RET_USER_NOTIF,
+                ),
                 move || {
                     let mut running = running.ending_by(deadline);
                     let answer = running
@@ -1997,7 +2001,15 @@ pub(crate) fn refuse(call: libc::c_long, errno: libc::c_int) {
 /// fail with `errno` when the low 32 bits of its first argument equal
 /// `first`.
 fn refuse_first(call: libc::c_long, first: u32, errno: libc::c_int) {
-    filter(call, Some(first), errno_action(errno));
+    refuse_argument(call, (0, first), errno);
+}
+
+/// `refuse_argument` makes each later invocation of `call` on this thread
+/// return with `errno` when the low 32 bits of its argument `index`, counted
+/// from 0, equal `value`. An `errno` of 0 makes the call return 0 with
+/// nothing done.
+pub(super) fn refuse_argument(call: libc::c_long, (index, value): (u32, u32), errno: libc::c_int) {
+    filter(call, Some((index, value)), errno_action(errno));
 }
 
 /// `forbid` makes the next invocation of `call` on this thread end the
@@ -2006,14 +2018,19 @@ pub(crate) fn forbid(call: libc::c_long) {
     filter(call, None, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
-fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
-    crate::seccomp::install(&statements(call, first, action), 0);
+fn filter(call: libc::c_long, argument: Option<(u32, u32)>, action: u32) {
+    crate::seccomp::install(&statements(call, argument, action), 0);
 }
 
 /// The statements of a filter that gives `action` to each invocation of
-/// `call`, or, with `first`, to each whose first argument's low 32 bits
-/// equal `first`, and allows every other call.
-fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::sock_filter> {
+/// `call`, or, with `argument` as an index counted from 0 and a value, to
+/// each whose argument at that index holds the value in its low 32 bits, and
+/// allows every other call.
+fn statements(
+    call: libc::c_long,
+    argument: Option<(u32, u32)>,
+    action: u32,
+) -> Vec<libc::sock_filter> {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -2027,12 +2044,17 @@ fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::
     };
     let number = u32::try_from(call).expect("a system call number");
     // The system call's number is the first word of `seccomp_data`, and its
-    // first argument is the 64-bit field at byte 16.
-    let low_word = if cfg!(target_endian = "big") { 20 } else { 16 };
+    // arguments are 64-bit fields from byte 16 on. A load reads the 32 bits at
+    // its offset in native order.
+    let low_word = if cfg!(target_endian = "big") { 4 } else { 0 };
     let mut statements = vec![load(0)];
-    match first {
+    match argument {
         None => statements.push(unless(number, 1)),
-        Some(first) => statements.extend([unless(number, 3), load(low_word), unless(first, 1)]),
+        Some((index, value)) => statements.extend([
+            unless(number, 3),
+            load(16 + 8 * index + low_word),
+            unless(value, 1),
+        ]),
     }
     statements.extend([
         statement(libc::BPF_RET, action),

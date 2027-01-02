@@ -375,43 +375,45 @@ fn a_row_fires_while_an_owner_s_store_reads_fail_and_its_writes_commit() {
 
 #[test]
 fn an_owner_whose_store_reads_fail_past_its_journal_s_room_refuses_changes_and_serves_its_hits() {
-    const PAST_THE_JOURNAL: usize = 4 * WINDOW;
-    let serves = |answers| {
-        let ran = through(answers, PAST_THE_JOURNAL);
-        assert_eq!(ran.exit, Exit::Stopped, "the fixture stops the tenure");
-        assert!(
-            (ran.entries[ran.opened_at..].iter())
-                .all(|entry| entry.serving == Some(State::Serving) && !entry.withheld),
-            "the tenure serves, and no peer withholds its hits"
+    crate::host::serve::tests::inline(|| {
+        const PAST_THE_JOURNAL: usize = 4 * WINDOW;
+        let serves = |answers| {
+            let ran = through(answers, PAST_THE_JOURNAL);
+            assert_eq!(ran.exit, Exit::Stopped, "the fixture stops the tenure");
+            assert!(
+                (ran.entries[ran.opened_at..].iter())
+                    .all(|entry| entry.serving == Some(State::Serving) && !entry.withheld),
+                "the tenure serves, and no peer withholds its hits"
+            );
+            let gets = (ran.inside.gets_whole, ran.inside.gets_other);
+            assert!(gets.0 >= PAST_THE_JOURNAL as u64 && gets.1 == 0, "{gets:?}");
+            ran
+        };
+        let sound = serves(Answers::Sound).inside;
+        assert_eq!(
+            (
+                sound.fills_refused.as_slice(),
+                sound.invalidates_refused.as_slice()
+            ),
+            (&[][..], &[][..]),
+            "premise: over readable records the publications keep the journal's room"
         );
-        let gets = (ran.inside.gets_whole, ran.inside.gets_other);
-        assert!(gets.0 >= PAST_THE_JOURNAL as u64 && gets.1 == 0, "{gets:?}");
-        ran
-    };
-    let sound = serves(Answers::Sound).inside;
-    assert_eq!(
-        (
-            sound.fills_refused.as_slice(),
-            sound.invalidates_refused.as_slice()
-        ),
-        (&[][..], &[][..]),
-        "premise: over readable records the publications keep the journal's room"
-    );
-    let ran = serves(Answers::Unread);
-    refuses_mutations(&ran);
-    assert!(
-        ran.inside.fills_acknowledged < sound.fills_acknowledged,
-        "{:?}",
-        ran.inside
-    );
-    assert_eq!(
-        rows_fired(&ran.entries),
-        [
-            ("publication-stuck".to_owned(), 1),
-            ("store-unavailable-rate".to_owned(), 1)
-        ],
-        "no pass publishes over a record that no view read"
-    );
+        let ran = serves(Answers::Unread);
+        refuses_mutations(&ran);
+        assert!(
+            ran.inside.fills_acknowledged < sound.fills_acknowledged,
+            "{:?}",
+            ran.inside
+        );
+        assert_eq!(
+            rows_fired(&ran.entries),
+            [
+                ("publication-stuck".to_owned(), 1),
+                ("store-unavailable-rate".to_owned(), 1)
+            ],
+            "no pass publishes over a record that no view read"
+        );
+    });
 }
 
 #[test]

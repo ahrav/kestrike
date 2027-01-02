@@ -7,7 +7,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_READ_BACK, FillCause, SMOKE, SoakConfig, SoakFailure};
+use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -800,15 +800,17 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
 const REPORT_US: u64 = 1_000_000;
 const PERIOD: Duration = Duration::from_millis(100);
 const LATE_POLLS: usize = 500;
+/// The count of polls of a Report that the device never answers.
+const NEVER: usize = usize::MAX;
 
 struct Soaked {
     address: &'static str,
     device_applies_commands: bool,
-    /// The completion polls that each Report waits from the close's first read-back poll on.
+    /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
     refuses_stop: bool,
-    /// The run's patience, where the controller's stop outlasts it.
-    outlasted: Option<Duration>,
+    /// Whether the controller's stop outlasts its patience, which then ends at the disconnect. The run keeps its own.
+    outlasted: bool,
 }
 
 struct Ended {
@@ -822,7 +824,12 @@ struct Ended {
 }
 
 fn soaked(soak: &Soaked) -> Ended {
-    let bounds = limits(REPORT_US, 20_000_000);
+    // The deadline of a Report passes in the one case whose device never answers it.
+    let report_us = match soak.late {
+        Some(NEVER) => REPORT_US,
+        _ => 20_000_000,
+    };
+    let bounds = limits(report_us, 20_000_000);
     let env = Environment::detached();
     let arena = arena_with(
         TestPlatform::heap(4096),
@@ -841,29 +848,36 @@ fn soaked(soak: &Soaked) -> Ended {
     let _second = (soak.refuses_stop).then(|| registration.device_attached());
     scripted_registers(false);
     scripted_medium();
-    if let Some(patience) = soak.outlasted {
-        Scripted::on_disconnect(Box::new(move || std::thread::sleep(patience)));
+    if soak.outlasted {
+        Scripted::on_disconnect(Box::new(|| connect::STOP_EXPIRED.set(true)));
     }
-    let config = SoakConfig {
-        patience: soak.outlasted.unwrap_or(SMOKE.patience),
-        ..SMOKE
-    };
     let own = disk.own();
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
     scripted_registrants(host, encode_report(2, &[row(own, true)]));
-    let mut late = soak.late;
-    AT_READ_BACK.set(Some(Box::new(move || {
-        if let Some(polls) = late.take() {
+    let (mut begun, mut late) = (false, soak.late);
+    SERVED.set(false);
+    AT_FLUSH.set(Some(Box::new(move || {
+        // The run's first line waits in its receipt until a poll has seen the volume serve.
+        if !SERVED.get() {
+            return true;
+        }
+        // One flush lets the first line go. The next is the first of the close's cut, since the loop's one step
+        // cuts no window.
+        if std::mem::replace(&mut begun, true)
+            && let Some(polls) = late.take()
+        {
             // The next poll finds the period past and sends a Report.
             std::thread::sleep(PERIOD);
             scripted_answers(&[], Some((Call::Report, polls)));
+            return true;
         }
+        false
     })));
     let period = u64::try_from(PERIOD.as_micros()).unwrap();
-    let serving = Bounds::new(3, 1, 100_000_000, REPORT_US, period, 0).unwrap();
+    let serving = Bounds::new(3, 1, 100_000_000, report_us, period, 0).unwrap();
     let bound = BoundConfig {
-        run: Duration::from_millis(200),
+        run: Duration::ZERO,
         clock_wait: Duration::ZERO,
         ..SMOKE_BOUND
     };
@@ -878,14 +892,14 @@ fn soaked(soak: &Soaked) -> Ended {
             &arena,
             registration,
             disk,
-            config,
+            SMOKE,
             (serving, crate::storage::next_session()),
             &bound,
             receipt,
         );
         driven.and_then(|(outcome, _watchdog)| outcome)
     });
-    AT_READ_BACK.take();
+    AT_FLUSH.take();
     let (sent, report) = scripted_reservations();
     let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
     let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));
@@ -906,7 +920,7 @@ const CLEAN: Soaked = Soaked {
     device_applies_commands: true,
     late: None,
     refuses_stop: false,
-    outlasted: None,
+    outlasted: false,
 };
 const HEAD: &str =
     "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"concluded\": ";
@@ -1007,7 +1021,7 @@ fn a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits
         || {
             let ended = soaked(&Soaked {
                 address: "scripted:soak-run-silent",
-                late: Some(usize::MAX),
+                late: Some(NEVER),
                 ..CLEAN
             });
             let stopped = line(ended.own, UNSENT, STOPPED);
@@ -1050,7 +1064,7 @@ fn a_park_of_the_stop_behind_a_completed_release_says_that_a_report_showed_the_r
             let Parked { why, rows, printed } = parked("stop-park-lines", || {
                 let _ = soaked(&Soaked {
                     address: "scripted:soak-run-parked",
-                    outlasted: Some(Duration::from_secs(2)),
+                    outlasted: true,
                     ..CLEAN
                 });
             });
