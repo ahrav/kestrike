@@ -2944,7 +2944,7 @@
           "counts an entry in `omitted` for the three causes that [the code at step 5](#the-code-at-step-5) names."]},
   {"case": "a_committed_wave_names_three_causes_of_an_omitted_entry",
    "document": "crates/kestrike/src/storage/volume/warm.rs",
-   "region": [{"after": "pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {"}, {"before": "\n}\n"}],
+   "region": [{"after": "pub(super) fn convert<const BEHIND: bool>(job: impl Into<Smeared>) -> Converted {"}, {"before": "\n}\n"}],
    "in": ["if live_only(pair) {", ".excludes(&named.key, CacheVersion(named.version))", "if member && place.is_none() {"],
    "count": {"out.omitted += 1;": 3}},
   {"case": "the_committed_blocker_runbook_keeps_a_held_successor_and_a_stale_write_to_what_the_kept_row_and_step_m1_show",

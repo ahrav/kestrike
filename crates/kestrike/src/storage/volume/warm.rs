@@ -494,14 +494,28 @@ pub(super) struct Convert {
     /// carries, and the storage's own, and the recovery sample.
     contracts: ([u8; 24], ClockContract),
     sample: (Option<u64>, Reading),
-    /// The smears that a pair can have met by the sample's reading.
-    smears: Option<Smears>,
     record: ValidRecordConfig,
     max_units: u64,
     tail_bound: u64,
     places: Option<Arc<ReadPlaces>>,
     /// The tenure's session, which must admit every restored record.
     writer: u64,
+}
+
+/// A conversion piece with the smears that a pair can have met by its sample's reading, by the table that the load
+/// counts by.
+pub(super) type Smeared = (Convert, Option<Smears>);
+
+/// A piece that a case hands over alone counts by the build's own table.
+#[cfg(test)]
+impl From<Convert> for Smeared {
+    fn from(job: Convert) -> Self {
+        let build = super::super::portable::LeapTable::build(None);
+        let smears = build
+            .leaps()
+            .smears(job.contracts.1.scale, job.sample.1.latest);
+        (job, smears)
+    }
 }
 
 /// One restored entry as its install and the collision check read it: its slot, its local deadline in deadline
@@ -626,9 +640,10 @@ thread_local! {
     pub(super) static WITHDRAW_AT_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
+pub(super) fn convert<const BEHIND: bool>(job: impl Into<Smeared>) -> Converted {
+    let (job, smears) = job.into();
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
-    let recovery = Recovery::with_smears(&root, &local, &reading, before, job.smears);
+    let recovery = Recovery::with_smears(&root, &local, &reading, before, smears);
     let split = job.split;
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
@@ -788,7 +803,7 @@ pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
                 let consumed = std::mem::take(&mut out.chunks);
                 drop(out);
                 let chunks = consumed.into_iter().chain(chunks).collect();
-                return convert::<true>(Convert { chunks, ..job });
+                return convert::<true>((Convert { chunks, ..job }, smears));
             }
         }
     }
@@ -2241,15 +2256,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 coverage,
                 contracts: (warm.contracts, local),
                 sample: warm.sample,
-                smears: warm.smears,
                 record,
                 max_units: u64::from(max_units),
                 tail_bound,
                 places: places.clone(),
                 writer,
             };
-            warm.converting +=
-                u32::from(helpers.dispatch(Charge::default(), Job::Restore(Box::new(job))));
+            let job = Job::Restore(Box::new((job, warm.smears)));
+            warm.converting += u32::from(helpers.dispatch(Charge::default(), job));
         }
     }
 

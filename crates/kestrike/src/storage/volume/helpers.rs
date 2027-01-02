@@ -90,7 +90,7 @@ pub(super) enum Job {
     /// A job of a named slot's decode: a window, a destination or the suffix replay.
     Slot(Work),
     /// One conversion piece of a warm load, a run of one destination's chunks, into its restored entries' places.
-    Restore(Box<super::warm::Convert>),
+    Restore(Box<super::warm::Smeared>),
     /// A committed warm load's, or a refused piece's, consumed chunks and places, with a committed load's destination
     /// pairs, freed off the owner thread.
     Free(Vec<super::warm::Converted>, Vec<super::warm::Pairs>),
