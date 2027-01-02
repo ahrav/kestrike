@@ -812,12 +812,9 @@ typedef struct kestrike_stop_report {
  * the calls refused for a full table. An entry outside the first count is
  * not thereby free: one whose tickets are spent, and one a stop that gave
  * its outcome discharged with its buffer gone, take no further request.
- * What a request left to return holds the retirement of a get that the
- * client ended, which waits until that get's CANCEL has left: while the
- * transport takes no frame, such an entry stays in the first count behind
- * its released completion, and no timer of the runtime ends that.
- * `fetch_timed_out` and `fetch_cancelled` count the gets the client ended
- * with a CANCEL to send.
+ * What a request left to return can keep an entry in the first count
+ * behind its released completion: `docs/agents/hosted-client.md` states
+ * when, under "An ended request can keep its entry".
  * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished
