@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
+use super::rooting::{Kind, Rooting, rooting_and_harness};
 use super::values::{items, member, members};
 use super::witnesses::{LibtestRoot, libtest_root};
 use crate::json::Value;
@@ -73,13 +74,17 @@ impl<'v> Declared<'v> {
 /// `libtest_roots` returns the crate, the target and the root of each ordinary target that
 /// requires witnesses and runs libtest: each crate of the inventory's `ordinary` in its order,
 /// and each target of the crate's `required` in its order that the crate's manifest does not
-/// declare with `harness = false`.
+/// declare with `harness = false`. A `[[test]]` table that sets `harness = false` sets the
+/// target of its key aside, unless [`runs_libtest`] finds that another declaration roots
+/// the target: a library of the table's key is listed where the table's tests are off,
+/// since a command that names no kind then builds the library alone under the key.
 ///
 /// # Errors
 ///
 /// `libtest_roots` propagates the faults of [`libtest_root`] and of the manifest's read, and
 /// returns an `AttributeError` fault for an `ordinary` entry or a `required` map that is no
-/// object.
+/// object. For a target of a custom harness's key it propagates the faults of
+/// [`rooting_and_harness`].
 pub fn libtest_roots(
     top: &Path,
     inventory: &Value,
@@ -91,7 +96,7 @@ pub fn libtest_roots(
             continue;
         };
         for (target, _) in members(required)?.iter() {
-            if runs_custom_harness(&custom, target) {
+            if runs_custom_harness(&custom, target) && !runs_libtest(top, krate, target)? {
                 continue;
             }
             let (krate, target) = (name(krate)?, name(target)?);
@@ -100,6 +105,28 @@ pub fn libtest_roots(
         }
     }
     Ok(roots)
+}
+
+/// Whether the manifest of `krate` roots `target`, the key of a `[[test]]` table that sets
+/// `harness = false`, at a root that a reader takes and that runs libtest: the table builds
+/// no test executable for a command that names no kind, and the one candidate of the key
+/// is another declaration, as the crate's library. A key that the table itself roots, one
+/// with two candidates and one that the rooting refuses run no libtest target here, and a
+/// name that holds a lone surrogate names none.
+///
+/// # Errors
+///
+/// The faults of [`rooting_and_harness`].
+fn runs_libtest(top: &Path, krate: &Text, target: &Text) -> Result<bool, Fault> {
+    let (Some(krate), Some(target)) = (krate.to_str(), target.to_str()) else {
+        return Ok(false);
+    };
+    let (rooting, custom) = rooting_and_harness(top, krate, target, Kind::Every)?;
+    let read = matches!(
+        rooting,
+        Rooting::First | Rooting::Binary | Rooting::Source(_) | Rooting::Tests
+    );
+    Ok(read && !custom)
 }
 
 /// `LaneJudge` checks ignored tests against the registry before checking the target's listings

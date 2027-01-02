@@ -543,3 +543,42 @@ fn a_tools_module_file_with_a_lone_carriage_return_is_refused_beside_a_clean_one
         }
     }
 }
+
+/// A `[[test]]` table that sets `harness = false` answers for the target it roots and for
+/// no other target of its key. Where the table's tests are off, a command that names no
+/// kind builds the library alone under the key: the bulk listing roots the library and
+/// lists it, and sets aside the custom target alone. Where both are built the key has no
+/// one test executable, and the listing sets the key aside as before.
+#[test]
+fn a_library_beside_a_custom_harness_of_its_key_that_is_not_built_is_rooted_and_listed() {
+    let keyed = |member: &str| {
+        format!(
+            "[package]\nname = \"demo\"\nedition = \"2024\"\n\n\
+             [[test]]\nname = \"demo\"\npath = \"tests/custom.rs\"\nharness = false\n{member}\n\
+             [[test]]\nname = \"bench\"\nharness = false\n"
+        )
+    };
+    let inventory = json::parse(DECLARED).unwrap();
+    let targets = |manifest: &str| {
+        let checkout = planted_with("listings-key", manifest, LIBRARY);
+        written(
+            &checkout.0,
+            &[
+                (BENCH, "fn main() {}\n"),
+                ("crates/demo/tests/custom.rs", "fn main() {}\n"),
+            ],
+        );
+        let roots = libtest_roots(&checkout.0, &inventory).unwrap();
+        let texts = roots.into_iter();
+        texts
+            .map(|(_, target, root)| (target, root.text() == LIBRARY))
+            .collect::<Vec<(String, bool)>>()
+    };
+    let library = ("demo".to_owned(), true);
+    let service = ("service".to_owned(), false);
+    assert_eq!(
+        targets(&keyed("test = false\n")),
+        [library, service.clone()]
+    );
+    assert_eq!(targets(&keyed("")), [service]);
+}

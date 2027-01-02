@@ -611,7 +611,10 @@ fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
 
 /// Whether `target` is one of `custom`, the names [`custom_harnesses`] gives for its crate.
 /// A target is matched by its executable key, its name with `_` for each `-`, as Cargo
-/// names the test executable: the table `pro-be` answers for the target `pro_be`.
+/// names the test executable: the table `pro-be` answers for the target `pro_be`. The match
+/// is of the key alone and says nothing of which declaration a command builds under it: a
+/// library of the table's key is another target, and the verifier's bulk listing asks the
+/// rooting for such a key before it sets the target aside.
 pub fn runs_custom_harness(custom: &BTreeSet<Text>, target: &Text) -> bool {
     let (hyphen, underscore) = (Text::from("-"), Text::from("_"));
     let key = |name: &Text| name.replace(&hyphen, &underscore);
