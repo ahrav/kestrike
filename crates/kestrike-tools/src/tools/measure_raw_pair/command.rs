@@ -333,7 +333,7 @@ is a usage fault. The refusal stands behind the reads of both files, so a pair t
 cause keeps that cause's sentence. That holds for a cause that a read of either file finds. With
 --purpose pilot the lines are those of the file's rows. A
 volume's file that holds no page line is no file of that form: where lines takes a pair with such a file,
-it prints the pair's lines, each with the mark no_page_lines, with --purpose pilot and without it, and a
+each line that it prints carries the mark no_page_lines, with --purpose pilot and without it, and a
 record that the call asks for states each missing reading as failed and names no form. Beside
 --page-lines first-unit-form such a file gives no line, with --purpose pilot as without it. The word
 changes nothing of a file that is not of the first unit's

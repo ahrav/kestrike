@@ -42,10 +42,12 @@ it.
 
 Reason: `verification/measurement/targets/value-rules-io2-served.md`
 says that a run of record of the raw pair is built at a head that holds
-the second unit of the page writer and reader, and that neither the
-lines nor a record of a pair whose volume's file holds no page line
-stands for a ceiling, a target, a noise reading or a seal. The mark lets
-`measure-compare` of this tree turn such lines away.
+the second unit of the page writer and reader. It says: "For saturation
+and for each timed raw section the measuring program is to take the
+volume's own readings at the span's open and close", and that a reading
+that fails its bound "is written as failed, not as a page or a zero". A
+file with no page line holds no reading of any part. The mark lets
+`measure-compare` of this tree turn the lines of such a pair away.
 
 The form that was turned down is a refusal. Under it `lines` gave such a
 file no line and no record, at exit 1, unless the call stated
@@ -54,30 +56,9 @@ clause of the entry of 2026-12-20. This file keeps the name it got under
 the form that was turned down, and the entry of 2027-01-02 at the end of
 "What is committed" names it.
 
-The rule file's paragraph on the provisioned limit gains one sentence:
-where the reader takes such a pair, each line that it gives carries the
-mark, and neither those lines nor a record of such a pair stands for a
-ceiling, a target, a noise reading or a seal. No other sentence of the
-rule file changes: the row of the rule file in
-`verification/measurement/targets/workload-io2-served.json` moves for
-that one sentence, and the row of
-`crates/kestrike-tools/src/tools/measure_raw_pair/command.rs` with the
-command.
-
-Behind the form of a failed page line, whose `state` stands between
-`page` and `failed`, the rule file says "The tip's programs do not yet
-keep this form." That sentence speaks of the commit that the rule file
-names as the tip, and this change leaves it as it is. What the code
-holds at the head this entry was written at is a fact of that head and
-no word on the tip. The writer there holds the form: `pageless` of
-`crates/kestrike/src/storage/device/spdk/page_reading.rs` writes the
-member, and `page` of
-`crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs`
-calls it with a state of the closed set at each reading that gave no
-page. The reader there reads it: `failed` of
-`crates/kestrike-tools/src/tools/measure_raw_pair/raw.rs` refuses a
-state outside the closed set, and a failed page line with a state in a
-file that holds one with none.
+The row of `crates/kestrike-tools/src/tools/measure_raw_pair/command.rs`
+in `verification/measurement/targets/workload-io2-served.json` moves
+with the command.
 
 Limits: the cases of the tools crate hold the mark on each printed line,
 the record and the comparison's refusal on made files. No stored samples
