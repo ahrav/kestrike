@@ -593,16 +593,19 @@ and, where the last open names no owner file, a record of an earlier start. chec
 or cold open with no pattern record, which it reads ahead of the end record; a check that is given the takeover
 boundary holds the peer's ledger to the cell's seed and key count and judges a successor ahead of that cell's
 own fill, with no pattern record and no ledger. The check of the gated cases, gated::commands::check, judges
-one more cycle with no pattern record: a cycle whose first start was held at activation-write or
-root-slot-write, a write the open issues, so that the start left no open record. It judges that cycle under
-no event, where the cycle's cell-writes and cell-trip state the hold for the cycle's first tenure, that start
-left no open record and the ledger holds no row, as hardware_tests/gated/guide.md states. It reads the ledger
-there with no write, and a ledger that ends in an unterminated row exits 2 with its bytes as they stood. The
-steps of such a cycle send no fill behind its second open, and check does not show that none was sent: it
+one more cycle with no pattern record: a cycle whose first entered tenure was held at activation-write or
+root-slot-write, a write the open issues, so that its start left no open record. It judges that cycle under
+no event, where the cycle's cell-writes and cell-trip state the hold for that tenure in the state directory
+that the check holds, that start left no open record, the judged start left no endings record and the ledger
+holds no row, as hardware_tests/gated/guide.md states. It reads the ledger there once, under its lock and
+with no write: a ledger that ends in an unterminated row exits 2 with its bytes as they stood, and so does a
+pattern record that stands once the check holds that lock. The
+steps of such a cycle send no fill behind the judged open, and check does not show that none was sent: it
 sends no fill, writes no pattern record and credits no act under rule 1, so that a hit of any key reads
 check:1. It prints RESULT and CLOCK where it completes its admission, its judgment and its publication; behind
-a warm open whose load omitted entries under a trusted reading it exits 1 with no verdict. Every other such
-cycle, and each of them at the case cell::commands::check, exits 2. fill and check exit 2 too where the
+a warm open whose load omitted entries under a trusted reading it exits 1 with no verdict. Every other cycle
+with no pattern record that no takeover boundary judges, and each of them at the case cell::commands::check,
+exits 2. fill and check exit 2 too where the
 pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count.
 stop exits 0 in three cases, each with the device released before the limit:
 stop ended the unit now and the last start's end record reads status 0; it found no unit and that end record
