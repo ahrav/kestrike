@@ -526,6 +526,35 @@
 //!   exact at each place of the walk it stands at, a place of before the
 //!   change among them, and every other ending, and other bytes, fail the
 //!   step.
+//!   An object of the fill set stands ahead of a change where a `fill` of
+//!   this start published it ahead of the latest change the start saw.
+//!   One that a `fill` put from that change on is an object put from the
+//!   change on, and one that no `fill` of this start published passes no
+//!   miss.
+//!   For a fill object that the start put ahead of the put that shows the
+//!   change, under that put's tenure or a later one, both owners read,
+//!   the ground above, that a cold owner holds nothing an earlier tenure
+//!   held, does not fit, since the owner that holds the shard took the
+//!   object: its miss passes the step all the same, and
+//!   the status names the object, so that `check requests` refuses it
+//!   (`a_fill_at_the_new_owner_ahead_of_the_put_that_shows_the_change_passes_the_word_and_is_named_for_the_check`,
+//!   a case of the library's `native::hosted::words`).
+//!   Four limits, each where the order of the steps decides alone. A
+//!   `fill` at the new owner ahead of the put that shows the change is
+//!   not named in the status for an object whose session its one attempt
+//!   did not read, so the check passes a miss of that object as well
+//!   (`an_owner_that_was_not_read_decides_nothing_and_the_order_of_the_steps_does`).
+//!   An object whose owner was not read may miss where it was put ahead
+//!   of the latest change the start saw, and may not where it was put
+//!   from that change on.
+//!   The start keeps the fill sets of eight seeds: once a ninth seed was
+//!   filled, a `get` of a seed that is not among the kept ones passes a
+//!   miss of each of its four objects behind a change, as before the
+//!   start kept any, a seed that the start never filled among them
+//!   (`a_get_of_a_seed_the_start_never_filled_passes_no_miss_while_each_seed_it_filled_is_kept`).
+//!   And behind a change that a put with no session read shows, at
+//!   another endpoint, a fill ahead of that put may miss
+//!   (`a_put_at_another_endpoint_is_kept_as_an_owner_change_whatever_was_read_of_its_session`).
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -551,7 +580,14 @@
 //!   as a session is where the two reads differ; and `first_hit_us`, the
 //!   microseconds from the service's taking of a `put` word that met an
 //!   owner change to the end of the first `Complete` get of the `get` step
-//!   behind it, which the next `put` clears. It makes no
+//!   behind it, which the next `put` clears. Where the start saw an owner
+//!   change, it prints `fill_exact` as well for the set of its latest
+//!   `fill`: the names, in the set's order and a comma apart, as
+//!   `fill_exact=1.7,3.7`, of each object whose miss the word `get`
+//!   refuses, and beside them of each that a `fill` put ahead of the put
+//!   that shows the change under that put's tenure or a later one, both
+//!   owners read. A status with no such object prints no such pair, and
+//!   every other status is the one it was before that fact. It makes no
 //!   request of the handle.
 //! - `loaded-stop` stops the start with requests in flight. It publishes
 //!   the fill set's third object and waits for it, submits a put of the
@@ -654,7 +690,16 @@
 //! generation first and then epoch. Of the gets they ask what a cold
 //! owner gives: the last put's object `Complete` with its digest at each
 //! place it stands in the get fact, and each
-//! other object so or `Missing`. So under an event arm `ok` is true only
+//! other object so or `Missing`. NOT KEPT for an object put behind the
+//! change that is not the last put's, and for one that nobody put: an
+//! object of the fill set
+//! that the status names in `fill_exact` is asked as the last put's
+//! object is, `Complete` with its digest, and its `Missing` fails with
+//! `check:get`. A
+//! status that states no `fill_exact` is read as before that fact was. One
+//! whose `fill_exact` has another form than names of the fill set, in the
+//! set's order and each once, passes no `Missing` of a fill object and
+//! fails for nothing else. So under an event arm `ok` is true only
 //! where the start's last put was published by the owner the arm names,
 //! under a tenure above that of the put before it, and a get returned
 //! that put's bytes. The check reads the client's facts alone: what the

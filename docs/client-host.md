@@ -77,7 +77,15 @@ call and `NotStarted` where none was; a request whose deadline comes first
 ends `Expired`. None is sent to the other owner, and an object that owner
 does not hold reads `Missing`; the program's word `put` submits the same
 object again as a new write, which goes to the owner that then holds the
-route. Such a unit needs of each owner's host what a
+route. The program's word `get` and its `check requests` under `restart` or
+`takeover` take such a miss of an object of the fill set as that owner's
+own where a `fill` of the start published the object ahead of the latest
+change of owner that the start saw. A miss of an object that a `fill` put
+from that change on fails both, and the check fails one of an object that a `fill`
+put ahead of the put that shows the change, where both owners were read and
+the object's tenure is not earlier than that put's
+([the hosted client's guide](agents/hosted-client.md)).
+Such a unit needs of each owner's host what a
 unit of one owner needs of its one: a next hop for each owner's address in
 the mappings, which the bind writes from its own `--peer` words, so the bind
 ahead of the start names both addresses; the client's own address on a
