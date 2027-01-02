@@ -3877,16 +3877,16 @@ fn entry_stands(state: &crate::bind::HeldDirectory, name: &str) -> Result<bool, 
 }
 
 /// The host key of the directory `state`, which the owner lock holds: the 32 bytes of its `host.key`, a private
-/// regular file of `owner`, read through that directory.
+/// regular file of `owner`, read through that directory. The rule for a private file is the owner lock's own,
+/// through its reader for tests (`bind::private_read`), which takes the entry by the name that is anchored at
+/// the held directory.
 ///
 /// # Errors
 ///
 /// In words: an entry that is no such file of 32 bytes, a link among them.
 #[cfg(test)]
 fn host_key(state: &crate::bind::HeldDirectory, owner: u32) -> Result<[u8; 32], String> {
-    use std::os::unix::fs::MetadataExt;
-    let private = |meta: &std::fs::Metadata| meta.mode() & 0o777 == 0o600 && meta.uid() == owner;
-    Mappings::read_bytes_in(state, OsStr::new("host.key"), 32, private)
+    crate::bind::private_read(&state.anchored().join("host.key"), 32, owner)
         .ok()
         .and_then(|key| key.try_into().ok())
         .ok_or_else(|| {

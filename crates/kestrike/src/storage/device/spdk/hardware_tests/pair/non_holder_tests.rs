@@ -23,7 +23,7 @@ use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::fence_premise::start_behind;
 use super::super::{
-    PATIENCE, entry_stands, held_to_entry, locked_as_read, masks, recorded, recorded_as,
+    PATIENCE, entry_stands, held_to_entry, host_key, locked_as_read, masks, recorded, recorded_as,
     recorded_by,
 };
 use super::found::Found;
@@ -1156,42 +1156,80 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
 }
 
 /// An entry whose lookup fails reads neither as standing nor as absent. The fixture's `assignment` stands and
-/// a name the directory does not hold is absent; the lookup of a name longer than a file system takes fails as
-/// the lookup of no absent entry does, and the answer is the failure in words. A check that took each failed
-/// lookup for an absent entry would answer that nothing stands there.
+/// a name the directory does not hold is absent. The case then fails the lookup of `assignment` itself, at its
+/// read of the entry that it opened, by the error of a refused permission, which is no absence: the answer is the
+/// failure in words. With the read let through again the entry stands as before. A check that took each failed
+/// lookup for an absent entry would answer that nothing stands there, and one that took it for an entry that
+/// `assignment` stands.
 #[test]
 fn an_entry_whose_lookup_fails_reads_neither_as_standing_nor_as_absent() {
+    use crate::bind::{Opened, STAND_IN_READ};
     let setup = Setup::new();
     let held = setup.lock.directory();
     assert_eq!(entry_stands(held, "assignment"), Ok(true));
     assert_eq!(entry_stands(held, "absent"), Ok(false));
-    let long = "n".repeat(256);
-    let failed = entry_stands(held, &long).expect_err("a lookup of a name of 256 bytes");
-    let words = format!("the state directory's entry `{long}` cannot be inspected: ");
-    assert!(failed.starts_with(&words), "{failed}");
+    STAND_IN_READ.set(Some(Box::new(|operation, opened| {
+        let named = matches!(opened, Opened::Named(name) if *name == OsStr::new("assignment"));
+        (operation == "fstat" && named).then_some(libc::EACCES)
+    })));
+    let failed = entry_stands(held, "assignment");
+    STAND_IN_READ.set(None);
+    let refused = std::io::Error::from_raw_os_error(libc::EACCES);
+    let words = format!("the state directory's entry `assignment` cannot be inspected: {refused}");
+    assert_eq!(failed, Err(words));
+    assert_eq!(
+        entry_stands(held, "assignment"),
+        Ok(true),
+        "premise: the entry stood throughout, and the lookup alone failed"
+    );
 }
 
+/// What a stand-in directory holds under the name `stand-in`, and no other directory of a case.
+const STAND_IN: &str = "the stand-in at the name that the lock saved";
+
 /// Moves the directory at `named`, the name an owner lock saved for its state directory, aside beside it, and
-/// lays an empty directory of mode 0700 at that name.
+/// lays a directory of mode 0700 at that name, which holds its mark `stand-in` and nothing else.
 fn moved_aside(named: &Path) {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::rename(named, named.with_extension("aside")).unwrap();
     let mut stand_in = std::fs::DirBuilder::new();
     stand_in.mode(0o700).create(named).unwrap();
+    std::fs::write(named.join("stand-in"), STAND_IN).unwrap();
 }
 
-/// The names of the entries of the directory at `path`.
-fn names(path: &Path) -> Vec<std::ffi::OsString> {
+/// What the directory at `path` holds: the names of its entries in their order, and the text of its entry
+/// `stand-in` where it has one. A case reads the mark back at its end, so what it says of the stand-in it says
+/// of the directory that stood at the saved name throughout, which nothing emptied, replaced or wrote into.
+fn holds(path: &Path) -> (Vec<std::ffi::OsString>, Option<String>) {
     let listed = std::fs::read_dir(path).unwrap();
-    listed.map(|entry| entry.unwrap().file_name()).collect()
+    let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    (names, std::fs::read_to_string(path.join("stand-in")).ok())
+}
+
+/// What [`holds`] reads of a stand-in that stands as [`moved_aside`] laid it, with the entries `beside` its
+/// mark.
+fn stand_in_with(beside: &[&str]) -> (Vec<std::ffi::OsString>, Option<String>) {
+    let mut names: Vec<_> = beside.iter().map(std::ffi::OsString::from).collect();
+    names.push("stand-in".into());
+    names.sort();
+    (names, Some(STAND_IN.to_owned()))
+}
+
+/// The words of a caught panic, an owned text or a literal, and none where it carried neither.
+fn words_of(failed: Box<dyn std::any::Any + Send>) -> Option<String> {
+    let owned = failed.downcast::<String>().map(|words| *words);
+    let words = owned.or_else(|failed| failed.downcast::<&str>().map(|words| (*words).to_owned()));
+    words.ok()
 }
 
 /// The records' step looks into the directory that its lock holds. A run as entry 0 stands over a directory with
 /// no local record and the fixture's assignment, which is entry 1's. Behind the step's read of the local record
-/// the directory is moved aside, and an empty directory stands at the name the lock saved. The step finds the
-/// assignment in the held directory and turns the start down with no connection, in the words of the lock's
-/// own check, which finds the held directory at its name no more. A step that looked the saved name up would
-/// read the stand-in, find no assignment and no host key there, and connect.
+/// the directory is moved aside, and a stand-in stands at the name the lock saved, with its mark alone. The step
+/// finds the assignment in the held directory and turns the start down with no connection, in the words of the
+/// lock's own check, which finds the held directory at its name no more, and the stand-in stands as it was laid.
+/// A step that looked the saved name up would read the stand-in, find no assignment and no host key there, and
+/// connect.
 #[test]
 fn the_records_step_finds_an_assignment_in_the_held_directory_behind_a_move_of_its_name() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1219,20 +1257,77 @@ fn the_records_step_finds_an_assignment_in_the_held_directory_behind_a_move_of_i
     );
     let unverified = "the state directory's assignment does not verify: StateDirectory";
     assert_eq!(
-        (ended, asked.get(), names(&named)),
-        (Some(Err(unverified.to_owned())), 0, Vec::new()),
-        "the step's end, its metadata connections, and the entries of the directory at the saved name"
+        (ended, asked.get(), holds(&named)),
+        (Some(Err(unverified.to_owned())), 0, stand_in_with(&[])),
+        "the step's end, its metadata connections, and what the directory at the saved name holds"
     );
+}
+
+/// The records' step holds a host key that stands alone to the directory that its lock holds. The held directory
+/// holds no local record, no assignment, and a `host.key` of 31 bytes. Behind the step's read of the local
+/// record the directory is moved aside, and a stand-in stands at the name the lock saved: in the first row with
+/// its mark alone, in the second with a private key of 32 bytes beside it. In both rows the step refuses the
+/// key of the held directory, with no connection made, and the stand-in stands as it was laid. A step that looked
+/// the saved name up for a key finds none in the first row, and one that read the key by the saved name reads a
+/// good one in the second: each goes on and connects.
+#[test]
+fn the_records_step_refuses_a_bad_host_key_in_the_held_directory_behind_a_move_of_its_name() {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for keyed in [false, true] {
+        let mut setup = Setup::new();
+        let host = setup.host().clone();
+        let named = setup.lock.state_dir().to_path_buf();
+        for name in ["authority", "assignment"] {
+            std::fs::remove_file(named.join(name)).unwrap();
+        }
+        std::fs::write(named.join("host.key"), [7u8; 31]).unwrap();
+        let (asked, moved) = (Cell::new(0), Cell::new(false));
+        let local = |lock: &OwnerLock| {
+            let read = lock.local();
+            if !moved.replace(true) {
+                moved_aside(lock.state_dir());
+                if keyed {
+                    let mut private = std::fs::OpenOptions::new();
+                    private.write(true).create_new(true).mode(0o600);
+                    let mut key = private.open(lock.state_dir().join("host.key")).unwrap();
+                    std::io::Write::write_all(&mut key, &[7u8; 32]).unwrap();
+                }
+            }
+            read
+        };
+        let connect = || {
+            asked.set(asked.get() + 1);
+            Placement
+        };
+        let step = || recorded_by(&mut setup.lock, &host, 0, connect, local);
+        let ended = catch_unwind(AssertUnwindSafe(step)).ok();
+        assert!(
+            moved.get(),
+            "premise: the step read the local record, and the directory moved behind that read"
+        );
+        let refused = "the state directory's host key is no private file of 32 bytes of this user";
+        let beside: &[&str] = if keyed { &["host.key"] } else { &[] };
+        assert_eq!(
+            (ended, asked.get(), holds(&named)),
+            (Some(Err(refused.to_owned())), 0, stand_in_with(beside)),
+            "a stand-in with a key of its own, {keyed}: the step's end, its metadata connections, and what \
+             the directory at the saved name holds"
+        );
+    }
 }
 
 /// The records helper lays its records in the directory that its lock holds. The directory holds no local
 /// record, no assignment and no host key. Behind the helper's check of the directory and ahead of its first
-/// creation the directory is moved aside, and an empty directory stands at the name the lock saved. The helper
-/// creates the host key and the assignment in the held directory, and the stand-in stays empty; the fresh path
-/// then refuses a directory that its name reaches no more, and the helper panics there. A helper that created
-/// by the saved name would write the key and the assignment into the stand-in.
+/// creation the directory is moved aside, and a stand-in stands at the name the lock saved, with its mark alone.
+/// The helper creates the host key and the assignment in the held directory: the case reads the key back through
+/// that directory as a private file of 32 bytes, and the assignment as one that verifies under that key and
+/// carries the key incarnation of entry 1. The stand-in stands as it was laid. The fresh path then refuses a
+/// directory that its name reaches no more, and the helper panics there in the words of that one refusal. A
+/// helper that created by the saved name would write the key and the assignment into the stand-in.
 #[test]
 fn the_records_helper_lays_its_records_in_the_held_directory_behind_a_move_of_its_name() {
+    use crate::failover::assignment::{ASSIGNMENT_BYTES, verify};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let mut setup = Setup::new();
     let host = setup.host().clone();
@@ -1246,17 +1341,26 @@ fn the_records_helper_lays_its_records_in_the_held_directory_behind_a_move_of_it
     let ended = catch_unwind(AssertUnwindSafe(helper));
     drop(moved);
     let held = setup.lock.directory();
-    let laid = |name: &str| held.link_metadata(OsStr::new(name)).is_ok();
+    let owner = crate::bind::fixture::euid();
+    let key = host_key(held, owner);
+    let incarnation = key.as_ref().ok().and_then(|key| {
+        let assignment = held.anchored().join("assignment");
+        let signed = crate::bind::private_read(&assignment, ASSIGNMENT_BYTES, owner).ok()?;
+        let verified = verify(&signed, key).ok()?;
+        Some(verified.fields().incarnation.get())
+    });
+    let refused =
+        "the state directory's assignment is of this attach entry: Admission(StateDirectory)";
     assert_eq!(
         (
-            names(&named),
-            laid("host.key"),
-            laid("assignment"),
-            ended.is_err(),
+            holds(&named),
+            key.is_ok(),
+            incarnation,
+            ended.err().and_then(words_of),
         ),
-        (Vec::new(), true, true, true),
-        "the entries of the directory at the saved name, the key and the assignment in the held directory, \
-         and the helper's end at the fresh path"
+        (stand_in_with(&[]), true, Some(2), Some(refused.to_owned())),
+        "what the directory at the saved name holds, the key and the key incarnation of the assignment as \
+         read back through the held directory, and the words of the helper's end at the fresh path"
     );
 }
 
