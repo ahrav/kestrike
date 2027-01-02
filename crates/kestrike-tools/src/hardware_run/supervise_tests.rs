@@ -2954,13 +2954,14 @@ fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_th
     assert!(search.holds(&ready), "the file's line is the readiness");
 }
 
-/// The search's place in a readiness file is a place in the file that a look opened, whatever
-/// stands at the path behind that look. A turn finds the file the case made, with no byte in
-/// it. The path is then given another file, which holds the line `READY`, and the next turn
-/// finds no readiness: it reads the case's file, and not the path, and it reads no stream, where
-/// [`FORWARDED`] stands throughout. The case then appends `READY` to the file it made, through
-/// the descriptor it holds, and the turn behind that finds the readiness. A search that reads
-/// the path anew at each turn notes the other file's line and never reads the case's. The case
+/// The search reads the file that a look showed, and no other file that stands at its path. A
+/// turn finds the file the case made, with no byte in it. The case's file is then moved
+/// aside, where it stays alive under another name, and the path is given another file, which
+/// holds the line `READY`: the next turn finds no readiness, since the file it opens is not
+/// the one the look showed, and it reads no stream, where [`FORWARDED`] stands throughout. The
+/// case appends `READY` to its own file, off the path, and no turn reads it there. Back at its
+/// path the file is read on from the search's place, and that turn finds the readiness. A
+/// search that reads whatever file stands at the path notes the other file's line. The case
 /// reaches the module's private `Search`.
 #[test]
 fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_is_read_on() {
@@ -2982,7 +2983,8 @@ fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_
         !search.holds(&ready),
         "a file with no line is the readiness"
     );
-    let other = place.scratch.0.join("other");
+    let (aside, other) = (place.scratch.0.join("aside"), place.scratch.0.join("other"));
+    fs::rename(place.ready(), &aside).expect("the case's file moves aside");
     fs::write(&other, "READY\n").expect("the other file is written");
     fs::rename(&other, place.ready()).expect("the other file takes the path");
     assert!(
@@ -2990,6 +2992,11 @@ fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_
         "a file put at the path behind the look is read, or a stream is"
     );
     wrote(&made, "READY\n");
+    assert!(
+        !search.holds(&ready),
+        "the case's file is read while another file stands at its path"
+    );
+    fs::rename(&aside, place.ready()).expect("the case's file takes its path again");
     assert!(
         search.holds(&ready),
         "the line the case appended to its file is the readiness"
@@ -3401,26 +3408,114 @@ fn the_last_free_descriptor_alone() {
         "the search keeps the file behind the turn that found its line: {behind:?}"
     );
 }
+const ONE_SLOT: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ONE_SLOT";
+const TWO_SLOTS: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_TWO_SLOTS";
 
-/// The look's open of a case's readiness file holds the rule of an open of a run's file that
-/// does not wait: beside a FIFO with no other end it returns and holds no file, a directory
-/// gives no file, and a regular file is held. The case reaches the module's private `Search`.
+/// A readiness file that holds no line costs the look for survivors no descriptor. The case
+/// runs alone in a child of the test executable, which takes the claim of its start, since it
+/// fills its process's descriptor table. That child reaches `Hooked`, the crate's clock of a
+/// lane's cases.
 #[test]
-fn the_readiness_file_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
-    crate::hardware_host::within::waits_for_no_end("the readiness search's look", |path| {
-        let environ = Environ::new();
-        let start = Start {
-            argv: &[],
-            environ: &environ,
-            cwd: None,
-            stdout: path,
-            stderr: path,
-            ready: path,
-        };
-        let mut search = super::Search::of(&start);
-        search.looked();
-        search.file.is_some()
+fn an_empty_readiness_file_leaves_the_exit_its_descriptor() {
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
+        module_path!(),
+        "an_empty_readiness_file_and_one_free_descriptor_alone",
+        ONE_SLOT,
+    );
+}
+
+/// A readiness file that holds no line costs the relay of an observation no descriptor. The
+/// case runs alone in a child of the test executable, which takes the claim of its start,
+/// since it fills its process's descriptor table. That child reaches `Hooked`, the crate's
+/// clock of a lane's cases.
+#[test]
+fn an_empty_readiness_file_leaves_the_relay_its_descriptors() {
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
+        module_path!(),
+        "an_empty_readiness_file_and_two_free_descriptors_alone",
+        TWO_SLOTS,
+    );
+}
+
+/// What the watch returns, and the names of the observations in the entry, for a role that
+/// prints one observation and exits, with `free` free slots in the process's descriptor table.
+/// Behind the role's exit and ahead of the lane's first turn the case's hand makes the
+/// readiness file, with no byte in it, and fills the table but for those slots. The table is
+/// given free again behind the watch.
+fn exited_with_free_descriptors(free: usize) -> (Result<Ended, String>, Vec<Value>) {
+    let place = Place::new("run-ready-free-slots");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "observe-out-exit");
+    let held = std::cell::RefCell::new(Vec::new());
+    let mut clocks = exited_first(&place);
+    let exited = std::mem::replace(&mut clocks.on_read, Box::new(|_| {}));
+    let (made, slots) = (&place, &held);
+    clocks.on_read = Box::new(move |at| {
+        exited(at);
+        if at == 0 {
+            fs::write(made.ready(), "").expect("the case's file is made");
+            let mut files = table_filled();
+            files.truncate(files.len() - free);
+            slots.replace(files);
+        }
     });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let supervised = lane.supervise(&case("60"), &mut entry, &run.start(&place));
+    held.borrow_mut().clear();
+    let mut reaped = match supervised {
+        Ok(supervised) => Reaped::new(supervised),
+        Err(error) => panic!("the case starts: {error}"),
+    };
+    let watched = reaped.0.ended().map(Clone::clone);
+    let watched = watched.map_err(ToString::to_string);
+    if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
+        panic!("the ending step reaps the case: {error}");
+    }
+    (watched, observed_names(&entry))
+}
+
+/// With one free descriptor the read behind the exit looks at the empty file, which gives no
+/// line, and looks for survivors with that one slot: the watch returns the exit. A search that
+/// holds the file it found between two looks leaves the survivors' look no descriptor, and the
+/// watch returns its error. The observation is not asked for here: its append holds the log
+/// and reads the host's name beside it, so it takes two descriptors with or without a file.
+#[test]
+fn an_empty_readiness_file_and_one_free_descriptor_alone() {
+    if started_again(ONE_SLOT).is_none() {
+        return;
+    }
+    let (watched, _) = exited_with_free_descriptors(1);
+    let exit = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(watched, Ok(exit), "what the watch returns");
+}
+
+/// With two free descriptors, which the append of an observation takes, the read behind the
+/// exit also relays the role's observation: it stands in the entry, and the watch returns the
+/// exit. A search that holds the file it found between two looks leaves the append one
+/// descriptor, and the observation is not relayed.
+#[test]
+fn an_empty_readiness_file_and_two_free_descriptors_alone() {
+    if started_again(TWO_SLOTS).is_none() {
+        return;
+    }
+    let exit = Ended::Exited {
+        status: 0,
+        descendants: false,
+    };
+    assert_eq!(
+        exited_with_free_descriptors(2),
+        (Ok(exit), vec![string("one")]),
+        "(what the watch returns, the observations relayed)"
+    );
 }
 
 /// A relative path of the case's readiness file is refused ahead of the start. The case would
@@ -3665,6 +3760,14 @@ fn three_turns(
     (found, sought.holds(&ready))
 }
 
+/// The readiness file at `path`, which stands, as the search reads it: by its path and the
+/// device and inode that a look shows there.
+fn lines(path: &Path) -> super::Stream {
+    use std::os::unix::fs::MetadataExt;
+    let entry = fs::symlink_metadata(path).expect("the file stands");
+    super::Stream::Lines(path.to_owned(), (entry.dev(), entry.ino()))
+}
+
 /// A readiness file is read within the budget of a transcript, as a stream is. A file one byte
 /// past the budget gives the search nothing, also of the line `READY` that stands whole within
 /// the budget, right behind the first turn's bytes, and it is searched no more: the file's last
@@ -3680,9 +3783,8 @@ fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read
     let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
     let turns = |name: &str, length: u64, written: &[(u64, &[u8])]| {
         let file = place.scratch.0.join(name);
-        let held = File::create_new(&file).and_then(|_| File::open(&file));
-        let held = super::Stream::Lines(held.expect("the file is made and opened"));
-        three_turns(super::Sought::of(held), &file, length, written)
+        File::create_new(&file).expect("the file is made");
+        three_turns(super::Sought::of(lines(&file)), &file, length, written)
     };
     assert_eq!(
         turns("past", budget + 1, &[(25, b"READY\n"), (budget, b"\n")]),
@@ -3708,8 +3810,7 @@ fn a_line_with_no_line_feed_leaves_the_search_its_first_bytes_in_room_of_their_o
     let file = place.scratch.0.join("unended");
     crate::hit_gate::test_support::fitting(&file, 1 << 16);
     fs::write(&file, vec![b'x'; 1 << 16]).expect("the line is written");
-    let held = File::open(&file).expect("the file opens");
-    let mut sought = super::Sought::of(super::Stream::Lines(held));
+    let mut sought = super::Sought::of(lines(&file));
     assert!(
         !sought.holds(&Text::from("READY")),
         "a line with no line feed is noted"

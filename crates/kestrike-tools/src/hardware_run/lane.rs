@@ -13,6 +13,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -644,13 +645,27 @@ pub(super) fn past(stream: &Path, offset: u64, most: u64) -> Option<Vec<u8>> {
 }
 
 /// The bytes of the open `file` from `offset` on, at most `most` of them, or none where its
-/// seek or its read fails. [`past`] reads the file it opened through it, and the readiness
-/// search reads a case's readiness file through it, by the descriptor the search holds.
-pub(super) fn past_in(mut file: &File, offset: u64, most: u64) -> Option<Vec<u8>> {
+/// seek or its read fails. [`past`] and [`past_of`] read the file they opened through it.
+fn past_in(mut file: &File, offset: u64, most: u64) -> Option<Vec<u8>> {
     file.seek(SeekFrom::Start(offset)).ok()?;
     let mut data = Vec::new();
     file.take(most).read_to_end(&mut data).ok()?;
     Some(data)
+}
+
+/// [`past`] of the file at `path`, only where the file that it opened has the device and inode
+/// `pair`. The pair is read from the open descriptor and not from the path, so the bytes are
+/// those of the compared file; another file at the path gives none. The readiness search reads
+/// a case's readiness file through it and holds no descriptor behind the call.
+pub(super) fn past_of(path: &Path, pair: (u64, u64), offset: u64, most: u64) -> Option<Vec<u8>> {
+    let Ok(Opened::File(file)) = open_regular(path) else {
+        return None;
+    };
+    let status = file.metadata().ok()?;
+    if (status.dev(), status.ino()) != pair {
+        return None;
+    }
+    past_in(&file, offset, most)
 }
 
 /// The text of a case's transcript at `path` for a read during the case, by the host module's

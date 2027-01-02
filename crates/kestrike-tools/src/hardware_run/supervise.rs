@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::MetadataExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure, past, past_in, recorded, transcript};
+use super::lane::{Case, Error, Lane, failure, past, past_of, recorded, transcript};
 use crate::environ::Environ;
 use crate::hardware_host::{
     Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, send, unmark_sentinel,
@@ -855,9 +855,10 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
     relayed
 }
 
-/// The readiness search of one case: the case's readiness file, held open with the search's
-/// place in it from the first look that opens a regular file at its path; the search's place in
-/// each of the case's streams; and whether a look has shown an entry at the file's path.
+/// The readiness search of one case: the search of the case's readiness file, by the file's
+/// device and inode and the search's place in it, from the first look that shows a regular
+/// file at its path; the search's place in each of the case's streams; and whether a look has
+/// shown an entry at the file's path.
 ///
 /// A case's streams also carry lines that the case forwards or quotes from the programs it
 /// starts, and such a line can hold the role's readiness string ahead of the case's readiness.
@@ -890,10 +891,16 @@ impl Search {
     /// behind the first look and then forwarded a line had its file ahead of the line, so the
     /// file rules, and the second look finds the file of every such case that has not removed
     /// it. From the first look that finds an entry, the streams count for nothing, also where
-    /// the entry is gone again. From the first look that holds a regular file, that turn and
-    /// each later one search the file the look opened, through its descriptor, and no turn
-    /// looks at the path again: what stands at the path behind that look, another file or a
-    /// link among them, is not read, and the file is read on where its entry is gone.
+    /// the entry is gone again. From the first look that shows a regular file, that turn and
+    /// each later one read that file, and no turn looks at the path again. Each read opens the
+    /// path for the turn, takes the file only where the file it opened has the device and
+    /// inode that the look showed, and closes it ahead of the turn's answer. So another file
+    /// put at the path is not read, a file whose entry is gone is read no more while its latch
+    /// stands, and the search holds no descriptor between two looks: the append of the role's
+    /// event, the relay and the looks for a dump and for survivors, which follow it in a turn,
+    /// have every descriptor that the process has free. A file that was removed gives its
+    /// inode's number free, and a later file at the path that gets the number is read from the
+    /// place the search kept; a case does not remove its file.
     ///
     /// A look shows an entry or it does not, and a look that fails, by whatever error, shows
     /// none, as a missing entry does. So a case that makes no file is read on every turn from
@@ -903,11 +910,6 @@ impl Search {
     /// failed over a standing file from one over no file. A string that a turn so counted
     /// stays counted where a later look shows the file: that case is read as one whose file no
     /// look ever saw.
-    ///
-    /// The turn that finds the file's line gives the held descriptor back ahead of its answer.
-    /// The append of the role's event follows that answer and opens the observer's log, and
-    /// with one free descriptor in the process's table the held file would leave that open
-    /// none. A search asked again behind that turn opens the file anew.
     fn holds(&mut self, ready: &Text) -> bool {
         self.holds_with(ready, || {})
     }
@@ -924,39 +926,25 @@ impl Search {
                 return true;
             }
         }
-        let found = self.file.as_mut().is_some_and(|file| file.holds(ready));
-        if found {
-            self.file = None;
-        }
-        found
+        self.file.as_mut().is_some_and(|file| file.holds(ready))
     }
 
     /// Whether a look has shown an entry at the path of the readiness file, behind one look
-    /// more where the search holds no file. The look asks in two steps. A status call of the
-    /// entry itself, which follows no link and takes no descriptor, says whether an entry
-    /// stands, and it alone sets the latch: an entry of any kind latches, a link, a directory
-    /// and a FIFO among them. A call that fails shows no entry, whatever its error: a missing
-    /// entry, a directory on the way that cannot be searched and the kernel's want of memory
-    /// read alike, and none of them latches. Only where the call shows a
-    /// regular file does the look open the entry, for reading: `O_NOFOLLOW` refuses a link put
-    /// there since, `O_NONBLOCK` waits for no writer of a FIFO, and `O_NOCTTY` leaves the
-    /// process's controlling terminal as it is. Where the descriptor's own status names a
-    /// regular file the look holds it, so the kind is read from the file that the turns then
-    /// read. An open that fails, as one does while the process has no free descriptor, holds
-    /// nothing and leaves the latch as the status call set it, and the next turn looks again.
+    /// more where no look has shown a regular file there. The look is a status call of the
+    /// entry itself, which follows no link and takes no descriptor, and it alone sets the
+    /// latch: an entry of any kind latches, a link, a directory and a FIFO among them. A call
+    /// that fails shows no entry, whatever its error: a missing entry, a directory on the way
+    /// that cannot be searched and the kernel's want of memory read alike, and none of them
+    /// latches. Where the call shows a regular file the look keeps the file's device and
+    /// inode, and the turns read that file from then on; the look opens nothing.
     fn looked(&mut self) -> bool {
         if self.file.is_none()
             && let Ok(entry) = fs::symlink_metadata(&self.path)
         {
             self.made = true;
             if entry.is_file() {
-                let opened = File::options()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-                    .open(&self.path);
-                let regular = |file: &File| file.metadata().is_ok_and(|entry| entry.is_file());
-                let file = opened.ok().filter(regular);
-                self.file = file.map(Stream::Lines).map(Sought::of);
+                let file = Stream::Lines(self.path.clone(), (entry.dev(), entry.ino()));
+                self.file = Some(Sought::of(file));
             }
         }
         self.made
@@ -975,11 +963,12 @@ struct Sought {
 }
 
 /// What a [`Sought`] reads: a stream of the case, by its path, which each turn opens anew
-/// through [`past`], or the case's readiness file, by the descriptor that [`Search::looked`]
-/// opened, where the string counts only where it opens a whole line.
+/// through [`past`], or the case's readiness file, by its path and the device and inode that
+/// [`Search::looked`] showed, which each turn opens anew through [`past_of`] and where the
+/// string counts only where it opens a whole line.
 enum Stream {
     Path(PathBuf),
-    Lines(File),
+    Lines(PathBuf, (u64, u64)),
 }
 
 impl Sought {
@@ -1024,9 +1013,10 @@ impl Sought {
     /// The turn keeps that line's first bytes, twice the string's length as of a stream, as a
     /// copy of that length, and the turn that reads its line feed judges the line by them, so
     /// the search's memory does not follow a line's length either. A string that holds a line
-    /// feed ahead of its last byte opens no line. The file is read through [`past_in`], by the
-    /// descriptor that the search holds, so the place is a place in that file whatever stands
-    /// at its path. The place and the budget hold as in a stream: a file that is cut and
+    /// feed ahead of its last byte opens no line. The file is read through [`past_of`], which
+    /// opens the path for the turn and gives the bytes only of the file that has the kept
+    /// device and inode, so the place is a place in that file and in no other that stands at
+    /// its path. The place and the budget hold as in a stream: a file that is cut and
     /// written again is not read from its first byte, so a case appends its lines, and a file
     /// past the budget gives nothing.
     fn holds(&mut self, ready: &Text) -> bool {
@@ -1037,7 +1027,7 @@ impl Sought {
         let most = (budget - self.offset).saturating_add(1);
         let fresh = match &self.stream {
             Stream::Path(stream) => past(stream, self.offset, most),
-            Stream::Lines(file) => past_in(file, self.offset, most),
+            Stream::Lines(file, pair) => past_of(file, *pair, self.offset, most),
         };
         let fresh = fresh.unwrap_or_default();
         if fresh.is_empty() {
@@ -1052,7 +1042,7 @@ impl Sought {
         let mut window = std::mem::take(&mut self.tail);
         window.extend_from_slice(&fresh);
         let kept = ready.as_bytes().len().saturating_mul(2);
-        if let Stream::Lines(_) = self.stream {
+        if let Stream::Lines(..) = self.stream {
             let whole = window.iter().rposition(|&byte| byte == b'\n');
             let (lines, unended) = window.split_at(whole.map_or(0, |last| last + 1));
             self.tail = unended[..unended.len().min(kept)].to_vec();
