@@ -276,7 +276,8 @@ with exit 1, or removes it, before it removes the samples
 file. It removes the samples file only where no record can name it: behind the record of exit 1, written and
 synced, or behind the removal of its own record, synced as well. Behind another file at the record's name, which can
 be a copy of that record, and behind a write and a removal of the record that both failed, a failed sync among the
-causes, the removal of the samples file is skipped, and standard error says so. The record written again holds the
+causes, the removal of the samples file is skipped. Standard error says so where the merge had asked for a write of
+a record that states that file's digest, and says nothing of it elsewhere. The record written again holds the
 refusal the first one
 held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that

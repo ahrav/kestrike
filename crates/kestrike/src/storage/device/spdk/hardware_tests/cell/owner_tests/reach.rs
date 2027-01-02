@@ -1449,8 +1449,33 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
     }
 }
 
+/// Refuses a directory whose file system reads as tmpfs or ramfs.
+fn on_disk(base: &std::path::Path) -> std::io::Result<()> {
+    use std::os::fd::AsFd;
+    /// Linux defines it in `linux/magic.h`.
+    const RAMFS_MAGIC: crate::bind::local_fs::Magic = 0x8584_58f6;
+    match crate::bind::local_fs::type_of(std::fs::File::open(base)?.as_fd())? {
+        libc::TMPFS_MAGIC | RAMFS_MAGIC => Err(std::io::Error::other("on no disk")),
+        _ => Ok(()),
+    }
+}
+
 impl super::super::device_tests::BuildScratch {
-    /// The base of `new`, a directory on a disk that the crate checked from `/`. Behind the crate's scratch base stands
+    /// `chosen` returns `beside`, the directory of the test executable, where the state path's rule admits it and it
+    /// stands on a disk. It asks for `fallback` only where either check refuses it.
+    pub(crate) fn chosen(
+        beside: std::path::PathBuf,
+        fallback: impl FnOnce() -> std::path::PathBuf,
+    ) -> std::path::PathBuf {
+        let user = super::super::commands_tests::euid();
+        let admitted = crate::bind::private_state_dir(&beside, user).is_ok();
+        match admitted && on_disk(&beside).is_ok() {
+            true => beside,
+            false => fallback(),
+        }
+    }
+
+    /// The base of `new` where the executable's directory is refused, one on a disk that the crate checked from `/`. Behind the crate's scratch base stands
     /// the directory of the crate's authority cases, below the home directory or, where `HOME` is unset, the working
     /// directory.
     pub(crate) fn checked_base() -> std::path::PathBuf {
@@ -1466,19 +1491,13 @@ impl super::super::device_tests::BuildScratch {
     /// returns it where its file system reads as neither tmpfs nor ramfs. It tries no third one, and its refusal
     /// names both paths, each with its reason.
     fn based(first: std::path::PathBuf, second: &std::path::Path) -> Result<std::path::PathBuf, String> {
-        use crate::bind::{local_fs, prepare_state_dir, private_state_dir};
-        use std::os::fd::AsFd;
-        /// Linux defines it in `linux/magic.h`.
-        const RAMFS_MAGIC: local_fs::Magic = 0x8584_58f6;
+        use crate::bind::{prepare_state_dir, private_state_dir};
         let user = super::super::commands_tests::euid();
         let Err(level) = private_state_dir(&first, user) else { return Ok(first) };
         let prepared = || {
             prepare_state_dir(second, user)?;
             let base = std::fs::canonicalize(second)?;
-            match local_fs::type_of(std::fs::File::open(&base)?.as_fd())? {
-                libc::TMPFS_MAGIC | RAMFS_MAGIC => Err(std::io::Error::other("on no disk")),
-                _ => Ok(base),
-            }
+            on_disk(&base).map(|()| base)
         };
         let (first, level, tried) = (first.display(), level.display(), second.display());
         prepared().map_err(|why| format!("{first}: the state path's rule refuses {level}; {tried}: {why}"))
@@ -1491,9 +1510,10 @@ impl super::super::device_tests::BuildScratch {
     }
 }
 
-/// A root of `new` stands under a base that the state path's rule admits, and the test executable's place does not
-/// choose it. Rejects a fixture that takes the executable's directory, one that keeps a shared first base, and a
-/// refusal that leaves out a path that it tried.
+/// A root of `new` stands under a base that the state path's rule admits: the executable's directory where the rule
+/// admits it, with no other base asked, and the checked fallback where that directory is open to a group or to all.
+/// Rejects a fixture that passes over an admitted directory of the executable, one that takes a refused one, one that
+/// keeps a shared first base, and a refusal that leaves out a path that it tried.
 #[test]
 fn a_build_scratch_stands_under_a_base_that_the_rule_admits_and_a_refusal_names_both_bases() {
     use super::super::{commands_tests::euid, device_tests::BuildScratch};
@@ -1502,10 +1522,17 @@ fn a_build_scratch_stands_under_a_base_that_the_rule_admits_and_a_refusal_names_
     let own = BuildScratch::new();
     let base = own.path().parent().unwrap();
     assert_eq!(private_state_dir(base, euid()), Ok(()));
-    assert_ne!(Some(base), std::env::current_exe().unwrap().parent());
+    let executable = std::env::current_exe().unwrap();
+    let beside = executable.parent().unwrap().to_owned();
+    assert_eq!(base, BuildScratch::chosen(beside, BuildScratch::checked_base));
     let (shared, second) = (own.path().join("shared"), own.path().join("second"));
     private(&shared);
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let turned = |mode| std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+    let unasked = || panic!("an admitted directory of the executable asks for no other base");
+    assert_eq!(BuildScratch::chosen(shared.clone(), unasked), shared);
+    turned(0o775);
+    assert_eq!(BuildScratch::chosen(shared.clone(), || second.clone()), second);
+    turned(0o1777);
     assert_eq!(BuildScratch::based(shared.clone(), &second), Ok(second.clone()));
     assert_eq!(private_state_dir(&second, euid()), Ok(()));
     let below = shared.join("second");

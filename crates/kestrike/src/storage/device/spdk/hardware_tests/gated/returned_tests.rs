@@ -1181,7 +1181,8 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
 /// The bar hands on each completion that its driver delivered once and in the driver's order, which is not the order of
 /// the tokens here, also where its observer unwinds on one of them: that completion stays for the next pick, and its
 /// Report's record states its status and the bytes that the driver wrote at an unread time. Each Report has the length
-/// that the driver's limits give it. A bar that took a completion out of its queue ahead of its observer would lose the
+/// that the driver's limits give it, and each reads another table of registrants, so a record that kept another Report's
+/// bytes fails. A bar that took a completion out of its queue ahead of its observer would lose the
 /// second one, one that sorted its queue by token would hand on 2 ahead of 3, one that stated a Report behind its clock
 /// alone would leave a Report pending that its caller holds, and one that stated it ahead of its copy would keep zeros.
 #[test]
@@ -1202,12 +1203,18 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
         at(readings.get())
     });
     let registry = registry();
-    held_by_the_peer(&registry);
     let mut barred = Barred::new(conflicting(disk, &registry), Rc::clone(&seen), clock);
     let buffers = [0; 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
     let tokens = [1, 3, 2].map(CommandToken::from_raw);
     let length = barred.reservation_limits().unwrap().report_bytes();
     assert_eq!(length, 640, "a Report of eight registrants");
+    let tables = [
+        vec![row(peer(), true)],
+        vec![row(peer(), true), row(own(), false)],
+        vec![row(own(), true)],
+    ];
+    shown(&registry, 2, &[]);
+    registry.borrow_mut().report_entries = tables.clone().into();
     for (token, buffer) in tokens.into_iter().zip(&buffers) {
         let report = ReservationCommand::Report { not_before: 0 };
         let block = buffer.range(BLOCK).unwrap();
@@ -1244,14 +1251,13 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
         Outcome::Ended { status, at, bytes } => Ok((*status, *at, bytes.clone())),
         other => Err(other.clone()),
     });
-    let written = buffers
-        .each_ref()
-        .map(|buffer| buffer.bytes()[..length as usize].to_vec());
-    assert!(
-        written
-            .iter()
-            .all(|bytes| bytes.iter().any(|byte| *byte != 0))
-    );
+    let written = tables.map(|table| {
+        let mut bytes = gate_fixture::encode_report(2, &table);
+        bytes.resize(length as usize, 0);
+        bytes
+    });
+    let [first, second, third] = &written;
+    assert!(first != second && second != third && third != first);
     let ended = |index: usize, at: At| Ok((DeviceStatus::Nvme(0), at, written[index].clone()));
     assert_eq!(
         ends.collect::<Vec<_>>(),
@@ -2154,19 +2160,21 @@ fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
         let verdict = judged(&record, limits).unwrap();
         assert_eq!(verdict.faults, [fault], "peer.{member} of a third host");
     }
-    for (reading, what) in [
-        (json!(5000), "a Report behind the write"),
-        (serde_json::Value::Null, "a Report at an unread time"),
+    for (reading, fault) in [
+        (
+            json!(5000),
+            "the Report's boot reading is later than the write's",
+        ),
+        (
+            serde_json::Value::Null,
+            "a boot reading of the Report or of the write is missing, so their order is unread",
+        ),
     ] {
         let mut record = case.record.clone();
         record["report"]["at"]["boot_us"] = reading.clone();
         record["commands"][0]["at"]["boot_us"] = reading;
         let verdict = judged(&record, limits).unwrap();
-        assert_eq!(
-            verdict.faults,
-            ["the Report's instant does not read ahead of the write's"],
-            "{what}"
-        );
+        assert_eq!(verdict.faults, [fault]);
     }
 }
 

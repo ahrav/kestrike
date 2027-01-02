@@ -3,9 +3,7 @@
 //!
 //! The simulated device belongs to one thread, so the two tenures run on it one behind the other, as they do on the pair.
 
-use std::ffi::CString;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -17,7 +15,7 @@ use serde_json::Value;
 use super::super::super::cell::channel::{Call, Replied, Reply};
 use super::super::super::cell::commands::{PATTERN, admitted_workload, own_euid};
 use super::super::super::cell::exercise::{
-    Ended, Exercise, caused_end_record, end_record, ending, last_start, opening,
+    Ended, Exercise, caused_end_record, end_record, ending, ending_stated, last_start, opening,
     pending_end_record, record_name, start_record,
 };
 use super::super::super::cell::inputs::{Base, Launch, Reader};
@@ -153,7 +151,7 @@ pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<I
                 let exit = transfer(
                     exercise,
                     (own_euid(), STANDBY, fault),
-                    (&mut unit, &store, &found),
+                    (&mut unit, &store, &found, &ending_stated),
                     (&mut clock_us, &mut |pause| std::thread::sleep(pause)),
                     &mut out,
                 );
@@ -245,7 +243,7 @@ fn asked_by(
             accepted();
         }
     };
-    let seams: Seams<'_> = (&mut unit, store, &looked);
+    let seams: Seams<'_> = (&mut unit, store, &looked, &ending_stated);
     let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
     (exit, !out.is_empty())
 }
@@ -368,26 +366,44 @@ pub(super) fn ends_by_launch(
     std::fs::write(open, kept).unwrap();
 }
 
-/// How often the file at `path` is opened for its data while `act` runs. An `O_PATH` pin is no such open.
-fn opens(path: &Path, act: impl FnOnce()) -> usize {
-    // SAFETY: `inotify_init1` takes flags alone.
-    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    assert!(watch >= 0, "{}", std::io::Error::last_os_error());
-    // SAFETY: a nonnegative result is a new descriptor that no other value owns.
-    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
-    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
-    // The kernel joins equal events that follow each other, so the close between two opens is watched as well.
-    let events = libc::IN_OPEN | libc::IN_CLOSE;
-    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `watch` is an open inotify descriptor.
-    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), events) };
-    assert!(added >= 0, "{}", std::io::Error::last_os_error());
-    act();
-    let mut read = [0; 4096];
-    let length = std::io::Read::read(&mut std::fs::File::from(watch), &mut read);
-    // An event of a watched file carries no name, so each has the header's length. Its mask follows the watch's number.
-    let (events, _) = read[..length.unwrap()].as_chunks::<{ size_of::<libc::inotify_event>() }>();
-    let masks = (events.iter()).map(|event| u32::from_ne_bytes(event[4..8].try_into().unwrap()));
-    masks.filter(|mask| mask & libc::IN_OPEN != 0).count()
+/// `handoff` asked once more, with each fetch of the end answered from a list: none, another launch's failed end, and the
+/// owner's own clean one, at whose turn the unit is gone. It returns the exit with whether it printed, the turns of the
+/// wait, and the fetches. A wait that fetched twice in a turn would meet the later answer a turn early.
+fn by_snapshots(
+    cycle: &Cycle,
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+) -> ((i32, bool), usize, usize) {
+    std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
+    let another = Some("Exit::Rerun(Unwound)".to_owned());
+    let ends = [
+        None,
+        Some((1, false, another, Some("b".repeat(32)))),
+        Some((0, true, None, None)),
+    ];
+    let (turns, fetches, gone) = (Cell::new(0), Cell::new(0), AtomicBool::new(false));
+    let looked = |record: Option<bool>| {
+        turns.set(turns.get() + usize::from(record.is_some()));
+        gone.store(turns.get() == ends.len(), Ordering::Release);
+    };
+    let ending = |_: &Path, _: u64, _: &Base| {
+        let at = fetches.replace(fetches.get() + 1);
+        Ok(ends
+            .get(at)
+            .expect("a fetch behind the owner's end")
+            .clone())
+    };
+    let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
+    let seams: Seams<'_> = (&mut unit, store, &looked, &ending);
+    let timing: Timing<'_> = (&mut clock_us, &mut |_| ());
+    let mut out = Vec::new();
+    let exit = transfer(
+        &cycle.exercise,
+        (own_euid(), STANDBY, None),
+        seams,
+        timing,
+        &mut out,
+    );
+    ((exit, !out.is_empty()), turns.get(), fetches.get())
 }
 
 /// `handoff` asked once more, with the start record replaced by another start's behind the open that the command accepted:
@@ -623,14 +639,8 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         let left = |_: &Path| unlocked(Ok(handed));
         ends_by_launch(&former.cycle, None, &left);
         unended(&former.cycle, Some(&clean));
-        let end = former.cycle.dir().join(record_name("end", 1));
-        let looks = opens(&end, || {
-            assert_eq!(repeated(&former.cycle, None, &left), (0, true));
-        });
-        assert_eq!(
-            looks, 1,
-            "one look at the end record gives all that a turn judges"
-        );
+        let ran = by_snapshots(&former.cycle, &left);
+        assert_eq!(ran, ((0, true), 3, 3), "the run, its turns and its fetches");
         unended(&former.cycle, Some(&clean));
         let asked = Of::own(base, 1, session).unwrap();
         let ran = restarted(&former.cycle, &left);

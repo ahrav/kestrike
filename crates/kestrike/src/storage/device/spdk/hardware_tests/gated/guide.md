@@ -2288,11 +2288,14 @@ true where the tenure's stop reads clean and the environment's teardown succeede
 
 A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
 its bytes. Where the reading unwound, both members of its `at` are null. Where one of the two clocks failed, that
-member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report. Without
+member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report, and
+so does a Report whose `boot_us` is later than the write's. The two faults have words of their own. Without
 a write no order is judged, and the missing write fails. A command that did not succeed, `unsent` among them, fails
 separately. A null `wall_us` fails
-nothing. Where that order is the record's one fault, the cycle shows nothing of the device
-and is run again. Any other fault beside it stands and is looked into. The record states the Report's instant twice,
+nothing. Where a missing `boot_us` is the record's one fault, the cycle shows nothing of the device
+and is run again. A Report that reads later than the write is no missing reading: that order is looked into, and no
+second run takes its place. Any other fault beside either one stands and is looked into. Neither record is thrown
+away. The record states the Report's instant twice,
 at its command and in `report`. The judge reads the one in `report` and does not compare the two.
 
 `handed_back` states whether the owner's own parting handed the device back. It reads false on a sound

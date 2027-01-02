@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 use super::exercise::{
-    DISK, OWNED, ending, entered, last_start, opening, ordinals, record_name, started,
+    DISK, OWNED, ended_clean, ending, entered, last_start, opening, ordinals, record_name, started,
 };
 use super::inputs::{Base, Launch, Reader};
 use super::measure::{clock_us, inside};
@@ -887,14 +887,21 @@ impl Units for Systemd {
     }
 }
 
-/// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records or the
-/// units' listing and then the clock. Between polls it sleeps for the smaller of `POLL` and the time left to
-/// `limit_us`, and it starts the next poll only if the post-sleep clock reading is below `limit_us`.
+/// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records, then the
+/// units' listing unless a ready line stands beside a refused open or none, and then the clock. Between polls it sleeps
+/// for the smaller of `POLL` and the time left to `limit_us`, and it starts the next poll only if the post-sleep clock
+/// reading is below `limit_us`.
+///
+/// A ready line is no proof by itself that the owner announced its open, since another writer's file can hold the same
+/// bytes. `awaited` takes it beside a warm or a cold open only where the listing names the unit, or where the unit is
+/// gone and [`ended_clean`] finds its clean end. Limit: a unit that is still listed while its own announcement has
+/// failed is taken.
 ///
 /// # Errors
 ///
 /// `awaited` returns a record or listing error before it reads the clock. It returns "the open record did not
-/// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read.
+/// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read. Over a gone unit with a
+/// warm or a cold open it returns that the owner left no ready record, unless the ready line and the clean end stand.
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
     workload_sha256: &str,
@@ -917,23 +924,32 @@ pub(crate) fn awaited_by(
         loaded => Ok(loaded.is_some()),
     };
     let late = || "the open record did not stand inside the limit".to_owned();
+    let serves = |found: &Option<(Opening, String)>| {
+        (found.as_ref()).is_some_and(|(open, _)| open.open != Opened::Refused)
+    };
     loop {
-        let found = if ready()? {
-            Some(opening(dir, ordinal, base)?)
-        } else if (units.active(&prefix(base), limit_us)?.iter()).any(|live| live.may_be(&unit)) {
-            None
+        let stood = match ready()? {
+            true => Some(opening(dir, ordinal, base)?),
+            false => None,
+        };
+        let found = if stood.as_ref().is_some_and(|found| !serves(found)) {
+            stood
         } else {
-            let ended = opening(dir, ordinal, base)?;
-            let confirmed = ready()?;
-            if let Some((open, _)) = &ended
-                && open.open != Opened::Refused
-                && !confirmed
-            {
-                return Err(format!(
-                    "the owner of start {ordinal} ended and left no ready record behind its open"
-                ));
+            let listed = units.active(&prefix(base), limit_us)?;
+            if listed.iter().any(|live| live.named && live.unit == unit) {
+                stood
+            } else if listed.iter().any(|live| live.may_be(&unit)) {
+                None
+            } else {
+                let ended = opening(dir, ordinal, base)?;
+                let confirmed = ready()?;
+                if serves(&ended) && !(confirmed && ended_clean(dir, ordinal, base)?) {
+                    return Err(format!(
+                        "the owner of start {ordinal} ended and left no ready record behind its open"
+                    ));
+                }
+                Some(ended)
             }
-            Some(ended)
         };
         let Some(now) = clock().filter(|&now| now < limit_us) else {
             return Err(late());

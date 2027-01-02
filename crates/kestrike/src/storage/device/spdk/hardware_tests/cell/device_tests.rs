@@ -172,15 +172,14 @@ impl Chain<'_> {
 }
 
 impl BuildScratch {
-    /// `new` makes its root under `checked_base`, a directory on a disk that the crate checked, and panics as that base and `made` do. A start tree holds no such base, and `new` makes its root in the test executable's directory there.
+    /// `new` makes its root in the test executable's directory where [`chosen`](Self::chosen) admits it, and under `checked_base` elsewhere. It panics as that base and `made` do. A start tree holds neither check, and `new` makes its root in the executable's directory there.
     pub(crate) fn new() -> Self {
-        let base = Cell::new(None);
+        let executable = std::env::current_exe().unwrap();
+        let base = Cell::new(executable.parent().unwrap().to_owned());
         super::binding::head_form! {
-            base.set(Some(Self::checked_base()));
+            base.set(Self::chosen(base.take(), Self::checked_base));
         }
-        let executable = || std::env::current_exe().unwrap();
-        let beside = || executable().parent().unwrap().to_owned();
-        Self::made(&base.into_inner().unwrap_or_else(beside), "cell-store")
+        Self::made(&base.into_inner(), "cell-store")
     }
 
     /// `made` requests mode 0700 under `base` and holds the directory it opens at that name until drop. If an empty directory with the same UID and permission bits 0700 replaces the new directory before the open, the fixture adopts the replacement.

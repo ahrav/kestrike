@@ -847,7 +847,11 @@ fn a_start_s_wait_admits_the_ready_and_open_records_of_its_own_launch_alone() {
         };
         assert!(holds(&opened, open_of), "{opened}");
         let at = (dir, &own, 1);
-        let waited = awaited(at, SNAPSHOT, &mut Fake::default(), (&mut clock(), u64::MAX));
+        let mut live = Fake {
+            live: vec![unit_name(&own, 1)],
+            ..Fake::default()
+        };
+        let waited = awaited(at, SNAPSHOT, &mut live, (&mut clock(), u64::MAX));
         match refused {
             None => {
                 let (found, line) = waited.unwrap().expect("the open record of the launch");
@@ -956,10 +960,14 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
         1,
         &ready_record(&base, 1, &digest),
     );
-    for units in [&mut units, ended_unit] {
-        let waited = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), u64::MAX));
-        assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
-    }
+    let [waited, gone] = [&mut units, ended_unit]
+        .map(|units| awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), u64::MAX)));
+    assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+    assert_eq!(
+        gone,
+        Err(unready),
+        "a ready record and a gone unit with no end"
+    );
 
     assert_eq!(
         ended(&base, STATE, &mut units, (&mut clock(), u64::MAX)),
@@ -1011,6 +1019,8 @@ fn a_clock_that_cannot_be_read_ends_the_wait_as_past_its_deadline() {
         1,
         &ready_record(&base, 1, SNAPSHOT),
     );
+    let end = end_record(&base, 1, Ended::Clean);
+    publish(&scratch.anchored(), "end", 1, &end);
     for mut units in [live(), Fake::default()] {
         let waited = wait(&mut units, u64::MAX);
         assert_eq!(waited, (late.clone(), 1), "a confirmed record");
@@ -1218,17 +1228,74 @@ fn awaited_ends_on_a_confirmed_ready_record_of_another_digest_than_start_s_snaps
         1,
         &ready_record(&base, 1, SNAPSHOT),
     );
-    for (mut units, unit) in [(live(), "a live unit"), (Fake::default(), "an ended unit")] {
-        let waited = wait(&mut units);
-        assert_eq!(
-            waited,
-            Ok(Some((
-                super::rules::Opening::parse(&warm).unwrap(),
-                warm.clone()
-            ))),
-            "{unit}"
-        );
+    let waited = wait(&mut live());
+    let opening = super::rules::Opening::parse(&warm).unwrap();
+    assert_eq!(waited, Ok(Some((opening, warm))), "a live unit");
+}
+
+#[test]
+fn awaited_takes_a_ready_line_over_a_gone_unit_behind_that_start_s_clean_end_alone() {
+    let scratch = Scratch::new();
+    let (dir, mut base) = (scratch.path(), base(scratch.path()));
+    let launch = |id: &str| {
+        let id = id.repeat(32);
+        let state = STATE;
+        Some(super::inputs::Launch { id, state })
+    };
+    base.launch = launch("1");
+    let warm = open_record(&base, 1, &record(Opened::Warm));
+    publish(&scratch.anchored(), "open", 1, &warm);
+    let ready = ready_record(&base, 1, SNAPSHOT);
+    publish(&scratch.anchored(), "ready", 1, &ready);
+    let (mut another, mut unnamed) = (base.clone(), base.clone());
+    (another.launch, unnamed.launch) = (launch("2"), None);
+    let unready =
+        Err("the owner of start 1 ended and left no ready record behind its open".to_owned());
+    let taken = Ok(Some(Opened::Warm));
+    for (what, end, expected) in [
+        ("no end", None, unready.clone()),
+        (
+            "the failed end",
+            Some(end_record(&base, 1, Ended::Failed)),
+            unready.clone(),
+        ),
+        (
+            "the pending clean end",
+            Some(pending_end_record(&base, 1)),
+            unready.clone(),
+        ),
+        (
+            "another launch's clean end",
+            Some(end_record(&another, 1, Ended::Clean)),
+            unready.clone(),
+        ),
+        (
+            "a clean end of no launch",
+            Some(end_record(&unnamed, 1, Ended::Clean)),
+            unready,
+        ),
+        (
+            "the clean end",
+            Some(end_record(&base, 1, Ended::Clean)),
+            taken,
+        ),
+    ] {
+        if let Some(end) = end {
+            publish(&scratch.anchored(), "end", 1, &end);
+        }
+        let mut gone = Fake::default();
+        let waited = awaited((dir, &base, 1), SNAPSHOT, &mut gone, (&mut clock(), 3));
+        let waited = waited.map(|found| found.map(|(opening, _)| opening.open));
+        assert_eq!(waited, expected, "{what}");
+        assert!(gone.stopped.is_empty(), "{what}: the wait stops no unit");
     }
+    let mut unnamed = Fake {
+        unnamed: vec!["a row of no unit".to_owned()],
+        ..Fake::default()
+    };
+    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut unnamed, (&mut clock(), 3));
+    let late = Err("the open record did not stand inside the limit".to_owned());
+    assert_eq!(waited, late, "a row that names no unit shows no live one");
 }
 
 #[test]
@@ -1366,6 +1433,8 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
             );
             let line = open_record(&base, 1, &record(open));
             let confirmed = ready_record(&base, 1, SNAPSHOT);
+            let end = end_record(&base, 1, Ended::Clean);
+            publish(&scratch.anchored(), "end", 1, &end);
             let records = vec![("open", line.clone()), ("ready", confirmed)];
             let recorded = Rc::new(RefCell::new(Vec::new()));
             let mut units = ListedOnce(Fake {
@@ -2206,6 +2275,8 @@ fn a_wait_reads_its_deadline_behind_the_census_or_record_that_ends_it() {
         1,
         &ready_record(&base, 1, SNAPSHOT),
     );
+    let end = end_record(&base, 1, Ended::Clean);
+    publish(&scratch.anchored(), "end", 1, &end);
     let late = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 1)).unwrap_err();
     assert!(late.contains("inside the limit"), "{late}");
     let waited = awaited((dir, &base, 1), SNAPSHOT, &mut units, (&mut clock(), 2));

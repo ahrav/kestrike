@@ -1389,6 +1389,10 @@ fn reported_of(
     Ok(Some((raw, at_of(report, "at")?)))
 }
 
+pub(super) const UNORDERED: &str =
+    "a boot reading of the Report or of the write is missing, so their order is unread";
+pub(super) const REVERSED: &str = "the Report's boot reading is later than the write's";
+
 fn write_judged(
     write: &Written<'_>,
     named: (&str, u64, u64),
@@ -1406,9 +1410,10 @@ fn write_judged(
     if write.line != line || write.sha256 != sha256_of(&block_of(&line)) {
         faults.push("the write's line or digest is another than its instant gives".to_owned());
     }
-    let ordered = reported.and_then(|reported| reported.boot_us.zip(write.at.boot_us));
-    if ordered.is_none_or(|(reported, written)| reported > written) {
-        faults.push("the Report's instant does not read ahead of the write's".to_owned());
+    match reported.and_then(|reported| reported.boot_us.zip(write.at.boot_us)) {
+        None => faults.push(UNORDERED.to_owned()),
+        Some((reported, written)) if reported > written => faults.push(REVERSED.to_owned()),
+        Some(_) => {}
     }
     let (outcome, status) = (write.outcome, write.status);
     let conflict = |status: DeviceStatus| status.generic_code() == Some(RESERVATION_CONFLICT);

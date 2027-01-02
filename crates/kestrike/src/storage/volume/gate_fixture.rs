@@ -421,6 +421,8 @@ pub(crate) struct Registry {
     pub(crate) unwind: bool,
     /// The status the next Report completes with in place of success; its bytes are written either way.
     pub(crate) report_status: Option<DeviceStatus>,
+    /// The tables that the next Reports read in the place of `entries`, one for each in the order of their execution.
+    pub(crate) report_entries: VecDeque<Vec<Registrant>>,
     /// The next command other than a Report that reaches execution short-circuits with this status, an ended-key
     /// Preempt included.
     pub(crate) mutation_status: Option<DeviceStatus>,
@@ -646,6 +648,7 @@ impl Default for Registry {
             refuse: None,
             unwind: false,
             report_status: None,
+            report_entries: VecDeque::new(),
             mutation_status: None,
             fail_after: None,
             services: 0,
@@ -879,7 +882,9 @@ impl Registry {
                 }
             }
             ReservationCommand::Report { .. } => {
-                let mut bytes = encode_report(self.rtype, &self.entries);
+                let scripted = self.report_entries.pop_front();
+                let shown = scripted.as_ref().unwrap_or(&self.entries);
+                let mut bytes = encode_report(self.rtype, shown);
                 let len = memory.byte_len() as usize;
                 bytes.resize(len, 0);
                 // SAFETY: the table handed this memory to the driver with the command and takes it back only at the completion this execution posts; `len` is its length.

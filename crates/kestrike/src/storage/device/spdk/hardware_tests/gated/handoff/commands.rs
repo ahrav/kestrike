@@ -81,12 +81,17 @@ pub(super) type Stored = (ShardRecord, Box<dyn Any>);
 
 /// What `handoff` reads of the host beside the state directory, the cycle's units and [`Stored`], and what it runs behind
 /// the open that it accepted, told nothing, and behind each look of its wait for the owner's record, told whether one stood.
-/// It runs nothing behind the last read, which follows the unit's end.
+/// It runs nothing behind the last read, which follows the unit's end. Each turn of the wait takes what the end record
+/// states by one call of [`EndReader`].
 pub(super) type Seams<'s> = (
     &'s mut dyn Units,
     &'s dyn Fn(&Path) -> Result<Stored, String>,
     &'s dyn Fn(Option<bool>),
+    &'s EndReader<'s>,
 );
+
+/// What the end record of a start in a state directory states, as [`ending_stated`] reads it.
+pub(super) type EndReader<'s> = dyn Fn(&Path, u64, &Base) -> Result<Option<EndStated>, String> + 's;
 
 /// The owner lock of the state directory `dir`, which no owner holds any more.
 fn locked(dir: &Path) -> Result<OwnerLock, String> {
@@ -117,7 +122,7 @@ pub(super) type By<'b> = (u32, &'b str, Option<Instant>);
 fn asked(
     exercise: &Exercise,
     (owner, standby, transfer): By<'_>,
-    (units, store, looked): Seams<'_>,
+    (units, store, looked, ending): Seams<'_>,
     (clock, pause): Timing<'_>,
 ) -> Result<String, Cut> {
     let refused = |why: String| (2, why);
@@ -172,7 +177,7 @@ fn asked(
             return Err(unmet(format!("the owner sent no request: {why}")));
         }
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
-        let end = ending_stated(dir, ordinal, base).map_err(unmet)?;
+        let end = ending(dir, ordinal, base).map_err(unmet)?;
         // An end that names another launch than the accepted open does, or none beside an open that names one, is no end of
         // this start. The owner's own can still take its place while a unit of the cycle runs.
         let (end, other) = match end {
@@ -310,7 +315,7 @@ pub(in super::super) fn handoff_command(var: Var<'_>) -> i32 {
         let record = stored(&lock.0, faulted)?;
         Ok::<Stored, String>((record, Box::new(lock)))
     };
-    let seams: Seams<'_> = (&mut units, &store, &|_| ());
+    let seams: Seams<'_> = (&mut units, &store, &|_| (), &ending_stated);
     let by = (0, standby.as_str(), fault);
     transfer(&exercise, by, seams, timing, &mut Printed)
 }

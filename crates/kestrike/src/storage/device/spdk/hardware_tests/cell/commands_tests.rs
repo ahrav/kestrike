@@ -1841,6 +1841,10 @@ fn stop_asks_a_release_only_inside_a_window_the_clock_gives_and_exits_1_without_
     }
 }
 
+fn unstarted() -> Result<Option<(Opening, String)>, String> {
+    Err("the owner of start 1 ended and left no ready record behind its open".to_owned())
+}
+
 fn counting() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
@@ -2628,11 +2632,8 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
             &mut units,
             (&mut counting(), 9),
         );
-        let warm = matches!(&waited, Ok(Some((opening, _))) if opening.open == Opened::Warm);
-        assert!(
-            warm,
-            "{what}: start's wait reads the ready record: {waited:?}"
-        );
+        let unended = status.map_or_else(Err, |_| unstarted());
+        assert_eq!(waited, unended, "{what}: start's wait over the gone owner");
         let stopped = stopped_with_no_unit(base);
         let released = Some("vol0simulated".to_owned());
         assert_eq!(stopped, (1, released), "{what}: stop and its release");
@@ -11910,7 +11911,8 @@ fn a_final_ready_publish_that_fails_takes_another_file_s_confirmed_line_as_no_co
 
 /// Another writer's file that takes the staging name of the pending ready record, and so the record's name by its rename,
 /// stays there, also with the very bytes of a confirmed ready record. The owner makes no announcement and its notes name
-/// the entry. A reader takes that file for what it says.
+/// the entry. Start's wait takes that line for no open where the owner is gone with no end. An owner that announced its
+/// open, ended clean and is gone was open.
 #[test]
 fn another_writer_s_file_at_the_ready_record_s_name_stays_behind_a_failed_announcement() {
     use super::binding::RecordStep;
@@ -11959,7 +11961,29 @@ fn another_writer_s_file_at_the_ready_record_s_name_stays_behind_a_failed_announ
         &mut units,
         (&mut counting(), 9),
     );
-    let (opening, _) = waited.unwrap().expect("start takes the line that stands");
+    assert_eq!(waited, unstarted(), "a dead unit over another's line");
+    let stands = std::fs::metadata(&name).unwrap().ino();
+    assert_eq!(Some(stands), planted.get(), "the file behind start's wait");
+}
+
+#[test]
+fn an_owner_that_announced_its_open_ended_clean_and_is_gone_was_open() {
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    announced(base, 1, &opened(Opened::Warm), &loaded_digest()).expect("the announcement");
+    assert_eq!(end_published(base, 1, Ended::Clean), 0);
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waited = super::units::awaited(
+        (dir, base, 1),
+        &loaded_digest(),
+        &mut units,
+        (&mut counting(), 9),
+    );
+    let (opening, _) = waited.unwrap().expect("an owner that ended clean was open");
     assert_eq!(opening.open, Opened::Warm);
 }
 
@@ -12311,8 +12335,8 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
             (&mut counting(), limit),
         );
         assert_eq!(
-            units.censuses, 2,
-            "the confirmation lands in the wait's second poll"
+            units.censuses, 3,
+            "the confirmation lands in the wait's second poll, and the third finds it"
         );
         match accepts {
             true => assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm),
@@ -12481,9 +12505,10 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
 }
 
 /// The final line remains in place after confirmation fails, and the owner's read of `cell-ready.1` fails with
-/// `EIO`. The read failure ends the owner, but `start` accepts the final line.
+/// `EIO`. The read failure ends the owner, and `start` takes the line it left for no open: with no end record, and
+/// behind a failed one. Its submission then ends as over any owner that is gone, with one release.
 #[test]
-fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_line() {
+fn a_failed_read_of_the_final_ready_line_ends_the_owner_and_start_refuses_the_line_it_left() {
     use super::binding::{Binder, Host, INSTANCE, RecordStep, Scripted};
     use super::commands::{UNREAD, submitted};
     let sync = RecordStep::DirectorySync;
@@ -12516,8 +12541,7 @@ fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_
         &mut units,
         (&mut counting(), 9),
     );
-    let accepted = waited.unwrap().map(|(opening, _)| opening.open);
-    assert_eq!(accepted, Some(Opened::Warm), "start accepts the final line");
+    assert_eq!(waited, unstarted(), "a final line and no unit");
 
     assert_eq!(end_published(base, 1, Ended::Failed), 1);
     let ended = state::read(dir, &record_name("end", 1)).unwrap();
@@ -12532,7 +12556,7 @@ fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_
     let vars = vars(dir);
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let mut units = Recording::new(&|| Ok(()));
-    let (now, mut out) = (std::cell::Cell::new(0), Vec::new());
+    let (now, mut out, mut released) = (std::cell::Cell::new(0), Vec::new(), 0);
     let unopened = submitted(
         &var,
         &binder,
@@ -12540,14 +12564,20 @@ fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_
         &mut units,
         &|| stepped(&now),
         |open| opened_by(open, &mut out),
-        |_| panic!("start unwinds behind a ready record it accepted"),
+        |_| {
+            released += 1;
+            true
+        },
     );
-    assert_eq!(unopened, Ok(()), "start's submission");
-    let open = open_record(base, 1, &opened(Opened::Warm));
-    let printed = String::from_utf8(out).unwrap();
-    assert_eq!(printed, format!("\nOPEN {}\n", open.trim_end()));
-    assert_eq!(exit_told(unopened.map(|()| 0)), 0, "start's exit");
-    assert_eq!(units.ran.len(), 1, "one unit launched");
+    let why = unopened.as_ref().unwrap_err().first();
+    assert_eq!(why, unstarted().err().as_ref(), "start's submission");
+    assert_eq!(String::from_utf8(out).unwrap(), "", "no open is printed");
+    assert_eq!(exit_told(unopened.map(|()| 0)), 1, "start's exit");
+    assert_eq!(
+        (units.ran.len(), released),
+        (1, 1),
+        "one unit, and its release"
+    );
 }
 
 /// A symbolic link at `cell-ready.1` fails the read after the final publication's error, and `announced` returns
@@ -12670,9 +12700,9 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
     let other_workload = "0".repeat(64);
     assert_ne!(other_workload, loaded_digest());
     let (unended, unready, another) = (
-        Some("left no ready record behind its open"),
-        Some("is no ready record"),
-        Some("the owner of start 1 loaded another workload"),
+        "left no ready record behind its open",
+        "is no ready record",
+        "the owner of start 1 loaded another workload",
     );
     for (what, plant, refusal) in [
         ("other text", Plant::Other, unready),
@@ -12681,7 +12711,7 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
             Plant::AnotherWorkload,
             another,
         ),
-        ("another file's final text", Plant::Final, None),
+        ("another file's final text", Plant::Final, unended),
         ("the owner's own pending record", Plant::Pending, unended),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
@@ -12750,16 +12780,8 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
             &mut units,
             (&mut counting(), 9),
         );
-        match refusal {
-            None => {
-                let warm = matches!(&waited, Ok(Some((open, _))) if open.open == Opened::Warm);
-                assert!(warm, "{what}: start's wait reads the warm open: {waited:?}");
-            }
-            Some(refusal) => {
-                let why = waited.expect_err("start reads no ready owner");
-                assert!(why.contains(refusal), "{what}: {why}");
-            }
-        }
+        let why = waited.expect_err("start reads no ready owner");
+        assert!(why.contains(refusal), "{what}: {why}");
     }
 }
 
@@ -17031,6 +17053,23 @@ struct Told<'h>(
     Seams<'h>,
 );
 
+fn launched_option<'r>(ran: &'r [Vec<String>], name: &str) -> Option<&'r str> {
+    ran.iter()
+        .flatten()
+        .find_map(|word| word.strip_prefix(name))
+}
+
+fn launched_live(ran: &[Vec<String>], stopped: &[String]) -> Vec<Live> {
+    let unit =
+        launched_option(ran, "--unit=").filter(|unit| stopped.iter().all(|ended| ended != unit));
+    let live = unit.map(|unit| Live {
+        unit: unit.to_owned(),
+        state: Some("active".to_owned()),
+        named: true,
+    });
+    live.into_iter().collect()
+}
+
 pub(super) struct Recording<'h> {
     pub(super) ran: Vec<Vec<String>>,
     shown: Vec<(String, std::path::PathBuf, u64)>,
@@ -17055,9 +17094,29 @@ impl<'h> Recording<'h> {
 }
 
 impl Units for Recording<'_> {
+    /// Lists the launched unit until its stop, while its start's ready record stands and its end record does not. A
+    /// launch that left no ready record has ended.
     fn active(&mut self, _: &str, limit: u64) -> Result<Vec<Live>, String> {
         self.journal.borrow_mut().push(format!("active {limit}"));
-        Ok(Vec::new())
+        let serving = |state: &str, ordinal: &str| {
+            let stands = |kind| {
+                Path::new(state)
+                    .join(format!("cell-{kind}.{ordinal}"))
+                    .exists()
+            };
+            stands("ready") && !stands("end")
+        };
+        let state = launched_option(&self.ran, "--setenv=KESTRIKE_CELL_STATE=");
+        let ordinal = launched_option(&self.ran, "--setenv=KESTRIKE_CELL_ORDINAL=");
+        Ok(
+            match state
+                .zip(ordinal)
+                .is_some_and(|(state, ordinal)| serving(state, ordinal))
+            {
+                true => launched_live(&self.ran, &self.stopped),
+                false => Vec::new(),
+            },
+        )
     }
 
     fn stop(&mut self, unit: &str, limit: u64) -> Result<Stopped, String> {
@@ -18912,7 +18971,7 @@ fn start_opens_where_its_owner_confirms_the_workload_start_read() {
     assert!(!err.contains("loaded another workload"), "{err}");
 }
 
-/// A start makes a fresh launch from the directory it holds, hands its unit the launch's two variables, and waits on the records of that directory. Where the held directory is moved aside behind the launch and another stands at the path with an open and a ready record of this very launch, a start whose base spells the held directory reads no record of the replacement and ends with no open record, and the owner's entry at the path refuses the replacement by the handed identity. A base that spells the configured path reads the replacement's records, which is the reading the held directory excludes. With the records in the held directory the start opens.
+/// A start makes a fresh launch from the directory it holds, hands its unit the launch's two variables, and waits on the records of that directory. Where the held directory is moved aside behind the launch and another stands at the path with an open and a ready record of this very launch, a start whose base spells the held directory reads no record of the replacement and ends at its limit beside the listed unit, and the owner's entry at the path refuses the replacement by the handed identity. A base that spells the configured path reads the replacement's records, which is the reading the held directory excludes. With the records in the held directory the start opens.
 #[test]
 fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
     use super::commands::{entered_state, launch_of, pinned};
@@ -18974,7 +19033,8 @@ fn a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds() {
         match (held_base, swapped) {
             (true, true) => {
                 let reasons = unopened.expect_err("a start read the replaced directory");
-                assert_eq!(reasons[0], "the unit ended with no open record");
+                let late = "the open record did not stand inside the limit";
+                assert_eq!(reasons[0], late, "no record beside a listed unit");
                 let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
                 assert_eq!(units.shown, shown, "the unit is shown by the stated path");
                 let refused = entered_state(&bound.state, euid(), &launch).unwrap_err();
@@ -19798,9 +19858,9 @@ fn a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnost
     }
 }
 
-/// `Spanned` reports an empty census and records, at `active`, `run`, `shows` and `stop`, whether the state
+/// `Spanned` records, at `active`, `run`, `shows` and `stop`, whether the state
 /// directory's lifecycle lock is held. With `opens` set, `run` publishes the ready and open records of the launch that
-/// the unit's words state.
+/// the unit's words state, and the census lists that unit until its stop. Without it every census is empty.
 struct Spanned<'a> {
     state: &'a Path,
     opens: bool,
@@ -19842,7 +19902,10 @@ impl Spanned<'_> {
 impl Units for Spanned<'_> {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.note("active");
-        Ok(Vec::new())
+        Ok(match self.opens {
+            true => launched_live(&self.ran, &self.stopped),
+            false => Vec::new(),
+        })
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {

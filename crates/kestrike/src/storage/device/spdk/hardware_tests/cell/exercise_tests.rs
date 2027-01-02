@@ -1625,8 +1625,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the message, byte for byte"
     );
     let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    let call = format!("failed( {unspelled}");
-    assert_eq!(source.matches(&call).count(), 1, "{call}");
+    let whole = |call: &&str| {
+        let rest = call.trim_start().strip_prefix(unspelled);
+        let rest = rest.map(|rest| rest.trim_start());
+        let closed = rest.map(|rest| rest.strip_prefix(',').unwrap_or(rest).trim_start());
+        closed.is_some_and(|closed| closed.starts_with(')'))
+    };
+    let calls = source.split("failed(").skip(1).filter(whole).count();
+    assert_eq!(calls, 1, "the message is the whole argument");
     for name in [
         "RUN",
         "CYCLE",

@@ -574,6 +574,9 @@ entries; the mark and the entry stay until the operator on the rig at rest remov
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
+It fails the same way beside a warm or a cold open where the unit is gone and no end record of this launch
+reads status 0, whatever the ready record holds: another writer's file can spell that line. For this start lists
+the cycle's units once more behind the ready record, and a listing that fails ends it with exit 1 as well.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
@@ -1380,6 +1383,13 @@ pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option
 pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
     let end = ending_stated(dir, ordinal, base)?;
     Ok(end.map(|(status, claimed, ..)| (status, claimed)))
+}
+
+/// Whether the end record of start `ordinal` states status 0 under the launch of `base`, or under none where `base` holds
+/// none. An end of another launch is no end of this start.
+pub(crate) fn ended_clean(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
+    let end = ending_stated(dir, ordinal, base)?;
+    Ok(end.is_some_and(|(status, .., launch)| status == 0 && launch.as_deref() == launch_of(base)))
 }
 
 /// [`ending`] with the cause and the launch of the same record, by one read of it.

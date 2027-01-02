@@ -1015,49 +1015,51 @@ fn sampled(
 
 /// A pick of the driver that unwinds under the full load reaches the ring and ends no cut. Two writes are open, and the
 /// driver gives one of them and unwinds, so one is open at that poll, which is the full load. The ring states the poll,
-/// and neither hook runs, although each is due at the first full poll. The caller holds the write that ended, and the
-/// next pick is the cut's. A relay that ran the ring's hooks there would kill its process inside a failed pick, and the
-/// check of the cut would read a whole one.
+/// and neither hook runs, although the word and, in the first row, the kill are due at the first full poll. The caller
+/// holds the write that ended, and the next pick is the cut's. In the second row the kill is due at the second full poll
+/// and comes behind two picks that returned: a ring that counted the failed one would kill a poll early. A relay that
+/// ran the ring's hooks there would kill its process inside a failed pick, and the check of the cut would read a whole
+/// one.
 #[test]
 fn a_pick_that_unwinds_under_the_full_load_stands_in_the_ring_and_fires_no_hook() {
     let one = Held {
         writes: 1,
         ..Held::default()
     };
-    let ((tell, told), (end, ends)) = (counting(0), counting(1));
-    let (mut disk, control, path, _armed) = sampled((Some(tell), Some(end)), one);
-    let arena = gate_fixture::arena();
-    let buffers = [1, 2].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
-    let tokens = [1, 2].map(CommandToken::from_raw);
-    for (token, buffer) in tokens.into_iter().zip(&buffers) {
-        let device = DeviceRange::new(4096 * token.raw(), 4096).unwrap();
-        // SAFETY: The case holds each buffer past the pick that hands on its write, and gives it to that write alone.
-        // The simulated device reads it during driver and control calls on this thread.
-        unsafe { disk.submit_write(token, device, buffer.range(4096).unwrap()) }.unwrap();
+    for (due, kills) in [(1, &[1][..]), (2, &[0, 1])] {
+        let ((tell, told), (end, ends)) = (counting(0), counting(due));
+        let (mut disk, control, path, _armed) = sampled((Some(tell), Some(end)), one);
+        let arena = gate_fixture::arena();
+        let buffers = [1, 2].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+        let tokens = [1, 2].map(CommandToken::from_raw);
+        for (token, buffer) in tokens.into_iter().zip(&buffers) {
+            let device = DeviceRange::new(4096 * token.raw(), 4096).unwrap();
+            // SAFETY: The case holds each buffer past the pick that hands on its write, and gives it to that write alone.
+            // The simulated device reads it during driver and control calls on this thread.
+            unsafe { disk.submit_write(token, device, buffer.range(4096).unwrap()) }.unwrap();
+        }
+        let mut sink = Vec::with_capacity(8);
+        let mut picked = |disk: &mut Sampled<SimDisk>| {
+            let pick = || disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+            let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_ok();
+            let tokens: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
+            (returned, tokens)
+        };
+        control.post(tokens[0]);
+        control.unwind_next(Some(Unwind::Pushed));
+        assert_eq!(picked(&mut disk), (false, vec![1]));
+        let failed = stated(&path);
+        let entries: Vec<Held> = failed.entries.iter().map(|(_, held)| *held).collect();
+        assert_eq!((entries, told.get(), ends.get()), (vec![one], 0, 0));
+        assert_eq!((failed.told, failed.end), (None, None));
+        for killed in kills {
+            assert_eq!(picked(&mut disk), (true, vec![1]));
+            assert_eq!((told.get(), ends.get()), (1, *killed), "due at {due}");
+        }
+        assert_eq!(stated(&path).end.map(|(_, held, _)| held), Some(one));
+        control.post(tokens[1]);
+        assert_eq!(picked(&mut disk), (true, vec![1, 2]));
     }
-    let mut sink = Vec::with_capacity(8);
-    let mut picked = |disk: &mut Sampled<SimDisk>| {
-        let pick = || disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
-        let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_ok();
-        let tokens: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
-        (returned, tokens)
-    };
-    control.post(tokens[0]);
-    control.unwind_next(Some(Unwind::Pushed));
-    assert_eq!(picked(&mut disk), (false, vec![1]));
-    let failed = stated(&path);
-    let entries: Vec<Held> = failed.entries.iter().map(|(_, held)| *held).collect();
-    assert_eq!((entries, told.get(), ends.get()), (vec![one], 0, 0));
-    assert_eq!((failed.told, failed.end), (None, None));
-    assert_eq!(picked(&mut disk), (true, vec![1]));
-    assert_eq!(
-        (told.get(), ends.get()),
-        (1, 1),
-        "the next pick is the cut's"
-    );
-    assert_eq!(stated(&path).end.map(|(_, held, _)| held), Some(one));
-    control.post(tokens[1]);
-    assert_eq!(picked(&mut disk), (true, vec![1, 2]));
 }
 
 /// A pick that unwinds below the full load ends the standing stretch as one that returns does. The load is full at 1 us,
