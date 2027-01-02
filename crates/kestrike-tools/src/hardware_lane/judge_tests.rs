@@ -130,8 +130,11 @@ fn registry_answer(name: &str) -> Option<&'static str> {
 }
 
 /// What a case's run printed, as far as its receipt records it: on standard output each line of
-/// the case's `summary`, and on standard error each witness of its `witness_counts` on a line of
-/// its own, as often as the count recorded for it.
+/// the case's `summary`, and on standard error the line `observe: <name> <detail>` of each
+/// observation it records, in the order of their ordinals, as the lane relays those lines into
+/// the log in the order it reads them, and then each witness of its `witness_counts` on a line
+/// of its own, as often as the count recorded for it less the times the observations' lines
+/// hold it.
 fn printed(case: &Object) -> [String; 2] {
     let mut out = String::new();
     if let Some(Value::Array(lines)) = case.get("summary") {
@@ -139,11 +142,35 @@ fn printed(case: &Object) -> [String; 2] {
             out.push_str(&format!("{line}\n"));
         }
     }
-    let mut err = String::new();
+    let mut observed: Vec<&Object> = match case.get("observed") {
+        Some(Value::Array(events)) => {
+            let events = events.iter().filter_map(|event| match event {
+                Value::Object(event) => Some(event),
+                _ => None,
+            });
+            events.collect()
+        }
+        _ => Vec::new(),
+    };
+    let ordinal = |event: &&Object| {
+        let digits = event.get("ordinal").map(json::text);
+        digits.and_then(|digits| digits.parse::<i128>().ok())
+    };
+    observed.sort_by_key(ordinal);
+    let mut relayed = String::new();
+    for event in observed {
+        if let (Some(Value::String(name)), Some(Value::String(detail))) =
+            (event.get("name"), event.get("detail"))
+        {
+            relayed.push_str(&format!("observe: {name} {detail}\n"));
+        }
+    }
+    let mut err = relayed.clone();
     if let Some(Value::Object(counts)) = case.get("witness_counts") {
         for (witness, count) in counts.iter() {
             let count: usize = json::text(count).parse().unwrap_or(0);
-            err.push_str(&format!("{witness}\n").repeat(count));
+            let held = relayed.matches(&witness.to_string()).count();
+            err.push_str(&format!("{witness}\n").repeat(count.saturating_sub(held)));
         }
     }
     [out, err]

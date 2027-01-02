@@ -482,7 +482,10 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 /// two paired receipts as a sweep's roles leave
 /// them: each receipt in a run directory of its own under one artifacts directory, beside the
 /// standard output and standard error transcripts of its case, which print what the receipt
-/// records, the case's summary lines on the one and each recorded witness on the other, and, in
+/// records, the case's summary lines on the one and, on the other, the line of each
+/// observation the case records, whole and in the order of their ordinals, in which the lane
+/// relays those lines into the log, and behind them each recorded witness that those lines do
+/// not hold, and, in
 /// the observer's log `observer/<episode>.jsonl` of the artifacts directory, each event a case
 /// records and each role's `end` event of the status 0, which names the exit event of the
 /// role's last case. The log's lines stand in the order of their ordinals, as the lane's
@@ -549,10 +552,31 @@ fn paired_run(document: &Value) -> (Object, Vec<Value>) {
                 };
                 out.push_str(&format!("{line}\n"));
             }
-            let mut err = String::new();
+            // The case's standard error as the lane relays it: the line of each observation
+            // the case records, whole and in the order of their ordinals, and then each witness
+            // as often as its count less the times those lines hold it.
+            let Value::Object(entry) = case else {
+                panic!("a recorded case is an object")
+            };
+            let observed: &[Value] = match entry.get("observed") {
+                Some(Value::Array(observed)) => observed,
+                _ => &[],
+            };
+            let mut relayed: Vec<(u64, String)> = observed
+                .iter()
+                .map(|event| {
+                    let name = string(event, "name", "an observation");
+                    let detail = string(event, "detail", "an observation");
+                    (ordinal(event), format!("observe: {name} {detail}\n"))
+                })
+                .collect();
+            relayed.sort();
+            let relayed: String = relayed.into_iter().map(|(_, line)| line).collect();
+            let mut err = relayed.clone();
             for (witness, count) in object(case, "witness_counts", "a case").iter() {
                 let count: usize = json::text(count).parse().expect("a count is a number");
-                err.push_str(&format!("{witness}\n").repeat(count));
+                let held = relayed.matches(&witness.to_string()).count();
+                err.push_str(&format!("{witness}\n").repeat(count - held));
             }
             for (extension, text) in [("stdout", out), ("stderr", err)] {
                 let transcript = format!("{run}/{}.{extension}", id.replace("::", "-"));
@@ -562,13 +586,6 @@ fn paired_run(document: &Value) -> (Object, Vec<Value>) {
                 );
                 files.insert(transcript, word(&text));
             }
-            let Value::Object(entry) = case else {
-                panic!("a recorded case is an object")
-            };
-            let observed: &[Value] = match entry.get("observed") {
-                Some(Value::Array(observed)) => observed,
-                _ => &[],
-            };
             let marked = ["ack", "start", "ready", "killed", "end"];
             let marked = marked.into_iter().filter_map(|key| entry.get(key));
             for event in marked.chain(observed) {
@@ -628,11 +645,23 @@ fn judged_row(name: &str, files: Object, argv: Vec<Value>, exit: u64, line: &str
 
 /// The launcher's `judge` credits the profile over the two receipt paths of [`paired_run`] and
 /// leaves every laid file's bytes as they were laid, which a judge that truncates a transcript
-/// does not.
+/// does not. The client's standard error holds the lines of its three observations as the log
+/// holds those events, each with its detail and in the log's order.
 #[test]
 fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
     let document = document();
     let (files, argv) = paired_run(&document);
+    let case = "net::host_pair_tests::the_client_fetches_the_volume";
+    let stderr = format!("artifacts/client/{}.stderr", case.replace("::", "-"));
+    let relayed = format!(
+        "observe: pressure at the limits\nobserve: healed with an exact GET\nobserve: history 3 \
+         windows judged by the oracle\ntest {case} ... ok\n"
+    );
+    assert_eq!(
+        files.get(&stderr),
+        Some(&Value::String(relayed.as_str().into())),
+        "the client's standard error"
+    );
     let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
     let name = "judge: the paired receipts beside their runs' files";
     let row = judged_row(name, files, argv, 0, credited);
