@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "recovery-exclusion-and-redelivery-correspondence",
-    "reason": "The replay read the lease's identity from the slot's columns alone and never the request that the conversion builds from them, dropped the locator's tail, and read past the end states that TLC printed with each action, so a wrong form at any of the three passed on these two behaviors."
+    "reason": "The replay read the lease's identity from the lease and its slot and never the request that the conversion builds from them, dropped the locator's tail, and read past the end states that TLC printed with each action, so a wrong form at any of the three passed on these two behaviors."
   }
 }
