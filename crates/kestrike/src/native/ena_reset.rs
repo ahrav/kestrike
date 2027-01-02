@@ -214,7 +214,7 @@ pub(crate) fn reset_behind(
 ) -> io::Result<()> {
     reset_shown(
         || command.command(),
-        || command.no_request_pending(),
+        || command.no_request_pending_shown(),
         registers,
         std::thread::sleep,
     )
@@ -236,7 +236,7 @@ pub(crate) fn kernel_reset_behind(
     let read = || {
         read_back(
             || command.command(),
-            || command.no_request_pending(),
+            || command.no_request_pending_shown(),
             registers,
         )
     };

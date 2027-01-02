@@ -77,10 +77,12 @@ struct Seen {
     returned: Option<bool>,
     /// Whether the registration's undo went through.
     undone: bool,
+    /// The function's command register behind the two stops, as the fixture's file holds it: a stop that lost the port ahead of its clear leaves bus mastering set there, and one that cleared and then lost it leaves it clear.
+    command: Option<u16>,
 }
 
-/// What the property requires of a stop whose clear the function refuses.
-fn lost() -> Seen {
+/// What the property requires of a stop whose clear the function refuses, over a function whose command register reads `command` behind it.
+fn lost(command: u16) -> Seen {
     Seen {
         stops: [Err(Unproven), Err(Unproven)],
         driver: Vec::new(),
@@ -89,6 +91,7 @@ fn lost() -> Seen {
         leased: true,
         returned: None,
         undone: false,
+        command: Some(command),
     }
 }
 
@@ -103,6 +106,7 @@ fn stopped() -> Seen {
         leased: false,
         returned: Some(true),
         undone: true,
+        command: Some(LIVE & !BUS_MASTER),
     }
 }
 
@@ -157,6 +161,7 @@ fn stop_twice(function: Answer) -> Seen {
     let returned = proof.map(|proof| registration.device_stopped(proof).is_ok());
     let undone = registration.unregister(&watchdog()).is_ok();
     let driver = calls.borrow().clone();
+    let command = dir.command_read();
     drop(port);
     Seen {
         stops: [first, second],
@@ -166,25 +171,26 @@ fn stop_twice(function: Answer) -> Seen {
         leased,
         returned,
         undone,
+        command,
     }
 }
 
 #[test]
 fn a_command_register_that_reads_zero_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::ReadsZero);
-    assert_eq!(seen, lost());
+    assert_eq!(seen, lost(0));
 }
 
 #[test]
 fn a_clear_that_writes_zero_proves_nothing_and_loses_the_port() {
     let seen = stop_twice(Answer::ClearsToZero);
-    assert_eq!(seen, lost());
+    assert_eq!(seen, lost(0));
 }
 
 #[test]
 fn a_clear_that_does_not_read_back_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::SetsItAgain);
-    assert_eq!(seen, lost());
+    assert_eq!(seen, lost(LIVE));
 }
 
 /// A clear that reads back proves no stop while a request of the function stays pending: the port is
@@ -194,7 +200,7 @@ fn a_clear_that_does_not_read_back_loses_the_port_before_the_driver_stops() {
 #[test]
 fn a_clear_that_leaves_a_request_pending_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::StaysPending);
-    assert_eq!(seen, lost());
+    assert_eq!(seen, lost(LIVE & !BUS_MASTER));
 }
 
 /// A clear that reads back proves no stop where the function's status word reads all ones at the
@@ -206,7 +212,7 @@ fn a_clear_that_leaves_a_request_pending_loses_the_port_before_the_driver_stops(
 #[test]
 fn a_clear_behind_which_the_status_word_reads_all_ones_loses_the_port_before_the_driver_stops() {
     let seen = stop_twice(Answer::Unanswered);
-    assert_eq!(seen, lost());
+    assert_eq!(seen, lost(LIVE & !BUS_MASTER));
 }
 
 #[test]

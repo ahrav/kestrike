@@ -352,7 +352,9 @@ pub use named::{DeviceNumber, LIST as HELD_PAGES, Outside, Reading};
 #[cfg(test)]
 pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
-pub(crate) use pci::{Command, Express, UNSHOWN, nothing_pending, quiet_command, reset_bit_reads};
+pub(crate) use pci::{
+    Began, Command, Express, Judged, UNSHOWN, nothing_pending, quiet_command, reset_bit_reads,
+};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{

@@ -5,7 +5,7 @@ use std::time::Duration;
 use super::quiet::{Config, OnHost, Shown};
 use crate::bind::{InstanceMark, Kernel};
 use crate::native::{
-    At, Command, DEV_CTL, DeviceFile, DeviceRegisters, Register, UNSHOWN, Unopened,
+    At, Began, Command, DEV_CTL, DeviceFile, DeviceRegisters, Register, UNSHOWN, Unopened,
     nothing_pending, quiet_command, reset_awaited, reset_bit_reads, reset_shown,
 };
 
@@ -181,7 +181,7 @@ impl<K: Kernel> Port for OnHost<'_, K> {
     type Registers = DeviceFile;
 
     fn config(&self) -> io::Result<Shown> {
-        Command::open(self.host, self.bdf).map(Shown::over)
+        Command::open(self.host, self.bdf).map(|command| Shown::over(command, Began::Walk))
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {

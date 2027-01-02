@@ -402,7 +402,7 @@ impl Claimed {
     ///
     /// # Errors
     ///
-    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
+    /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending_shown`].
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
         shown_stopped(&self.command, held)
     }
@@ -425,13 +425,13 @@ impl Claimed {
 ///
 /// # Errors
 ///
-/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
+/// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending_shown`].
 fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {
     if held {
         return command.set_bus_master(false);
     }
     if command.command()? & BUS_MASTER == 0 {
-        return command.no_request_pending();
+        return command.no_request_pending_shown();
     }
     let unheld = "bus mastering reads on, and the start is not shown to control the function";
     Err(io::Error::other(unheld))
@@ -565,7 +565,7 @@ const UIO: [&str; 2] = ["igb_uio", "uio_pci_generic"];
 ///   clear would stop that holder's device. A probed function with no port, a failed reading of the
 ///   port and a port of another driver make the stop unproven whatever the register reads.
 /// - On either arm a function whose Transactions Pending stays set through the wait, or cannot be
-///   read, makes the stop unproven ([`Command::no_request_pending`]): a read it issued earlier may
+///   read, makes the stop unproven ([`Command::no_request_pending_shown`]): a read it issued earlier may
 ///   still be answered from memory the release gives back.
 ///
 /// Which recorded function is opened at all turns on the bind module's judgment of its address and of
@@ -675,7 +675,7 @@ fn absent(config: &Path) -> bool {
 /// a function with control shown is cleared through [`Command::set_bus_master`], which
 /// refuses unless the clear reads back and the function then shows no request pending, and a function
 /// with none is read and not written, and passes only where its bus mastering reads off and it then
-/// shows no request pending ([`Command::no_request_pending`]). Each clear is one write of the function's command register between two reads of
+/// shows no request pending ([`Command::no_request_pending_shown`]). Each clear is one write of the function's command register between two reads of
 /// it, and the wait behind it is reads of the function's Device Status between two readings of its
 /// capability list, which have to agree; each is a configuration
 /// access, and the stop waits on no thread of this process. The wait is bounded by its reads, about a

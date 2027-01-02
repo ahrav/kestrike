@@ -2,6 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{
@@ -10,7 +12,7 @@ use super::{
 };
 use crate::native::ReleaseStage;
 use crate::native::pci::{Command, Function};
-use crate::native::pci_tests::{Dir, MALFORMED, rewritten};
+use crate::native::pci_tests::{Dir, MALFORMED, relist, rewritten};
 
 const VERSION: u32 = 0x0000_000a;
 const CONTROLLER: u32 = 0x0100_0001;
@@ -362,13 +364,75 @@ fn a_reset_over_a_function_that_the_reading_turns_away_is_not_shown() {
         *kernel.kernel.borrow_mut() = Some(files.path().join("reset"));
         let function = Function::file_backed(files.path()).unwrap();
         let asked = kernel_reset_behind(&function, &kernel).map_err(|e| e.kind());
-        (what, own, card.acts(), asked, files.reset_written())
+        let reached = (card.acts(), kernel.acts());
+        (what, own, reached, asked, files.reset_written())
     });
     let required = MALFORMED.map(|(what, _, why)| {
         let own = Err(format!("Transactions Pending: {why}"));
         let writes = vec![Act::Control(DEV_RESET), Act::Control(0)];
         let unsupported = Err(io::ErrorKind::Unsupported);
-        (what, own, writes, unsupported, String::new())
+        let reached = (writes, vec![Act::Control(0)]);
+        (what, own, reached, unsupported, String::new())
     });
     assert_eq!(seen, required);
+}
+
+/// The kernel's own reset over a function whose open read the fixture's list, which advertises the reset, with `config` rewritten ahead of the `from`th read of the command register that the reset makes, counted from 1: the status word comes to read all ones. Where `until` names a later read of that register, the status word is written back ahead of it. It gives what the reset came to, the writes of the card's registers, what was written to `reset`, and the count of the reads of the command register: the clear makes two, and each read-back one.
+fn kernel_reset_relisted(
+    from: usize,
+    until: Option<usize>,
+) -> (Result<(), String>, Vec<Act>, String, usize) {
+    let files = Dir::new(LIVE, Some(true));
+    let dir = files.path().to_owned();
+    let card = Card::default();
+    card.resets.set(false);
+    card.asked.set(true);
+    *card.kernel.borrow_mut() = Some(dir.join("reset"));
+    let function = Function::file_backed(&dir).unwrap();
+    let commands = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&commands);
+    function.read_with(move |_, at| {
+        if at == 0x04 {
+            let read = 1 + counted.fetch_add(1, Ordering::Relaxed);
+            if read == from {
+                relist(&dir, |config| config[0x06..0x08].fill(0xff));
+            }
+            if Some(read) == until {
+                relist(&dir, |config| {
+                    config[0x06..0x08].copy_from_slice(&[0x10, 0])
+                });
+            }
+        }
+        Ok(())
+    });
+    let shown = kernel_reset_behind(&function, &card).map_err(|e| e.to_string());
+    let commands = commands.load(Ordering::Relaxed);
+    (shown, card.acts(), files.reset_written(), commands)
+}
+
+/// A list that turns malformed behind a good open is met by each check of the kernel's reset, and the operations that were reached stand beside each refusal. The open read a list that advertises the reset and kept the bit, so the kernel's `reset` file is written in every row. In the first row the status word reads all ones from the clear on: the clear is written and reads back, its wait refuses in the words of what was read, and no read-back follows. In the second it reads so from the first read-back on: the clear's wait passes, and each of the 21 read-backs refuses. In the third it reads so at the first read-back alone: that one refuses, and the second, on a list that reads whole again, shows the reset.
+///
+/// The case rejects a reset that takes the answer of its open for the list as it stands at its waits, which is shown in all three rows; one that gives up at the first read-back that refuses, which fails the third; and a table of roads that names these waits as not reached.
+#[test]
+fn a_list_that_turns_malformed_behind_a_good_open_is_met_by_each_check_of_the_kernel_s_reset() {
+    let ones = "the status word reads all ones";
+    let reached = |commands| (vec![Act::Control(0)], "1".to_owned(), commands);
+    let (shown, acts, written, commands) = kernel_reset_relisted(1, None);
+    assert_eq!(shown, Err(ones.to_owned()), "from the clear on");
+    assert_eq!((acts, written, commands), reached(2), "from the clear on");
+    let (shown, acts, written, commands) = kernel_reset_relisted(3, None);
+    let refused = Err(format!("Transactions Pending: {ones}"));
+    assert_eq!(shown, refused, "from the first read-back on");
+    assert_eq!(
+        (acts, written, commands),
+        reached(23),
+        "from the first read-back on"
+    );
+    let (shown, acts, written, commands) = kernel_reset_relisted(3, Some(4));
+    assert_eq!(shown, Ok(()), "at the first read-back alone");
+    assert_eq!(
+        (acts, written, commands),
+        reached(4),
+        "at the first read-back alone"
+    );
 }

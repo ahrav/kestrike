@@ -378,8 +378,8 @@ const UNLISTED: &str = "the function shows no PCI Express capability: it lists n
 
 /// The malformed reads that a walk of the list which ends at the first PCI Express entry takes for a capability. Behind each, the bytes such a walk goes on to read would satisfy its reader: bit 28 reads set where it would read Device Capabilities, and the bit of value 0x20 reads clear where it would read Device Status. A rewrite that moves the capability plants both words at the new place, past the 256th byte where the place leads there.
 ///
-/// The rows, in the table's order: the status word alone reads all ones; the capability stands at `0xf8`, so its Device Status would be the word at `0x102`, and at `0xfc`, so its Device Capabilities would begin at `0x100`; Device Capabilities read all ones; the capability's next pointer names `0x54`, an entry whose four bytes are then the capability's Device Capabilities, and `0x58`, an entry whose bytes run over Device Status; a vendor-specific entry at `0x40`, and an Advanced Features entry there, declares a length that runs from ahead of the capability into its registers; a second entry holds the id of PCI Express; and behind the capability the list does not read to its end, at a next pointer of all ones, at a link back to `0x40`, at an entry whose id reads all ones and at a pointer into the header.
-pub(crate) const MALFORMED: [Malformed; 13] = [
+/// The rows, in the table's order: the status word alone reads all ones; the capability stands at `0xf8`, so its Device Status would be the word at `0x102`, and at `0xfc`, so its Device Capabilities would begin at `0x100`; Device Capabilities read all ones; the capability's next pointer names `0x54`, an entry whose four bytes are then the capability's Device Capabilities, and `0x58`, an entry whose bytes run over Device Status; a vendor-specific entry at `0x40`, and an Advanced Features entry there, declares a length that runs from ahead of the capability into its registers, and one of 18 and of 17 bytes, which reaches the capability's header and no register; a declared length of no byte, of one and of two, each shorter than the three bytes that hold it; an entry whose id gives its length reaches into the capability, a power-management entry of 8 bytes at `0x4c`, an MSI-X entry of 12 at `0x48`, an MSI entry at `0x40` whose control word shows 64-bit addresses and masking, 24 bytes, and one at `0x44` with 64-bit addresses alone, 14 bytes; a second entry holds the id of PCI Express; and behind the capability the list does not read to its end, at a next pointer of all ones, at a link back to `0x40`, at an entry whose id reads all ones and at a pointer into the header.
+pub(crate) const MALFORMED: [Malformed; 22] = [
     (
         "a status word of all ones",
         |config| config[0x06..0x08].fill(0xff),
@@ -428,12 +428,66 @@ pub(crate) const MALFORMED: [Malformed; 13] = [
     (
         "a vendor-specific entry at 0x40 that declares 32 bytes",
         |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x20]),
-        "the entry at 0x40 of the capability list declares a length of 32 bytes, which reaches into the registers of the PCI Express capability at 0x50",
+        "the entry at 0x40 of the capability list declares a length of 32 bytes, which reaches into the PCI Express capability at 0x50",
     ),
     (
         "an Advanced Features entry at 0x40 that declares 19 bytes",
         |config| config[0x40..0x43].copy_from_slice(&[0x13, 0x50, 0x13]),
-        "the entry at 0x40 of the capability list declares a length of 19 bytes, which reaches into the registers of the PCI Express capability at 0x50",
+        "the entry at 0x40 of the capability list declares a length of 19 bytes, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "a vendor-specific entry at 0x40 that declares 18 bytes",
+        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x12]),
+        "the entry at 0x40 of the capability list declares a length of 18 bytes, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "a vendor-specific entry at 0x40 that declares 17 bytes",
+        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x11]),
+        "the entry at 0x40 of the capability list declares a length of 17 bytes, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "a vendor-specific entry at 0x40 that declares no byte",
+        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0]),
+        "the entry at 0x40 of the capability list declares a length of 0 bytes, fewer than the three that hold its id, its pointer and that length",
+    ),
+    (
+        "an Advanced Features entry at 0x40 that declares one byte",
+        |config| config[0x40..0x43].copy_from_slice(&[0x13, 0x50, 1]),
+        "the entry at 0x40 of the capability list declares a length of 1 bytes, fewer than the three that hold its id, its pointer and that length",
+    ),
+    (
+        "a vendor-specific entry at 0x40 that declares two bytes",
+        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 2]),
+        "the entry at 0x40 of the capability list declares a length of 2 bytes, fewer than the three that hold its id, its pointer and that length",
+    ),
+    (
+        "a power-management entry at 0x4c",
+        |config| {
+            config[0x34] = 0x4c;
+            config[0x4c..0x4e].copy_from_slice(&[0x01, 0x50]);
+        },
+        "the entry at 0x4c of the capability list is 8 bytes long by its id, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "an MSI-X entry at 0x48",
+        |config| {
+            config[0x34] = 0x48;
+            config[0x48..0x4a].copy_from_slice(&[0x11, 0x50]);
+        },
+        "the entry at 0x48 of the capability list is 12 bytes long by its id, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "an MSI entry at 0x40 with 64-bit addresses and masking",
+        |config| config[0x40..0x44].copy_from_slice(&[0x05, 0x50, 0x80, 0x01]),
+        "the entry at 0x40 of the capability list is 24 bytes long by its id, which reaches into the PCI Express capability at 0x50",
+    ),
+    (
+        "an MSI entry at 0x44 with 64-bit addresses",
+        |config| {
+            config[0x34] = 0x44;
+            config[0x44..0x48].copy_from_slice(&[0x05, 0x50, 0x80, 0x00]);
+        },
+        "the entry at 0x44 of the capability list is 14 bytes long by its id, which reaches into the PCI Express capability at 0x50",
     ),
     (
         "a second PCI Express capability",
@@ -491,7 +545,7 @@ fn a_function_that_the_reading_turns_away_keeps_no_reset_bit() {
     assert_eq!(seen, required);
 }
 
-/// A function whose list the reading turns away is not shown to have no request pending, over a Device Status that reads the bit clear where a walk that took the bad input would read it. Asked alone, the wait ends `Unsupported` in the words that say what was read, with no pause. Asked behind a clear of bus mastering, the clear is written and reads back, and the call ends so as well.
+/// A function whose list the reading turns away is not shown to have no request pending, over a Device Status that reads the bit clear where a walk that took the bad input would read it. Asked alone, the wait ends `Unsupported` in the words that say what was read, with no pause and the command register as it stood. Asked behind a clear of bus mastering, the clear is written and reads back, and the call ends so as well.
 ///
 /// The case rejects a wait that says "no request pending" on a word the register did not give, row by row of [`MALFORMED`]: such a wait returns `Ok`, and the stop behind it gives the function's memory back.
 #[test]
@@ -500,14 +554,15 @@ fn a_function_that_the_reading_turns_away_is_not_shown_to_have_no_request_pendin
         let dir = rewritten(0x0406, relisted);
         let (command, pauses) = paused(&dir, |_| {});
         let refusal = |asked: io::Result<()>| asked.map_err(|e| (e.kind(), e.to_string()));
-        let alone = refusal(command.no_request_pending());
+        let alone = refusal(command.no_request_pending_shown());
+        let asked = dir.command();
         let cleared = refusal(command.set_bus_master(false));
         let pauses = pauses.lock().unwrap().len();
-        (what, alone, cleared, dir.command(), pauses)
+        (what, alone, asked, cleared, dir.command(), pauses)
     });
     let required = MALFORMED.map(|(what, _, why)| {
         let unshown = Err((io::ErrorKind::Unsupported, why.to_owned()));
-        (what, unshown.clone(), unshown, 0x0402, 0)
+        (what, unshown.clone(), 0x0406, unshown, 0x0402, 0)
     });
     assert_eq!(seen, required);
 }
@@ -530,25 +585,32 @@ fn a_function_that_the_reading_turns_away_gives_no_reading_of_transactions_pendi
     assert_eq!(function.request_pending(), Some(true));
 }
 
-/// Lists that the reading takes, each a rewrite of the fixture's `config`: the capability at `0xf4`, the last place that holds Device Capabilities and Device Status whole below `0x100`; a vendor-specific entry at `0x40` whose 18 declared bytes end where the capability's registers begin, one that declares no byte and an Advanced Features entry that declares one, each shorter than its own header; an entry at `0x5c`, the first place behind those registers; and a list that begins at the capability and links back to the entry at `0x40`.
-const TAKEN: [Rewrite; 6] = [
+/// Lists that the reading takes, each a rewrite of the fixture's `config`: the capability at `0xf4`, the last place that holds Device Capabilities and Device Status whole below `0x100`; a vendor-specific entry at `0x40` whose 16 declared bytes end where the capability begins, and an Advanced Features entry there that declares the three bytes that hold its length; an entry whose id gives its length and that ends where the capability begins, a power-management entry at `0x48` and an MSI-X entry at `0x44`, and an MSI entry at `0x40` with 64-bit addresses, which ends two bytes ahead of it; an entry at `0x5c`, the first place behind the capability's registers; and a list that begins at the capability and links back to the entry at `0x40`.
+const TAKEN: [Rewrite; 8] = [
     ("a capability at 0xf4", |config| {
         config[0x41] = 0xf4;
         config[0xf4..0xf6].copy_from_slice(&[0x10, 0]);
         config[0xfb] = 0x10;
     }),
     (
-        "a vendor-specific entry at 0x40 that declares 18 bytes",
-        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x12]),
+        "a vendor-specific entry at 0x40 that declares 16 bytes",
+        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x10]),
     ),
     (
-        "a vendor-specific entry at 0x40 that declares no byte",
-        |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0]),
+        "an Advanced Features entry at 0x40 that declares three bytes",
+        |config| config[0x40..0x43].copy_from_slice(&[0x13, 0x50, 3]),
     ),
-    (
-        "an Advanced Features entry at 0x40 that declares one byte",
-        |config| config[0x40..0x43].copy_from_slice(&[0x13, 0x50, 1]),
-    ),
+    ("a power-management entry at 0x48", |config| {
+        config[0x34] = 0x48;
+        config[0x48..0x4a].copy_from_slice(&[0x01, 0x50]);
+    }),
+    ("an MSI-X entry at 0x44", |config| {
+        config[0x34] = 0x44;
+        config[0x44..0x46].copy_from_slice(&[0x11, 0x50]);
+    }),
+    ("an MSI entry at 0x40 with 64-bit addresses", |config| {
+        config[0x40..0x44].copy_from_slice(&[0x05, 0x50, 0x80, 0x00])
+    }),
     ("an entry at 0x5c", |config| {
         config[0x51] = 0x5c;
         config[0x5c..0x5e].copy_from_slice(&[0x05, 0]);
@@ -562,7 +624,7 @@ const TAKEN: [Rewrite; 6] = [
 
 /// The control of the three cases above. Over each list of [`TAKEN`], whose other entries stand apart from the capability's registers, the three readers answer as over the fixture's own list: the open keeps the reset bit and the reset writes `reset`, the wait returns `Ok` with no pause, and the cases' reader gives the bit clear.
 ///
-/// The case rejects a reading that turns a function away for an entry that lies apart from the registers, for a link that leads backwards, for a declared length that ends ahead of them or is shorter than its entry's own header, and for a capability at the last place that holds both.
+/// The case rejects a reading that turns a function away for an entry that lies apart from the capability, for a link that leads backwards, for a length, declared or given by the entry's id, that ends where the capability begins, and for a capability at the last place that holds both registers.
 #[test]
 fn a_list_whose_other_entries_stand_apart_from_the_capability_s_registers_is_taken() {
     for (what, relisted) in TAKEN {
@@ -573,7 +635,9 @@ fn a_list_whose_other_entries_stand_apart_from_the_capability_s_registers_is_tak
         function.reset().unwrap();
         assert_eq!(dir.reset_written(), "1", "{what}");
         let (command, pauses) = paused(&dir, |_| {});
-        let asked = command.no_request_pending().map_err(|e| e.to_string());
+        let asked = command
+            .no_request_pending_shown()
+            .map_err(|e| e.to_string());
         assert_eq!(asked, Ok(()), "{what}");
         assert_eq!(pauses.lock().unwrap().len(), 0, "{what}");
     }
@@ -615,7 +679,7 @@ fn a_list_that_shows_no_capability_ahead_of_it_is_turned_away_by_each_reader() {
         let reset = function.reset().map_err(|e| e.kind());
         let kept = (function.flr(), reset, dir.reset_written());
         let (command, pauses) = paused(&dir, |_| {});
-        let asked = command.no_request_pending().map_err(|e| e.kind());
+        let asked = command.no_request_pending_shown().map_err(|e| e.kind());
         let pauses = pauses.lock().unwrap().len();
         (what, kept, asked, pauses, function.request_pending())
     });
@@ -627,12 +691,12 @@ fn a_list_that_shows_no_capability_ahead_of_it_is_turned_away_by_each_reader() {
     assert_eq!(seen, required);
 }
 
-/// The wait shows nothing where the list reads otherwise behind it than ahead of it. The function's Transactions Pending reads set, and the first pause of the wait rewrites `config` and clears the word the wait polls: the list comes to lead to a capability at `0x90`, whose Transactions Pending reads set; the status word comes to read all ones; the list comes to end ahead of the capability; or the capability's reset bit comes to read set. The wait's next read finds its word clear, and the call ends `Unsupported` behind that one pause, in the words that say what the reading behind the wait read.
+/// The wait shows nothing where the list reads otherwise behind its clear poll than its walk read it. The function's Transactions Pending reads set, and the first pause of the wait rewrites `config` and clears the word the wait polls: the list comes to lead to a capability at `0x90`, whose Transactions Pending reads set; the status word comes to read all ones; or the list comes to end ahead of the capability. The wait's next poll finds its word clear, and the call ends `Unsupported` behind that one pause, in the words that say what the reading behind the poll read. The last row is the control: the capability's reset bit comes to read set, with the capability where it stood. A reader that judged no shape holds no reset bit to hold that against, and the wait passes.
 ///
-/// The case rejects a wait that finds the capability once and polls that place alone: it returns `Ok` on a word at a place the list has left, or behind a reading the function no longer gives.
+/// The case rejects a wait that finds the capability once and polls that place alone: it returns `Ok` on a word at a place the list has left, or behind a reading the function no longer gives. By its control it rejects a wait that refuses wherever a bit of Device Capabilities changed that it was never asked about.
 #[test]
 fn a_list_that_reads_otherwise_behind_the_wait_shows_nothing_of_the_word_the_wait_read() {
-    type Row = (&'static str, fn(&mut Vec<u8>), &'static str);
+    type Row = (&'static str, fn(&mut Vec<u8>), Option<&'static str>);
     let rows: [Row; 4] = [
         (
             "the list leads to a capability at 0x90",
@@ -641,22 +705,22 @@ fn a_list_that_reads_otherwise_behind_the_wait_shows_nothing_of_the_word_the_wai
                 config[0x90..0x92].copy_from_slice(&[0x10, 0]);
                 config[0x9a] = 0x20;
             },
-            "the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50",
+            Some(MOVED_AWAY),
         ),
         (
             "the status word reads all ones",
             |config| config[0x06..0x08].fill(0xff),
-            "the status word reads all ones",
+            Some("the status word reads all ones"),
         ),
         (
             "the list ends ahead of the capability",
             |config| config[0x41] = 0,
-            UNLISTED,
+            Some(UNLISTED),
         ),
         (
-            "the reset bit reads set",
+            "the reset bit reads set, at the place the wait polls",
             |config| config[0x57] = 0x10,
-            "the function-level-reset bit reads set",
+            None,
         ),
     ];
     let seen = rows.map(|(what, relisted, _)| {
@@ -669,15 +733,439 @@ fn a_list_that_reads_otherwise_behind_the_wait_shows_nothing_of_the_word_the_wai
                 set_pending(&moved, false);
             }
         });
-        let asked = command.no_request_pending();
+        let asked = command.no_request_pending_shown();
         let asked = asked.map_err(|e| (e.kind(), e.to_string()));
         (what, asked, pauses.lock().unwrap().len())
     });
     let required = rows.map(|(what, _, why)| {
-        let unshown = Err((io::ErrorKind::Unsupported, why.to_owned()));
-        (what, unshown, 1)
+        let asked = match why {
+            Some(why) => Err((io::ErrorKind::Unsupported, why.to_owned())),
+            None => Ok(()),
+        };
+        (what, asked, 1)
     });
     assert_eq!(seen, required);
+}
+
+/// The pause of a wait on the clock of a history, in ticks: longer than any reading of the list.
+pub(crate) const PAUSE: u32 = 40;
+
+/// The moves of a history: each stretch, from its first tick to the tick ahead of its second, in which the function's list leads away.
+pub(crate) type Moves = &'static [(u32, u32)];
+
+/// The reads of `config` that a reader made on the clock of a history, each by its tick and its offset, with the reads of the command register left out.
+pub(crate) type Reads = Arc<Mutex<Vec<(u32, u64)>>>;
+
+/// The two images of a history, as rewrites of the fixture's `config`: the one in which the list leads away, and the one in which it leads home again.
+pub(crate) type Images = (fn(&mut Vec<u8>), fn(&mut Vec<u8>));
+
+/// The images of a function whose request stays out throughout. Away, the list leads to a PCI Express capability at `0x90` that holds the function's Device Capabilities and its live Transactions Pending bit, set, and the capability at `0x50` stays as an orphan whose Device Status reads clear. Home, the list leads to `0x50` again, whose Transactions Pending reads set, and the capability at `0x90` stays as the orphan that reads clear.
+pub(crate) const PENDING: Images = (
+    |config| {
+        config[0x41] = 0x90;
+        config[0x90..0x92].copy_from_slice(&[0x10, 0]);
+        config.copy_within(0x54..0x58, 0x94);
+        config[0x9a] = 0x20;
+        config[0x5a] = 0;
+    },
+    |config| {
+        config[0x41] = 0x50;
+        config[0x5a] = 0x20;
+        config[0x9a] = 0;
+    },
+);
+
+/// The images of a function that has no function-level reset, over a fixture written with the bit clear. Away, the list leads to a capability at `0x90` whose Device Capabilities read the function's own bit, clear, and the orphan at `0x50` reads bit 28 set. Home, the capability at `0x50` reads the bit clear and the orphan at `0x90` reads it set. A dword that the list does not lead to reads the bit that admits a reset.
+pub(crate) const RESET_BIT: Images = (
+    |config| {
+        config[0x41] = 0x90;
+        config[0x90..0x92].copy_from_slice(&[0x10, 0]);
+        config[0x94..0x98].fill(0);
+        config[0x57] = 0x10;
+    },
+    |config| {
+        config[0x41] = 0x50;
+        config[0x54..0x58].fill(0);
+        config[0x97] = 0x10;
+    },
+);
+
+/// One history of a function's list, for [`lived`]: its two images, its moves, the tick at which a read fails `TimedOut`, as a read that the kernel gave up, and the stage it stands in. A stage is the count of reads of the command register ahead of the reader the history is for: a proof reads that register ahead of each of its waits, so a history names the wait it is for; with none named it stands in every stage.
+#[derive(Clone, Copy)]
+pub(crate) struct History {
+    images: Images,
+    moves: Moves,
+    times_out: Option<u32>,
+    stage: Option<usize>,
+}
+
+impl History {
+    pub(crate) const fn of(images: Images, moves: Moves) -> Self {
+        Self {
+            images,
+            moves,
+            times_out: None,
+            stage: None,
+        }
+    }
+
+    pub(crate) const fn timing_out(self, tick: Option<u32>) -> Self {
+        Self {
+            times_out: tick,
+            ..self
+        }
+    }
+
+    pub(crate) const fn behind(self, commands: usize) -> Self {
+        Self {
+            stage: Some(commands),
+            ..self
+        }
+    }
+}
+
+/// Puts the reads of `command`, over the scripted function in `dir`, on the clock of `history`. Each positioned read of `config` takes one tick and each pause of a wait [`PAUSE`]. A read of the command register begins a stage, sets the clock to zero for the read behind it and is not kept, so a history counts from the first read of the reader that a case asks behind that register. In the history's stage, ahead of each read the function's image is the one of that tick: inside a move the first image, and behind a move the second; with no move the case's own image stands untouched, and so it does in every other stage. It returns the reads of the history's stage in their order.
+pub(crate) fn lived(command: &Command, dir: &Path, history: History) -> Reads {
+    let (clock, reads) = (Arc::new(Mutex::new(0u32)), Reads::default());
+    let (ticks, kept, path) = (Arc::clone(&clock), Arc::clone(&reads), dir.to_owned());
+    let (mut stage, mut led_away) = (0, false);
+    command.read_with(move |_, at| {
+        let mut tick = ticks.lock().unwrap();
+        if at == 0x04 {
+            stage += 1;
+            *tick = 0;
+            return Ok(());
+        }
+        if history.stage.is_some_and(|only| only != stage) {
+            return Ok(());
+        }
+        let (away, home) = history.images;
+        let now = (history.moves.iter()).any(|(from, to)| (*from..*to).contains(&*tick));
+        if now != led_away {
+            relist(&path, if now { away } else { home });
+            led_away = now;
+        }
+        kept.lock().unwrap().push((*tick, at));
+        *tick += 1;
+        match history.times_out == Some(*tick - 1) {
+            true => Err(io::ErrorKind::TimedOut.into()),
+            false => Ok(()),
+        }
+    });
+    command.pause_with(move || *clock.lock().unwrap() += PAUSE);
+    reads
+}
+
+/// The offsets of the reads a reader made, in their order.
+pub(crate) fn offsets(reads: &Reads) -> Vec<u64> {
+    let reads = reads.lock().unwrap();
+    reads.iter().map(|(_, at)| *at).collect()
+}
+
+/// The older walk over the fixture's list: the status word, the first pointer, the entry at `0x40` and the capability's header at `0x50`.
+pub(crate) const WALK: [u64; 4] = [0x06, 0x34, 0x40, 0x50];
+/// The reading of the whole of the fixture's list: the walk's four reads and Device Capabilities.
+pub(crate) const READING: [u64; 5] = [0x06, 0x34, 0x40, 0x50, 0x54];
+/// Device Status of the fixture's capability.
+pub(crate) const DEVICE_STATUS: u64 = 0x5a;
+
+/// What a reader says where the reading behind its wait leads to `0x90` and the wait polled at `0x50`, and the other way round.
+const MOVED_AWAY: &str = "the capability list leads to a PCI Express capability at 0x90, where the wait read Device Status in the one at 0x50";
+const MOVED_HOME: &str = "the capability list leads to a PCI Express capability at 0x50, where the wait read Device Status in the one at 0x90";
+/// What a reader says where its last read of Device Status shows the bit set.
+pub(crate) const AGAIN: &str = "set again at the last read, behind a wait that read it clear";
+
+/// The pauses a reader took on the clock of a history: each gap of more than one tick between two of its reads.
+pub(crate) fn pauses(reads: &Reads) -> usize {
+    let reads = reads.lock().unwrap();
+    let gaps = reads.windows(2).filter(|pair| pair[1].0 > pair[0].0 + 1);
+    gaps.count()
+}
+
+/// What one reader came to under a history: the wait asked alone, by the kind and the words of its refusal, with the pauses it took; the clear's wait behind its read-back, the same way; and the answer of the cases' reader.
+type Came = (
+    Result<(), (io::ErrorKind, String)>,
+    usize,
+    Result<(), (io::ErrorKind, String)>,
+    Option<bool>,
+);
+
+/// Runs the three readers of Device Status, each over a function of its own whose request stays out, under the history `moves`: the wait alone, the clear of bus mastering, and the cases' reader.
+fn came_under(moves: Moves) -> Came {
+    let dir = Dir::new(0x0406, Some(false));
+    set_pending(&dir.0, true);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(PENDING, moves));
+    let alone = command.no_request_pending_shown().map_err(refusal);
+    let pauses = pauses(&reads);
+    let dir = Dir::new(0x0406, Some(false));
+    set_pending(&dir.0, true);
+    let command = Command::file_backed(&dir.0).unwrap();
+    lived(&command, &dir.0, History::of(PENDING, moves));
+    let cleared = command.set_bus_master(false).map_err(refusal);
+    let dir = Dir::new(0x0406, Some(false));
+    set_pending(&dir.0, true);
+    let function = Function::file_backed(&dir.0).unwrap();
+    lived(function.register(), &dir.0, History::of(PENDING, moves));
+    (alone, pauses, cleared, function.request_pending())
+}
+
+/// One move of the list shows no reader that nothing is pending. The function's request stays out throughout: the word at the place the list leads to reads Transactions Pending set, and the word at the place it left reads clear. Each row is one stretch in which the list leads to `0x90`, by the ticks of the reader's own reads: its walk takes ticks 0 to 3 and decides its place at tick 2, its first poll stands at tick 4 and each later one 41 ticks on, and behind a clear poll the reading of the whole list takes five ticks, deciding at its third, with the last read of Device Status behind it. The wait asked alone and the clear's wait end in the row's refusal, and the cases' reader gives no clear reading.
+///
+/// The case rejects, row by row: a reader that ends at its older walk and poll, which says "nothing pending" on the orphan's word in the first six rows; one whose reading stands ahead of its poll and is made once more behind it, which passes the last row, a move that begins behind that reading and ends ahead of the second; one that puts no read of Device Status behind its last reading, which passes the fourth and the sixth; and one that polls again wherever its last reading leads, which passes the second, the third and the fifth on the orphan it finds there.
+#[test]
+fn one_move_of_the_list_shows_no_reader_that_nothing_is_pending() {
+    use io::ErrorKind::{Other, TimedOut, Unsupported};
+    /// A row's name, its move, the refusal of the two waits with the pauses of the wait asked alone, and the answer of the cases' reader.
+    type Row = (
+        &'static str,
+        Moves,
+        (io::ErrorKind, &'static str),
+        usize,
+        Option<bool>,
+    );
+    let rows: [Row; 7] = [
+        (
+            "around the deciding read of the older walk",
+            &[(2, 3)],
+            (Unsupported, MOVED_HOME),
+            0,
+            None,
+        ),
+        (
+            "from the header read of the older walk on",
+            &[(3, u32::MAX)],
+            (Unsupported, MOVED_AWAY),
+            0,
+            None,
+        ),
+        (
+            "from the first poll on",
+            &[(4, u32::MAX)],
+            (Unsupported, MOVED_AWAY),
+            0,
+            None,
+        ),
+        (
+            "around the first poll and back",
+            &[(4, 5)],
+            (Other, AGAIN),
+            0,
+            Some(true),
+        ),
+        (
+            "from the first poll into the reading behind it",
+            &[(4, 8)],
+            (Unsupported, MOVED_AWAY),
+            0,
+            None,
+        ),
+        (
+            "around the second poll and back",
+            &[(45, 46)],
+            (Other, AGAIN),
+            1,
+            Some(true),
+        ),
+        (
+            "behind the first poll, around the tick at which a reader that reads the list first would poll",
+            &[(5, 6)],
+            (TimedOut, "timed out"),
+            99,
+            Some(true),
+        ),
+    ];
+    let seen = rows.map(|(what, moves, _, _, _)| (what, came_under(moves)));
+    let required = rows.map(|(what, _, (kind, why), pauses, reader)| {
+        let refused = Err((kind, why.to_owned()));
+        (what, (refused.clone(), pauses, refused, reader))
+    });
+    assert_eq!(seen, required);
+}
+
+/// Each reader of Device Status makes the older walk and its poll first, and behind a poll that reads clear one reading of the whole list and one read of Device Status more, in that order and no read beside them. Over the fixture's list with nothing pending, the wait asked alone makes the walk's four reads, one poll, the reading's five reads and the last read, with no pause; the clear's wait makes the same behind its read-back, and the cases' reader the same. Over a request that stays out, the wait makes the walk and 100 polls, 41 ticks apart, and no read of the list behind them. Over a list that ends ahead of the capability the walk ends at its third read, and nothing is polled.
+///
+/// The case rejects a reader whose reading of the whole list stands ahead of its first poll, which shifts that poll; one that reads the list again behind a wait that ran out; one that makes a second poll behind a clear one, or none behind the reading; and one that polls a function whose walk found no capability.
+#[test]
+fn each_reader_makes_the_older_walk_and_its_poll_first_and_one_reading_and_one_read_behind_a_clear_poll()
+ {
+    let quiet: Vec<u64> = [
+        &WALK[..],
+        &[DEVICE_STATUS][..],
+        &READING[..],
+        &[DEVICE_STATUS][..],
+    ]
+    .concat();
+    let read = |pending: bool, asked: fn(&Function) -> bool| {
+        let dir = Dir::new(0x0406, Some(false));
+        set_pending(&dir.0, pending);
+        let function = Function::file_backed(&dir.0).unwrap();
+        let reads = lived(function.register(), &dir.0, History::of(PENDING, &[]));
+        let passed = asked(&function);
+        (passed, offsets(&reads), pauses(&reads))
+    };
+    let alone: fn(&Function) -> bool = |function| {
+        let asked = function.register().no_request_pending_shown();
+        asked.is_ok()
+    };
+    let cleared: fn(&Function) -> bool = |function| function.set_bus_master(false).is_ok();
+    let reader: fn(&Function) -> bool = |function| function.request_pending() == Some(false);
+    for (what, asked) in [
+        ("alone", alone),
+        ("the clear", cleared),
+        ("the reader", reader),
+    ] {
+        assert_eq!(read(false, asked), (true, quiet.clone(), 0), "{what}");
+    }
+    let out: Vec<u64> = [&WALK[..], &[DEVICE_STATUS; 100][..]].concat();
+    assert_eq!(read(true, alone), (false, out.clone(), 99), "alone");
+    assert_eq!(read(true, cleared), (false, out, 99), "the clear");
+    assert_eq!(read(true, reader), (false, quiet, 0), "the reader");
+    let dir = rewritten(0x0406, |config| config[0x41] = 0);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(PENDING, &[]));
+    let asked = command.no_request_pending_shown().map_err(refusal);
+    assert_eq!(
+        asked,
+        Err((io::ErrorKind::Unsupported, UNLISTED.to_owned()))
+    );
+    assert_eq!(offsets(&reads), [0x06, 0x34, 0x40]);
+}
+
+/// A read of `config` that times out is told apart from a bit that stayed set through its wait, wherever in the reader it stands, and keeps its kind. Nothing is pending. Each row fails one read `TimedOut`: the first read of the older walk, the first poll, the third read of the reading behind it, and the last read of Device Status. The wait ends `TimedOut` at that read, and the words both proofs print for it name the read and its place. The control: over a request that stays out and no failed read, the same words say that the bit stayed set through its wait.
+///
+/// The case rejects a reader that words every `TimedOut` as the wait's own run-out, which tells an operator that a bit stayed set which no read showed set; one that takes a failed last read for a clear bit; and one that loses the read's kind.
+#[test]
+fn a_read_that_times_out_is_told_apart_from_a_bit_that_stayed_set_through_its_wait() {
+    let asked = |pending: bool, times_out: Option<u32>| {
+        let dir = Dir::new(0x0406, Some(false));
+        set_pending(&dir.0, pending);
+        let command = Command::file_backed(&dir.0).unwrap();
+        let reads = lived(
+            &command,
+            &dir.0,
+            History::of(PENDING, &[]).timing_out(times_out),
+        );
+        let asked = command.no_request_pending_shown();
+        let kind = asked.as_ref().map_err(|e| e.kind()).err();
+        let said = super::pci::nothing_pending(asked).err();
+        (kind, said, offsets(&reads).len())
+    };
+    let rows = [(0, 0x06, 1), (4, 0x5a, 5), (7, 0x40, 8), (10, 0x5a, 11)];
+    let seen = rows.map(|(tick, _, _)| asked(false, Some(tick)));
+    let required = rows.map(|(_, at, reads)| {
+        let said = format!(
+            "Transactions Pending: the read of the configuration space at {at:#04x}: timed out"
+        );
+        (Some(io::ErrorKind::TimedOut), Some(said), reads)
+    });
+    assert_eq!(seen, required);
+    let stayed = "Transactions Pending stayed set through its wait".to_owned();
+    let ran_out = (Some(io::ErrorKind::TimedOut), Some(stayed), 104);
+    assert_eq!(asked(true, None), ran_out);
+}
+
+/// What an open kept of the reset bit under a history, over a function that has no function-level reset: the bit, what a reset came to, what was written to `reset`, and the offsets of the open's reads.
+fn opened_under(
+    relisted: fn(&mut Vec<u8>),
+    moves: Moves,
+) -> (bool, Result<(), io::ErrorKind>, String, Vec<u64>) {
+    let dir = Dir::new(0x0406, Some(false));
+    relist(&dir.0, RESET_BIT.1);
+    relist(&dir.0, relisted);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(RESET_BIT, moves));
+    let function = Function::file_backed_over(command, &dir.0).unwrap();
+    let reset = function.reset().map_err(|e| e.kind());
+    (function.flr(), reset, dir.reset_written(), offsets(&reads))
+}
+
+/// A port's open keeps the reset bit only where the older reading and two readings of the whole list give one place and one bit. The controls: over a function that advertises function-level reset the open makes the older walk and its read of Device Capabilities and then the whole reading twice, fifteen reads, keeps the bit and writes `reset`; over one that does not, the same fifteen reads show the bit clear, and the open keeps none. Each row is then one move of the list under a function that has no function-level reset: the dword of the capability its list leads to reads bit 28 clear, and the dword at the place the list left reads it set. The older reading takes ticks 0 to 4 and decides its place at tick 2. The last row stands over a vendor-specific entry at `0x40`, whose declared length the whole reading reads ahead of the capability, so that a whole reading made in the older one's place would read the dword one tick behind it.
+///
+/// The case rejects an open that takes the bit from one reading, loose or whole: it keeps the orphan's bit where the list leaves between its walk and its dword, holds the function capable of the reset and writes the kernel's `reset` file. By its last row it rejects an open whose whole reading stands in the place of the older one, which takes the orphan's bit where the older reading read the function's own.
+#[test]
+fn a_port_s_open_keeps_the_reset_bit_only_where_the_older_reading_and_two_whole_readings_agree() {
+    let plain: fn(&mut Vec<u8>) = |_| {};
+    let vendor: fn(&mut Vec<u8>) = |config| config[0x40..0x43].copy_from_slice(&[0x09, 0x50, 0x10]);
+    let unsupported = Err(io::ErrorKind::Unsupported);
+    let dir = Dir::new(0x0406, Some(true));
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(RESET_BIT, &[]));
+    let function = Function::file_backed_over(command, &dir.0).unwrap();
+    assert!(function.flr(), "a function that advertises the reset");
+    assert_eq!(offsets(&reads), [READING, READING, READING].concat());
+    function.reset().unwrap();
+    assert_eq!(dir.reset_written(), "1");
+    let kept = opened_under(plain, &[]);
+    let thrice = [READING, READING, READING].concat();
+    assert_eq!(kept, (false, unsupported, String::new(), thrice));
+    type Row = (&'static str, fn(&mut Vec<u8>), Moves);
+    let rows: [Row; 3] = [
+        ("from the older dword on", plain, &[(4, u32::MAX)]),
+        ("around the older dword and back", plain, &[(4, 5)]),
+        (
+            "behind the older dword, over a vendor-specific entry",
+            vendor,
+            &[(5, u32::MAX)],
+        ),
+    ];
+    let seen = rows.map(|(what, relisted, moves)| {
+        let (flr, reset, written, _) = opened_under(relisted, moves);
+        (what, flr, reset, written)
+    });
+    let required = rows.map(|(what, _, _)| (what, false, unsupported, String::new()));
+    assert_eq!(seen, required);
+}
+
+/// A link back to a place the reading has read is refused ahead of a second read of that place. The capability at `0x50` links back to the entry at `0x40`. The wait makes the older walk and its poll, which reads clear, and then the reading of the whole list, which ends at the capability's header: it asks the place `0x40` against the places it has read and reads no header there again. A port's open over the same list makes the older reading and then one whole reading, which ends the same way, and keeps no bit.
+///
+/// The case rejects a reading that reads an entry's header and only then asks whether it has been there: it reads the header at `0x40` twice.
+#[test]
+fn a_link_back_to_a_place_the_reading_has_read_is_refused_with_no_second_read_of_it() {
+    let dir = rewritten(0x0406, |config| config[0x51] = 0x40);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(PENDING, &[]));
+    let asked = command.no_request_pending_shown().map_err(refusal);
+    assert_eq!(
+        asked,
+        Err((io::ErrorKind::Unsupported, UNLISTED.to_owned()))
+    );
+    let waited: Vec<u64> = [&WALK[..], &[DEVICE_STATUS][..], &WALK[..]].concat();
+    assert_eq!(offsets(&reads), waited);
+    let command = Command::file_backed(&dir.0).unwrap();
+    let reads = lived(&command, &dir.0, History::of(PENDING, &[]));
+    let function = Function::file_backed_over(command, &dir.0).unwrap();
+    assert!(!function.flr());
+    assert_eq!(offsets(&reads), [&READING[..], &WALK[..]].concat());
+}
+
+/// The cases' reader reads the list anew at each call and reads Device Status where the list leads by then. Over a function with no function-level reset it gives the bit as Device Status holds it, clear and then set. Behind a good open, each list of [`MALFORMED`] gives no reading. Behind a good open the list comes to lead to a capability at `0x90`: with Transactions Pending set there and clear at `0x50` the reader gives it set, and with the two words the other way round it gives it clear.
+///
+/// The case rejects a reader that gives no reading of a function whose open kept no reset bit; one that takes what the open read of the list for the list as it stands, which gives a reading behind each malformed rewrite; and one that reads at the place of the open, which gives the orphan's word in both images of the last part.
+#[test]
+fn the_cases_reader_reads_the_list_anew_and_device_status_where_it_leads_by_then() {
+    let dir = Dir::new(0x0406, Some(false));
+    let function = Function::file_backed(&dir.0).unwrap();
+    assert!(!function.flr());
+    assert_eq!(function.request_pending(), Some(false));
+    set_pending(&dir.0, true);
+    assert_eq!(function.request_pending(), Some(true));
+    let seen = MALFORMED.map(|(what, relisted, _)| {
+        let dir = Dir::new(0x0406, Some(true));
+        let function = Function::file_backed(&dir.0).unwrap();
+        relist(&dir.0, relisted);
+        (what, function.flr(), function.request_pending())
+    });
+    assert_eq!(seen, MALFORMED.map(|(what, _, _)| (what, true, None)));
+    let dir = Dir::new(0x0406, Some(true));
+    let function = Function::file_backed(&dir.0).unwrap();
+    relist(&dir.0, PENDING.0);
+    assert_eq!(function.request_pending(), Some(true), "set at 0x90");
+    relist(&dir.0, |config| {
+        config[0x9a] = 0;
+        config[0x5a] = 0x20;
+    });
+    assert_eq!(function.request_pending(), Some(false), "clear at 0x90");
 }
 
 /// The address of the function a [`Scratch`] host's `sys` shows.

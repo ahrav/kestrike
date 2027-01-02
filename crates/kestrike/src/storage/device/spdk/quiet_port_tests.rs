@@ -8,10 +8,13 @@ use std::time::Duration;
 use super::super::quiet::{Config, OnHost, Shown};
 use super::{Certificate, Port, Refusal, Registers, Step, admitted};
 use crate::bind::{InstanceMark, SysfsKernel};
-use crate::native::pci_tests::{Dir, MALFORMED, UNLISTED_AHEAD, relist, set_pending};
+use crate::native::pci_tests::{
+    AGAIN, Dir, History, MALFORMED, PENDING, READING, RESET_BIT, Reads, UNLISTED_AHEAD, WALK,
+    lived, offsets, pauses, relist, set_pending,
+};
 use crate::native::{
-    Command, DEV_RESET, DeviceFile, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register,
-    Unopened,
+    Began, Command, DEV_RESET, DeviceFile, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS,
+    Register, Unopened,
 };
 
 pub(crate) const LEFT: u16 = 0x0016;
@@ -89,6 +92,8 @@ pub(crate) struct Scene {
     relisted_in_pause: Option<Relisted>,
     /// Rewrites the bytes of the function's `config` at the write that ends the device's reset, between the wait ahead of the reset and the certificate's.
     relisted_behind_reset: Option<Relisted>,
+    /// The history of the function's list that the proof's reads of `config` run under, on the clock of the PCI cases, in the stage it names: the shape step stands ahead of every read of the command register, the wait behind the open behind the first, and the certificate's wait behind the third. A scene with a history names no rewrite for a pause.
+    history: Option<History>,
     pub(crate) unopened: Option<Answer>,
     pub(crate) behind_open: u16,
     pub(crate) mark_behind_open: Option<u64>,
@@ -121,6 +126,7 @@ impl Scene {
             relisted_at_open: None,
             relisted_in_pause: None,
             relisted_behind_reset: None,
+            history: None,
             unopened: None,
             behind_open: OPENED,
             mark_behind_open: Some(MARK),
@@ -155,6 +161,8 @@ struct Seen {
     back_at: Cell<Option<Duration>>,
     reads: RefCell<Vec<Register>>,
     killed_ahead_of: Cell<Option<usize>>,
+    /// The reads of `config` that the proof made in the stage of the scene's history.
+    config_reads: RefCell<Option<Reads>>,
 }
 
 impl Seen {
@@ -200,14 +208,19 @@ impl Port for Double {
     fn config(&self) -> io::Result<Opened> {
         self.seen.note("config: open");
         let command = Command::file_backed(self.dir.path())?;
-        let (dir, relisted) = (self.dir.path().to_owned(), self.scene.relisted_in_pause);
-        command.pause_with(move || {
-            if let Some(relisted) = relisted {
-                relist(&dir, relisted);
-            }
-        });
+        if let Some(history) = self.scene.history {
+            let reads = lived(&command, self.dir.path(), history);
+            *self.seen.config_reads.borrow_mut() = Some(reads);
+        } else {
+            let (dir, relisted) = (self.dir.path().to_owned(), self.scene.relisted_in_pause);
+            command.pause_with(move || {
+                if let Some(relisted) = relisted {
+                    relist(&dir, relisted);
+                }
+            });
+        }
         Ok(Opened {
-            command: Shown::over(command),
+            command: Shown::over(command, Began::Walk),
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
             reads: Cell::new(0),
@@ -450,6 +463,11 @@ struct Left {
 }
 
 fn left_by(scene: Scene, prove: Proof) -> Left {
+    read_by(scene, prove).0
+}
+
+/// What `prove` left over `scene`, with the offsets of the reads of `config` that it made in the stage of the scene's history and the pauses among them.
+fn read_by(scene: Scene, prove: Proof) -> (Left, Vec<u64>, usize) {
     let double = Double::over(scene);
     let (dir, scene, seen) = (&double.dir, &double.scene, &double.seen);
     let mark = dir.path().join("mark");
@@ -458,10 +476,7 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
         fs::remove_file(dir.path().join("config")).unwrap();
     }
     if let Some(relisted) = scene.relisted {
-        let config = dir.path().join("config");
-        let mut bytes = fs::read(&config).unwrap();
-        relisted(&mut bytes);
-        fs::write(&config, bytes).unwrap();
+        relist(dir.path(), relisted);
     }
     let mut pause = |interval| seen.clock.set(seen.clock.get() + interval);
     let mut certificate = None;
@@ -477,7 +492,7 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
         }
     };
     let refused = prove(&double, &mut pause, &mut lift).err();
-    Left {
+    let left = Left {
         refused: refused.map(|refusal| (refusal.step, refusal.why)),
         certificate,
         mark: fs::read(&mark).is_ok_and(|held| held == BOOT.as_bytes()),
@@ -485,7 +500,9 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
         command: dir.command_read(),
         waited: seen.clock.get(),
         log: seen.log.borrow().clone(),
-    }
+    };
+    let reads = seen.config_reads.borrow().clone().unwrap_or_default();
+    (left, offsets(&reads), pauses(&reads))
 }
 
 fn refuses_by(
@@ -640,13 +657,12 @@ fn a_function_that_shows_no_function_level_reset_is_refused_at_its_shape() {
 #[test]
 fn a_function_that_shows_no_pci_express_capability_is_refused_at_its_shape() {
     let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
-    let ones = "the status word reads all ones";
-    let cases: [(Relisted, u16, &str); 3] = [
-        (|config| config.fill(0), 0, why),
-        (|config| config.fill(0xff), u16::MAX, ones),
-        (|config| config[0x50] = 0x01, LEFT, why),
+    let cases: [(Relisted, u16); 3] = [
+        (|config| config.fill(0), 0),
+        (|config| config.fill(0xff), u16::MAX),
+        (|config| config[0x50] = 0x01, LEFT),
     ];
-    for (relisted, command, why) in cases {
+    for (relisted, command) in cases {
         let scene = Scene {
             relisted: Some(relisted),
             ..Scene::killed()
@@ -721,6 +737,8 @@ const LED_TO_0X90: Relisted = |config| {
 
 /// Each wait of the proof asks the function's shape for the answer the shape step had, and a list that reads otherwise from the device file's open on ends the proof at the wait behind the command register, with nothing written. The rows: the list leads to a capability at `0x90`, which advertises the reset with nothing pending; the reset bit of the capability at `0x50` reads clear; the status word reads all ones; and the list leads to a capability at `0xf8`, over a word at `0x102` that reads clear.
 ///
+/// In the last row the wait's older walk leads to `0xf8`, and the wait ends ahead of its first poll, in the words that name both places: no word past the 256th byte is read.
+///
 /// The case rejects a wait that walks the list anew and reads Device Status wherever that walk ends: it reads a clear word at the new place, or at the old one under a shape the step did not judge, and the proof goes on to its reset and lifts the mark.
 #[test]
 fn a_list_that_reads_otherwise_behind_the_open_is_refused_at_the_wait_behind_the_command_register()
@@ -748,7 +766,7 @@ fn a_list_that_reads_otherwise_behind_the_open_is_refused_at_the_wait_behind_the
                 config[0xf8..0x100].copy_from_slice(&[0x10, 0, 0, 0, 0, 0, 0, 0x10]);
                 config.resize(0x104, 0);
             },
-            "Transactions Pending: the PCI Express capability at 0xf8 does not hold Device Capabilities and Device Status whole below 0x100",
+            "Transactions Pending: the capability list leads to a PCI Express capability at 0xf8, where the function's shape read it at 0x50",
         ),
     ];
     let seen = rows.map(|(what, relisted, _)| {
@@ -830,6 +848,144 @@ fn another_link_that_changes_behind_the_open_is_no_reason_to_refuse() {
         assert_eq!(left.refused, None, "{what}");
         assert_eq!((left.certificate, left.mark), (named(), false), "{what}");
         assert_eq!(left.log, order(), "{what}");
+    }
+}
+
+/// What the wait behind the open says where a reading leads to `0x90` and the shape step judged `0x50`.
+const LEADS_TO_0X90: &str = "Transactions Pending: the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50";
+/// What a wait says where its polls ran out over a bit that read set at each.
+const STAYED: &str = "Transactions Pending stayed set through its wait";
+
+/// One move of the list, and two, show the wait behind the open nothing, and the proof ends at the command register with no register of the device read and nothing written. The function's request stays out from the open on: the word at the place the list leads to reads Transactions Pending set, and the word at the place it left reads clear. Each row is a history of the wait's own reads. The older walk takes ticks 0 to 3 and decides its place at tick 2, and its first poll stands at tick 4; behind a clear poll the reading of the whole list takes five ticks, deciding at its third, the wait at the judged place polls behind it, and behind its clear poll stand the reading again and the last read of Device Status.
+///
+/// The case rejects, row by row: a wait that polls wherever its older walk leads, which reads the orphan's word in the first row, where the row asks that no word is polled at all; a wait that is the older walk and poll alone, which passes each of the other rows; one whose readings and wait stand ahead of the older poll or in its place, which passes the fifth row, a move that lies behind the older poll and around the poll of such a wait; and one with no read of Device Status behind its last reading, which passes the last row.
+#[test]
+fn one_move_of_the_list_and_two_show_the_wait_behind_the_open_nothing() {
+    /// A row's name, its moves, the words of the refusal, the offsets of the wait's reads where the row holds them, and its pauses.
+    type Row = (
+        &'static str,
+        &'static [(u32, u32)],
+        &'static str,
+        Option<&'static [u64]>,
+        usize,
+    );
+    let rows: [Row; 6] = [
+        (
+            "around the deciding read of the older walk",
+            &[(2, 3)],
+            LEADS_TO_0X90,
+            Some(&[0x06, 0x34, 0x40, 0x90]),
+            0,
+        ),
+        (
+            "from the header read of the older walk on",
+            &[(3, u32::MAX)],
+            LEADS_TO_0X90,
+            Some(&[0x06, 0x34, 0x40, 0x50, 0x5a, 0x06, 0x34, 0x40, 0x90, 0x94]),
+            0,
+        ),
+        (
+            "around the older poll and back",
+            &[(4, 5)],
+            STAYED,
+            None,
+            99,
+        ),
+        (
+            "from the older poll into the reading behind it",
+            &[(4, 8)],
+            LEADS_TO_0X90,
+            None,
+            0,
+        ),
+        (
+            "behind the older poll, around the poll of a wait that reads the list first",
+            &[(5, 6)],
+            STAYED,
+            None,
+            99,
+        ),
+        (
+            "around the older poll, and around the poll of the wait at the judged place",
+            &[(4, 5), (10, 11)],
+            "Transactions Pending: set again at the last read, behind a wait that read it clear",
+            None,
+            0,
+        ),
+    ];
+    assert!(rows[5].2.ends_with(AGAIN));
+    let seen = rows.map(|(what, moves, _, kept, _)| {
+        let scene = Scene {
+            pending_behind_open: true,
+            history: Some(History::of(PENDING, moves).behind(1)),
+            ..Scene::killed()
+        };
+        let (left, reads, pauses) = read_by(scene, proved);
+        let held = (left.mark, left.writes.clone(), left.command, left.log.len());
+        (what, left.refused, held, kept.map(|_| reads), pauses)
+    });
+    let required = rows.map(|(what, _, why, reads, pauses)| {
+        let refused = Some((Step::Command, why.to_owned()));
+        let held = (true, Vec::new(), Some(OPENED), 7);
+        (what, refused, held, reads.map(<[u64]>::to_vec), pauses)
+    });
+    assert_eq!(seen, required);
+}
+
+/// Each wait of the proof makes the older walk and its poll first, then the reading of the whole list, the wait at the judged place, the reading again and one read of Device Status more, and the shape step makes the older reading of the reset bit and then the whole reading twice. Over a function with nothing pending the proof passes, and its reads of `config` stand in that order with no pause: fifteen at the shape step, and seventeen in the wait behind the open and in the certificate's.
+///
+/// The case rejects a proof whose waits read the list ahead of the older poll, one that leaves the last read out or makes it ahead of the reading behind the wait, and a shape step that takes the reset bit from one reading.
+#[test]
+fn each_wait_of_the_proof_and_its_shape_step_make_the_older_reads_first_and_in_one_order() {
+    let shape: Vec<u64> = [READING, READING, READING].concat();
+    let wait: Vec<u64> = [
+        &WALK[..],
+        &[0x5a][..],
+        &READING[..],
+        &[0x5a][..],
+        &READING[..],
+        &[0x5a][..],
+    ]
+    .concat();
+    for (stage, reads) in [(0, &shape), (1, &wait), (3, &wait)] {
+        let scene = Scene {
+            history: Some(History::of(PENDING, &[]).behind(stage)),
+            ..Scene::killed()
+        };
+        let (left, read, pauses) = read_by(scene, proved);
+        assert_eq!(left.refused, None, "stage {stage}");
+        assert_eq!((&read, pauses), (reads, 0), "stage {stage}");
+    }
+}
+
+/// The shape step takes the reset bit only where the older reading and two readings of the whole list give one place and one bit, and it opens no device file on a bit that the list did not lead to. The function has no function-level reset: the dword of the capability its list leads to reads bit 28 clear, and the dword at the place the list left reads it set. The older reading takes ticks 0 to 4 and decides its place at tick 2. In the first row the list leaves ahead of the older dword and stays; in the second it leaves around that dword and leads back. Each ends at the shape step with the device file unopened.
+///
+/// The case rejects a shape step that takes the bit from the older reading alone, or from one whole reading made in its place: it reads the orphan's bit set, opens the device file, at which the kernel can act on the function, and goes on to the reset.
+#[test]
+fn a_reset_bit_that_the_list_did_not_lead_to_is_refused_at_the_shape_with_the_device_file_unopened()
+{
+    type Row = (&'static str, &'static [(u32, u32)], &'static str);
+    let rows: [Row; 2] = [
+        (
+            "from the older dword on",
+            &[(4, u32::MAX)],
+            "the capability list leads to a PCI Express capability at 0x90, where the function's shape read it at 0x50",
+        ),
+        (
+            "around the older dword and back",
+            &[(4, 5)],
+            "the function-level-reset bit reads clear",
+        ),
+    ];
+    for (what, moves, why) in rows {
+        let scene = Scene {
+            flr: false,
+            relisted: Some(RESET_BIT.1),
+            history: Some(History::of(RESET_BIT, moves).behind(0)),
+            ..Scene::killed()
+        };
+        let left = refuses_by(proved, scene, (Step::Shape, why), &[], LEFT);
+        assert_eq!(left.log, ORDER[..2], "{what}");
     }
 }
 

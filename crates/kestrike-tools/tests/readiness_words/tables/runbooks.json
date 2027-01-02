@@ -7994,7 +7994,7 @@
    "document": "crates/kestrike/src/native/dataplane.rs",
    "region": [{"after": "fn shown_stopped(command: &Command, held: bool) -> io::Result<()> {"}, {"before": "\n}\n"}],
    "order": ["return command.set_bus_master(false);",
-             "return command.no_request_pending();"],
+             "return command.no_request_pending_shown();"],
    "out": ["stop_driver",
            "rte_eth_dev_stop"]},
   {"case": "a_committed_stop_of_a_network_function_names_the_reads_that_rest_on_transactions_pending_alone",

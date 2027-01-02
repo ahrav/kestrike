@@ -41,7 +41,7 @@ use spdk_sys as sys;
 use super::certify::disable_proven;
 use crate::bind::{Host, Kernel};
 use crate::native::{
-    Command, DeviceFile, Express, UNSHOWN, Unopened, nothing_pending, quiet_command,
+    Began, Command, DeviceFile, Express, Judged, UNSHOWN, Unopened, nothing_pending, quiet_command,
     reset_bit_reads,
 };
 
@@ -307,18 +307,24 @@ pub(crate) struct OnHost<'a, K> {
     pub(crate) bdf: &'a str,
 }
 
-/// The function's `config` as both proofs read it on a host, this one and the one that resets a network function, and the route's hardware case: [`Command`], with the function's shape read by [`Command::flr_shown`], the one reading of the function's whole capability list. It answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, a list that reads to its end with one PCI Express capability in it, that capability's Device Capabilities and Device Status whole below `0x100`, no other entry of the list beginning in the span of bytes that holds them or declaring a length that runs into it, and Device Capabilities that do not read all ones. It keeps the answer of that reading, the place of the capability and the reset bit read there, and answers step 7 by [`Command::no_request_pending_as`]: the wait in that capability, between two further readings of the shape, each of which has to give the kept answer. So a proof's waits go on only where the list still leads to the capability its shape step judged, with the reset bit that step read: clear for this proof, set for the one that resets a network function.
+/// The function's `config` as both proofs read it on a host, this one and the one that resets a network function, and the route's hardware case: [`Command`], with the function's shape read by [`Command::flr_shown`], which makes first what the proof made on `main` and holds the strict reading of the function's whole capability list behind it, all with one place and one bit. The strict reading answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, a list that reads to its end with one PCI Express capability in it, that capability's Device Capabilities and Device Status whole below `0x100`, no other entry of the list beginning in the span of bytes that holds them or reaching into the capability, and Device Capabilities that do not read all ones. `Shown` keeps the answer of the shape step, the place of the capability and the reset bit read there, and answers each wait by [`Command::no_request_pending_as`], in the order of its proof ([`Began`]). So a proof's waits go on only where the list still leads to the capability its shape step judged, with the reset bit that step read: clear for this proof, set for the one that resets a network function.
 pub(crate) struct Shown {
     command: Command,
     /// The answer of the last read of the shape, the capability it judged and the reset bit it read there: `None` until one has answered, and again behind one that was refused.
     judged: Cell<Option<(Express, bool)>>,
+    /// How the proof that reads through this began on `main`, and so what each of its readers makes first: the proof of a quiet controller with the reading of the whole list, the proof that resets a network function with the walk that ends at the first PCI Express entry.
+    began: Began,
 }
 
 impl Shown {
-    /// `command` with no shape read of it.
-    pub(super) fn over(command: Command) -> Self {
+    /// `command` with no shape read of it, for a proof that began as `began` says.
+    pub(super) fn over(command: Command, began: Began) -> Self {
         let judged = Cell::new(None);
-        Self { command, judged }
+        Self {
+            command,
+            judged,
+            began,
+        }
     }
 }
 
@@ -327,7 +333,7 @@ impl<K: Kernel> Controller for OnHost<'_, K> {
     type Registers = DeviceFile;
 
     fn config(&self) -> io::Result<Shown> {
-        Command::open(self.host, self.bdf).map(Shown::over)
+        Command::open(self.host, self.bdf).map(|command| Shown::over(command, Began::Reading))
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {
@@ -337,7 +343,7 @@ impl<K: Kernel> Controller for OnHost<'_, K> {
 
 impl Config for Shown {
     fn flr(&self) -> io::Result<bool> {
-        let shown = self.command.flr_shown();
+        let shown = self.command.flr_shown(self.began);
         self.judged.set(shown.as_ref().ok().copied());
         shown.map(|(_, flr)| flr)
     }
@@ -346,11 +352,17 @@ impl Config for Shown {
         self.command.command()
     }
 
-    /// The wait for Transactions Pending in the capability that [`Config::flr`] judged, between two further readings of the shape, each of which has to give the answer that one gave: the capability at that place, with that reset bit. A reading that the shape step would refuse is an error in the words of that refusal, a capability at another place in words that name both places, and another reset bit in the words of what the bit reads. Another link of the list that reads otherwise than before, with the capability where it stood, is no error. Asked with no capability judged it is an error and makes no read: nothing here finds a capability of its own, and it goes on at no other place than the judged one.
+    /// The wait for Transactions Pending in the capability that [`Config::flr`] judged ([`Command::no_request_pending_as`]): what the proof made at this place on `main` first, and behind it reads that can only refuse, each reading of the shape held to the answer that [`Config::flr`] gave, the capability at that place with that reset bit. A reading that the shape step would refuse is an error in the words of that refusal, a capability at another place in words that name both places, and another reset bit in the words of what the bit reads. Another link of the list that reads otherwise than before, with the capability where it stood, is no error. Asked with no capability judged it is an error and makes no read: nothing here finds a capability of its own, and it goes on at no other place than the judged one.
     fn no_request_pending(&self) -> io::Result<()> {
-        let Some(judged) = self.judged.get() else {
+        let Some((express, flr)) = self.judged.get() else {
             let why = "the function's shape judged no PCI Express capability to read it in";
             return Err(io::Error::other(why));
+        };
+        let began = self.began;
+        let judged = Judged {
+            express,
+            flr,
+            began,
         };
         self.command.no_request_pending_as(judged)
     }

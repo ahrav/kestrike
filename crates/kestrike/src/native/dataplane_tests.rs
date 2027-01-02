@@ -186,7 +186,7 @@ fn the_stop_of_the_allowed_functions_tries_each_and_is_proven_only_where_every_c
 fn the_stop_of_a_function_that_the_reading_turns_away_is_not_proven() {
     let seen = MALFORMED.map(|(what, relisted, _)| {
         let read = rewritten(QUIET, relisted);
-        let opened = Command::file_backed(&read.0).map(|command| (command, Stop::<Card>::Read));
+        let opened = Command::read_only(&read.0).map(|command| (command, Stop::<Card>::Read));
         let unheld = stop_functions([(BDF, opened)]);
         let held = rewritten(LIVE, relisted);
         let card = std::rc::Rc::new(Card::default());
