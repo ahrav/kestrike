@@ -532,11 +532,14 @@ fn reserved(name: &OsStr) -> bool {
     !plain || entry(name) || check_record_name(name).is_err()
 }
 
-/// Whether `name` is one a store lays in its own directory: a record's name by the store's own rule of
-/// names ([`store_record`]), the keyed records, the label record and the watermark, or such a record's
-/// staging name, which the store's write links beside the record.
+/// Whether `name` is one a store lays in its own directory, in any ASCII case: a record's name by the
+/// store's own rule of names ([`store_record`]), the keyed records, the label record and the watermark, or
+/// such a record's staging name, which the store's write links beside the record. A store directory that
+/// folds ASCII case can list a record under another spelling of its name, and its reset takes that entry
+/// by what the record's name resolves to, so each ASCII spelling of such a name tells a store.
 fn laid(name: &[u8]) -> bool {
-    store_record(name) || staged_record(name).is_some_and(store_record)
+    let name = name.to_ascii_lowercase();
+    store_record(&name) || staged_record(&name).is_some_and(store_record)
 }
 
 /// The flag by which a directory says that its lookups fold names, as `FS_IOC_GETFLAGS` reads it.

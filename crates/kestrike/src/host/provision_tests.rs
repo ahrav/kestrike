@@ -3632,3 +3632,61 @@ fn a_name_that_a_folding_directory_can_read_as_the_lock_s_is_refused_ahead_of_an
     assert_eq!(fs::read(&stands).unwrap(), b"a key file that stands");
     super::FOLDS.set(None);
 }
+
+/// PLACES-BEFORE-LOCK: a store directory is told by a record's name in each ASCII spelling of it. A store
+/// directory that folds ASCII case can list `SHARD-1` or `Watermark`, and its reset takes such an entry
+/// by what the record's name resolves to. An admission that looked for a record's exact name alone would
+/// admit the key file beside `SHARD-1`, and that reset would remove it. The key file beside `SHARD-1`
+/// alone, in another configuration's store directory under a second name, which a rename gives as a mount
+/// would, is refused with the entry as the directory lists it, at a first run and at a second, with no
+/// entry, byte, mode or time of change touched; that configuration's reset then removes its entry alone.
+/// Each other name of the store's rule refuses a private directory in a second spelling as well.
+#[test]
+fn a_store_s_record_under_another_ascii_spelling_of_its_name_tells_the_store_directory() {
+    let (rig, other) = (Rig::new(), Rig::new());
+    let host = Host::system();
+    let store = other.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("SHARD-1"), b"a record").unwrap();
+    let (theirs, _) = other.provision();
+    let shown = rig.files.path("shown");
+    fs::rename(&store, &shown).unwrap();
+    let (path, config) = rig.configured("owner.conf", &shown.join("principals.1"), &[]);
+    let refused = || {
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let before = (stamped(&shown), rig.entries());
+    for run in ["a first run", "a second run"] {
+        let words = laid_words("the principal key file", "SHARD-1");
+        assert_eq!(refused(), words, "{run}");
+        let after = (stamped(&shown), rig.entries());
+        assert_eq!(after, before, "{run}: a refusal writes nothing");
+    }
+    fs::rename(&shown, &store).unwrap();
+    assert_eq!(theirs.reset(&mut other.lock()), Ok(1));
+    assert_eq!(listed(&store), [], "the entry went, and nothing else stood");
+
+    let apart = Scratch::new("provision-spelled-store");
+    let (path, config) = rig.configured("apart.conf", &apart.path("principals.1"), &[]);
+    let refused = || {
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    for record in [
+        "Watermark",
+        "LABEL",
+        "Shard-1",
+        "REPLACEMENT-1",
+        "Standbys-1",
+        "VOLUME-VOL-0123456789ABCDEF0",
+        "Page-1-2",
+        "WATERMARK.tmp",
+    ] {
+        fs::write(apart.path(record), b"").unwrap();
+        let words = laid_words("the principal key file", record);
+        assert_eq!(refused(), words, "{record}");
+        fs::remove_file(apart.path(record)).unwrap();
+        assert_eq!(refused(), None, "{record} removed");
+    }
+}
