@@ -983,7 +983,12 @@ fn after_its_owner(edits: &str) -> Vec<String> {
 /// reason ahead of this one. A judge that holds the acknowledgement and the start to the
 /// readiness alone gives no reason for the start behind the exit; one that holds every pair
 /// gives it for the owner with no closing line; and one that takes any object under `end`
-/// gives none for the exit event of another kind, role, case, episode or profile.
+/// gives none for the exit event of another kind, role, case, episode or profile. The exit
+/// event that bounds the start is that of the case whose readiness the acknowledgement names:
+/// where the owner records two cases and the dependent starts behind the first case's exit
+/// event and ahead of the second's, it has its reason with the first case's readiness
+/// acknowledged and none with the second's. A judge that takes the exit event of any case of
+/// the followed role that stands behind the start gives no reason for the first.
 #[test]
 fn a_role_that_follows_a_closing_role_starts_ahead_of_that_role_s_exit_event() {
     let exit = |member: &str, value: &str, ordinal: &str| {
@@ -1074,6 +1079,29 @@ fn a_role_that_follows_a_closing_role_starts_ahead_of_that_role_s_exit_event() {
         judged(&[closing, &early, late, unmatched]),
         [ACKNOWLEDGES],
         "an acknowledgement of no readiness"
+    );
+    // The owner runs two cases: the first is ready at 2 and exits at 3, the second starts at 4,
+    // is ready at 5 and exits at 9. The dependent acknowledges at 6 and starts at 7, behind the
+    // first case's exit event and ahead of the second's.
+    let second = r#"[["sections", 0, "cases", 1], {"id": "o2",
+        "start": {"episode": "e", "profile": "p", "role": "owner", "kind": "start",
+                  "case": "o2", "ordinal": 4},
+        "ready": {"episode": "e", "profile": "p", "role": "owner", "kind": "ready",
+                  "case": "o2", "ordinal": 5},
+        "end": {"episode": "e", "profile": "p", "role": "owner", "kind": "exit",
+                "case": "o2", "ordinal": 9}}]"#;
+    let between = r#"[["sections", 1, "cases", 0, "ack", "ordinal"], 6],
+                     [["sections", 1, "cases", 0, "start", "ordinal"], 7]"#;
+    let of_second = r#"[["sections", 1, "cases", 0, "ack", "acknowledges"], 5]"#;
+    assert_eq!(
+        judged(&[closing, &early, second, between]),
+        [SERVING],
+        "the dependent acknowledges the first case's readiness and starts behind its exit event"
+    );
+    assert!(
+        judged(&[closing, &early, second, between, of_second]).is_empty(),
+        "the dependent acknowledges the second case's readiness and starts ahead of its exit \
+         event"
     );
 }
 
