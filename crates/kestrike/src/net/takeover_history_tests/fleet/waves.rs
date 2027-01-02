@@ -2120,9 +2120,10 @@ pub(crate) fn fault_witnesses(
         }
         HandoffFault::UnreadTakeover => {
             // The crash fires once the tenure of the outgoing owner's restart in place serves
-            // (`handoff_faults::restarted_serves`). The target then took the shard over, the loop read the owner's
-            // exit withdrawn, and its two first reads of the record name the outgoing host and then the target two
-            // attempts higher: no tick read the tenure of the restart between them.
+            // (`handoff_faults::restarted_serves`). The witness asks that the target then took the shard over, that
+            // the loop read the owner's exit withdrawn, and that its two first reads of the record name the outgoing
+            // host and then the target two attempts higher, which they do only where no tick read the tenure of the
+            // restart between them.
             witnesses.push((report.crashes > 0, OUTGOING_LOST));
             let taken = (report.hosts.takeovers.iter()).any(|attempt| {
                 attempt.shard == shard && attempt.host == to && attempt.refused.is_none()

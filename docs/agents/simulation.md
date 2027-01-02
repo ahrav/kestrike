@@ -867,17 +867,17 @@ hostile entry, its profile, the verdicts it judges, its credit and the names
 of the situations it requires in the row's `hostile` table beside its alternative
 of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member of that row. The sweep of
-the alarm sets, a case of the row `fleet-scheduled-roots`, lists its scenarios
-itself and holds each to the credit it states: `UnheldLoss`, which has no
-catalog entry, states there a failed settle verdict, and that is no pass. The entry also changes
+scenario with no entry runs in no scheduled member of that row. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
 count line, situations line, digest rows and digests line from the row: the situations line with each name
 counted once for each run whose scenario names it, and one digest row for each
 scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
-member expression's legal alternative. The lane's judges are
+member expression's legal alternative. The sweep of
+the alarm sets, a case of the row `fleet-scheduled-roots`, lists its scenarios
+itself and holds each to the credit it states: `UnheldLoss`, which has no
+catalog entry, states there a failed settle verdict, and that is no pass. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
 `fleet-scenarios` row, and `judge_fleet_cycles` and `judge_fleet_cycle_set` of

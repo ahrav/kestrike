@@ -290,9 +290,9 @@ impl Fleet<'_> {
     }
 
     /// The crash of `member` under an armed case's [`Boot`], or, with none armed, under [`Boot::Crash`] in a
-    /// scenario whose crash ends the host's registrations ([`super::hosts::Scenario::unregisters`]). Behind a
-    /// scripted crash the table of each cell placed on `member` lists no registrant: a table that lists `member` with
-    /// its holder flag cleared gives a takeover and a restart the same refusals.
+    /// scenario whose crash ends the host's registrations ([`super::hosts::Scenario::unregisters`]). Where the crash
+    /// in effect ends them in such a scenario, the table of each cell placed on `member` lists no registrant behind
+    /// it: a table that lists `member` with its holder flag cleared gives a takeover and a restart the same refusals.
     pub(super) fn ended_boot(&mut self, member: usize) {
         let scripted = (self.config.scenario.unregisters()).then_some(Boot::Crash);
         let Some(form) = with(|case| case.boot).flatten().or(scripted) else {
@@ -307,7 +307,7 @@ impl Fleet<'_> {
                 }
             }
         }
-        if scripted.is_some() {
+        if scripted == Some(form) {
             let owned = (self.cells.iter()).filter(|cell| cell.placement.owner == member);
             for cell in owned {
                 let table = table_of(cell, self.topology.members.len());

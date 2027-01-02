@@ -3416,8 +3416,11 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::UnheldLoss => {
             // H0's three shards, each with the host its record names standby when H0 is lost. Each has one takeover
             // that refused for want of a holder, by that host and behind its committed write, and one park of that
-            // host's next incarnation, which stands at the run's end. The run's end reads those three shards, and no
-            // other, unserved with no blocker.
+            // takeover's own successor: it began in the round of the refusal, it stands at the run's end, and no
+            // process of the shard on that host ended behind the takeover's exit. The run's end reads those three
+            // shards, and no other, with no serving owner, and the same three unserved with no blocker.
+            use super::supervised::Supervised;
+            use crate::failover::report::Ended;
             let named = [(1, 1004), (2, 1004), (3, 1006)];
             let mut refused: Vec<&Attempt> = (log.takeovers.iter())
                 .filter(|attempt| attempt.refused.as_deref() == Some("Holder"))
@@ -3435,16 +3438,34 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 .filter(|park| park.exit == unheld)
                 .collect();
             parks.sort_by_key(|park| park.shard);
+            // A start keeps the label `Takeover` behind a later run that ended at a rerun or with no exit
+            // (`supervise::Core::ended`), so the succession is read from the ends.
+            let succeeds = |park: &super::handoff::Park| {
+                let mut ends = (report.shards.iter())
+                    .filter(|row| row.placement.shard.get() == park.shard)
+                    .flat_map(|row| &row.supervised)
+                    .filter_map(|entry| match *entry {
+                        Supervised::End { host, label, .. } if host.get() == park.host => {
+                            Some(label)
+                        }
+                        _ => None,
+                    });
+                ends.next_back() == Some(Some(Ended::Takeover))
+            };
             let parked = parks.iter().map(|park| (park.shard, park.host)).eq(named)
-                && (refused.iter().zip(&parks))
-                    .all(|(attempt, park)| park.round >= attempt.round && park.left.is_none());
+                && (refused.iter().zip(&parks)).all(|(attempt, park)| {
+                    park.round == attempt.round && park.left.is_none() && succeeds(park)
+                });
+            let idle = (report.evidence.settle.iter())
+                .filter(|end| !end.serving)
+                .map(|end| end.shard.get());
             let unnamed = (report.evidence.settled.iter())
                 .filter(|end| !end.served && end.blocker.is_none())
                 .map(|end| end.shard.get());
             vec![
                 (took, UNHELD_REFUSED),
                 (parked, UNHELD_PARKED),
-                (unnamed.eq([1, 2, 3]), UNHELD_UNNAMED),
+                (idle.eq([1, 2, 3]) && unnamed.eq([1, 2, 3]), UNHELD_UNNAMED),
             ]
         }
         Scenario::SlotMoved => vec![(recon.slot_moved.is_some(), SLOT_MOVED)],

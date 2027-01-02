@@ -431,7 +431,9 @@ fn stated(config: &Config) -> Verdict {
 /// record regressed or under another namespace run under the store-kill profile, which earns none. A failed credit
 /// is the first failed verdict and reads none behind it, so the credit of these three scenarios counts only as their
 /// run's one failure: every failed verdict the credit reads ([`Report::failures`]) fails by the scenario's rule. The
-/// verdicts such a run leaves open are not compared here.
+/// verdicts that a run of the two foreign scenarios leaves open are not compared here. The host loss's settle verdict
+/// is the one verdict that fails, and with it passed the report's credit passes, so no other verdict that the
+/// scenario judges is open behind the failure.
 fn credited(report: &Report) -> bool {
     let credit = report.credit();
     let alone = |rule| {
@@ -440,7 +442,13 @@ fn credited(report: &Report) -> bool {
     };
     match report.config.scenario {
         Scenario::Foreign | Scenario::ForeignAttach => alone(oracles::FLIP_REQUEST),
-        Scenario::UnheldLoss => alone(oracles::UNSETTLED),
+        Scenario::UnheldLoss => {
+            let mut settled = report.clone();
+            settled.verdicts.settles = Verdict::Pass;
+            alone(oracles::UNSETTLED)
+                && report.failures().count() == 1
+                && settled.credit() == Verdict::Pass
+        }
         Scenario::PageRegressed
         | Scenario::RecordRegressed
         | Scenario::RecordNamespace
@@ -563,7 +571,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it joined with
 /// the rows of [`alarms::IDLE`], holds its
-/// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), earns
+/// required outcome and witnesses, but for the handoff fault `UnreadTakeover`, which reads its one stated missing
+/// witness ([`stated`]), and for the standby-target scenario F5, on the same report ([`member`]), earns
 /// the credit it states there ([`credited`]), and prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
 /// dependency-fault scenarios and the owner-path cells, which state no set, read not judged. The fleet verdict over all of them reads
 /// incomplete, and over the scenarios that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
@@ -597,8 +606,9 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         let verdict = report.alarms();
         match &verdict {
             Verdict::Pass => {
-                // The member counts only when the scenario's own outcome and witnesses hold on the same report, and
-                // when no verdict or unscripted exit moved its credit off the one the scenario states.
+                // The member counts only when the scenario's own outcome and witnesses read on the same report as
+                // `stated` gives them, a pass but for the one cell held to its stated missing witness, and when no
+                // verdict or unscripted exit moved its credit off the one the scenario states.
                 let reached = member(&report);
                 assert_eq!(reached, stated(&config), "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
@@ -885,14 +895,14 @@ fn fires_its_set_with(config: Config, row: &str) {
 }
 
 /// On root 1 the host loss that ends the lost host's registrations fires its stated set, `hold-no-holder` among it.
-/// Its settle verdict is the one verdict that fails, by [`oracles::UNSETTLED`], which is the credit it states. With
-/// that verdict passed the report's credit passes, so no other verdict that the scenario judges is open behind the
-/// failure, and [`credited`] refuses the report. It also refuses one with a second verdict failed beside the settle.
-/// A failed credit reads no witness, so [`member`] holds them: for each of the lost host's three shards its named
-/// standby's one refused takeover, that host's one park behind it, and an end with no blocker. Control: with the
-/// parks' publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing. Such a fleet
-/// reaches no stop of its own, since the loop blocks the three shards while the lost host's reclaim stays due, so its
-/// case ends it, behind more rounds than the scenario's run takes: a row that fires late in the run counts as extra.
+/// Its credit is the failure it states, by the check the scheduled case makes of it ([`credited`]), which refuses a
+/// copy of the report whose settle verdict passes, one with a second verdict failed beside the settle, and one with
+/// another verdict open behind it. A failed credit reads no witness, so [`member`] holds them: for each of the lost
+/// host's three shards its named standby's one refused takeover, the one park of that takeover's own successor, begun
+/// in the same round, and an end with no serving owner and no blocker. Control: with the parks' publication taken out
+/// (`Case::silent`) the same configuration reads `hold-no-holder` missing. The case ends that fleet by a count of
+/// rounds, behind more rounds than the scenario's run takes, so the set is a longer run's: a row that the oracle does
+/// not permit beside the set, as `report-forged`, counts as extra however late it first fires in that run.
 #[test]
 fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_missing() {
     use super::ended_tests::{armed, case_of};
@@ -903,17 +913,19 @@ fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_miss
         matches!(alarms::expected(&config), Expected::Rows(rows) if rows.contains(&"hold-no-holder"))
     );
     assert_eq!(member(&report), Verdict::Pass, "{}", report.summary());
-    let failed: Vec<_> = report.failures().map(Verdict::rule).collect();
-    assert_eq!(failed, [Some(oracles::UNSETTLED)], "{}", report.summary());
     assert!(credited(&report), "{}", report.summary());
     let rounds = report.rounds;
     let mut settled = report.clone();
     settled.verdicts.settles = Verdict::Pass;
-    assert_eq!(settled.credit(), Verdict::Pass, "{}", settled.summary());
-    let mut shared = report;
+    let mut shared = report.clone();
     shared.verdicts.within_share = Verdict::Fail(oracles::ROLES, "host 1004".into());
-    assert_eq!(shared.credit().rule(), Some(oracles::UNSETTLED));
+    let mut open = report;
+    open.verdicts.within_share = Verdict::Unrun(oracles::UNCHARGED);
+    for behind in [&shared, &open] {
+        assert_eq!(behind.credit().rule(), Some(oracles::UNSETTLED));
+    }
     assert!(!credited(&settled) && !credited(&shared));
+    assert!(!credited(&open), "{}", open.summary());
     let silent = super::ended::Case {
         silent: true,
         observe: rounds,
@@ -2443,10 +2455,11 @@ fn unjudged(listed: &[(String, Config)]) -> Vec<String> {
 
 /// The catalog rows that no judged scenario's expected set holds, computed from `alarms::expected` over every
 /// scenario's root-1 configuration, are the written list `UNJUDGED`, so a catalog row that enters or leaves the union
-/// of the stated sets, a new row no set states included, changes the list by name. The control drops the
-/// standby-target scenario, the one scenario whose set holds `no-standby-past-target`, and the computed list gains
-/// exactly that row. Over no scenario at all the list is the whole catalog, `owner-stalled` included: the rows of
-/// [`alarms::IDLE`] are judged only where a scenario states a set.
+/// of the stated sets, a new row no set states included, changes the list by name. Each control drops the one scenario
+/// whose set holds a row, the standby-target scenario for `no-standby-past-target` and the host loss that ends the
+/// lost host's registrations for `hold-no-holder`, and the computed list gains exactly that row: a second scenario
+/// that states the row keeps it off the list. Over no scenario at all the list is the whole catalog, `owner-stalled`
+/// included: the rows of [`alarms::IDLE`] are judged only where a scenario states a set.
 #[test]
 fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
     let listed = scenarios();
@@ -2455,16 +2468,23 @@ fn the_catalog_rows_no_judged_scenario_expects_are_the_written_list() {
     let shipped = catalog();
     assert_eq!(every.len(), shipped["rows"].as_array().unwrap().len());
     assert!(every.iter().any(|row| row == "owner-stalled"));
-    let without: Vec<(String, Config)> = (listed.into_iter())
-        .filter(|(_, config)| config.scenario != Scenario::PastTarget)
-        .collect();
-    let widened = unjudged(&without);
-    let gained: Vec<&String> = (widened.iter())
-        .filter(|row| !UNJUDGED.contains(&row.as_str()))
-        .collect();
-    let violation = "the list gains exactly no-standby-past-target";
-    assert_eq!(gained, ["no-standby-past-target"], "{violation}");
-    assert_eq!(widened.len(), UNJUDGED.len() + 1);
+    let past = "the list gains exactly no-standby-past-target";
+    let unheld = "the list gains exactly hold-no-holder";
+    for (only, row, violation) in [
+        (Scenario::PastTarget, "no-standby-past-target", past),
+        (Scenario::UnheldLoss, "hold-no-holder", unheld),
+    ] {
+        let without: Vec<(String, Config)> = (listed.iter())
+            .filter(|(_, config)| config.scenario != only)
+            .cloned()
+            .collect();
+        let widened = unjudged(&without);
+        let gained: Vec<&String> = (widened.iter())
+            .filter(|row| !UNJUDGED.contains(&row.as_str()))
+            .collect();
+        assert_eq!(gained, [row], "{violation}");
+        assert_eq!(widened.len(), UNJUDGED.len() + 1);
+    }
 }
 
 /// Each statement of `source` that assigns a fault script, `<place>.faults = ..` with the place a path of names at
