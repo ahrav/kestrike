@@ -1,11 +1,11 @@
-//! Which of a GET's terminals are censored: the owner's COMPLETE and its ERROR for a missing key are not.
+//! Which of a GET's terminals are censored: a completion by the owner's last fragment and the owner's ERROR for a missing key are not.
 //!
 //! Only the client's own ends are censored. A GET's `Terminal` is censored exactly when the
 //! client itself ended the request (`Decider::Wait`, `Decider::Cancel`, `Decider::Session`); a terminal the
 //! owner decided is the owner's own terminal observation and is not censored.
 //!
 //! The test runs a client against a started owner over the simulated storage stack and link, ends two GETs
-//! and reads each `Terminal` through `Client::terminal`. The owner decides both ends: COMPLETE, and an ERROR
+//! and reads each `Terminal` through `Client::terminal`. The owner decides both ends: a completion by its last fragment, and an ERROR
 //! for a key it does not hold. `owner_tests` asserts the same of the owner's ERROR `TimedOut` and
 //! `RequestPressure` and the censored end by a replaced session, each on its own history; `client_tests`
 //! asserts the censored ends by a cancel and by the client's wait.
@@ -47,7 +47,7 @@ fn check_terminal(name: &str, terminal: Terminal, outcome: Outcome) {
     );
 }
 
-/// The owner's COMPLETE and its ERROR for a key it does not hold are the owner's ends: neither is censored.
+/// A completion by the owner's last fragment and the owner's ERROR for a key it does not hold are the owner's ends: neither is censored.
 #[test]
 fn the_owner_s_complete_and_its_miss_are_not_censored() {
     let object = payload(12_000, 5);

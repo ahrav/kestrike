@@ -262,7 +262,7 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
     assert_eq!(bytes, object);
     // The successor retires and a third request takes its wire slot under the
     // next generation; the successor's withheld DATA, within the session's
-    // replay window and unseen by it, arrives before the third request's START
+    // replay window and unseen by it, arrives before the third request's first DATA frame
     // and reaches no request.
     assert!(client.retire(successor));
     let third = client

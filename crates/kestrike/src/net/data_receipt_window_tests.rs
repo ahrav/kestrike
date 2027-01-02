@@ -186,7 +186,7 @@ impl World {
         }
     }
 
-    /// The base and the cumulative grant of each ACK one `poll` sends; the started request sends nothing else.
+    /// The base and the cumulative grant of each ACK one `poll` sends; the request, whose manifest is bound, sends nothing else.
     fn acks(&mut self) -> Vec<(u32, u32)> {
         self.acks_at(0)
     }
@@ -194,7 +194,11 @@ impl World {
     fn acks_at(&mut self, now_us: u64) -> Vec<(u32, u32)> {
         let mut acks = Vec::new();
         self.client.poll(now_us, 4, |ask| {
-            assert_eq!(ask.header.kind, Kind::Ack, "a started request sends ACKs");
+            assert_eq!(
+                ask.header.kind,
+                Kind::Ack,
+                "a request whose manifest is bound sends ACKs"
+            );
             acks.push((ask.header.index, ask.header.grant));
             true
         });

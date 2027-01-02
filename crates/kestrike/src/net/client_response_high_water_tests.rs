@@ -7,7 +7,7 @@
 //! `routes_refuse_response_frames_and_ready_below_the_high_water` in `net/owner_tenure_tests.rs` checks that
 //! `Client::poll` drops a frame the route refuses.
 //!
-//! Each test starts with a session bound at tenure C awaiting two DATA frames and one COMPLETE frame. In the
+//! Each test starts with a session bound at tenure C awaiting three DATA frames. In the
 //! deposition cases, a second session's READY or a serving holder frame raises the same route to D after the
 //! first DATA. The session offers each response frame through `ShardRoutes::admit` with tenure C and its
 //! binder. The test records a GET row tagged C that carries the route's high-water after the last frame. The
@@ -37,7 +37,7 @@ const LABEL: Label = Label(7);
 const METADATA: u32 = 4;
 const BODY: u64 = 40;
 const RULE: &str = "a client accepted a response tagged below its high-water";
-/// The frames of the awaited response: two DATA frames and the COMPLETE.
+/// The frames of the awaited response: three DATA frames.
 const FRAMES: u32 = 3;
 
 fn shard() -> Shard {
@@ -239,7 +239,7 @@ fn assert_refused(raise: Raise, raised: HighWater) {
             refused: 2,
             accepted: false,
         },
-        "the route admitted the DATA before the raise and refused the last DATA and the COMPLETE"
+        "the route admitted the DATA before the raise and refused the two DATA frames behind it"
     );
 }
 

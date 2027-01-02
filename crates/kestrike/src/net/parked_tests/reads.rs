@@ -471,7 +471,7 @@ fn a_read_stalled_past_the_deadline_ends_the_get_timed_out_at_the_deadline() {
         ) && ends
             .iter()
             .all(|end| (DEADLINE_US - 1_000..=DEADLINE_US).contains(&end.1)),
-        "a read stalled for 3 s under a wait of 2 s ends TimedOut within the deadline's millisecond, before START and after it, with answers counted: {ends:?}"
+        "a read stalled for 3 s under a wait of 2 s ends TimedOut within the deadline's millisecond, before its first fragment and after it, with answers counted: {ends:?}"
     );
 }
 

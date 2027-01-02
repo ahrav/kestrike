@@ -6,7 +6,7 @@
 //! 3000 us, and its wait after the second retry is 4R, until 7000 us. At 4500 us, partway through that wait, the
 //! core takes one more ACK:
 //!
-//! - `Repeated`: the ACK is equal to the last accepted one (base 1, grant 5, START acknowledged). No retry comes
+//! - `Repeated`: the ACK is equal to the last accepted one (base 1, grant 5). No retry comes
 //!   one R later, at 5500 us; the third retry comes at 7000 us, the backed-off time counted from the second
 //!   retry; and the retries run out at 15000 us, where the request ends with one ERROR `TimedOut`, well before
 //!   its deadline of 100000 us.

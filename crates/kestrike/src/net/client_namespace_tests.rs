@@ -642,7 +642,7 @@ fn an_upload_s_identity_is_due_once_for_an_accepted_datagram_and_for_each_refuse
     requests.refused(PeerId(0));
     assert!(
         !requests.left_due(),
-        "a START and another peer's refused PUT draw no PUT CANCEL"
+        "a DATA frame and another peer's refused PUT draw no PUT CANCEL"
     );
     requests.heard();
     assert_eq!(

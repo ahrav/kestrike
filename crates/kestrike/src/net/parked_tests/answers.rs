@@ -868,7 +868,7 @@ fn an_answer_received_under_the_route(raise: bool) -> (u32, u64, Option<Outcome>
 }
 
 /// The reader admits a PARKED frame under its shard's route, as it admits a
-/// START, DATA, COMPLETE or ERROR frame. Under the route its session
+/// DATA or ERROR frame. Under the route its session
 /// bound, the poll that receives a parked GET's answer counts the answer
 /// and the GET waits on. Once the route stands above the session's tenure,
 /// the same poll counts the frame as refused by the route and as no

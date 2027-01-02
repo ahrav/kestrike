@@ -1,6 +1,6 @@
 //! The transfer cores end to end: an owner [`ServeCore`] and a client [`FetchCore`] exchanging encoded frames over seeded lossy, duplicating and reordering queues.
 //!
-//! An [`Oracle`] watches every frame each side sends and receives, every chunk the owner retains and every fragment the application takes, and checks them against the source objects directly, apart from the codec and the cores' own state: receipt ACKs within contiguous delivery, DATA within the client's sent grant, grants within application releases, chunks retained until the owner's ACK base passes them, one version's bytes in order, and success only after every fragment and a COMPLETE.
+//! An [`Oracle`] watches every frame each side sends and receives, every chunk the owner retains and every fragment the application takes, and checks them against the source objects directly, apart from the codec and the cores' own state: receipt ACKs within contiguous delivery, DATA within the client's sent grant, grants within application releases, chunks retained until the owner's ACK base passes them, one version's bytes in order, and success only after every fragment or, for an empty object, its one DATA frame.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -321,7 +321,7 @@ enum Violation {
     LateRelease,
     /// An exposed fragment of another version, out of order, or with other bytes.
     Splice,
-    /// Success before every fragment and the request's COMPLETE were delivered to the client.
+    /// Success before every fragment, or an empty object's one DATA frame, was delivered to the client.
     FalseCompletion,
 }
 
@@ -341,7 +341,7 @@ struct Track {
     /// Payload ranges of the chunks handed to the owner.
     chunks: Vec<Range<u64>>,
     total: u64,
-    /// The client was delivered this request's COMPLETE.
+    /// The client was delivered the one DATA frame of an empty object, whose manifest counts no fragment.
     complete_delivered: bool,
     /// The manifest of the first exposed fragment and the bytes exposed so far.
     exposed: Option<Manifest>,
@@ -408,7 +408,7 @@ impl Oracle {
         Ok(())
     }
 
-    /// The client was delivered DATA or COMPLETE `header` for object `at`; the track records it when `header` carries the request ID and epoch of the client's GET.
+    /// The client was delivered the DATA frame `header` for object `at`; the track records it when `header` carries the request ID and epoch of the client's GET.
     fn client_received(&mut self, at: usize, header: &Header) {
         let track = &mut self.tracks[at];
         if track.request != Some((header.request, header.epoch)) {
@@ -473,7 +473,7 @@ impl Oracle {
         self.tracks[at].released += 1;
     }
 
-    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index; an empty object requires the delivered COMPLETE.
+    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index; an empty object requires its one delivered DATA frame.
     fn outcome(&self, at: usize, outcome: Outcome) -> Result<(), Violation> {
         let track = &self.tracks[at];
         let whole =
@@ -1085,7 +1085,7 @@ fn a_miss_and_a_partial_failure_end_explicitly() {
     );
 }
 
-/// The oracle rejects each violation it guards against, so the passing histories above are evidence: an ACK past receipt, DATA past the sent grant, a grant past releases, a chunk released before the ACK base passes it, a fragment of another version or out of order, and success before every fragment or before COMPLETE.
+/// The oracle rejects each violation it guards against, so the passing histories above are evidence: an ACK past receipt, DATA past the sent grant, a grant past releases, a chunk released before the ACK base passes it, a fragment of another version or out of order, and success before every fragment.
 #[test]
 fn the_oracle_rejects_every_violation_it_checks() {
     let source = object(12, 0, 3 * 8192);
@@ -1196,7 +1196,7 @@ fn the_oracle_rejects_every_violation_it_checks() {
     oracle.outcome(0, Outcome::Complete).unwrap();
 }
 
-/// The oracle credits completion on delivery to the client, bound to the request ID and epoch of the GET. A `Complete` outcome is a `FalseCompletion` after a COMPLETE the owner sent and the link dropped, a COMPLETE of another request or session, or a fragment of another request. It passes once every DATA and the request's COMPLETE arrive; an empty object fails before its COMPLETE arrives and passes after.
+/// The oracle credits completion on delivery to the client, bound to the request ID and epoch of the GET. A `Complete` outcome is a `FalseCompletion` after a last fragment the owner sent and the link dropped, an empty object's DATA frame of another request or session, or a fragment of another request. It passes once every DATA frame arrives; an empty object fails before its one DATA frame arrives and passes after.
 #[test]
 fn the_oracle_credits_completion_only_on_client_delivery() {
     let get = *parse_get();

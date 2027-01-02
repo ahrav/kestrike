@@ -108,7 +108,7 @@ fn staged(boundary: usize) -> (Vec<Staged>, Vec<Kind>) {
     (frames, kinds)
 }
 
-/// The premises of one served object: START and three DATA frames, each carrying the object's bytes
+/// The premises of one served object: three DATA frames, each carrying the object's bytes
 /// at its offset, drawn from `pieces[index]` chunks.
 fn check_premises(frames: &[Staged], kinds: &[Kind], pieces: [usize; 3]) {
     let data = object();

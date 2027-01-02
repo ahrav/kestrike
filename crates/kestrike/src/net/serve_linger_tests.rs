@@ -5,7 +5,7 @@
 //! first completes at 2 ms, long before its deadline, so its horizon is the deadline's: 105 ms. The second
 //! is ended `TimedOut` by a tick at 130 ms, after its deadline, so its horizon is the end's: 135 ms. A
 //! duplicate GET of the same session and fingerprint is sent at probed times on both sides of each horizon.
-//! Before the horizon the core answers `Replayed` and the next poll carries the cached COMPLETE or ERROR;
+//! Before the horizon the core answers `Replayed` and the next poll carries the cached ERROR of a GET that ended with one and no frame for a GET that completed;
 //! from the horizon on it answers `Dropped` and the next poll carries nothing. The probe at 7 ms, which is
 //! the first GET's end plus the linger, separates a horizon that counts the deadline from one that counts
 //! the end alone. The second GET's probes lie past the deadline plus the linger, so they separate a horizon
@@ -75,7 +75,7 @@ fn expected(times: &[u64], horizon_us: u64, terminal: Option<(Kind, u16)>) -> Ve
         .collect()
 }
 
-/// A GET that completes at 2 ms answers duplicates until its deadline plus the linger, 105 ms: at 7 ms, its end plus the linger, and up to 104.999 ms it replays COMPLETE, and from 105 ms on it is silent.
+/// A GET that completes at 2 ms counts duplicates as replays until its deadline plus the linger, 105 ms: at 7 ms, its end plus the linger, and up to 104.999 ms the core answers `Replayed` and sends no frame, since a completed GET's row queues no reply, and from 105 ms on it answers `Dropped`.
 #[test]
 fn a_get_completed_early_replays_until_its_deadline_plus_the_linger() {
     let end_us = 2_000;

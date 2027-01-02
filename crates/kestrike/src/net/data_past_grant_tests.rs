@@ -167,10 +167,10 @@ fn fragment(index: u32, data: &[u8]) -> Sent {
     }
 }
 
-/// With a grant that covers exactly the first command's fragments, the core sends START and
+/// With a grant that covers exactly the first command's fragments, the core sends
 /// fragments 0 and 1 and nothing of the command ahead, whose chunk stays retained. Each ACK that
 /// raises the grant by one fragment then releases exactly that fragment, with the bytes that
-/// waited in the buffer, and the ACK of every fragment sends COMPLETE once.
+/// waited in the buffer, and the ACK of every fragment ends the transfer with no further frame.
 #[test]
 fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments() {
     let (seen, data) = history(4, 2, &[(1, 3), (2, 4), (4, 5)]);

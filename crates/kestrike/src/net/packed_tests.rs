@@ -2047,7 +2047,7 @@ fn untouched(
 
 /// A copy of a handled packed datagram [A, B] is refused frame by frame at session admission, by the replay window,
 /// before any request state reads it. The datagram is the two GET frames a real client sent for A and B, joined by
-/// hand; the client completes both. The copy arrives three times: after A's COMPLETE was sent and both requests left
+/// hand; the client completes both. The copy arrives three times: after A completed and both requests left
 /// the owner, where the window refuses each frame as a `Duplicate`; after a successor request holds A's wire slot,
 /// `Duplicate` again; and after the session admitted a sequence `REPLAY` past the copy's, where the window refuses each
 /// frame as `Stale`. Each copy moves the session counter and the packed frame account under `Session` by two and
@@ -2110,7 +2110,11 @@ fn a_copy_of_a_handled_packed_datagram_is_refused_frame_by_frame_at_session_admi
         assert_eq!(moved(frames(&before), frames(&handled)), (2, 1, 0));
         let serve = scene.owner.serve_report();
         assert_eq!((serve.requests, serve.completed), (2, 2));
-        assert_eq!(scene.owner.census().live(), 0, "A's COMPLETE was sent");
+        assert_eq!(
+            scene.owner.census().live(),
+            0,
+            "both requests left the owner"
+        );
 
         let session = DropReason::Session as usize;
         let copy = |scene: &mut Scene<'_, '_>, stale: bool| {

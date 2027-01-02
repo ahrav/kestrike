@@ -198,7 +198,7 @@ fn run(named: Named) -> Run {
     {
         unformed.push("the GET completed with every byte and retired");
     }
-    // The owner releases the ended GET on a turn after it sent the COMPLETE, and the client's last
+    // The owner ends the GET at the client's final ACK and releases it on a later turn, and the client's last
     // frames reach it: both ends turn until the owner holds no live request and the link is empty.
     let quiet = |owner: &TestOwner<'_, '_, '_>| {
         owner.census().live() == 0

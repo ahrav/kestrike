@@ -4,16 +4,16 @@
 //! composes it (`serve_tests::Core`), over an object of three fragments under a grant of eight.
 //!
 //! `a_fragment_delivered_after_an_idle_poll_is_staged_by_the_next_poll`:
-//! the first chunk holds fragment 0 alone. One poll stages START and DATA 0, and a second poll stages
+//! the first chunk holds fragment 0 alone. One poll stages DATA 0, and a second poll stages
 //! nothing, so the request is left with no frame to send. The second chunk, fragment 1, is then delivered,
 //! and the next call is a poll: no ACK, tick, duplicate GET or grant comes between them. That one poll must
 //! stage DATA 1 with the chunk's bytes.
 //!
 //! `fragments_delivered_before_the_first_poll_are_staged_by_it` is the control: the same request, chunks
-//! and sender, with both chunks delivered before the first poll, which stages START, DATA 0 and DATA 1.
+//! and sender, with both chunks delivered before the first poll, which stages DATA 0 and DATA 1.
 //!
 //! Premises, checked first in the first test: the GET is admitted as a read; both chunks are
-//! taken; the first poll stages exactly START and DATA 0; the second poll stages nothing; the request is
+//! taken; the first poll stages exactly DATA 0; the second poll stages nothing; the request is
 //! not ended. The core is built from `serve_tests::CONFIG` (a pacing burst of 1,000 frames) with a batch of
 //! 128, no `control` call ever shapes it, and the sender takes every frame it is offered, so the pacer,
 //! the shaper and the batch's room cannot be what defers the fragment.

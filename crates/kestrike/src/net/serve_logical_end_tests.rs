@@ -3,11 +3,11 @@
 //!
 //! One request on the owner's transfer core retains two chunks whose device hold the scenario controls
 //! through the flag each `Tx` shares: the first chunk no device reads, the second a device reads. One poll
-//! sends START and the first DATA fragment, so the second fragment is granted and still unsent. The request
+//! sends the first DATA fragment, so the second fragment is granted and still unsent. The request
 //! then ends logically, by its deadline, by a failed read or by a CANCEL.
 //!
 //! What the scenario reads after the end: the frames of three polls (at most the one ERROR of a deadline or a
-//! failed read, none after a CANCEL, and no START, DATA or COMPLETE); the request's retained chunk count and
+//! failed read, none after a CANCEL, and no DATA); the request's retained chunk count and
 //! the strong count of each flag (the chunk no device reads is dropped at the end, the device-held chunk
 //! stays); what `release_drained` releases under a drain predicate that holds (nothing while the device
 //! reads); and, once the hold ends, what a reap and the next `release_drained` return.
@@ -104,7 +104,7 @@ fn poll(core: &mut Core<Tx>, now_us: u64, budget: usize) -> Vec<(Kind, u32, u16)
 }
 
 /// Runs one request that retains two chunks, the second read by a device when `device_reads` is set, sends
-/// START and the first fragment, ends the request as `end` says, polls three times, and then lets the device
+/// the first fragment, ends the request as `end` says, polls three times, and then lets the device
 /// return its chunk.
 fn episode(end: End, device_reads: bool) -> Seen {
     let table = RequestTable::<Request<Tx>>::new(4, 2, 2);
@@ -152,7 +152,7 @@ fn episode(end: End, device_reads: bool) -> Seen {
     );
     let retained_before = core.retained(id);
     let shares_before = shares(&flags);
-    // START and the first fragment go out; the second fragment stays granted and unsent.
+    // The first fragment goes out; the second fragment stays granted and unsent.
     let sent_before = poll(&mut core, START_US, 1)
         .into_iter()
         .map(|(kind, index, _)| (kind, index))
@@ -216,7 +216,7 @@ fn episode(end: End, device_reads: bool) -> Seen {
 }
 
 /// The premises every episode shares: the request retains both chunks, each shared with the scenario's
-/// flag, and the poll before the end sends START and the first fragment only.
+/// flag, and the poll before the end sends the first fragment only.
 fn premises(seen: &Seen) {
     assert_eq!(
         seen.delivered,
@@ -255,7 +255,7 @@ fn the_end_stops_sends_and_keeps_only_the_device_held_chunk(seen: &Seen, error: 
             .iter()
             .map(|frame| (frame.0, frame.2))
             .collect::<Vec<_>>(),
-        "after the end the polls send the queued ERROR, if any, and no START, DATA or COMPLETE: {seen:?}"
+        "after the end the polls send the queued ERROR, if any, and no DATA: {seen:?}"
     );
     assert_eq!(
         (seen.retained_at_end, seen.shares_at_end),

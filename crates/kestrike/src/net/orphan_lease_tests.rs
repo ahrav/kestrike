@@ -2,7 +2,7 @@
 //! holds from that request count as orphans until dropped.
 //!
 //! The test runs two GETs of four fragments over one release board. The first core hands all four fragments
-//! of request A to the application, which drops two; the owner's COMPLETE decides the request and the application
+//! of request A to the application, which drops two; the last fragment decides the request and the application
 //! retires it, then drops the two leases it kept. The same core hands out the four fragments of request B, the
 //! application drops one, and the core and its namespace are dropped with B live; a successor core is built over
 //! the same board, and the application drops the three leases it kept. After each step the test reads
