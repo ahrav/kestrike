@@ -527,35 +527,38 @@ and start the eight shards together. Where the TLC tools' cache entry is
 absent or differs, their install takes `GH_TOKEN`, as
 [the CI guide](../docs/agents/ci.md) states for the lane. Copy the block into
 a shell at the checkout's top, with a directory name of your own in the place
-of `TOOLS`, `TLCTOOLS` and each `DIR`:
+of `TOOLS`, `TLCTOOLS` and each `DIR`. The block runs in `sh`, whichever
+shell it is pasted into, and `sh` reads it from descriptor 3, so a step that
+reads standard input takes none of its lines:
 
 ```sh
-(
-  set -eu
-  STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
-  export STABLE
-  rustup toolchain install "${STABLE:?}" --profile minimal
-  EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
-  EVIDENCE=TLCTOOLS bash scripts/rust-lane.sh tlctools
-  name=$(bash scripts/tool.sh judge-quint host-run)
-  echo "host run $name"
-  jobs=
-  for shard in 0 1 2 3 4 5 6 7; do
-    QUINT_HOST_RUN=$name EVIDENCE=DIR$shard bash scripts/rust-lane.sh quint "$shard" &
-    jobs="$jobs $shard:$!"
-  done
-  failed=
-  for job in $jobs; do
-    wait "${job#*:}" || failed="$failed ${job%%:*}"
-  done
-  [ -z "$failed" ] || { echo "Quint shards that failed:$failed" >&2; exit 1; }
-)
+sh -eu /dev/fd/3 3<<'RUN'
+STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
+export STABLE
+rustup toolchain install "${STABLE:?}" --profile minimal
+EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
+EVIDENCE=TLCTOOLS bash scripts/rust-lane.sh tlctools
+name=$(bash scripts/tool.sh judge-quint host-run)
+echo "host run $name"
+jobs=
+for shard in 0 1 2 3 4 5 6 7; do
+  QUINT_HOST_RUN=$name EVIDENCE=DIR$shard bash scripts/rust-lane.sh quint "$shard" &
+  jobs="$jobs $shard:$!"
+done
+failed=
+for job in $jobs; do
+  wait "${job#*:}" || failed="$failed ${job%%:*}"
+done
+[ -z "$failed" ] || { echo "Quint shards that failed:$failed" >&2; exit 1; }
+RUN
 ```
 
 The block ends at the first step ahead of the shards that fails, with that
 step's status, and starts no shard then. It prints the run's name, waits for
 each shard by its own process, prints the index of each shard whose lane
-ended above 0 and ends at status 1 where one did.
+ended above 0 and ends at status 1 where one did. That holds for a block
+that runs to its end: a stop of the block's `sh` stops no shard's lane and
+waits for none, and each lane then runs on to its own end.
 
 A shard runs its cases one at a time, and a case's search takes the workers
 that `workers` of `verification/quint/expected.json` declares, which the lane
@@ -581,11 +584,14 @@ tool cache empty, or an entry that differs from its declaration, would both
 install into one staging directory. A run of the lane `long-run` under the
 same `HOME` installs into the Quint tools' directory as well.
 
-A shard whose environment names no run, or a run of each kind, ends with the
-judge's line before it fetches a tool. A shard whose index its run's kind
-does not have, as `quint 2` under the workflow's run, ends with the judge's
-line and status 2 ahead of its first write, so the evidence of an earlier run
-stands. Each shard prints the directory its
+A shard `0` or `1` whose environment names no run, or a run of each kind,
+ends with the judge's line before it fetches a tool, behind the lane's
+removal of an earlier run's records. The lane takes the words `2` to `7`
+under a host run's name alone, with neither variable of a run of the
+workflow set: in every other shell `quint 2` ends at the lane's usage line
+with status 2. The lane has started no tool of `scripts/tool.sh` and
+written nothing by then, so the evidence of an earlier run stands. Each
+shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
 copy the eight evidence directories under those names into `JOIN/shards/`, as
 files, since the judge refuses a symbolic link, and without an entry
@@ -14917,7 +14923,8 @@ The 36 reach cases took 5 to 27 seconds each and 252 together, 5 to 55 and
 353 under the quota, and each directed run, each twin and each violating
 mutant about 5 seconds. `endbind-free-safety` is the family's longest case:
 its 771 seconds under the quota stand against the runner's limit of 1,100
-seconds a case. The lane's two shards split the names by their digests:
+seconds a case. The two shards of a run of the workflow split the names by
+their digests:
 shard 0 takes 38 of the cases, the four safety searches among them, which
 took 2,141 of the 2,577 seconds, and shard 1 takes 31, which took 435. The
 x86-64 runner has run none of them.

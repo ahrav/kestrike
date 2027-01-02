@@ -3049,8 +3049,11 @@ when the step's test selection or the nightly pin changes.
   `crates/kestrike-tools/src/judge_quint/run.rs`: the two of the matrix for
   the workflow's run, and eight for a host run. `judge-quint shard`,
   `artifact` and `identity` read the run from the environment and refuse an
-  index that its kind does not have, and the lane ends at that refusal with
-  the judge's line and status 2, ahead of its first write. A join asks for
+  index that its kind does not have. The lane takes the words `0`, `1` and
+  `join` in every shell and `2` to `7` under a host run's name alone, with
+  neither variable of a run of the workflow set: every other word ends the
+  lane at its usage line with status 2, with no tool of `scripts/tool.sh`
+  started and nothing written. A join asks for
   the directories of its own run's shards, so a host join of two shards and
   a join of the workflow's run with eight are each incomplete. The judge
   refuses a

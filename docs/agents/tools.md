@@ -1102,7 +1102,8 @@ their run from `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or from `QUINT_HOST_RUN
 that run's kind, which `Run::shards` of `crates/kestrike-tools/src/judge_quint/run.rs` gives: the two of the
 workflow's matrix for a GitHub run, and eight for a host run. Each ends at exit 2 with one line where no run is
 named, and with the line `Quint shard N is none of the COUNT shards of a KIND run` where the run's kind has no
-shard `N`; `shard` lists by no count of its own. `sources --revision SHA` prints nothing at exit 0
+shard `N`; each `--shard` of one command line is held so, and the last names the shard; `shard` lists by no
+count of its own. `sources --revision SHA` prints nothing at exit 0
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
 the root `.cargo/config`, and each file under the paths of `BUILT` in
 `crates/kestrike-tools/src/judge_quint/sources.rs` (the workspace manifest, the compiled packages, the writer's sources, the data files that sources of `crates/kestrike` embed from outside its directory, the models' directory `quint`, and the two directories of TLA+ texts under `tla/`) is tracked, unchanged from the commit and held by an index
