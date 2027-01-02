@@ -950,7 +950,8 @@
   evidence each run of step R1 with an outstanding return for this unit on this host. Read each `end` line
   marked `left` with R1's evidence of what was not returned. Count a return left under another run's hold, a
   documented return skipped for an unknown disposition once the records identify the acting run and resolve that
-  disposition, and a refused return, including a boot setting recorded as withheld. Count as well a return that R1's
+  disposition, and a refused return, including a boot setting recorded as withheld, and a return that R1's Rollback
+  undid or left over the jobs and stops that it recorded. Count as well a return that R1's
   Rollback showed and referred to this step with no start, behind a `hold` line that reads `deactivating`: it is due
   with the boot setting of that line until this step records a checked start for it or names its refusal, and behind a
   named refusal it counts as a refused return. Count as well a return whose `end` line reads `returned` behind a start
@@ -1158,9 +1159,9 @@
     stopped. Record the saved setting, the result of each act and read, and the start, refusal or unconfirmed start.
     Escalate a failed setting change, sync or read-back to `{escalation_owner}`. Where a branch calls for a start,
     make the read again directly ahead of it, under the lock that the Action takes for a start. Start the unit
-    (`sudo systemctl --job-mode=fail start kestrike-reconciler`) only where that reply reads `inactive` or `failed`
-    with an empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
-    reply that selected the branch. A start behind a repair of row 6 takes the same read and goes only
+    (`sudo systemctl --show-transaction --job-mode=fail start kestrike-reconciler`) only where that reply reads
+    `inactive` or `failed` with an empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus`
+    of the recorded reply that selected the branch. A start behind a repair of row 6 takes the same read and goes only
     to the run whose line the repair answers. Where the `InvocationID` has no value, start only where the journal
     read, made again, also prints the recorded `Started` line as its last one. Every other reply gets no
     start: record it in place of the earlier one and take the table from its first row. A start is tried
@@ -1183,9 +1184,11 @@
     escalate to `{escalation_owner}`. A command that has not returned has no exit status: record in its place the words
     that it had not returned, with the time. Its client can still hold the shell, so take the unit's reply to the
     Action's read by a second call under `timeout 10`, from another shell there, with a time of its own, and beside it
-    the unit's row of `timeout 10 systemctl list-jobs --no-legend --full kestrike-reconciler.service`. Call the
-    command's job pending only where that reply's `Job` names the job of a row that reads `start`, or `restart` behind a
-    restart, else unknown, and in neither case failed. Behind an exit 2, 4 or 126 that such a
+    the unit's row of `timeout 10 systemctl list-jobs --no-legend --full kestrike-reconciler.service`. Ahead of its wait
+    a call with `--show-transaction` prints `Enqueued anchor job <n> kestrike-reconciler.service/<type>.`, as that of
+    systemd 252 does, and `<n>` is the job of that command. Call it pending only where that reply's `Job` and a row that
+    reads `start`, or `restart` behind a restart, both carry `<n>`. Where they do not, and where the call printed no
+    `<n>`, the job is unknown. In neither case is it failed. Behind an exit 2, 4 or 126 that such a
     reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
@@ -1715,22 +1718,25 @@
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
     sent here: record from `status.json` the shard, its owner and the row's `moved`, then
-    `sudo systemctl --job-mode=fail try-restart kestrike-reconciler`, behind the locked read of the holds, as ahead of
-    every start, and by the read of a running unit's restart above. Make it only behind a read of
-    `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
-    this tree's service, and behind the answer that the paragraph on a wave at work asks. Where the service manager
-    finds the unit `inactive` or `failed`, the command does nothing and can still report success. It compares no
-    `InvocationID`, and a unit that waits for its automatic restart is not stopped. Keep the unit's lock. Time the
-    command and record its exit status, then at once read and time
+    `sudo systemctl --show-transaction --job-mode=fail try-restart kestrike-reconciler`, behind the locked read of the
+    holds, as ahead of every start, and by the read of a running unit's restart above. Make it only behind a read of
+    `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for this
+    tree's service, and behind the answer that the paragraph on a wave at work asks. Where the service manager finds the
+    unit `inactive`, `failed` or `deactivating`, the command does nothing and can still report success. It then prints a
+    job that ends in `/nop` in the place of `/restart`. It compares no `InvocationID`, and where a unit waits for its
+    automatic restart it starts the next run at once and stops nothing. Keep the unit's lock. Time the command and
+    record its exit status and the job that it printed, then at once read and time
     `systemctl show --all -p ActiveState -p InvocationID -p Job kestrike-reconciler`, release the lock behind that read
     and take one branch by its reply. A command that exited above 0, or that did not return in the time which the
     paragraph on the restart of a running unit gives it, goes by that paragraph, whatever the reply reads, and for a
     command that did not return the second call of the start rule makes this read. Another
     `InvocationID` than the selected one beside `active`: follow the Expected invariant, the Timeout and the Deviation
-    for that invocation, which this command need not have started. The selected one beside `inactive` or `failed`: no
-    restart was made. For that reply, for another nonempty `InvocationID` beside one of those two words and for a unit
-    between two states, whatever its `InvocationID` reads, give no second restart and no start: behind this command no
-    row of the table and no branch of this step gives one. Make the Action's read again and take the table from its
+    for that invocation, which this command need not have started. A printed `/nop` beside `inactive` or `failed`,
+    whatever the `InvocationID` reads: the unit had ended ahead of the command, and no restart was made. Take the step
+    anew for the unit, from the Action's first read of the holds on and by the whole start rule, with each of its
+    refusals. For a nonempty `InvocationID` beside one of those two words behind another printed job or none, and for a
+    unit between two states, whatever its `InvocationID` reads, give no second restart and no start: behind this command
+    no row of the table and no branch of this step gives one. Make the Action's read again and take the table from its
     first row; where a later reply reads `active` under another `InvocationID`, go back to the branch for it. Where it
     reads `inactive` or `failed`, make the readings and the escalations of the branch that its row names and leave out
     each repair and each start there. The step ends with them: keep the unit stopped and escalate to
@@ -2167,9 +2173,10 @@
   table check, the cursor read ahead of it and the `InvocationID` of the run that it began with that run's `Started`
   line and its `opened, TableId` line, or why one of them was not read; for a `returned` of an earlier revision of step
   R1, that no table was shown for its start; for the restart of a running unit, the command with its time, its exit
-  status and the reply behind it; for a start or a restart that had not returned at its limit, the words that say so in
-  the place of an exit status, with the reply and the row of the second call and its time; for a repair, both persons
-  and the error, or for a `configuration file: ...` line of the parser the exit status, the opening words and the label
+  status, the job that it printed and the reply behind it; for a start or a restart that had not returned at its limit,
+  the words that say so in the place of an exit status, with the job that its call printed, the reply and the row of the
+  second call and its time; for a repair, both persons and the error, or for a `configuration file: ...` line of the
+  parser the exit status, the opening words and the label
   `diagnostic withheld` in the error's place, with where the line went. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
   changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only

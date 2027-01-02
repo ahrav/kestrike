@@ -957,8 +957,9 @@ them.
   until the reopen step, across a boot of its host; the rollback that ends the last hold returns the unit to
   its state ahead of the first; a return that the rollback refers to RB-control-plane step 3 stays due until that step
   records a checked start or names the refusal; a unit whose Rollback was cut can read `enabled` or run
-  under its hold until the Retry or reconcile field's rule ends it, and so can a unit whose Rollback kept its hold
-  behind a start that exited above 0; each watermark file keeps every mark its service raised.
+  under its hold until the Retry or reconcile field's rule ends it; a unit whose Rollback kept its hold behind a start
+  that exited above 0 reads `disabled` and can run under that hold until the same field's rule ends it; each watermark
+  file keeps every mark its service raised.
 - **Timeout:** for the tries at a unit's lock, `TimeoutStopSec` of the unit (300 s) from the first try. For each
   stop command, `TimeoutStopSec` and one minute from its start: the service manager ends a run that has not
   ended by itself at `TimeoutStopSec`, and the command exits 0 behind that with the unit `failed`.
@@ -994,16 +995,20 @@ them.
   `failed`, and only behind those reads write `left`. Its `end` line stands: the Rollback is complete. Where its
   Evidence still owes the `opened, TableId` line of the run that it started, read that line now, as the Rollback
   states. A Rollback whose start exited above 0 and that wrote no `end` line is not taken again: give no start. Its hold
-  ends by the recorded answer of `{escalation_store}` for that start and by nothing else. This run ends it under its own
-  name or, where this run cannot be reached, whoever `{escalation_store}` decides on with `{oncall}`. Under the unit's
-  lock, read the holds, a listing of the Action's form that shows no job of the unit, the unit's two words and, of a run
-  that began behind the cursor taken ahead of the start, its `opened, TableId` line. Write `returned` only where this
-  run's hold stands alone, the answer takes that run for the start that the `hold` line calls for, the unit reads that
-  line's boot setting, and the run's line names the recorded `TableId` and stands in the Evidence. Where the answer does
-  not take the run, where none began and where another run's hold stands too, make the disable, its sync and the stop of
-  the Action, record each as the Rollback states for an enable that it undoes, and write `left` behind a read of
-  `disabled` and of `inactive` or `failed`: the return is then left over the jobs and stops that the Evidence records.
-  While a job is listed, a read fails or neither line can be written, the hold stands.
+  ends by the recorded answer of `{escalation_store}` for that start and by nothing else, with one of two `end` lines.
+  This run writes it under its own name or, where this run cannot be reached, whoever `{escalation_store}` decides on
+  with `{oncall}`, under the unit's lock. `returned` asks that the answer takes a run that began behind the cursor taken
+  ahead of the start for the start that the `hold` line calls for, and that the line `opened, TableId` of that run names
+  the recorded `TableId` and stands in the Evidence. Directly ahead of it make the Rollback's reads again from its
+  condition, and give no second start: `describe-table` still shows the recorded `TableId`, this run's hold stands
+  alone, no refusal of the unit stands, and a listing of the Action's form shows no job of the unit. Only behind them
+  give the `hold` line's boot setting back, as the Rollback does, and write the line. In every other case, also where
+  one of those reads fails, the line is `left`. It asks for no `opened, TableId` line, so it holds as well where the run
+  that the answer takes ended ahead of opening the table: the recorded answer, a listing that shows no job of the unit,
+  and a read of `disabled`, behind the Action's disable and its sync if needed, and of `inactive` or `failed` are
+  enough. The return stays due, left over the jobs and stops that the Evidence records. What becomes of a run that goes
+  on is a line of that answer: without it nobody stops the run here. While the run goes on or a job is listed, and until
+  those reads were made and the line stands written, the hold stands.
   A unit that reads `enabled` or runs under a hold with a `held` line can show a Rollback that was cut: a reader that is
   not that run changes nothing and escalates to `{escalation_store}`, which with `{oncall}` decides who ends the hold of
   a run that cannot be reached. Neither decides on a hold whose `<run>` opens with `to:`: the guide gives that hold no
@@ -1040,7 +1045,8 @@ them.
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
   Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
   `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
-  neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
+  neither return act was made, or each that was made is undone and both stand in the Evidence. If disablement or the end
+  is not established, keep the hold and escalate; do not claim
   an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start, and it is
   made only where none of the refusals above stands. For an
   allowed return restore the saved setting as follows. A unit that line reads `enabled`:
@@ -1084,13 +1090,15 @@ them.
   write the enable and its undoing into the Evidence, each with its time. Behind that record write
   `left` only behind a read of `disabled` and of `inactive` or `failed`, and escalate to `{escalation_store}` with the
   unit's jobs: this return is left over the jobs and stops that it recorded.
-  A start that exits above 0 with another error is not shown made. To tell, read
-  `systemctl show -p ActiveState -p InvocationID kestrike-reconciler` directly ahead of each start of this rollback
-  and again behind it. Another `InvocationID` behind it shows that a run began, and not that this start made it: the
-  start does not count as issued, that reply earns no `returned`, and the unit and its boot setting stay as they read.
-  Where the second reply shows none or was not read, undo the enable as above and with the same record. In both cases
-  give no second start and write no `end` line, so that this run's hold stands, and hand
-  the unit's jobs to `{escalation_store}` with the error and both replies. Retry or reconcile states how that hold ends.
+  A start that exits above 0 with another error is not shown made. Behind it, whatever the unit reads, make the same
+  disable, sync and read-back of `disabled` with the same record, and record that the boot setting of the `hold` line is
+  owed until the answer of `{escalation_store}` comes. Where one of the three fails, the escalation says that a boot can
+  start the unit. To tell whether a run began, read `systemctl show -p ActiveState -p InvocationID kestrike-reconciler`
+  directly ahead of each start of this rollback and again behind it. Another `InvocationID` behind it shows that a run
+  began, and not that this start made it: the start does not count as issued, and that reply earns no `returned`. Leave
+  that run running, and name it in the record with its `InvocationID`. Give no second start and write no `end` line, so
+  that this run's hold stands, and hand the unit's jobs to `{escalation_store}` with the error and both replies. Retry
+  or reconcile states how that hold ends.
   A unit that line reads
   `inactive`, `failed` or
   `deactivating` gets no start, unless the line reads `deactivating` and the jobs that its run recorded ahead
@@ -1144,7 +1152,8 @@ them.
   holds the lines this run read and no other, write
   this run's `end` line with both values read: `returned` where the unit reads the boot setting of that
   `hold` line and each start that line called for was issued, and `left` where the rollback made neither
-  act. The `end` line is written behind its `written` alone: a try that printed
+  act, or undid each that it made, both in the Evidence. The `end` line is written behind its `written` alone: a try
+  that printed
   `taken out` leaves the hold standing for every reader, and the run reads the holds again under the lock
   ahead of its next try. Then release the lock. `returned` states the boot setting and an issued start: an `active` reading
   shows the unit's state at that read alone, and neither shows the table that the run opened. So behind an issued start,
@@ -1197,13 +1206,14 @@ them.
   them was not read; ahead of the `end` line, for each start that the Rollback sent, the words that it was sent, with
   the time and the cursor read ahead of it, and what is still owed; for each enable that the Rollback undid, the enable
   and its undoing, each with its time and its exits, ahead of the `left`; for a start that exited above 0, its error,
-  the unit's jobs, both replies and the answer that ended the hold; for a unit that never ran, each of the reads that
-  showed it; the lines that each read of a torn tail printed, with the time of their copy to `{escalation_store}`. For
-  each refused return, the saved boot setting, why it was withheld, the actual boot setting and state or failed reads,
-  and the referral for that unit. The same for a return that was shown and referred with no start. A copy of each
-  host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
-  the reads of the start paths and the listing of the host's processes, and each escalation. The file
-  on the host is the record that gates: a reader with no shell
+  the unit's jobs, both replies, the disable behind it with its sync and its read-back, the boot setting that is owed,
+  the run that was left running, and the answer that ended the hold with the reads made ahead of the `end` line; for a
+  unit that never ran, each of the reads that showed it; the lines that each read of a torn tail printed, with the time
+  of their copy to `{escalation_store}`. For each refused return, the saved boot setting, why it was withheld, the
+  actual boot setting and state or failed reads, and the referral for that unit. The same for a return that was shown
+  and referred with no start. A copy of each host's `{hold_file}` behind each line this run wrote, with each `Removed`
+  line, the exit of each `sync`, the reads of the start paths and the listing of the host's processes, and each
+  escalation. The file on the host is the record that gates: a reader with no shell
   on that host reads the copy and takes a hold as standing until the copy carries its `end` line.
 
 ### Step R2: Stop every owner and standby process that opened the table name
