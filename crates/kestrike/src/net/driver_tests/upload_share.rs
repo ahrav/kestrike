@@ -44,13 +44,13 @@ fn beside(sizes: Sizes, body: impl FnOnce(&mut Scene<'_, '_>)) {
     });
 }
 
+fn put(scene: &mut Scene<'_, '_>, at: u8) -> OperationId {
+    let (asked, bytes) = put_of(300, u64::from(at));
+    scene.submit(key(2 + at), asked, &bytes, WAIT_US)
+}
+
 fn puts(scene: &mut Scene<'_, '_>, count: u8) -> Vec<OperationId> {
-    (0..count)
-        .map(|at| {
-            let (asked, bytes) = put_of(300, u64::from(at));
-            scene.submit(key(2 + at), asked, &bytes, WAIT_US)
-        })
-        .collect()
+    (0..count).map(|at| put(scene, at)).collect()
 }
 
 fn get(scene: &mut Scene<'_, '_>) -> OperationId {
@@ -189,6 +189,51 @@ fn puts_fill_a_table_no_wider_than_their_share_and_a_get_takes_the_first_slot_on
         assert_eq!(scene.end(get, 4_000).outcome, Outcome::Complete);
         all_published(scene, &puts);
     });
+}
+
+/// Two puts hold both slots of the table while a get waits for one and ends: by a cancel, and by its deadline. The third row has no get. Each row then offers two puts to the empty table in one turn.
+#[test]
+fn a_get_that_left_the_queue_keeps_no_slot_from_the_puts_behind_it() {
+    let sizes = Sizes {
+        request_slots: Some(2),
+        ..sharing(4)
+    };
+    let rows = [Some(Outcome::Cancelled), Some(Outcome::Expired), None];
+    let held = rows.map(|row| {
+        let mut held = 0;
+        beside(sizes, |scene| {
+            scene.silent = true;
+            let first = puts(scene, 2);
+            let get = row.map(|left| {
+                let wait_us = if left == Outcome::Expired {
+                    1_000
+                } else {
+                    WAIT_US
+                };
+                (scene.submit(key(1), Request::Get, &[], wait_us), left)
+            });
+            scene.round();
+            assert_eq!(admitted(scene, &first), 2, "premise: puts hold both slots");
+            if let Some((get, left)) = get {
+                if left == Outcome::Cancelled {
+                    assert!(scene.cancel(get));
+                }
+                let ended = scene.end(get, 20);
+                assert_eq!((ended.outcome, ended.admitted_us), (left, None));
+            }
+            scene.silent = false;
+            all_published(scene, &first);
+            while scene.driver.client().admission_state().0.live() > 0 {
+                scene.round();
+            }
+            let fresh = [put(scene, 2), put(scene, 3)];
+            scene.round();
+            held = admitted(scene, &fresh);
+            all_published(scene, &fresh);
+        });
+        held
+    });
+    assert_eq!(held, [2, 2, 2], "the slots that two fresh puts hold");
 }
 
 #[test]

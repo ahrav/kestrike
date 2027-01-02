@@ -309,6 +309,9 @@ pub struct Client<'m, D> {
     refused_retry_us: Option<u64>,
     /// Whether the upload core takes the next contested lone send: a poll with one send left after any bootstrap frame while both the fetch and upload cores may have a frame due. Each contested poll flips it, so the two cores take those sends in turn.
     lone_send_to_upload: bool,
+    /// Whether a GET was refused a request slot since the last turn began.
+    get_refused: bool,
+    /// `get_refused` as the last turn found it: while it is set, uploads that hold half of the slots leave the last one to a GET. The caller offers each GET that still waits in every turn, so the mark of one that gave up lasts one turn.
     get_waits: bool,
     /// The last request field that an invalidate call took, 0 before the first.
     invalidate_request: u64,
@@ -476,6 +479,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             refused_retry_us: None,
             refused: AdmissionRefusals::default(),
             lone_send_to_upload: true,
+            get_refused: false,
             get_waits: false,
             invalidate_request: 0,
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
@@ -732,7 +736,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 FetchPressure::Receive => GetRefused::ReceivePressure,
                 FetchPressure::Identity(_) => GetRefused::RequestPressure,
             });
-        self.get_waits = admitted == Err(GetRefused::RequestPressure);
+        self.get_refused |= admitted == Err(GetRefused::RequestPressure);
         admitted
     }
 
@@ -1052,6 +1056,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let decided = self.fetch.decided();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
+        self.get_waits = std::mem::take(&mut self.get_refused);
         self.fetch.expire(&mut self.requests, now_us);
         self.receive_batch(now_us, report, sink);
         report.withheld = self.withhold_unrouted();
