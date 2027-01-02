@@ -166,6 +166,10 @@
 //! request among them: behind an answered GET whose last receipt the socket did not take, the
 //! owner sends that answer's tail again, and the span behind it takes those datagrams, so the first
 //! GET behind an answered one can count under `owner_heard` by the tail of the earlier answer.
+//! One bound holds the five counts, and each case below that ends a reader holds its record to it
+//! (`bounded`, as in `a_former_owner_that_serves_again_counts_with_the_owner_heard`): `quiet` and
+//! the greater of `owner_heard` and `send_refused` together are at most `no_answer` and
+//! `no_session` together, and these at most `quiet`, `owner_heard` and `send_refused` together.
 //!
 //! A quiet span lasts the least of three: its wait; what is left of the reader's time; and its
 //! client's own ladder of resends, behind which the client ends a GET as `Failed(OwnerUnavailable)`
