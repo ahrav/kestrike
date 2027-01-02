@@ -2631,8 +2631,10 @@ fn each_extension_clears_the_ask_so_a_later_ask_that_fits_below_the_capacity_mak
 /// Each extension clears the ask, so an ask makes a step due until the extension behind it and no longer. Twelve
 /// PUTs ask for 61 blocks at the head 4 under the reserved end 64, with the capacity far off, and a step from that
 /// head records 68. Four blocks are sealed ahead of the apply of 68 and four more ahead of an apply of 72, and no
-/// PUT asks behind the first apply. Behind the apply of 72, at the head 12, no step is due: nothing is asked, and
-/// the reserved end lies 60 blocks ahead, past the margin. A log that keeps an ask which the raised end leaves
+/// PUT asks behind the first apply. Behind each apply no step is due, at the head 8 under the end 68 and at the
+/// head 12 under the end 72: nothing is asked, and the reserved end lies 60 blocks ahead, past the margin. A log
+/// that keeps its ask across one extension reads the ask of 61 blocks at the head 8, where it ends at block 69,
+/// one past the end 68, and a step is due that records 72. A log that keeps an ask which the raised end leaves
 /// short counts the 61 blocks from each later head: the end 68 at the head 8 and the end 72 at the head 12 each
 /// leave it short, and a step is due that records 76. A step records 64 blocks past the head it sampled, so
 /// while the head moves four blocks or more in a store round trip, that log asks for one write of the shard
@@ -2661,6 +2663,12 @@ fn each_extension_clears_the_ask_so_no_step_is_due_behind_it_with_no_put_asking_
         assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
     }
     log.extend(68);
+    assert_eq!(
+        log.extension(step, margin),
+        None,
+        "right behind the apply of 68 nothing is asked, and the head 8 stands 60 blocks below the end 68, past \
+         the margin, so no step is due"
+    );
     for lsn in 8..12 {
         assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
     }

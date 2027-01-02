@@ -1000,7 +1000,9 @@ fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_f
 /// ends move with the acknowledged commit of the step behind the view. Where it committed with a lost reply, the
 /// view's read holds the raised ends, and the turn that adopts the view raises the log to them with no acknowledged
 /// commit between. On every turn the head and the log's ends stand at or below the ends of the last acknowledged
-/// commit or, behind the view, of the record it read.
+/// commit or, behind the view of a write that committed with a lost reply, of the read the duties adopted from it.
+/// From the lost step's adoption on, a job that the duties send runs behind the turn's checks, so each check reads
+/// the log as the owner thread left it.
 fn step_of_both_ends_left_unanswered(commit: bool) {
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
@@ -1045,13 +1047,15 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                     .with_suffix(|log| (log.recorded(), log.head()))
                     .unwrap();
                 if lost.is_some() && restored.is_none() {
-                    restored = duties.read.as_ref().map(|read| (read.version(), now));
+                    // The read the duties adopted, with the tenure's suffix as that read holds it.
+                    let adopted = duties.read.as_ref();
+                    restored = adopted.map(|read| (read.version(), now, own(read.value(), session)));
                 }
                 // The log admits up to the ends of the last acknowledged commit and, behind the view that restored
-                // the duties' read, up to the ends that view read, which a write with a lost reply committed.
+                // the duties' read where a write with a lost reply committed, up to the ends that read holds.
                 let known = match restored {
-                    Some(_) => own(&shard_record(&shared), session),
-                    None => acknowledged(session),
+                    Some((.., viewed)) if commit => viewed,
+                    _ => acknowledged(session),
                 };
                 assert!(
                     head <= known.end && log.end <= known.end && log.certified <= known.certified,
@@ -1077,7 +1081,7 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                     // A write that committed with a lost reply: the view's read holds its ends, and the turn that
                     // adopts the view raises the log to them with no acknowledged commit between.
                     Some((ends, _, before, _)) if settled.is_none() && commit && restored.is_some() => {
-                        let holds = own(&shard_record(&shared), session);
+                        let (.., holds) = restored.expect("the read the duties adopted");
                         assert_eq!(
                             ((log.end, log.certified), acknowledged),
                             ((holds.end, holds.certified), before),
@@ -1111,13 +1115,19 @@ fn step_of_both_ends_left_unanswered(commit: bool) {
                     }
                     _ => {}
                 }
+                // A job that the duties send from the lost step's adoption on runs behind these checks, so each
+                // check reads the log as the owner thread left it and not as a later step's commit did.
+                if lost.is_some() {
+                    duties.inline_lane().defer();
+                    while duties.inline_lane().release_deferred() {}
+                }
                 churn.step(owner, storage, now);
                 exit.or(settled.map(|_| Exit::Stopped))
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
         let (_, lost, _, held) = lost.expect("the store left a step unanswered");
-        let (read, at) = restored.expect("a view restored the duties' read");
+        let (read, at, _) = restored.expect("a view restored the duties' read");
         assert_eq!(read, held, "the view's read is the record the store holds");
         assert!(
             at <= lost + 4 * ROUND_US
