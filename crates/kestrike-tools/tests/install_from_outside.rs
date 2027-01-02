@@ -653,6 +653,12 @@ fn lineage(build: &str) -> String {
 /// where the headers of the two differ in their prefix alone. Behind each call the record holds its
 /// three lines as they stood and, behind them, the install's lineage and no line more. Where the
 /// digest is taken of the raw bytes, `record` refuses the second install and names both digests.
+///
+/// The digest `record` takes is the one with the prefix replaced, and the digest of the raw bytes is
+/// none it takes beside it. Against a record at the first install's include root that holds the
+/// digest of the second install's raw bytes, which is another than the first install's, `record`
+/// turns the second install down: it names that digest and the one it computed, which is the first
+/// install's, and leaves the record as it stood.
 #[test]
 fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let scratch = case_scratch();
@@ -666,6 +672,10 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
 
     let stood = tree.write_record(&first.join("include"), &recorded);
     tree.record_takes(&second, &stood);
+
+    let raw = digest(&second.join("include"), None);
+    let stood = tree.write_record(&first.join("include"), &raw);
+    tree.record_refuses(&second, &stood, &raw, &recorded);
 }
 
 /// `record` refuses an install that differs from its record in one further define: it exits with
