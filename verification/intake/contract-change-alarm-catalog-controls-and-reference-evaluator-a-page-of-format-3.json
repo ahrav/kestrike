@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-a-page-of-format-3",
+  "kind": "contract-change",
+  "changed": "One number of alarm-catalog-controls-and-reference-evaluator and of its reference. The control of coverage-page-near-cap is the length of a page of 36 entries beside a capacity that it is nine tenths of, with a clean twin one byte fewer. A coverage page of format 3 holds its shard record's page count behind the version, two bytes, so a page of 36 entries is 1,749 bytes where it was 1,747, and the capacity of the control and of its cases is 1,943 bytes where it was 1,941: nine tenths of 1,943 lie between 1,748 and 1,749, as nine tenths of 1,941 lay between 1,746 and 1,747. A page of that capacity holds 40 entries as before, and each report the cases count stands as it stood. The row, its threshold of nine tenths and its evaluator are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states the capacity of the control of coverage-page-near-cap in bytes, which follows the length of a page."
+  }
+}
