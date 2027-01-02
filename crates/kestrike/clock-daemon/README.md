@@ -194,7 +194,8 @@ that the next daemon refuses. A whole file is kept, with its inode. Last, it ask
 reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line
 that chronyd takes reads `maxclockerror 50`, the last `maxslewrate` line reads `maxslewrate 100` and chronyd
 takes no `refclock PHC` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
-second, no record stands and a reader trusts nothing. `chronyd -p` prints what chronyd's default files say, so the
+second, no record stands and a reader trusts nothing. Not kept today: on AArch64 a reader can go on with a trusted
+snapshot for less than 100 ms, with its checks. `chronyd -p` prints what chronyd's default files say, so the
 check does not see a chronyd that was started with `-f` and another file, with `-x` or with directives on its command
 line. Do not start chronyd so beside this daemon; step 5 below reads that command line.
 
@@ -320,7 +321,8 @@ nothing to stop.
    daemon withdraws the writer's record and resets chronyd's sources, so behind every restart of chronyd each
    owner of the host would read untrusted until the record stands again, its publications of that time would
    carry no expiry pair, and a start of a volume in that time is held; and a stop of chronyd would stop the
-   daemon, which no start of chronyd brings back.
+   daemon, which no start of chronyd brings back. Not kept today for the start of a volume: it is held for the clock
+   only where entries of the volume may carry a deadline.
    Behind the restart, and behind each one that follows a change of chronyd's unit or of its options, read as root
    what chronyd was started with: first its process id, `systemctl show -p MainPID --value chronyd.service`, then
    `ps -ww -o args= -p <id>`. A `0`, an empty line or an error stops this step. The read passes only where the line is,
@@ -356,15 +358,23 @@ nothing to stop.
 9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.
 
-10. Ahead of the first start of an owner on this host, read `chronyc -n tracking` and `chronyc -n sources`. The read
-    passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` names a source of
-    the network that the site's policy on leap seconds allows (`RB-activation` check 12.6), `chronyc -n sources` marks
-    that source with `*`, and its `Ref time (UTC)` is later than the last of these events: a start of the daemon, which
-    resets chronyd's sources (`systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`), a
-    restart of chronyd, a loss or change of the source and a loss of chronyd's drift file. Make it again behind each of
-    them: behind a loss of the source chronyd goes on with its last update, and the other fields can still read well.
-    Write down the time of each event in UTC. Where you do not know it, read twice: the second read alone can
-    pass, and only where its `Ref time (UTC)` is later than the first one's.
+10. Ahead of the first start of an owner on this host, read `chronyc -n tracking` and `chronyc -n sources` twice, and
+    see an update of chronyd come between the two reads. Make the first read behind the last of these events: a start
+    of the daemon, which resets chronyd's sources, a restart of chronyd, a loss or change of the source, a loss of
+    chronyd's drift file and a step of the clock. The first read need not pass; write down its `Ref time (UTC)`. Then
+    repeat both commands every few seconds until they show an update that came behind the first read: `Ref time (UTC)`
+    is another one than in the first read, and `LastRx` of the source that `chronyc -n sources` marks with `*`, the time
+    since that source's last good sample, has begun again and reads lower than at the reading before. This is the second
+    read. It passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` names a
+    source of the network that the site's policy on leap seconds allows (`RB-activation` check 12.6), `chronyc -n sources`
+    marks that source with `*`, and `systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`
+    prints behind it the same start of the daemon as ahead of the first read. Where it does not pass, wait for the next
+    update in the same way.
+    Begin again with the first read behind each new one of these events, also where it comes between the two reads or
+    between the second read and the start of the owner. Where you cannot show that order, keep the owner's starts off.
+    What counts is the order of your own acts. Compare no `Ref time (UTC)` with the time of an event: the host's clock
+    can be wrong and can be stepped, so the later of two times does not show the later update. Behind a loss of the
+    source chronyd goes on with its last update, and its fields can still read well.
     Each start of an owner waits until the read has passed. A supervisor starts an owner by itself at the host's boot,
     behind an end of the owner's process and, for a container, behind each start of the daemon (step 8): keep it off
     until then.
