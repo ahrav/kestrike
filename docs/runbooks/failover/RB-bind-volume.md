@@ -3974,7 +3974,7 @@ a boot ahead of both it binds the volume here again and starts his owner.
 Where another owner stays, pass the unit to him instead, at the same place of that order and ahead of the next
 reboot, by neither the removal nor
 the install, and only where the unit reads `active`, `failed` or `inactive` with no job listed, as for the
-removal. First `{oncall}` answers the five conditions of the install anew for his directory and his volume, his
+removal. First `{oncall}` answers the six conditions of the install anew for his directory and his volume, his
 directory stands on storage that a reboot keeps, and item 3 holds for his mounts, his manifest and his ENI;
 where one of these is answered no, take the unit off instead. Then write the seven lines of
 `/etc/kestrike/bind.env` for his bind and hold them against his record as the install's item 2 does (over a
@@ -4005,7 +4005,7 @@ step 3's command carries neither `--kind` nor `--serial`. For a unit of kind `nv
 them. Where the unit of such a kind ends `failed`, start it in no way and escalate to `{escalation_owner}`
 with the journal, the file and the record.
 
-**The conditions of the install.** `{oncall}` answers each of the five ahead of the install's item 5 and keeps
+**The conditions of the install.** `{oncall}` answers each of the six ahead of the install's item 5 and keeps
 each answer with its reason in `{evidence_store}`. Where one of them is answered no, or cannot be answered,
 leave the unit disabled and bind by hand behind each reboot, by steps 1 and 2 and the bind over the record
 that the item on `AlreadyBound` in step 3's Deviation states. Where that answer comes behind
@@ -4082,6 +4082,14 @@ the enablement the install recorded and run `systemctl daemon-reload`: a unit th
    where another answer differs, bind nothing and escalate to `{escalation_owner}` with the reads. For a unit of
    kind `nvme` or `hdd` no read of steps 1 to 3 serves: a change of the type goes to that escalation. The unit is
    enabled again by the install's item 5.
+6. The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names. Read the
+   release of the first by the distribution's own tool for the boot loader's default entry, and the second by
+   `grep '^kernel=' {wc_manifest}`. The answer is yes where the two releases are one text. Make both reads at the
+   install, and, while the unit is enabled, behind each package update of the host and ahead of each planned
+   reboot: an update can choose another kernel for the next boot, and it changes nothing on the running owner.
+   Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with both
+   reads. Under a kernel that the manifest does not name, the unit's run ends at `Wc(Kernel)` with exit 1, and so
+   does a bind by hand, so the owner stays down.
 
 **The install.** As root on `{bind_host}`, under `{oncall}`, on a host whose state directory stands on storage
 that a reboot keeps, outside `/run` and `/var/run`, and holds the record of a bind that an operator made, by
@@ -4172,7 +4180,11 @@ is stopped stays down.
    a run that meets another owner's directory ahead of its mount refuses, or reads the empty mount point and
    misses that owner's record.
    Where a unit of the deployment loads the approved VFIO modules, name that unit as `After=<unit>` in the same
-   drop-in. The unit's `TimeoutStartSec=1800` is a chosen value, with no timed bind behind it. `{bind_wait}`
+   drop-in. On a host with no guest IOMMU, whose bind carries `--allow-no-iommu`, the deployment sets
+   `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to `Y` at each boot and ahead of this unit: a value
+   that was written by hand ends with the boot, and a run that does not read `Y` there ends at `Posture` with exit 1.
+   Where a unit of the deployment sets it, name that unit in the drop-in the same way. The unit's
+   `TimeoutStartSec=1800` is a chosen value, with no timed bind behind it. `{bind_wait}`
    is the point at which a bind by hand is escalated with its process left as it is (step 3's Timeout), and
    this bound ends a run by a kill, so `{bind_wait}` is the bound's floor and not its size. Have `{oncall}`
    set `TimeoutStartSec=` under `[Service]` in the same drop-in to the longest time that a run on
@@ -4505,7 +4517,7 @@ Where no owner stays on the host, no owner's bind follows and none is waited for
 hosted client takes back the enablement that the install recorded and starts behind the bind of its own
 interface, as it did ahead of the install.
 
-Keep in `{evidence_store}`: the five conditions' answers, the unit, the drop-in and the file as installed, the
+Keep in `{evidence_store}`: the six conditions' answers, the unit, the drop-in and the file as installed, the
 list of `{namespace_units}` with each unit file as changed, the read-back's output, the tests of the
 monitoring's reports, and behind each boot that this section is opened for, the unit's state and its journal.
 

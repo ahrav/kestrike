@@ -62,7 +62,7 @@
     "The pair reads `1d0f:8061`, the second block prints what step 1's Expected invariant states, and where another answer differs, bind nothing and escalate to `{escalation_owner}` with the reads.",
     "For a unit of kind `nvme` or `hdd` no read of steps 1 to 3 serves: a change of the type goes to that escalation.",
     "The unit is enabled again by the install's item 5.",
-    "`{oncall}` answers each of the five ahead of the install's item 5",
+    "`{oncall}` answers each of the six ahead of the install's item 5",
     "on a host of 4,096-byte pages the kernel takes no such string above 131,072 bytes with its end byte",
     "`--eni <id>` and 5,696 peers at the longest spelling of an address",
     "A unit that was not enabled takes the two `[Unit]` lines alone and stays disabled",
@@ -196,6 +196,17 @@
     "the corrected file changes nothing of the bind that stands in this boot.",
     "`grep -e '^nvme.kind=' -e '^nvme.serial=' -e '^eni.id=' -e '^eni.next_hops=' <its KESTRIKE_BIND_STATE_DIR>/mappings`",
     "The `eni.next_hops=` line names each peer of the record ahead of an `@`, and those are the file's `--peer` addresses, no more and no fewer."
+   ]
+  },
+  {
+   "case": "the_bind_unit_s_lines_stand_beside_the_sentences_that_quote_them",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"section": "## The bind at boot"}],
+   "in": [
+    "The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names.",
+    "Make both reads at the install, and, while the unit is enabled, behind each package update of the host and ahead of each planned reboot",
+    "Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with both reads.",
+    "the deployment sets `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to `Y` at each boot and ahead of this unit"
    ]
   }
  ]
