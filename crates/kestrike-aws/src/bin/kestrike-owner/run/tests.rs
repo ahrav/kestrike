@@ -3152,6 +3152,9 @@ const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_siz
 /// The case whose child calls the binary's entry with a pipe or the full device in standard error's place:
 /// for command lines that open with no lab word, and for each lab word.
 const UNANSWERED_CASE: &str = "run::tests::a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2";
+/// The case whose child calls the binary's entry for a version option as its one word, with a pipe of the
+/// child's own in the place of each of the two streams the entry writes to.
+const VERSION_CASE: &str = "run::tests::a_version_option_that_stands_alone_is_answered_with_the_revision_the_build_recorded_behind_the_lab_line";
 
 /// Holds a helper that changes the whole process to a one-case child: `swapped` replaces a standard stream
 /// for every thread, `file_at_its_limit` lowers the process's file size limit, and
@@ -3446,7 +3449,13 @@ fn full_device() -> std::fs::File {
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
-/// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
+/// the lab line and the lab build's refusal. `--version` with `run` behind it, and `format-set` with
+/// `--version` or `-V` behind it, get that status and those two lines as well, and `run` with `--version`
+/// behind it gets that status and, behind the lab line, the usage of `run`: the entry answers a version
+/// option only as the command line's one word, so the option changes the answer of no command line that
+/// holds another word. An entry that took the option at any place among the words, as the kernel crate's
+/// `version::asked` reads it for the other programs, answers the version for each of the four and fails
+/// here. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
 /// configuration. For each of nine of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
@@ -3475,6 +3484,9 @@ fn unanswered() {
         words(&["owner", "reset"]),
         Vec::new(),
         vec![undecodable, "reset".into()],
+        words(&["--version", "run"]),
+        words(&["format-set", "--version"]),
+        words(&["format-set", "-V"]),
     ];
     for line in &lines {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
@@ -3520,7 +3532,10 @@ fn unanswered() {
         ),
     ];
     let answers = forms.map(|(form, _)| answered_over_a_pipe(&words(form)));
+    let optioned = answered_over_a_pipe(&words(&["run", "--version"]));
     drop(std::panic::take_hook());
+    let used = (Some(2), format!("{lab_line}kestrike-owner: {USAGE}\n"));
+    assert_eq!(optioned, used, "`run --version`");
     for ((form, said), answer) in forms.into_iter().zip(answers) {
         let word = form[0];
         let refused = format!("{lab_line}kestrike-owner: {word}: {said}\n");
@@ -3539,6 +3554,54 @@ fn unanswered() {
             crate::answered(&[])
         };
         assert_eq!(answer, Some(2), "no word, over {named}");
+    }
+}
+
+/// A lab build's answer to a version option that is its one word, as `main` gives it, in a child whose
+/// standard output and standard error are each a pipe that the child reads behind the call. The revision is
+/// the one the build command gave this target's compile, which the child reads a second time, in its own
+/// `option_env!`, with the empty value read as none. For a recorded revision the answer is status 0, the one
+/// line `kestrike-owner REVISION` on standard output and the lab line alone on standard error. For none it is
+/// status 1, the line `kestrike-owner unrecorded` on standard output and, behind the lab line on standard
+/// error, the line that names the variable the build command left out. The lab line is put together as
+/// [`unanswered`] puts it together.
+fn versioned() {
+    let pair = crate::lab::pair(kestrike::native::PATCHES);
+    let lab_line = format!("{}{pair}\n", crate::LAB);
+    let recorded = option_env!("KESTRIKE_SOURCE_REVISION").filter(|given| !given.is_empty());
+    for option in ["--version", "-V"] {
+        let (printed, printing) = io::pipe().expect("a pipe");
+        let (said, saying) = io::pipe().expect("a pipe");
+        let answer = {
+            let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+            let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+            crate::answered(&words(&[option]))
+        };
+        drop((printing, saying));
+        let answer = (answer, heard(printed), heard(said));
+        match recorded {
+            Some(revision) => assert_eq!(
+                answer,
+                (
+                    Some(0),
+                    format!("kestrike-owner {revision}\n"),
+                    lab_line.clone()
+                ),
+                "`{option}` of a build whose command recorded a revision"
+            ),
+            None => assert_eq!(
+                answer,
+                (
+                    Some(1),
+                    "kestrike-owner unrecorded\n".to_owned(),
+                    format!(
+                        "{lab_line}kestrike-owner: this build recorded no source revision: its build \
+                         command gave no KESTRIKE_SOURCE_REVISION\n"
+                    )
+                ),
+                "`{option}` of a build whose command recorded no revision"
+            ),
+        }
     }
 }
 
@@ -3982,7 +4045,8 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 }
 
 /// A command line that opens with none of the lab words, one with no word among them, ends with the
-/// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]): the default build's
+/// lab build's own refusal behind the lab line and with status 2 ([`unanswered`]), but for the one that
+/// holds a version option and no other word: the default build's
 /// refusal says that the build constructs no host gate, and a lab build's `run` constructs both gates. An
 /// entry that answers nothing for such a command line, which leaves it to the default build's refusal,
 /// fails the case, and so does one that answers the refusal only where a first word stands, one that reads
@@ -3991,13 +4055,31 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 /// one that writes the refusal ahead of the lab line or for a lab word
 /// as well, one that hands a lab word to no module or hands its module less than the whole command line,
 /// and one whose refusal, where its stream refuses the
-/// line, panics or gives another status. An entry that decodes a first word with loss and compares the
+/// line, panics or gives another status. So does an entry that answers a version option beside another word.
+/// An entry that decodes a first word with loss and compares the
 /// whole of what it decoded answers the refusal as this entry does and passes. The child's deadline runs
 /// from its start.
 #[test]
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
+}
+
+/// `--version` and `-V`, each as the command line's one word, are answered behind the lab line with one line
+/// on standard output, the binary's name and the source revision its build command recorded, and status 0,
+/// or, for a build whose command recorded none, with `unrecorded` in the revision's place, a line on
+/// standard error that names the variable, and status 1 ([`versioned`]). No format line follows the first
+/// line. An entry that refuses the option as it refuses an unknown first word fails the case, and so does
+/// one that prints the line on standard error, one that lists formats behind it, one that ends a recorded
+/// revision's answer with another status than 0 or an unrecorded one's with another than 1, and one that
+/// reads the revision from another variable than the build command's. The build of a run records one of the
+/// two, so a run holds the one answer its build gives: the other is held by a run of a build whose command
+/// gave the other value. The child's deadline runs from its start.
+#[test]
+fn a_version_option_that_stands_alone_is_answered_with_the_revision_the_build_recorded_behind_the_lab_line()
+ {
+    let deadline = Duration::from_secs(60);
+    child::run_through(alone, VERSION_CASE, deadline, versioned);
 }
 
 #[test]

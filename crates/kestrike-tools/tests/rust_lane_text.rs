@@ -2038,11 +2038,15 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
 /// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
-/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
-/// whose other arm calls the lab module's `invoked`, and behind it the
+/// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it,
+/// whose arm on a version option, guarded by a command line of one word, calls the kernel crate's
+/// `version::answer` with the binary's name, the constant `REVISION` and no format, and
+/// whose last arm calls the lab module's `invoked`, and behind it the
 /// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
 /// behind the match the lab build's own
-/// refusal line with the lab module's status for a refused command line, where no arm answers.
+/// refusal line with the lab module's status for a refused command line, where no arm answers. An `answered`
+/// whose arm takes a version option beside another word, or answers it otherwise than through that function,
+/// fails here.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -2112,6 +2116,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        Some(\"format-set\") => lab::format_set(words.iter().skip(1).cloned(), || {\n",
         "            kestrike::failover::rollout::print::word(\"kestrike-owner\")\n",
         "        }),\n",
+        "        Some(\"--version\" | \"-V\") if words.len() == 1 => {\n",
+        "            Some(kestrike::version::answer(\"kestrike-owner\", REVISION, &[]))\n",
+        "        }\n",
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
         "            .or_else(|| supervise::invoked(words))\n",

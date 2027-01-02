@@ -15,8 +15,15 @@
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
 //! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. For an empty argument list, an unknown
-//! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. Beside them it answers `--version`
+//! and `-V`, each only as the command line's one word: behind the lab line it prints one line on standard output,
+//! `kestrike-owner` and the source revision its build command recorded in `KESTRIKE_SOURCE_REVISION`, through the
+//! kernel crate's `version::answer` with no format line, and exits with status 0; a build whose command recorded
+//! none prints `unrecorded` in the revision's place, names the variable on standard error and exits with status 1.
+//! With a word behind it, or behind another word, the option is read as any other word at that place, so it
+//! changes the answer of no command line. For an empty argument list, an unknown
+//! first argument, a version option with a word behind it among them, or `format-set` with trailing arguments, it
+//! writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
 //! both gates; a lab build's `supervise` makes a host gate as well, for the agent of its supervisor's shell
@@ -120,8 +127,19 @@ const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the
 #[cfg(kestrike_lab)]
 const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them";
 
+/// The source revision the build command recorded in `KESTRIKE_SOURCE_REVISION`, which a lab build prints for
+/// a version option: `None` where the command gave no value or the empty one. A nonempty value outside the
+/// kernel crate's REVISION-FORM fails the build here, in the constant's evaluation.
+#[cfg(kestrike_lab)]
+const REVISION: Option<&str> = kestrike::version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
+
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
-/// writes `UNANSWERED` to standard error and exits with status 2.
+/// writes `UNANSWERED` to standard error and exits with status 2. `--version` and `-V` are answered where one
+/// of them is the command line's one word, with the status of the kernel crate's `version::answer` for
+/// `REVISION` and no format: 0 behind a recorded revision's line, and 1 behind `unrecorded` or where standard
+/// output refuses the line. At every other place each is a word like any other: ahead of further words an
+/// unknown first argument, behind `format-set` a trailing argument, and behind another lab word a word of
+/// the command line that word's module judges.
 ///
 /// The entry ignores the three write signals ahead of the lab line and of every lab word
 /// (`ignore_write_signals`). `init` writes its provisioning files while it holds the
@@ -137,7 +155,8 @@ const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the wo
 /// stops `init` or `run` under the lock or `supervise` over its child, and a word's status stands behind a
 /// line its stream refused, for `format-set` the status of a set that could not be written.
 ///
-/// Where a signal's action cannot be set, the lab line is still written first and no word is tried: the line
+/// Where a signal's action cannot be set, the lab line is still written first, no word is tried and no
+/// version option is answered: the line
 /// that says so goes to standard error behind the lab line and the status is the lab module's for a command
 /// that ended short. That end is the entry's and no end of a word, whatever the first word is: the lab
 /// module's statuses, the table of `run`, the statuses of `supervise` and the exercise's hold none of it, and
@@ -160,6 +179,9 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         Some("format-set") => lab::format_set(words.iter().skip(1).cloned(), || {
             kestrike::failover::rollout::print::word("kestrike-owner")
         }),
+        Some("--version" | "-V") if words.len() == 1 => {
+            Some(kestrike::version::answer("kestrike-owner", REVISION, &[]))
+        }
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))

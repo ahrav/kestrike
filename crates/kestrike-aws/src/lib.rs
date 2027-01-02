@@ -16,8 +16,9 @@
 //! the lab cfg prints a line that names it a lab build first; it answers
 //! fourteen words, `init`, `reset`, `format-set`, `retire`, `abandon`, `run`,
 //! `supervise`, `status`, `launch`, `start`, `kill`, `supervised-restart`,
-//! `stop` and `page`, and refuses every other
-//! invocation behind that line.
+//! `stop` and `page`, answers `--version` or `-V`, where one of them is
+//! its one word, with the source revision its build command recorded, and
+//! refuses every other invocation behind that line.
 //! The serving composition of `kestrike::host` stands behind
 //! the host gate and the standby gate, whose lab constructors compile under
 //! the lab cfg alone; this library names that cfg nowhere. Naming either lab

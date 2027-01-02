@@ -1,15 +1,17 @@
 //! For `--version` and `-V`, a binary that calls [`answer`] prints its name, the source revision its build
 //! recorded and one line for each format it declares, the [`Format`]s it hands the call. `kestrike-bind`,
 //! `kestrike-soak`, `kestrike-inspect`, `kestrike-client`, `kestrike-record`, `kestrike-reconciler` and
-//! `kestrike-end-to-end`, the end-to-end benchmark's program, call [`answer`]. `kestrike-owner` answers both
-//! options with its refusal.
+//! `kestrike-end-to-end`, the end-to-end benchmark's program, call [`answer`]. A build of `kestrike-owner`
+//! under the lab cfg calls it as well, with no format, where one of the two options is its one word; a
+//! default build of `kestrike-owner` answers both options with its refusal.
 //!
 //! REVISION-FORM: a recorded revision is a commit's full name, 40 or 64 lowercase hexadecimal digits, with
 //! `-dirty` behind it where the built tree's tracked files differ from that commit. [`revision`] reads an
 //! absent value and the empty one as an unrecorded revision. A build that gives any other value fails to
-//! compile, because each of the seven evaluates [`revision`] in a constant.
+//! compile, because each of the eight programs that call [`answer`], the lab build of `kestrike-owner`
+//! among them, evaluates [`revision`] in a constant.
 //!
-//! Each of the seven reads [`VARIABLE`] through `option_env!` in its own source, so a build with another
+//! Each of the eight reads [`VARIABLE`] through `option_env!` in its own source, so a build with another
 //! value compiles those sources again and reuses this library.
 
 use std::ffi::OsStr;
