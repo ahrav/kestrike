@@ -19,6 +19,11 @@
 //! fails to compile until it is named, and a draw that builds another
 //! fault draws that fault's kind.
 //!
+//! The link turns on faults by fields of its own beside [`Faults`], which
+//! no shape carries. [`LinkEnd::own_faults`] takes those fields apart, and
+//! [`every_fault_field_of_the_link_has_a_row`] fails when a fault of
+//! [`Faults`] or of those fields has no row, drawn or not drawn.
+//!
 //! The guard [`every_drawn_kind_has_a_production_cause`] fails when a drawn
 //! kind has no row marked drawn, a row marked drawn names a kind no shape
 //! draws, two rows name one kind, a row leaves its cause, reason or source
@@ -37,6 +42,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::net::link::{LinkEnd, Net, network};
+use crate::net::rules::{Chain, Corruption, Effect, MANIFEST, Rule, Selector};
 use crate::storage::Operation;
 use crate::storage::owner_fixture::Fault;
 
@@ -178,7 +185,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 35] = [
+pub(crate) const CAUSES: [Cause; 39] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -268,6 +275,30 @@ pub(crate) const CAUSES: [Cause; 35] = [
         Device::Link,
         "the cluster configuration record carries no resend loss, so no cluster shape sets one; the record asserts it is zero",
         "`net::world_tests::cluster`, the configuration record of a run (`config`)",
+    ),
+    undrawn(
+        "dead source port",
+        Device::Link,
+        OPEN,
+        "`net::link::Net::part_flows`, which names one of a sender's eight source ports that loses each datagram it carries; no cluster shape parts the flows, so each drawn loss falls on one datagram alone",
+    ),
+    undrawn(
+        "changed byte",
+        Device::Link,
+        OPEN,
+        "`net::rules::Effect::Corrupt`, a rule of the link's chain; no cluster shape gives a link a rule",
+    ),
+    undrawn(
+        "empty receive ring",
+        Device::Link,
+        OPEN,
+        "`net::link::LinkEnd::set_ring` and `net::audit::Reason::Missed`; a cluster's ends post one buffer a delivery, so none finds its ring empty",
+    ),
+    undrawn(
+        "dead end",
+        Device::Link,
+        "the cluster world reports node lifecycle as an unavailable dimension, and a link's end that is dead for good is a peer that ended",
+        "`net::link::Net::kill`; the `net::world_tests::cluster` module documentation",
     ),
     undrawn(
         "status that classifies as success",
@@ -514,6 +545,44 @@ fn check(table: &[Cause], kinds: &BTreeMap<&str, Device>) -> Result<(), String> 
     Ok(())
 }
 
+/// The kinds that a field of `end` or of its link can turn on: those of a
+/// shape with every link fault above zero, and each fault of the link's own
+/// fields.
+fn link_kinds(end: &LinkEnd<'_>) -> Vec<&'static str> {
+    let every = Shape {
+        faults: Faults {
+            loss: 1,
+            duplicate: 1,
+            reorder: 1,
+            delay: 1,
+            stale: 1,
+            truncate: 1,
+            would_block: 1,
+            error: 1,
+            burst: 1,
+            resend_loss: 1,
+        },
+        device: super::SOUND,
+        delayed_returns: true,
+        ..PROFILES[0]
+    };
+    let own = end.own_faults().map(|(kind, _)| kind);
+    drawn_kinds(&[every]).into_keys().chain(own).collect()
+}
+
+/// The first of `kinds` that no link row of `table` names, drawn or not
+/// drawn.
+fn listed(table: &[Cause], kinds: &[&str]) -> Result<(), String> {
+    let row = |kind: &str| {
+        let mut rows = table.iter().filter(|row| row.device == Device::Link);
+        rows.any(|row| row.kind == kind)
+    };
+    match kinds.iter().find(|kind| !row(kind)) {
+        Some(kind) => Err(format!("{kind} is a fault of the link and has no row")),
+        None => Ok(()),
+    }
+}
+
 /// Every shape a run takes: each profile of [`PROFILES`] that runs as
 /// itself and every member of the swarm family.
 fn committed() -> Vec<Shape> {
@@ -693,6 +762,50 @@ fn each_fault_rate_draws_the_kind_its_row_names() {
 
 fn without(kind: &str) -> Vec<Cause> {
     CAUSES.into_iter().filter(|row| row.kind != kind).collect()
+}
+
+/// The committed table gives each fault that a field of the link can turn on
+/// a row, drawn or not drawn, and a table without one of those rows fails by
+/// that fault's name.
+#[test]
+fn every_fault_field_of_the_link_has_a_row() {
+    let (end, _far, _net) = network(1, 8400, 0, [Faults::default(); 2]);
+    let kinds = link_kinds(&end);
+    assert_eq!(kinds.len(), 15, "eleven of a shape and four of the link");
+    assert_eq!(listed(&CAUSES, &kinds), Ok(()));
+    for kind in &kinds {
+        let missing = format!("{kind} is a fault of the link and has no row");
+        assert_eq!(listed(&without(kind), &kinds), Err(missing));
+    }
+}
+
+/// Each field that turns on a fault of the link outside [`Faults`] does so
+/// under that fault's name, and a fresh link has none of them on.
+#[test]
+fn each_own_field_of_the_link_turns_on_the_fault_its_row_names() {
+    let corrupt = || {
+        let rule = Rule::new(Selector::Any, Effect::Corrupt(Corruption::Tag));
+        Chain::new(vec![rule], &[], &MANIFEST).unwrap()
+    };
+    type Turn<'t> = &'t dyn Fn(&mut LinkEnd<'_>, &mut Net<'_>);
+    let rows: [(&[&str], Turn<'_>); 7] = [
+        (&[], &|_, _| {}),
+        (&[], &|_, net| net.part_flows([1; 8], None)),
+        (&["dead source port"], &|_, net| {
+            net.part_flows([0; 8], Some(3))
+        }),
+        (&["changed byte"], &|_, net| net.set_rules(corrupt())),
+        (&["empty receive ring"], &|end, _| end.set_ring(1)),
+        (&["dead end"], &|_, net| net.kill(0)),
+        (&["dead end"], &|_, net| net.kill(1)),
+    ];
+    for (at, (expected, turn)) in rows.into_iter().enumerate() {
+        let (mut end, _far, net) = network(1, 8400, 0, [Faults::default(); 2]);
+        turn(&mut end, &mut net.borrow_mut());
+        let on = end.own_faults().into_iter().filter(|(_, on)| *on);
+        let on: Vec<&str> = on.map(|(kind, _)| kind).collect();
+        assert_eq!(on, expected, "row {at}");
+    }
 }
 
 fn replaced(row: Cause) -> Vec<Cause> {

@@ -338,6 +338,12 @@ impl Chain {
         self.rules.is_empty() && self.taps.is_empty()
     }
 
+    /// Whether a rule changes a byte of the copies it selects.
+    pub(crate) fn corrupts(&self) -> bool {
+        let mut effects = self.rules.iter().map(|rule| rule.effect);
+        effects.any(|effect| matches!(effect, Effect::Corrupt(_)))
+    }
+
     /// Runs every rule in order over `base`, then returns the committed
     /// decision.
     pub(crate) fn decide(&mut self, message: &Message, base: Decision) -> Decision {

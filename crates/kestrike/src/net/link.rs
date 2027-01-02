@@ -1239,6 +1239,69 @@ impl LinkEnd<'_> {
         self.posted.reserve(ring);
     }
 
+    /// The faults that fields of the link outside [`Faults`] turn on, each by the name of its row in the cluster world's table of causes, with whether its field turns it on now. The end, the link, its directions and its flows are taken apart with no rest, so a field added to one of them fails to compile until it is read here. Three fields that can hold a datagram back or refuse it have rows under other names: a port's lag under the delay, the release schedule under the delayed transmit return, and the bounds of a send under the would-block call.
+    pub(crate) fn own_faults(&self) -> [(&'static str, bool); 4] {
+        let Self {
+            net,
+            ring,
+            side: _,
+            closed: _,
+            posted: _,
+        } = self;
+        let Net {
+            dead,
+            rules,
+            flows,
+            directions:
+                [
+                    Direction {
+                        faults: _,
+                        queue: _,
+                        last: _,
+                        report: _,
+                        run: _,
+                        resend_keys: _,
+                    },
+                    _,
+                ],
+            capacity: _,
+            max_len: _,
+            limits: _,
+            draws: _,
+            actor: _,
+            incarnation: _,
+            now: _,
+            release: _,
+            returns: _,
+            returned: _,
+            audit: _,
+            damaged: _,
+            damaged_overflow: _,
+            draw_error: _,
+            carried: _,
+            taken: _,
+            deliveries: _,
+            deliveries_overflow: _,
+            unattributed: _,
+            lag: _,
+            landed: _,
+        } = &*net.borrow();
+        let dead_port = flows.as_ref().and_then(|flows| {
+            let Flows {
+                dead,
+                lag: _,
+                left: _,
+            } = flows;
+            *dead
+        });
+        [
+            ("dead source port", dead_port.is_some()),
+            ("changed byte", rules.corrupts()),
+            ("empty receive ring", *ring > 0),
+            ("dead end", dead.contains(&true)),
+        ]
+    }
+
     /// Draws this end's call fault: `Err` for a failing call, `Ok(true)` for one that would block.
     fn call_fault(&self, toward: usize) -> Result<bool, DatagramError> {
         let mut net = self.net.borrow_mut();
