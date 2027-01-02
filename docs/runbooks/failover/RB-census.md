@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 70 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -431,22 +431,32 @@
   that reply reads `inactive` or `failed`, with or without a rename, give no restart and no start here: take the
   Deviation's case that opens "The unit is inactive or failed before the restart", which holds the put-back, the
   releases, the record and the referral. Only behind the matching `active` reply, and a count that reads 0 with
-  `part.flags.store` `true`, give the restart: `sudo systemctl try-restart kestrike-reconciler`. Where the service
-  manager finds the unit `inactive` or `failed`, the command does nothing and can still report success. It compares no
-  `InvocationID`, and a unit that waits for its automatic restart is not stopped. Keep the unit's lock. Time the
-  command and record its exit status, then at once read and time
-  `systemctl show --all -p ActiveState -p InvocationID kestrike-reconciler`, and take one branch by that reply.
-  Another `InvocationID` than the selected one beside `active`, behind a command that succeeded: follow the Expected
-  invariant, the Timeout and the Deviation for that invocation, which this command need not have started; where it
-  ends ahead of its first document by another exit than 2, take the last of these branches. For a different nonempty
-  `InvocationID` beside `inactive` or `failed`, or for the invocation seen `active` above if it later exits 2, read
-  the unit's journal. Unless it identifies this command's restart as the start of that invocation and shows exit 2 for
-  it, take the branch beginning "Every other result". A later start time does not identify the restart. If both are
-  shown, take the Deviation's case of an exit 2 at once and wait for no document. The selected one beside `inactive`
-  or `failed`, behind a command that succeeded: no restart was made, so take the Deviation's case that opens "The unit
-  is inactive or failed before the restart". Every other result, an empty `InvocationID`, a missing property, a failed
-  read and a unit between two states among them: give no second restart and no start, overwrite nothing, keep each
-  lock that is held and the dispatch stop that this step set, and hand them to `{escalation_owner}` with the record.
+  `part.flags.store` `true`, give the restart: `sudo systemctl --job-mode=fail try-restart kestrike-reconciler`. Where
+  the service manager finds the unit `inactive` or `failed`, the command does nothing and can still report success.
+  Where a conflicting job is queued, as a stop is, the command is refused: it exits above 0 with an error that reads
+  `is destructive`, and the queued job stands. It compares no `InvocationID`: a unit that ended and came back under
+  another one between the read and the command is restarted. Time the command's start and its return, record its exit
+  status and what it printed, then at once read and time
+  `systemctl show --all -p ActiveState -p SubState -p Job -p InvocationID kestrike-reconciler`, and take one branch by
+  that reply. Behind a refusal nothing was restarted, and this step gives no second try: it is a stop ahead of the
+  restart. Take the reply as the state reply ahead of the command, and the selected `InvocationID` beside `active` as
+  the proved run with a `Job` that is not empty, also where that job is gone. Another `InvocationID` than the selected
+  one beside `active`, behind a command that succeeded: follow the Expected invariant, the Timeout and the Deviation
+  for that invocation, which this command need not have started. Where that run ends ahead of its first document, or
+  the reply shows a different nonempty `InvocationID` beside `inactive` or `failed` behind such a command, read the
+  unit's journal. Where it shows exit 2 for that invocation, take the Deviation's case of an exit 2 at once and wait
+  for no document; for every other ending take its case of a run that ends ahead of its first document. This command's
+  restart is shown as the start of that invocation by a `Stopping` or `Stopped` line and, behind it, the invocation's
+  `Started` line, both inside the command's time. A later start time does not identify the restart. The selected one
+  beside `inactive` or `failed`, behind a command that succeeded: no restart was made, so take the Deviation's case
+  that opens "The unit is inactive or failed before the restart". An empty `InvocationID` beside one of the two behind
+  such a command goes by the journal: with a `Started` line behind the selected run's by the branch of another
+  `InvocationID`, with none by this one. Every other result, a command that failed with another error or has not
+  returned at 600 s, a missing property, a failed read and a unit between two states among them: give no second
+  restart and no start, overwrite nothing, keep each lock that is held and the dispatch stop that this step set, and
+  hand them to `{escalation_owner}` with the record. A report hands over no lock: wherever this step hands one over,
+  `{oncall}` stays with the shell that holds it, names in the hand-over the person, the host, the shell and each of
+  descriptors 8 and 9 that is open, and closes each there at that contact's word.
   Each start behind the previous file put back takes the same wait, ahead of its read of the unit's holds. Where the
   clock does not read so behind `sleep 10`, put the previous file back, start nothing and escalate to
   `{escalation_owner}`. If the state reply ahead of the command cannot be read, shows the proved run `active` with a
@@ -469,16 +479,14 @@
   R1, ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
   the rename and the restart. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
-  differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, at the entry to the branch of an
-  `active` unit under another `InvocationID` after a successful command. On a direct exit 2 keep descriptor 8 open
-  through the Deviation's hold reads and any restore and start it permits. At a stop follow its release or handoff;
-  before a referral with no restore owed, close descriptor 8 if it is still open. Even the state and invocation
-  sampled after the wait can change before the restart, and the unit's lock does not keep the service manager from
-  starting another run: so the command starts no stopped unit, and the read behind it shows which run stands. Where
-  this shell does not hold the lock, take it the same way ahead of each later restore of the previous file and each
-  later start of this step. Keep it through both, and close it, `exec 8<&-`, once the plain `start` command for the
-  restored file after exit 2 has returned. The lock excludes its holders alone: the service manager's automatic
-  restart takes none. The holder of a lock that is not taken is found by the listing of
+  differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, once the restart's command has
+  returned. `{directory_lock}` goes back behind the first document that follows or where the Deviation says so. Even
+  the state and invocation sampled after the wait can change before the restart; the unit's lock does not keep the
+  service manager from starting another run. Take the lock the same way ahead of each later restore of the previous
+  file and each later start of this step, keep it through both, and release it once that start's command has returned
+  0; every other outcome of that command goes by the branch that opens "Every other result". The lock excludes its
+  holders alone: the service manager's automatic restart takes none. The holder of a lock that is not taken is found
+  by the listing of
   [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
   the record of the stop. Where the lock is not taken, rename nothing over `{config}`,
   restart nothing and start nothing, and ahead of the rename remove the proposed file. Where a hold stands by that
@@ -569,7 +577,8 @@
   before the edit and escalate to `{escalation_owner}`: no cap then admits every listed shard until one of those
   entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
-  document reads it.
+  document reads it. Behind a returned file `cap` reads what that file gives: its `population_cap`, or without one the
+  directory's shard count.
 - **Timeout:** ten tick periods (`tick_us`, default 10 s) after the restart. The first document comes within two
   where the first tick does not run over
   ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
@@ -599,19 +608,19 @@
   record. For each unit referred, pass the cap record with the referral. If the next start would change the cap or its
   effective cap is unknown, refer for diagnosis only, keep the unit stopped and escalate to `{escalation_owner}`.
   Otherwise [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it
-  may start. At the read ahead of the restart's command, for a transition, another non-active state outside `inactive`
-  and `failed`, or an unreadable reply, do not restart or start. If this pass installed a proposal, first identify
-  that install under the lock, restore the
-  previous `{config}` from the kept copy and show equality. If the install differs or is unreadable, overwrite
-  nothing; escalate any restore not shown. Send the state or failed read to `{escalation_owner}`, not to the
+  may start. For a transition, another non-active state outside `inactive` and `failed`, or an unreadable reply, do
+  not restart or start. Ahead of the restart's command, if this pass installed a proposal, first identify that install
+  under the lock, restore the previous `{config}` from the kept copy and show equality. If the install differs or is
+  unreadable, overwrite nothing; escalate any restore not shown. Send the state or failed read to
+  `{escalation_owner}`, not to the
   stopped-unit referral on an assumed exit. The directory proof fails: stop. Every stop of this step ahead of the
-  restart releases the unit's lock and `{directory_lock}`, where held, behind its shown restore or at once where
-  none is owed, and resumes the deploy dispatch from the stop that this step set. At such a stop, where a
-  restore is owed and not shown, keep each of the two locks that is held and that dispatch stop, and hand them to
-  `{escalation_owner}` with the record. Where, at such a stop, a run under another `InvocationID` is `active` behind
-  this pass's rename, that alone owes no restore: release each lock that is held, unless a restore owed for another
-  cause is not shown, record which file stands at `{config}`, where that is shown, and that the run may have loaded
-  it, and leave the dispatch stop to `{escalation_owner}`. The proof's baseline is the first document
+  restart releases the unit's lock and `{directory_lock}`, where held, behind its shown restore or at once where none
+  is owed, and resumes the deploy dispatch from the stop that this step set. At such a stop, where a restore is owed
+  and not shown, keep each of the two locks that is held and that dispatch stop, and hand them to `{escalation_owner}`
+  with the record. Where, at such a stop, a run under another `InvocationID` is `active` behind this pass's rename,
+  that alone owes no restore: release each lock that is held, unless a restore owed for another cause is not shown,
+  record which file stands at `{config}`, where that is shown, and that the run may have loaded it, and leave the
+  dispatch stop to `{escalation_owner}`. The proof's baseline is the first document
   read under `{directory_lock}` whose
   `run.invocation` equals the `InvocationID` of the `active` reply. One deadline holds for each later reading of
   this proof: three tick periods behind the read of that baseline. At it, and where the unit has started again under
@@ -627,11 +636,13 @@
   `tick` is evidence of the cause and decides nothing. The service exits 2 after the restart: read
   the program's line ahead of that exit in the journal, which stands behind the path of `{config}`, and make
   no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
-  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. Before the exit-2
-  restore, identify `{config}` under the lock as this pass's installed file by the Action's comparison. If it differs
-  or cannot be identified, overwrite nothing and start nothing; record that refusal and escalate. An exit
-  2 is the refusal of any check of the load, so, under the unit's lock and behind the read of the unit's
-  holds that the Action states, restore the previous `{config}` and start
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. Where the run
+  that exited read the returned file, behind the undo's restart or the start of the restored file, no restore is owed:
+  make no comparison and take the branch below for such a run. Before the exit-2 restore, identify `{config}` under
+  the lock as this pass's installed file by the Action's comparison. If it differs or cannot be identified, overwrite
+  nothing and start nothing; record that refusal and escalate. An exit 2 is the refusal of any check of the load, so,
+  under the unit's lock and behind the read of the unit's holds that the Action states, restore the previous
+  `{config}` and start
   it behind the Action's wait, only where the
   line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
   a removed `population_cap` over a directory file that lists no shard;
@@ -652,24 +663,30 @@
   opening words alone, and copy no word of it, as
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an
   earlier build wrote can quote a value of the file. Every other line names a check that this edit did not
-  fail, as a `directory file: ...` line, a line on another field and a line on an input that stands in the
-  state directory do. For such a line, where no line can be read, and where the restored file's start exits 2
-  as well, restore nothing more and start nothing: keep the unit stopped and go to RB-control-plane step 3
-  with the exit status. Keep `{directory_lock}` held in this shell through that step, whose repair of the
-  directory file runs as a caller that holds the lock, and keep the deploy dispatch stopped, since a stopped
-  unit decides no command. Release the lock and resume the dispatch from the stop this step set behind the
-  first document of the run that step starts. Where that step ends with the unit stopped, release the lock,
-  leave the dispatch stopped and hand both to `{escalation_owner}` with this step's record. An exit 2 whose line names
-  a check this edit failed can meet two stops. Ahead of the restore, if the unit's lock is not taken, this step leaves
-  `{config}` untouched and starts nothing; report the edit as still installed only if shown. If the lock is taken and
-  a hold stands by step R1's rule, identify this pass's install, put the kept copy back under the lock, show equality
+  fail, as a `directory file: ...` line, a line on another field and a line on an input that stands in the state
+  directory do. For such a line, where no line can be read, where this command's restart is not shown as the start of
+  that run, where the wait ahead of the start fails, and where the restored file's start or the undo's restart exits 2
+  as well, restore nothing more and start nothing: keep the unit stopped, release its lock where held and go to
+  RB-control-plane step 3 with the exit status. Keep `{directory_lock}` held in this shell through that step, whose
+  repair of the directory file runs as a caller that holds the lock, and keep the deploy dispatch stopped, since a
+  stopped unit decides no command. Release the lock and resume the dispatch from the stop this step set behind the
+  first document of the run that step starts. Where that step ends with the unit stopped or with no such document,
+  release the lock, leave the dispatch stopped and hand the unit and that stop to `{escalation_owner}` with this
+  step's record. A run behind the restart, the undo's restart or the start of the restored file ends ahead of its
+  first document by another exit than 2: that ends the wait. Restore nothing and start nothing. Release each of the
+  two locks that is held, leave the dispatch stopped and go to RB-control-plane step 3 with the run's exit and the cap
+  record. Behind the first document of the run that follows read `cap` and resume the dispatch from the stop this step
+  set; where that step ends with no such document, hand the unit and that stop to `{escalation_owner}` with this
+  step's record. An exit 2 whose line names a check this edit failed can meet two stops. Ahead of the restore, if the
+  unit's lock is not taken, this step leaves `{config}` untouched and starts nothing; report the edit as still
+  installed only if shown. If the lock is taken and a hold stands by step R1's rule, identify this pass's install, put
+  the kept copy back under the lock, show equality
   and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
   the start. If a hold stands, the lock is not taken, or a return of step R1 for this unit on this host is outstanding
   by the whole rule of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s Action, an
-  `end` line marked `left`, an owed boot setting and an unread record among them, or that Action's start rule does
-  not permit this start, also where its read of the unit's journal fails or prints no `Started` line, this step leaves
-  the returned file
-  untouched and gives no
+  `end` line marked `left`, an owed boot setting and an unread record among them, or that Action's start rule does not
+  permit this start, also where its read of the unit's journal fails or prints no `Started` line, this step leaves the
+  returned file untouched and gives no
   start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
   [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
   `Table.TableId` matching the recorded `TableId` for each outstanding `left` run where due. An unidentified run, a
@@ -709,14 +726,15 @@
   changed: under a new lock take the Precondition's deploy checks, the Target proof with a new copy, and the Action
   from the proposed file to the restart, with the previous value as the approved one. Before an owed restore under the
   original lock, including a file-only undo, compare `{config}` to this pass's installed file as in the Action. If it
-  differs or cannot be identified, withhold overwrite and start, record the file as read and escalate. While a hold of
+  differs or cannot be identified, withhold overwrite and start, record the file as read and escalate, with each lock
+  that is held and the dispatch stop as the Deviation hands them over. While a hold of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 stands for
   the unit, read under the unit's lock by that step's rule, this undo restores the file under that lock and starts nothing. It makes no
   restart, so no first document follows one: behind the shown restore `{oncall}` closes the unit's lock (`exec 8<&-`),
   releases `{directory_lock}` where held, resumes the dispatch where this step stopped it, and records each of them
-  with its time. The restored value takes effect at the unit's next start. A start that this undo gives waits for the
-  end of step R1's hold; the service manager's automatic restart does not. For this file-only undo record the
-  `population_cap` value or absence left on disk separately from the cap last shown loaded; mark the latter unknown if
+  with its time. The restored value takes effect at the unit's next start, which waits for the end of step R1's hold.
+  For this file-only undo record the `population_cap` value or absence left on disk separately from the cap last shown
+  loaded; mark the latter unknown if
   not shown. Returning the file without a start does not show that the service loaded it.
   If the undo cannot take the unit's lock while a restore is owed, withhold the restore and the start. Record the time
   of the last lock attempt; it gives no verdict on a hold. Record which file was left as far as shown. Hand the
@@ -728,17 +746,20 @@
   Action takes ahead of each later start: take `Job` and `InvocationID` from the same reply. If the state is
   unreadable, reads `active` and fails the Action's condition for a restart, or falls
   outside `active`, `inactive` and `failed`, including between runs, leave the returned file in place, start and
-  restart nothing and escalate with the reply as read. Where it reads inactive or failed, do not restart the unit
+  restart nothing and escalate with the reply as read. Close the unit's lock; `{directory_lock}` and the dispatch stop
+  go as behind the raise's restart, by its first document, the Timeout's end or the run's end. Where it reads inactive
+  or failed, do not restart the unit
   here, show that `{config}` already equals the Target proof's kept copy without restoring it again, and leave it to
   the Deviation's case that opens "The unit is inactive or failed before the restart". Even a final reply with the
   state and `InvocationID` read together under the original lock cannot show that they will stay the same until the
-  undo's restart. So the undo gives the Action's command, `sudo systemctl try-restart kestrike-reconciler`, with the
-  read behind it and that read's branches, where the selected `InvocationID` is the one of the invocation that loaded
-  the raise. A restart resets
+  undo's restart. So the undo gives the Action's command,
+  `sudo systemctl --job-mode=fail try-restart kestrike-reconciler`, with the read behind it and that read's branches,
+  where the selected `InvocationID` is the one of the invocation that loaded the raise. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
-- **Evidence:** both configuration values; each restart's command with its time, its exit status and the reply behind
-  it; for a file-only undo, the setting left on disk (value or absence) and,
-  separately, the cap last shown loaded, marked unknown if not shown; the readings of the target proof and of the
+- **Evidence:** both configuration values, each with the file it was read from, by the note at the comparison where
+  one was made; each restart's command with its time, its exit status, what it printed and the reply behind it; for a
+  file-only undo, the setting left on disk (value or absence) and, separately, the cap last shown loaded, marked
+  unknown if not shown; the readings of the target proof and of the
   baseline, each as read: the unit's replies. Record each document's `.tick` as read. Identify the baseline by its
   tick and its `.run.invocation` matching the `InvocationID` of the `active` reply. If a document decides the proof,
   identify it by its own tick. Where the shell's `date -u +%s` count was taken, record it with its UTC time,
