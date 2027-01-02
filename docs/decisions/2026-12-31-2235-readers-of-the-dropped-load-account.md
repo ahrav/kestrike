@@ -51,13 +51,15 @@ also checks that the read matches the owner's tenure. The owner, a standby
 that takes over and the reconciler that names or retires a spare write it so.
 `cleared` and the watermark's checks read no account.
 
-(4) The entry of an attach that opened cold reports the account of the shard
-record that its own tenure's restart or takeover completed on, from the first
-entry and for the whole attach. The start-up fills a field of the owner from
-that completed read, and the field goes ahead of the host's recovery status.
-No other copy in the memory of a host does. Where the record holds no
-account, the entry reads the recovery status, as before. `kestrike-record`
-prints the account on a line of its own.
+(4) The entry of an attach that opened cold reports the pair of the host's
+recovery status where that status recorded a drop behind the attach. Where it
+recorded none, the entry reports the account of the shard record that its own
+tenure's restart or takeover completed on, from the first entry and for the
+whole attach. The start-up fills a field of the owner from that completed read.
+Reason for the order: the host's own pair goes first, as on `main`, since a
+pair that no report carried would else be lost, and its acknowledgement with
+it. The account serves a process that lost its memory, a standby and a host
+with no attempt. `kestrike-record` prints the account on a line of its own.
 
 (5) The deploy gate counts a stored format 8 as one that a build writes where
 the build's listed READ range holds it (`writes` in

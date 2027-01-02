@@ -1015,7 +1015,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     coverage: Option<Fencing>,
     /// The shard record that the tenure's restart or takeover completed on, read at its own `(g, owner, E)`: `None` for a fresh first acquisition, and once a fallback took it.
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
-    /// The account of a dropped load that the same record held, `None` where it held none. The start-up sets it once, and neither a later write of the tenure nor a fallback's taking of the read changes it, so a cold attach reports it for the whole attach.
+    /// The account of a dropped load that the same record held, `None` where it held none. The start-up sets it once, and neither a later write of the tenure nor a fallback's taking of the read changes it, so a cold attach reports it for the whole attach, unless the host's recovery status records a drop behind that attach.
     dropped_load: Option<crate::failover::report::FellBack>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
@@ -3322,11 +3322,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// quarantine gauge, the owed publication as `publication_due`, the roll flags, and the `spent` flag, which the
     /// entry copies directly; a quarantine gauge whose count exceeds its limit reads unavailable.
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
-    /// report's cause where it names one. An attach that opened cold reports the account of the shard record that its
-    /// tenure's restart or takeover completed on, from its first entry and for as long as the attach lasts, also
-    /// behind the checkpoint that ends the account in the store. Where that record holds none, the entry reports the
-    /// refusal and cause of the recovery status's cold-fallback record when the record's drop stands at a lower `E`
-    /// of the attach's generation and owner (`RecoveryStatus::fallen_back_behind`).
+    /// report's cause where it names one. An attach that opened cold reports the refusal and cause of the recovery
+    /// status's cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and
+    /// owner (`RecoveryStatus::fallen_back_behind`). Where no such record stands, the entry reports the account of the
+    /// shard record that the tenure's restart or takeover completed on, from the first entry and for as long as the
+    /// attach lasts, also behind the checkpoint that ends the account in the store. The status's pair goes first,
+    /// since `RecoveryStatus::acknowledge` marks it as reported only behind an entry that holds it.
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -3363,11 +3364,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
         let attach = self.volume.tenure().target();
-        let dropped_load = self.dropped_load.filter(|_| cold);
-        let fell_back = dropped_load.or_else(|| {
-            (observed.recovery.filter(|_| cold))
-                .and_then(|status| status.fallen_back_behind(attach))
-        });
+        let fell_back = (observed.recovery.filter(|_| cold))
+            .and_then(|status| status.fallen_back_behind(attach))
+            .or(self.dropped_load.filter(|_| cold));
         // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
         // `Limit` and holds on every other (`decide` in `host::fallback`).
         let (load_refusal, load_cause, clock_class) = match self.refused_load() {
@@ -7036,7 +7035,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Has each entry of an attach that opens cold report `account`, the one that the shard record of the tenure's own
-    /// restart or takeover holds.
+    /// restart or takeover holds, where the recovery status gives the entry no pair.
     pub(crate) fn account_dropped_load(
         &mut self,
         account: Option<crate::failover::report::FellBack>,

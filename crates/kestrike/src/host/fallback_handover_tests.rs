@@ -538,15 +538,18 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
     assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
 }
 
-/// A cold open over a record that holds the account of a dropped load reports the account from its first entry, also
-/// where the host's own status holds another pair behind the same drop, and goes on behind its tenure's first
-/// checkpoint, which ends the account in the store.
+/// A cold open over a record that holds the account of a dropped load reports the pair of the host's own status where
+/// that status recorded a drop behind the attach. Under any other status, one that holds another owner's drop among
+/// them, it reports the account from its first entry, and goes on behind its tenure's first checkpoint, which ends the
+/// account in the store.
 #[test]
-fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
+fn a_cold_open_reports_the_host_s_own_pair_and_else_the_account_of_its_record_for_the_whole_attach()
+{
     use crate::failover::records::{Ancestry, NamedCheckpoint};
     use crate::failover::report::{Metadata, VolumeEntry};
-    use crate::failover::takeover::tests::rewrite;
-    let reads_the_account = |entry: VolumeEntry, (refusal, cause), row: &str| {
+    use crate::failover::retire::Target;
+    use crate::failover::takeover::tests::{c_host, rewrite};
+    let reads_the_pair = |entry: VolumeEntry, (refusal, cause), row: &str| {
         let encoded = entry.encode().expect("the entry encodes");
         let entry = VolumeEntry::decode(&encoded).expect("the entry decodes");
         let read = (entry.metadata, entry.load_refusal, entry.load_cause);
@@ -569,20 +572,29 @@ fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
             ..record
         });
     };
-    let mut limited = no_attempt();
-    let drop = crate::failover::retire::Target::of(&shard_now(&store));
-    limited.fell_back(LoadRefusal::Limits, LoadCause::Limit, drop);
+    let own = (LoadRefusal::Limits, LoadCause::Limit);
+    let drop = Target::of(&shard_now(&store));
+    let elsewhere = Target {
+        owner: c_host(),
+        ..drop
+    };
+    let [limited, foreign] = [drop, elsewhere].map(|dropped| {
+        let mut status = no_attempt();
+        status.fell_back(own.0, own.1, dropped);
+        status
+    });
     let limit = (LoadRefusal::OtherEncoding, LoadCause::Limit);
     let saved = (LoadRefusal::StaleWrite, LoadCause::Saved);
-    for (row, account, status) in [
-        ("another stored pair", limit, no_attempt()),
-        ("a status of no attempt", saved, no_attempt()),
-        ("a status of another pair", saved, limited),
+    for (row, account, status, reported) in [
+        ("another stored pair", limit, no_attempt(), limit),
+        ("a status of no attempt", saved, no_attempt(), saved),
+        ("a status of another pair", saved, limited, own),
+        ("a status of another owner's drop", saved, foreign, saved),
     ] {
         stores(account.0, account.1);
         let (entry, installed) = live_entry(world, status);
         assert_eq!(installed, 0, "premise: {row}: the incarnation opens cold");
-        reads_the_account(entry, account, row);
+        reads_the_pair(entry, reported, row);
     }
     let (first, later) = incarnation(world, |brought, _, _, _| {
         let Ok(owner) = brought else {
@@ -603,9 +615,9 @@ fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
         (first, observed_entry(&store, owner, 3_000, no_attempt()))
     });
     assert_eq!(first.checkpoint, None);
-    reads_the_account(first, saved, "ahead of the first checkpoint");
+    reads_the_pair(first, saved, "ahead of the first checkpoint");
     assert!(later.checkpoint.is_some(), "premise: the shard names one");
-    reads_the_account(later, saved, "behind the first checkpoint");
+    reads_the_pair(later, saved, "behind the first checkpoint");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
