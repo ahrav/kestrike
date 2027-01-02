@@ -1387,24 +1387,25 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         let begun = Instant::now();
         BEGUN.set(Some(begun));
         let end = begun + Duration::from_secs(limit);
-        // The event is the process id that fio's stand-in wrote, found whole ahead of the
-        // limit's end on the clock of `begun`. The times of the file stand on another clock
-        // and are not read. The look that finds the id opens a process descriptor on it, which
-        // names the process that holds the id at that open, whichever thread started it,
-        // whether or not it is a child of this program, and whatever the id names later. The
-        // command's time and what it left are taken on the command's thread as it returns,
-        // ahead of the join with the thread that looks. The descriptor is asked two things.
-        // The first is whether the process it names still stands, by a signal 0 through it,
-        // which sends nothing: the kernel refuses that with `ESRCH` only once the process has
-        // ended and its parent, this program or another, has reaped it, so a process that runs
-        // on and one that ended and stands unreaped under another parent both fail the
+        // The event is a process descriptor that a look opened on the process id that fio's
+        // stand-in wrote, ahead of the limit's end on the clock of `begun`. An id that a look
+        // read whole and could not open, since its process had ended and been reaped, is no
+        // event, and the look goes on. The times of the file stand on another clock and are not
+        // read. The descriptor names the process that holds the id at that open, whichever
+        // thread started it, whether or not it is a child of this program, and whatever the id
+        // names later. The command's time and what it left are taken on the command's thread as
+        // it returns, ahead of the join with the thread that looks. The descriptor is asked two
+        // things. The first is whether the process it names still stands, by a signal 0 through
+        // it, which sends nothing: the kernel refuses that with `ESRCH` only once the process
+        // has ended and its parent, this program or another, has reaped it, so a process that
+        // runs on and one that ended and stands unreaped under another parent both fail the
         // attempt. The second is whether it is a child that a thread of this program has yet
         // to reap. The wait for the thread's children asks the second of each child of this
         // thread, so a child that the command left behind fails the attempt that left it,
-        // whether or not it had come as far as the line that writes `fio.pid`. The look makes
-        // one more read of `fio.pid` behind the command's end, for an id that no look had
-        // found: it pins the process that holds the id then, and pins nothing where that
-        // process has been reaped.
+        // whether or not it had come as far as the line that writes `fio.pid`. The look goes
+        // on until it holds a descriptor or the command has ended, and behind the command's end
+        // it reads `fio.pid` once more where it holds none: it pins the process that holds the
+        // id then, and pins nothing where that process has been reaped.
         let pinned = std::sync::OnceLock::new();
         let seen_running = || {
             // A process id that names no process any more is one that ended and was reaped
@@ -1451,8 +1452,8 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         });
         let refusal = ran.expect_err("a run past the limit");
         assert!(childless, "the command reaps each child it started");
-        // A fio whose id the look found only behind the command's return is asked now, ahead
-        // of any discard.
+        // A fio that the look pinned only behind the command's return is asked now, ahead of
+        // any discard.
         let fio = fio.or_else(|| pinned.get().map(asked));
         let gone = Some((Some(libc::ESRCH), crate::process::Held::Gone));
         let stands = fio.map(|(refused, unreaped)| (refused, unreaped.expect("the wait")));

@@ -221,19 +221,21 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
     asked.max(Duration::from_secs(1))
 }
 
-/// `cut` holds a run that `taken` is about to discard to the end of fio that the run came to,
-/// by what the run left. Which end that is, the case reads from what fio's stand-in wrote,
-/// where the command has no hand. A stand-in that left no line of its run through SPDK in
-/// `order` did not begin, and one whose run left no sectors read in `own`, which it writes with
-/// each group, had no group that read: the signal ended either, and the refusal has to name
-/// that end. A stand-in with a group that read ended by itself or by the signal, and the
-/// refusal names which. The record ends 1 with the refusal, holds no rung and names no fio
-/// that overstayed and none whose stop is not shown. Where the refusal names the signal's end,
-/// each row of the record's drives says `bound` and the record names the signal, the binder's
-/// order holds no release, and as many state directories stand as the record has rows, each
-/// with its mappings. Where it names another end, each row says `kernel` and the record names
-/// no signal, the binder's order ends with as many releases as the record has rows, and no
-/// state directory stands.
+/// `cut` holds a run that `taken` is about to discard to what its refusal says of fio's end,
+/// by what the run left. What fio's stand-in wrote, where the command has no hand, shows how
+/// far the stand-in came and not which end it came to. Its line in `order` stands once it has
+/// begun its run through SPDK, some lines behind its start, and the first figure of `own` is
+/// the sum of the sectors read, which it writes with each group. Without both, the line and a
+/// sum above zero, the refusal has to be the one that names fio's end with
+/// `signal: 2 (SIGINT)`; with both, each of the three refusals passes. A mark that is missing
+/// does not show that the process never started. What else is expected follows the refusal
+/// itself. The record ends 1 with the refusal, holds no rung and names no fio that overstayed
+/// and none whose stop is not shown. Under the refusal of `signal: 2 (SIGINT)`, each row of the
+/// record's drives says `bound` and the record's `spdk.fio_killed_by` is 2, the binder's order
+/// holds no release, and as many state directories stand as the record has rows, each with its
+/// mappings. Under each of the other two, each row says `kernel` and `spdk.fio_killed_by` is
+/// null, the binder's order ends with as many releases as the record has rows, and no state
+/// directory stands.
 fn cut(cell: &Cell, ends: &[String; 3], refusal: &str, shown: &str) {
     let order = lines(cell, "order");
     let began = order.iter().any(|line| line == "fio spdk");
@@ -292,15 +294,17 @@ fn cut(cell: &Cell, ends: &[String; 3], refusal: &str, shown: &str) {
 /// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` asks
 /// `made` for one more cell and runs the point once more, and no more than once, only on
 /// evidence that the run was not observed: the refusal is the command's sentence for that
-/// bound, whole, with one of its three ends of fio, the command came back from its wait for
-/// fio at or behind the bound's end, and the line that fio's stand-in writes into `order` as it
-/// begins its run through SPDK was not seen ahead of that end, both on the clock the command
-/// counted the bound from: the look dates its own read of the line and not the line's writing.
-/// Only that run writes the line, so a fio that the condition ran ahead of the point does not
-/// stand for it. Ahead of the discard `cut` holds the run to what the end it came to leaves of
-/// the record, the binder's order and the state directories. A run whose line the look saw
-/// ahead of the bound's end, a run that came back from its wait ahead of that end, any other
-/// refusal, and a second cut fail the case with what each attempt showed.
+/// bound, whole, with one of its three ends of fio, the command asked the fixture's clock, as
+/// it came back from its wait for fio, at or behind the bound's end, and the line that fio's
+/// stand-in writes into `order` as it begins its run through SPDK was not seen ahead of that
+/// end, both on the clock the command counted the bound from: the look dates its own read of
+/// the line and not the line's writing, and the clock's note dates the command's question and
+/// not the return of its wait. Only that run writes the line, so a fio that the condition ran
+/// ahead of the point does not stand for it. Ahead of the discard `cut` holds the record, the
+/// binder's order and the state directories to what the run's refusal says of fio's end. A run
+/// whose line the look saw ahead of the bound's end, a run whose command asked the clock ahead
+/// of that end, any other refusal, and a second cut fail the case with what each attempt
+/// showed.
 fn taken(said: &str, made: impl FnMut() -> (Cell, String)) -> Cell {
     taken_without(said, &[], made)
 }
@@ -1244,8 +1248,11 @@ fn a_file_size_limit_under_the_room_of_a_standard_error_is_refused_ahead_of_any_
     assert!(!cell.at("record").exists());
     cell.host.file_size = || Ok(1_048_577);
     // The point runs in the cell of the refusal, on the drive that the refusal left, so a
-    // refusal that kept the drive fails here. Only behind a run that was cut inside fio's start
-    // does `taken` ask for a cell that no refusal has touched.
+    // refusal that kept the drive fails here. `taken` asks for a cell that no refusal has
+    // touched only on a refusal of the point that it discards: the bound's sentence with one of
+    // its three ends of fio, where the instant at which the command asked the fixture's clock
+    // behind its wait for fio and the instant at which the look found fio's line in `order`,
+    // where it found one, both stand at or behind the bound's end.
     let mut refused = Some((cell, line));
     taken("the limit holds the room", || {
         refused.take().unwrap_or_else(|| {

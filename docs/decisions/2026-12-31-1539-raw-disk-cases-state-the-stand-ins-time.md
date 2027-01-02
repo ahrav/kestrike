@@ -8,7 +8,9 @@ its file for the road through SPDK. No line of the tool changes.
   fio took and judges fio's output by that time. The fixture's clock now
   answers with the seconds the command asked of fio, warm seconds among
   them and one at the least, or with a fixed 20 s or 60 s where a case
-  sets one. The seconds it returns read the host's clock for none of
+  sets one, or, in the one case of the kernel road where sizes pass 64
+  bits together, with a fixed `1 << 40` ms whatever is asked. The
+  seconds it returns read the host's clock for none of
   them. One case hands four clocks of the kernel road's fixture an
   instant that lies 120 s back and holds each answer to the stated
   seconds: the cell's own clock, the fixed 20 s, the clock of a timed
@@ -55,8 +57,9 @@ inside is raised: it follows the event.
 
 ## The rule of a retry
 
-A retry discards an attempt only on evidence that the attempt did not
-observe its event, and it reads that attempt's record before the
+A retry of the cases below discards an attempt only on evidence that
+the attempt did not observe its event, and where the attempt wrote a
+record it reads that record before the
 discard. The room that grows from attempt to attempt is the room of the
 thing the case waits for. A thread of the case that looks for a mark
 beside the command ends its look with the command, whether that returns
@@ -67,9 +70,10 @@ failure, in a process of the test program of its own with a bound.
 What each case holds, by hit and by miss:
 
 - **The limit's case.** Every attempt: the thread has no child left,
-  running or ended and not reaped, and a fio that was seen is gone: it
+  running or ended and not reaped, and a fio that a look pinned is
+  gone: it
   has ended and its parent, the test program or another process, has
-  reaped it. A miss, fio not seen running
+  reaped it. A miss, no descriptor on fio's process held
   ahead of the limit's end: the command ran as long as its limit by its
   own thread's reading, the refusal is the limit's sentence whole,
   alone or with the words for a child it killed, and the record ends 1
@@ -86,7 +90,8 @@ What each case holds, by hit and by miss:
   bound; the record ends 1 with the refusal and no rung; its third
   step is the overwrites, unsettled, over the bound or more by the
   step's own seconds. A hit is a command that succeeds: it waits for no
-  limit and its record ends 0, with the settled step and the point.
+  limit, and its record holds the overwrites' step as settled and one
+  rung, behind eight starts. The record's exit is not read on a hit.
 - **The bind's case.** Every attempt: the binder's order holds no
   second bind. A miss, no bind's line ahead of the limit's end: the
   hold of the limit's miss on the time, the refusal and the record. A
@@ -100,14 +105,31 @@ What each case holds, by hit and by miss:
   drive is the kernel's; or the limit's sentence with a fio that
   SIGINT ended ahead of its first command, where the drive stays bound
   with no release. The record ends 1 with the refusal and holds no
-  rung. A hit is every attempt whose stand-in came to its mark,
-  however late: the exact sentence, the one SIGINT in the stand-in's
-  own record, the drive's state, and no release where none is due.
+  rung. A hit is an attempt whose stand-in came to its mark, however
+  late, or, for the fio that overstays, an attempt whose refusal opens
+  with the overstay's words. What a hit is held to differs by case. The
+  limit that ends fio by one SIGINT and the fio that overstays: the
+  exact sentence, the one SIGINT in the stand-in's own record, a return
+  no sooner than the limit, the drive's state, and for the overstay the
+  one bind with no release. The fio whose exit does not show the drive
+  stopped: the exact sentence with the words of its standard error,
+  the bind and fio's line alone in the binder's order, the drive bound,
+  no rung and those words in the record. The fio that a signal ends: the
+  refusal opens with the whole sentence for that end, from its cause
+  through the words for SIGKILL and for the drives that stay bound,
+  and what stands behind that opening is not read; the bind and fio's
+  line alone in the binder's order, the drive
+  bound and signal 9 in the record. Neither of these two counts a
+  signal or reads a time: their traps write no line to the stand-in's
+  record.
 - **The case of a run's own bound** runs the seats directly and writes
   no record. A miss is a run whose fio left no mark and ended by
   SIGINT, with the run's own sentence for that and the one bind. A hit
   is every run whose stand-in came to its mark: the cause, one SIGINT,
-  and the drive's release.
+  and a call for the seats' release that gives no error. The case
+  asks for the release and holds no more than that the call answered:
+  the answer itself, whether a drive went back, is dropped, and no
+  state of the drive is read.
 
 ## The cases
 
@@ -124,20 +146,23 @@ What each case holds, by hit and by miss:
   the instant and the limit count from one reading of the clock. The
   limit's end stands ahead of the own bound on every attempt, and the
   command's return is held to the seconds that end 2 s ahead of the
-  earliest end of that bound: 29 s, 19 s, then 9 s. The event is the
-  process id that fio's stand-in writes, found whole by a thread of the
-  case ahead of the limit's end, on the clock from which the command
-  counts that limit. The look that finds the id opens a process
-  descriptor on it, which names the process that holds the id at that
+  earliest end of that bound: 29 s, 19 s, then 9 s. The event is a
+  process descriptor that a thread of the case opens on the process id
+  that fio's stand-in writes, ahead of the limit's end, on the clock
+  from which the command counts that limit. An id that a look read
+  whole and could not open, since its process had ended and been
+  reaped, is no event, and the look goes on. The descriptor names the
+  process that holds the id at that
   open, whether or not it is a child of the test program. At the
   command's return the case asks two
   things through that descriptor: whether the process it names still
   stands, by a signal 0, which the kernel refuses with `ESRCH` only
   once the process
   has ended and its parent has reaped it, and whether it is a
-  child that any thread of the process has yet to reap. The look's
-  read of the id behind the command's end is for an id that no look
-  had found: it pins the process that holds the id then, and pins
+  child that any thread of the process has yet to reap. The look goes
+  on until it holds a descriptor or the command has ended, and reads
+  the id once more behind the command's end where it holds none: it
+  pins the process that holds the id then, and pins
   nothing where that process has been reaped. A fio that was pinned
   only there is
   asked the same ahead of any
@@ -222,40 +247,49 @@ What each case holds, by hit and by miss:
   that expect their point to be taken run it through one helper, which
   asks for a new cell and runs the point once more, and no more, only
   where the refusal is the command's sentence for that bound, whole,
-  with one of its three ends of fio, the command came back from its
-  wait for fio at or behind the bound's end, and the line that the
+  with one of its three ends of fio, the command asked the fixture's
+  clock, as it came back from its wait for fio, at or behind the
+  bound's end, and the line that the
   stand-in writes as it begins its
   run through SPDK was not seen ahead of that end: the look dates its
-  own read of the line and not the line's writing. Only that
+  own read of the line and not the line's writing, and the clock's
+  note dates the command's question and not the return of its wait.
+  Only that
   run writes the line, so a fio that the condition ran ahead of the
   point does not stand for it. The end is the instant
   that the command hands the fixture's clock for the run and 42 s, and
   the command asks that clock as it comes back from its wait. Ahead of
-  the discard the run is held to the end it came to. Which end that
-  is, the case reads from what fio's stand-in wrote, where the command
-  has no hand: a stand-in that left no line of its run in the binder's
-  order did not begin, and one whose run left no sectors read, which
-  it writes with each group, had no group that read. The signal
-  ended either, and the refusal has to name that end. A stand-in with
-  a group that read ended by itself or by the signal, and the refusal
-  names which. Where the refusal names the signal's end: `bound` in
-  each row of the record's drives, the signal in the record, no
+  the discard the run is held to what its refusal says of fio's end.
+  What fio's stand-in wrote, where the command has no hand, shows how
+  far the stand-in came and not which end it came to: the line of its
+  run in the binder's order stands once it has begun that run, some
+  lines behind its start, and the sectors read are a sum that it
+  writes with each group. Without both, the line and a sum above zero,
+  the refusal has to be the one that names fio's end with
+  `signal: 2 (SIGINT)`; with both, each of the three refusals passes.
+  A mark that is missing does not show that the process never started.
+  What else is expected follows the refusal itself. Under the refusal
+  of `signal: 2 (SIGINT)`: `bound` in
+  each row of the record's drives, 2 in the record's
+  `spdk.fio_killed_by`, no
   release in the binder's order, and as many state directories, each
-  with its mappings, as the record has rows. Otherwise: `kernel` in
-  each row, no signal in the record, as many releases at the end of
+  with its mappings, as the record has rows. Under each of the other
+  two: `kernel` in
+  each row, null in `spdk.fio_killed_by`, as many releases at the end of
   the binder's order as the record has rows,
-  and no state directory. In both the record ends 1 with the refusal
+  and no state directory. In all three the record ends 1 with the refusal
   and holds no rung. Two of the eight forbid marks in their cell, the
   mark of another executable than the one that was checked and the
   marks of a plugin that a binder saw and of a drive that a bind or a
   release inherited; the helper looks for
   them in the cell of a run that it is about to discard as well. A
-  run whose line the look saw ahead of the bound's end, a run that
-  came back from its wait ahead of that end, any other refusal and
+  run whose line the look saw ahead of the bound's end, a run whose
+  command asked the clock ahead of that end, any other refusal and
   a second cut fail the case with what each attempt showed. The case
   of a file-size limit runs its point in the cell of its refusal, on
   the drive that the refusal left; the helper's new cell is only for a
-  run that was cut. The helper
+  run whose refusal the helper discards, by that sentence and those
+  two instants. The helper
   covers those cases and leaves the tool's bound to the open issue on
   the disk words' bounds that count a start.
 
@@ -317,8 +351,18 @@ What still reads the host's clock, and stays as it is:
   decides by the age of a file's time whether the command may ask
   again. A step of the wall clock moves either. Both stand as the base
   holds them.
-- **The base's other cases under `bounded` on that road** still return
-  from a missed attempt with no look at it.
+- **The base's other cases under `bounded` on that road** differ in
+  what they read of an attempt that missed. Four return from the miss
+  on its condition alone, with no more of the attempt read than that it
+  was refused:
+  `a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer`,
+  `a_drive_that_stays_in_use_is_asked_for_no_longer_than_the_command_s_limit`,
+  `a_limit_that_passes_in_the_last_release_fails_the_command_and_keeps_its_rung`
+  and `a_drive_whose_binder_may_still_run_gets_no_read_of_its_queues`.
+  `a_bind_or_a_release_whose_end_is_not_seen_is_followed_by_no_other`
+  holds every attempt, a miss among them, ahead of its return: the
+  drive's `unknown`, the process of the bind that runs, the answer's
+  time, the one state directory and a prefix of the binder's order.
 - **Cases of that road that no helper covers.** A case that expects a
   refusal which fio's own run gives, and two whose point the helper
   does not run
@@ -328,9 +372,14 @@ What still reads the host's clock, and stays as it is:
 
 What the cases do not show, and the open issue on these bounds holds:
 
-- **No case shows that a signal waited for its deadline.** On a hit
-  the stand-in's record holds the one SIGINT and not its time, so a
-  command that signals a second early passes on a prompt host.
+- **No case shows that a signal waited for its deadline.** Where a hit
+  counts the one SIGINT, the stand-in's record holds the signal and not
+  its time. The
+  limit that ends fio by one SIGINT and the fio that overstays hold the
+  command's return to no sooner than its limit, so there a command that
+  signals a second early passes on a prompt host only where it still
+  returns at or behind its limit. The other three cases of a signal
+  read no time on a hit, and such a command passes them.
 - **A point that finished can read as one that did not.** The finished
   case takes the clock's note for its witness, and a return between
   the point's capture and the clock's call leaves no note and no rung,
