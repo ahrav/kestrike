@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 132 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -247,7 +247,11 @@ later record that closed either. With no such record, or where one of the reads 
   a restart's request names its exact tenure and takes no `E + 1`. The second `(g, owner, E)` of the handover records
   what the role read returned; hold the shard record against the target and not against that reading. The command
   that reads a kept handover is `TBD - BLOCKS EXECUTION`: every caller of the
-  driver outside its test cases refuses the handover, and no supervisor that keeps one ships. Read the shard record
+  driver outside its test cases refuses the handover, and no supervisor that keeps one ships. One request of a
+  restart goes by the park and by no handover: a restart that a volume record read again under another layout
+  turned down parks on a status that carries the entry of its request, kind `restart` with the store class
+  `successor` and `next` `flip`, and `restart-relaid` pages on it
+  ([RB-blocker](RB-blocker.md#a-start-turned-down-by-a-record-it-read-again)). Read the shard record
   ([reading a store record](README.md#reading-a-store-record)). Treat the shard record as unread unless the evidence
   in hand shows that it names the shard of its key and the store's namespace and that the loop's store client admitted
   it on this read. Do the same for a record below the request's `(g, E)`. The restart's park supplies no entry for the
@@ -414,12 +418,16 @@ later record that closed either. With no such record, or where one of the reads 
     caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A fresh
     acquisition that refuses and parks on this request offers its parked entry, and a report that includes it
     describes that refusal by the entry fields below.
-    NOT KEPT: no alarm row reads a restart's request over a volume record it read again. Up to revision 131 of
+    KEPT by the row `restart-relaid`, which reads a restart's request over a volume record it read again.
+    Up to revision 131 of
     this runbook that turn-down was a hold: its entry read `entries.recovery.kind` `restart`,
     `entries.recovery.check` `records` or `recorded-holder`, `entries.recovery.store` `successor` and
-    `entries.recovery.next` `hold`, and `hold-store` paged on it. It is a request now, a restart's request
-    publishes no entry, and `hold-store` reads it no longer: the check, the class and `next` `flip` stand in the
-    handover alone, so a restart that parked on this request tells nobody until a row reads it.
+    `entries.recovery.next` `hold`, and `hold-store` paged on it. It is a request now, and this one request of
+    a restart goes by the park and by no handover: the park publishes a status whose entry reads
+    `entries.ended` `retire` beside kind `restart`, check `records` or `recorded-holder`, store class
+    `successor` and `next` `flip`, `restart-relaid` pages on the first report that carries it, and
+    [RB-blocker](RB-blocker.md#a-start-turned-down-by-a-record-it-read-again) tells the person it pages what to
+    read and what to leave. `hold-store` reads `next` `hold` and stays quiet on that entry.
     For a `NotHolding` or `NotSole` request, reading the device's registrants is `TBD - BLOCKS EXECUTION`
     ([RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key)); until that read
     exists the request stands, and the operator escalates to `{escalation_owner}`. For a fresh acquisition every check
