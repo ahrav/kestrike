@@ -2,10 +2,10 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE RECEIVE A TURN: [`Hub::receive`] makes the turn's one receive call on the transport, through the pool's one view, for at most the hub's batch, which is the least batch of the driver's clients. So the clients together post no second ring and no second batch against the pool's control reserve, and a client's own poll takes everything filed for it.
+//! - ONE RECEIVE A TURN: [`Hub::receive`] makes the turn's one receive call on the transport, through the pool's one view, for at most the hub's batch, which is the least batch of the driver's clients. So the clients together post no second ring and no second batch against the pool's control reserve, and a client's own poll takes everything filed for it. The driver's call at a due silence deadline makes one receive more for each pass of its reading, each behind the finish of the one before, so one batch stands filed at a time there too.
 //! - FILED BY PEER: a datagram reaches the [`Port`] of the endpoint whose index the transport attributed it to, and no other port. A datagram the transport attributed to no peer, or to a peer index at or above the endpoint count, is dropped at the receive and counted in the strangers.
 //! - EACH CLIENT SEES ITS ENDPOINT AS PEER 0: a port hands its client each datagram as from peer 0 and sends each of the client's datagrams to its own endpoint, so the engine client runs unchanged, one for each endpoint.
-//! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll.
+//! - NO LEASE BEHIND A TURN: [`Hub::finish`] drops every lease a port did not take, so the hub holds no received lease between two turns, also for a client its turn did not poll, and none between two passes of a reading.
 //! - Each client's poll calls the transport's reclaim, as a client over a transport of its own does: a port's reclaim is the transport's, one call a poll. What a call returns is the transport's to bound, so the hub gives the device's returns a call for each client's poll and no pace of its own.
 
 use std::cell::RefCell;
@@ -80,7 +80,7 @@ impl<T> Filing<T> {
     }
 
     /// Files the first `got` slots, which a receive just filled: an item whose datagram the transport attributed to an endpoint stays for that endpoint's [`take`](Self::take), and every other item is dropped here and counted as a stranger's.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     pub(in crate::net) fn file(&mut self, got: usize) {
         self.got = got.min(self.items.len());
@@ -93,7 +93,7 @@ impl<T> Filing<T> {
     }
 
     /// Hands `hand` at most `room` of the items filed for `endpoint`, in arrival order, each with whether its datagram was truncated, and returns how many.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     pub(in crate::net) fn take(
         &mut self,
@@ -118,7 +118,7 @@ impl<T> Filing<T> {
     }
 
     /// Drops every item no endpoint took.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     pub(in crate::net) fn clear(&mut self) {
         self.items[..self.got].fill_with(|| None);
@@ -167,7 +167,7 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     }
 
     /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     pub(in crate::net) fn receive(&mut self) -> usize {
         let Filing { items, meta, .. } = &mut self.filing;
@@ -185,7 +185,7 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     }
 
     /// Ends the turn: drops every lease no port took.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     pub(in crate::net) fn finish(&mut self) {
         #[cfg(test)]
@@ -255,7 +255,7 @@ impl<'m, D> Port<'m, D> {
 
 impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
     /// Hands over what the hub filed for this endpoint in the turn's receive, each datagram as from peer 0.
-    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    // IN LINE IN EACH CALLER: two callers hold this, the driver's turn and a pass of its reading, and with no mark it stands out of line in both.
     #[inline(always)]
     fn receive<'p>(
         &mut self,

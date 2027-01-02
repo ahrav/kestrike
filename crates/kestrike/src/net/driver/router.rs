@@ -91,7 +91,7 @@ pub(super) struct Router {
     rows_changed: bool,
 }
 
-/// What a turn's hand-offs of the passed time left, folded over its endpoints: whether a decision opened a session, and whether a silence deadline that stands due at a record that reads up was left unjudged. It is one byte of two bits, so the turn folds each hand-off's answer with the one instruction that folded its `bool`, and tests the second bit once behind the last.
+/// What a turn's hand-offs of the passed time left, folded over its endpoints: whether a decision opened a session, and whether a silence deadline that stands due at a record that reads up was left unjudged. It is one byte of two bits, so the turn folds each hand-off's answer with one instruction, as it folds a `bool`, and tests the second bit once behind the last.
 #[derive(Clone, Copy)]
 pub(super) struct Passed(u8);
 
@@ -422,7 +422,7 @@ impl Router {
         (0..self.peers.len()).any(|endpoint| self.due(endpoint, now_us))
     }
 
-    /// The body of [`signal`](Self::signal) and of [`tick`](Self::tick): `holds` says whether the opening at a due silence deadline is left unjudged, and is a constant of each of the two, so [`signal`](Self::signal) holds no test of it and runs what it ran. In [`tick`](Self::tick) the test reads the decision and the record's standing, which the body reads for itself.
+    /// The body of [`signal`](Self::signal) and of [`tick`](Self::tick): `holds` says whether the opening at a due silence deadline is left unjudged, and is a constant of each of the two, so [`signal`](Self::signal) holds no test of it. In [`tick`](Self::tick) the test reads the decision and the record's standing, which the body reads for itself.
     #[inline(always)]
     fn decided<'m, D: Datagrams<'m>>(
         &mut self,

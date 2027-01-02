@@ -1047,11 +1047,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report
     }
 
-    /// The receive half of a turn and nothing else of it, for a caller that has polled at `now_us` in the same call, whose time the outcomes decided here take: one receive batch, handed to the cores as [`poll_into`](Self::poll_into) hands it, with `sink` for the GET fragments, then the shard-route check that ends the active session's requests once its route stops admitting its tenure. It expires no GET, runs no timer of a GET, of an upload or of the bootstrap, stages and sends no frame and makes no reclaim, so it hands the transport nothing and ends no request by time. The report counts `received`, `accepted`, `dropped`, `unrouted` and `holders` and gives `failed`, `other_version` and `withheld` as a poll's does; `sent` and `decided` stay zero and `blocked` false, so a GET that a frame read here decides counts in the fetch report alone. A datagram accepted here is no word to the upload core's timer pass, which reads a poll's count alone: an ended upload that waits for the owner's word waits for the next poll that accepts a datagram.
+    /// The receive half of a turn and nothing else of it, for a caller that has polled at `now_us` in the same call, whose time the outcomes decided here take: one receive batch, handed to the cores as [`poll_into`](Self::poll_into) hands it, with `sink` for the GET fragments, then the shard-route check that ends the active session's requests once its route stops admitting its tenure. It expires no GET, runs no timer of a GET, of an upload or of the bootstrap, stages and sends no frame and makes no reclaim, so it hands the transport nothing and ends no request by time; where it accepted a datagram it gives the upload core the owner's word, which marks what the next poll sends for an ended upload that waited for it. The report counts `received`, `accepted`, `dropped`, `unrouted` and `holders` and gives `failed`, `other_version` and `withheld` as a poll's does; `sent` and `decided` stay zero and `blocked` false, so a GET that a frame read here decides counts in the fetch report alone.
     #[cold]
     pub(crate) fn read_into(&mut self, now_us: u64, sink: &mut impl Destinations) -> PollReport {
         let mut report = PollReport::default();
         self.receive_batch(now_us, &mut report, sink);
+        // THE OWNER'S WORD: an accepted datagram is told to the upload core here, as a poll's timer pass tells it, so an ended upload that waits for that word does not wait for a later poll's datagram.
+        if report.accepted != 0 {
+            self.upload.heard(&mut self.requests);
+        }
         // THE ROUTE CHECK A SECOND TIME, as [`withhold_unrouted`](Self::withhold_unrouted) makes it, statement for statement: a call of that function from here would be its second, and the compiler then takes it out of line in every poll.
         report.withheld = 'checked: {
             if self.withheld {

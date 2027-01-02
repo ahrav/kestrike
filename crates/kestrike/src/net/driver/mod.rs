@@ -924,7 +924,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         (received, opened)
     }
 
-    /// What the driver does with one client's report of what it received, in the one copy a turn's poll and a pass's read share: adds the datagrams the client accepted to the endpoint's count and shows the policy a heard owner, ahead of the signal of the engine's state; sets THE ROWS' WORD; keeps whether the client's session became active and whether the client withheld it; and makes the READY check. `began` is the engine's state ahead of the client's call. Returns whether a decision opened a session, whether the session became active, and whether the client withheld it.
+    /// What the driver does with one client's report of what it received, in the one copy a turn's poll and a pass's read share: adds the datagrams the client accepted to the endpoint's count and shows the policy a heard owner, ahead of the signal of the engine's state; sets THE ROWS' WORD; keeps whether the client's session became active and whether the client withheld it; and makes the READY check. `began` is the engine's state ahead of the client's call. It clears the endpoint's mark of a refused INVALIDATE: in a turn that stands ahead of the offers, which set and read the mark, and in a pass it stands behind them, where nothing of the call reads the mark again. Returns whether a decision opened a session, whether the session became active, and whether the client withheld it.
     #[inline(always)]
     fn told(
         router: &mut Router,
@@ -1332,7 +1332,7 @@ impl Destinations for Entries<'_> {
     }
 }
 
-/// The sink of a pass's read: a turn's [`Entries`] under a type of its own. The engine client builds its receive once for each sink type, so a pass's read runs an instance of its own and the turn's instance keeps its one caller, which leaves it in line in the turn as it stood there.
+/// The sink of a pass's read: a turn's [`Entries`] under a type of its own. The engine client builds its receive once for each sink type, so a pass's read runs an instance of its own and the turn's instance keeps its one caller, which leaves it in line in the turn.
 struct Read<'a>(Entries<'a>);
 
 impl Destinations for Read<'_> {

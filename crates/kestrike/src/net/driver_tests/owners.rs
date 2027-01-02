@@ -1184,6 +1184,76 @@ fn a_holder_that_a_pass_reads_beside_a_waiting_invalidate_leaves_the_deadlines_c
     });
 }
 
+/// A sent invalidate whose session a pass withholds ends `Failed` in that call, and its endpoint's record leaves up. Both owners of the two-slot scene fall silent. A get of slot 0's key ends by its wait and sets endpoint 0's silence deadline, and an invalidate of slot 1's key is sent and stays unanswered; endpoint 1 reads up with no deadline. At the deadline's call four datagrams that do not parse stand on endpoint 0's link, and two on endpoint 1's ahead of a HOLDER of a later tenure of its shard. The call's own receive draws four dropped datagrams; its pass draws two more of endpoint 0's and the HOLDER, which raises the route above the session's tenure, so endpoint 1's client withholds its session. The pass ends the sent invalidate `Failed`, an ending of the driver's own that names no endpoint, and that ending shows the policy a lost session, which opens at once: endpoint 1 holds an opening that began at the call's time, with no silence deadline of its own. Endpoint 0 opens by the judgment. A pass that kept no word of a withheld session leaves the invalidate pending behind the call and endpoint 1 up.
+#[test]
+fn a_sent_invalidate_whose_session_a_pass_withholds_ends_failed_in_that_call() {
+    owners(0x251A, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        for cell in &mut scene.cells {
+            cell.silent = true;
+        }
+        let deadline_us = scene.now() + POLICY.silence_floor_us;
+        let short = scene.submit(key(100), Request::Get, &[], 3 * ROUND_US);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let sent = scene.submit(key(103), asked, &[], 400_000);
+        let waited = scene.end(short, 4).outcome;
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        let due = Standing::Up {
+            silence_us: Some(deadline_us),
+        };
+        let quiet = Standing::Up { silence_us: None };
+        assert_eq!(
+            (
+                waited,
+                standings(&scene),
+                scene.cells[1].invalidates.len(),
+                matches!(scene.driver.take(sent), Taken::Pending)
+            ),
+            (Outcome::Expired, [due, quiet], 1, true),
+            "premise: the get's wait set endpoint 0's deadline, endpoint 1 reads up with none, and the invalidate's one INVALIDATE left and is unanswered"
+        );
+        let Some(HighWater::Bound(tenure)) = scene.routes.route(shard(SHARDS[1])) else {
+            panic!("premise: the route binds the session's tenure");
+        };
+        let later = Tenure {
+            epoch: ActivatedEpoch::new(tenure.epoch.get() + 2).expect("an even epoch"),
+            ..tenure
+        };
+        let holder = sealed_holder_of(shard(SHARDS[1]), later);
+        for _ in 0..4 {
+            scene.cells[0].net.borrow_mut().inject(0, &UNPARSEABLE);
+        }
+        for bytes in [&UNPARSEABLE[..], &UNPARSEABLE[..], &holder] {
+            scene.cells[1].net.borrow_mut().inject(0, bytes);
+        }
+        let drawn = scene.driver.counters().received;
+        scene.round();
+        let ended = match scene.driver.take(sent) {
+            Taken::Done(terminal) => Some((terminal.outcome, terminal.endpoint)),
+            _ => None,
+        };
+        let opening = Standing::Opening {
+            began_us: deadline_us,
+        };
+        assert_eq!(
+            (
+                ended,
+                scene.routes.binds(shard(SHARDS[1]), tenure),
+                standings(&scene),
+                scene.driver.counters().received - drawn
+            ),
+            (Some((Outcome::Failed, None)), false, [opening; 2], 7),
+            "the sent invalidate behind the deadline's call, whether the route still binds its session's tenure, both records, and the datagrams the call's two receive calls drew"
+        );
+    });
+}
+
 /// Two endpoints due in one call are read on for until neither is due, each cleared by the pass that draws its own owner's datagram. Both owners of the two-slot scene stall with a long get under way at each, and one short get of each slot's key ends by its wait: both records read up under one silence deadline. Both owners take one turn a round ahead of that deadline. At the deadline's call two datagrams that do not parse stand on endpoint 0's link ahead of its owner's, and four on endpoint 1's, and the transport reports a ring of eight. The call's own receive draws four dropped datagrams; its first pass draws endpoint 0's owner's datagram, which clears that deadline, and two dropped ones of endpoint 1's; its second pass draws endpoint 1's owner's datagram, which clears the other. Three receive calls, and both records read up with no deadline. A reading that ends where any due endpoint was heard judges endpoint 1 behind the first pass and opens there.
 #[test]
 fn two_endpoints_due_in_one_call_are_each_cleared_by_the_pass_that_draws_its_owners_datagram() {

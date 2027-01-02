@@ -10,9 +10,12 @@ the call leaves that one decision unjudged (`Router::tick` in
 1. the hub's one receive of at most one batch;
 2. for each endpoint, in order, the client's `Client::read_into`
    (`crates/kestrike/src/net/client.rs`), which takes what the hub
-   filed for it and makes the shard-route check, and runs no other
-   line of a poll: no expiry, no timer, no bootstrap resend, no send,
-   no reclaim;
+   filed for it, gives the upload core the owner's word where it
+   accepted a datagram, and makes the shard-route check. It runs no
+   other line of a poll: no expiry, no timer, no bootstrap resend, no
+   send, no reclaim. The owner's word marks what the next poll sends
+   for an ended upload that waited for it, as a poll's own timer pass
+   marks it (`UploadCore::heard` in `crates/kestrike/src/net/upload.rs`);
 3. behind each client, what a turn does with a poll's report: the
    count of the accepted datagrams, the signal `Heard` ahead of the
    signal of the engine's state, THE ROWS' WORD, whether the session
@@ -112,26 +115,33 @@ stand in line, so the body holds them as it held its own lines.
 
 The compiler holds a function in line in the body where the body is its
 one caller, and takes it out of line in every call once a pass calls it
-too. So the functions of the receive that a pass shares with the body
-are marked to stand in line in both, the hub's receive and finish, the
-port's receive, the filing's three and the burst's and the loan's
-receive, and the port's hand-over is a type of its own in place of a
-closure. The client's receive is built once for each sink type, so the
-pass's read has a sink type of its own and with it an instance of that
-receive of its own, which leaves the body's instance its one caller. Where a mark is not this
-change's to set, two copies stand: `Client::read_into` makes the
+too. So the functions that a pass shares with the body are marked to
+stand in line in both: the hub's receive and finish, the port's
+receive, the filing's three, the burst's and the loan's receive, and
+the two functions of the client's namespace that give the owner's word.
+The port's hand-over is a type of its own in place of a closure. The
+client's receive is built once for each sink type, so the pass's read
+has a sink type of its own and with it an instance of that receive of
+its own, which leaves the body's instance its one caller.
+
+Two copies stand in two places. `Client::read_into` makes the
 shard-route check in a copy of `Client::withhold_unrouted`, statement
-for statement, since a call of that function from the pass would be its
-second. A change of one of the two is a change of both.
+for statement: a call of that function from the pass takes it out of
+line in every poll, and a mark at it to stand in line changes how the
+compiler builds the turn, where the copy leaves the turn as it is built
+without the pass's read. `UploadCore::heard` holds the two lines of the
+upload core's timer pass that give the owner's word, so that pass holds
+no call for them. A change of one of two such copies is a change of
+both.
 
 ## Decisions it leaves not kept, and those it keeps
 
 Two entries of `docs/DECISIONS.md` say that a turn makes one receive:
 the one of 2026-12-20 on the hub and the one of 2026-12-26 on
 `Datagrams::rx_drawn`. Each is not kept at the call that meets a due
-silence deadline, which makes further receives. Each holds for every
-other call, and inside the reading one live batch stands at a time,
-behind the finish of the one before.
+silence deadline, which makes further receives; a line at each names
+this file. Each holds for every other call, and inside the reading one
+live batch stands at a time, behind the finish of the one before.
 
 Kept: the entry of 2026-12-26 on a get's first hand-over, since a get
 that a call admits is handed to the transport by no pass of that call,
@@ -157,14 +167,8 @@ What is left is an opening over an owner that answers:
 
 A reset of the port that no service has read stands unread through the
 passes of a call, which receive on the port's first reading of that
-call. A datagram that a pass accepted is no word to the upload core's
-timer pass, which reads a poll's count: an ended upload that waits for
-the owner's word, on which its PUT CANCEL leaves, waits for the next
-poll that accepts a datagram, where a call that made one receive would
-have given the word in the next call. The upload core's file stands in
-the Verus inventory, whose digest this change does not move. The cases
-run over the simulated link and test transports around it; no run on a
-device stands behind this decision.
+call. The cases run over the simulated link and test transports around
+it; no run on a device stands behind this decision.
 
 ## Turned down
 

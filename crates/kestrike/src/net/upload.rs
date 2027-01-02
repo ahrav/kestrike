@@ -1716,6 +1716,15 @@ impl<'a> UploadCore<'a> {
         self.timers.fold(end);
     }
 
+    /// Gives the core the owner's word where the client accepted a datagram outside a poll, in a pass of its driver's reading at a due silence deadline: where an ended upload waits for that word, it is given as [`scan`](Self::scan) gives it behind a poll that accepted a datagram. It sends nothing and sets no timer: it marks what the next poll sends. The two lines of [`scan`](Self::scan) stand here a second time, so that function holds no call for them.
+    #[cold]
+    pub(super) fn heard(&mut self, requests: &mut ClientRequests<'_>) {
+        if self.pending & ARMED != 0 {
+            self.pending &= !ARMED;
+            requests.heard();
+        }
+    }
+
     pub(super) fn close_all(&mut self, requests: &mut ClientRequests<'_>) {
         self.check_pair(requests);
         for at in 0..self.live.len() {

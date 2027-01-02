@@ -792,6 +792,97 @@ fn a_short_wait_ends_behind_staged_receives(
     });
 }
 
+/// The scene of a put that its owner never answers, with the owner's word read by a pass of the call that ends the put, at `word_us`, or with no word at all. The session's READY is copied off the link while the handshake runs, and the owner then takes no turn. A put of 20,000 bytes is admitted and its BEGIN leaves; the engine resends it until its resends run out and then ends the upload, whose request field waits for the owner's word. The call that ends the put writes its terminal `Unknown`, shows the policy its silence, and finds the silence deadline due, one floor past the put's admission, so it reads on. Where the call's time is `word_us`, a batch of datagrams that do not parse stands on the link ahead of one copy of that READY, which the client accepts with no sequence check: the call's own receive draws the dropped datagrams and its pass draws the copy, the one accepted datagram of the scene behind the put's admission. Returns the time of the call that ended the put, the policy's standing behind it, and the PUT CANCEL frames under the put's request field that the scene listed two rounds later.
+fn an_unanswered_put_ends(word_us: Option<u64>) -> (u64, Standing, usize) {
+    let (put, sent) = put_of(20_000, 7);
+    let upload = client_config(0).upload;
+    // The deadline stands past the engine's resends of the put's BEGIN.
+    let wait_us = 2 * upload.retry_us * u64::from(upload.attempts);
+    let mut held = None;
+    scene_built(0xCA9E, slot_zero, &[], 0, |mut scene| {
+        let mut ready = None;
+        for _ in 0..400 {
+            if scene.driver.session_generation(0) == 1 {
+                break;
+            }
+            scene.round();
+            // What the owner sent in this round is in flight toward the driver until the next round's turn.
+            scene.net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                if header.is_some_and(|header| header.kind == Kind::Ready) {
+                    ready = Some(bytes.to_vec());
+                }
+                true
+            });
+        }
+        let ready = ready.expect("premise: the session's READY stood on the link");
+        scene.silent = true;
+        let quiet = Standing::Up { silence_us: None };
+        assert_eq!(
+            (
+                scene.driver.session_generation(0),
+                scene.driver.record().standing
+            ),
+            (1, quiet),
+            "premise: the session reads up with no silence deadline"
+        );
+        let earlier = scene.begins.clone();
+        let admitted_us = scene.now();
+        let unanswered = scene.submit(key(1), put, &sent, wait_us);
+        let ended = loop {
+            assert!(
+                scene.now() <= admitted_us + wait_us,
+                "premise: the engine ends the put ahead of its deadline"
+            );
+            if word_us == Some(scene.now()) {
+                let mut net = scene.net.borrow_mut();
+                for _ in 0..SIZES.batch {
+                    net.inject(0, &UNPARSEABLE);
+                }
+                net.inject(0, &ready);
+            }
+            scene.round();
+            if let Taken::Done(terminal) = scene.take(unanswered) {
+                break terminal;
+            }
+        };
+        let standing = scene.driver.record().standing;
+        let begun: Vec<u64> = scene.begins.difference(&earlier).copied().collect();
+        let [wire] = begun[..] else {
+            panic!("premise: a send call took the put's BEGIN, and no other put's: {begun:?}");
+        };
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::Unknown, Some(admitted_us)),
+            "premise: the engine ended the unanswered put unknown"
+        );
+        for _ in 0..2 {
+            scene.round();
+        }
+        let cancels = scene.put_frames_of(Kind::PutCancel, wire);
+        held = Some((ended.decided_us, standing, cancels));
+    });
+    held.expect("the scene ran")
+}
+
+/// A datagram that a pass accepts gives an ended upload the owner's word. With no word the call that ends an unanswered put opens at once, since the put's silence deadline stands due in it, and no PUT CANCEL of the put ever leaves: the ended upload waits for the owner's word. With one copy of the session's READY behind a batch of dropped datagrams at that same call, the call's pass accepts it: the deadline is cleared, no session opens, and the next call's poll sends the upload's PUT CANCEL, as it does behind a poll that accepted a datagram. A pass that read the datagram and told the upload core nothing leaves that PUT CANCEL unsent, and the upload waiting, for as long as the owner sends nothing more.
+#[test]
+fn a_datagram_that_a_pass_accepts_gives_an_ended_upload_the_owners_word() {
+    let (ended_us, opened, unsaid) = an_unanswered_put_ends(None);
+    let (heard_us, heard, said) = an_unanswered_put_ends(Some(ended_us));
+    let opening = Standing::Opening { began_us: ended_us };
+    assert_eq!(
+        (opened, unsaid, heard_us),
+        (opening, 0, ended_us),
+        "premise: with no word the call that ends the put opens in it and no PUT CANCEL of the put leaves, and the word leaves the time of that call as it is"
+    );
+    assert_eq!(
+        (heard, said),
+        (Standing::Up { silence_us: None }, 1),
+        "the policy's standing behind the call whose pass accepted the owner's datagram, and the PUT CANCEL frames of the ended upload that left behind it"
+    );
+}
+
 /// A request's wait that ends while a healthy owner is slow opens no session: the owner is heard again inside the silence floor, and the put under way ends `Published` under the session it began in.
 #[test]
 fn a_short_wait_under_a_long_healthy_put_opens_nothing() {
