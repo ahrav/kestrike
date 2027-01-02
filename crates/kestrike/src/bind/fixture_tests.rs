@@ -7,7 +7,7 @@
 //! wrote starts while a copy of this process lives that the call's step forked
 //! ahead of the writer's child, and the module's copy of the writer has the
 //! text of the measurement cell's. The writer opens no file of the stand-in's
-//! directory in this process, and the step runs ahead of the child's write.
+//! directory in this process, and the step runs ahead of the child's start.
 
 use std::any::Any;
 use std::ffi::OsStr;
@@ -18,7 +18,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{
     EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, data_opened, executable_beside,
-    inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
-    status_quiet, tools_from, written_by_a_child,
+    inotify_premise, noexec_mount, not_run, output_quiet, quiet_noting, quiet_within, run_body,
+    spawn_quiet, status_quiet, tools_from, written_by_a_child,
 };
 use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -537,13 +537,31 @@ fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
 /// A copy forked while this process has a file open for writing keeps that descriptor past this process's
 /// close, and the kernel refuses the start of a file that any process holds open for writing: the file's
 /// start fails with `ETXTBSY` until the copy ends. A file that [`executable_beside`] wrote starts while a
-/// copy forked beside its writer lives, since that copy holds no descriptor of the file.
+/// copy lives that the call's step forked ahead of the writer's start, since that copy holds no descriptor
+/// of the file.
+///
+/// The second copy lives through that start. The step forks it while the case holds a descriptor of its own
+/// open, and behind the end of the file's run the copy's list of descriptors holds that descriptor and none
+/// of the file. A copy that ended ahead of the start would hold neither, and its list is unread: the case
+/// reads an unread list as such, and never as a copy that holds no descriptor of the file.
+///
+/// Both files start from a directory under the fixture's base. Where the mount of that base carries `noexec`,
+/// no file of it starts, whoever wrote it, and the case ends as not run with a line that names the mount.
 #[test]
-fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
-    let id = "bind::fixture_tests::a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
+fn a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahead_of_the_writer_s_start_busies_not_the_writer_s_file()
+ {
+    let id = "bind::fixture_tests::a_copy_forked_during_this_process_s_write_busies_that_file_and_one_forked_ahead_of_the_writer_s_start_busies_not_the_writer_s_file";
+    let base = super::fixture::temp_base();
+    if let Some(mount) = noexec_mount(&base) {
+        return not_run(&format!(
+            "the case starts files it writes under {}, which stands on the mount at {mount}, and that mount \
+             carries noexec",
+            base.display()
+        ));
+    }
     crate::exact_child::run(id, Duration::from_secs(60), || {
         const TEXT: &str = "#!/bin/sh\nexit 7\n";
-        let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in", 0o700);
+        let scratch = crate::scratch::own_dir(&base, "stand-in", 0o700);
         let started = |file: &Path| {
             let ended = status_quiet(&mut Command::new(file));
             ended
@@ -562,12 +580,19 @@ fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the
         let freed = started(&here);
 
         let by_child = scratch.join("written-by-the-child");
+        let own = scratch.join("held-by-the-copy");
+        let kept = fs::File::create(&own).unwrap();
         let mut copy = None;
         executable_beside(&by_child, TEXT, || copy = Sleeper::forked());
-        let forked = copy.is_some();
-        let holds = copy.as_ref().is_some_and(|copy| copy.holds(&by_child));
         let free = started(&by_child);
+        let listed = copy.as_ref().map(|copy| {
+            [&own, &by_child].map(|file| {
+                (copy.lists(file))
+                    .map_err(|error| format!("the copy's list of descriptors is unread: {error}"))
+            })
+        });
         let ended = copy.is_some_and(Sleeper::killed);
+        drop(kept);
         fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(
             (held, busy, killed, freed),
@@ -576,10 +601,12 @@ fn a_copy_forked_during_a_write_busies_a_file_this_process_wrote_and_not_one_the
              ended the copy, the file's start behind the copy's end)"
         );
         assert_eq!(
-            (forked, holds, free, ended),
-            (true, false, Ok(Some(7)), true),
-            "(a copy was forked beside the writer, the copy holds the file the writer wrote, that file's start \
-             beside the copy, the kill ended the copy)"
+            (free, listed, ended),
+            (Ok(Some(7)), Some([Ok(true), Ok(false)]), true),
+            "(the start of the file the writer wrote, beside the copy forked ahead of the writer's start; \
+             whether the copy's list of descriptors, read behind the end of that file's run, holds the \
+             descriptor the case kept open across the fork, and whether it holds the file; the kill ended \
+             the copy)"
         );
     });
 }
@@ -647,25 +674,70 @@ fn the_stand_in_writer_opens_no_file_of_the_stand_in_s_directory_in_this_process
     );
 }
 
-/// The step of [`executable_beside`] runs ahead of the writer's child: where the step runs, neither the
-/// stand-in nor the new file beside it stands, and the stand-in stands once the call has returned. So what
-/// the step forks lives through the child's whole write. A step run behind the child's end would find the
-/// new file, and what it forked would live through no write.
+/// Whether the calling thread has a child that it has yet to reap, running or ended: `waitid` over the thread's
+/// own children (`__WNOTHREAD`), which takes none (`WNOWAIT`) and waits for none (`WNOHANG`), fails with
+/// `ECHILD` where the thread has no child.
+///
+/// # Panics
+///
+/// If `waitid` fails with another error.
+fn a_child_stands() -> bool {
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, and `found` is writable for the one record the call writes.
+    let answer = unsafe {
+        let mut found: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_ALL, 0, &raw mut found, options)
+    };
+    let error = io::Error::last_os_error();
+    assert!(
+        answer == 0 || error.raw_os_error() == Some(libc::ECHILD),
+        "waitid: {error}"
+    );
+    answer == 0
+}
+
+/// The step of [`executable_beside`] runs ahead of the start of the writer's child: where the step runs, the
+/// calling thread has no child, and neither the stand-in nor the new file beside it stands; the stand-in stands
+/// once the call has returned. So what the step forks lives beside the child from the child's start to its end.
+///
+/// The thread has a child from the child's start until the thread reaps it, so a launcher that started its child
+/// ahead of the step would show one there, however late the child opened the new file. The control is such a
+/// launcher: it starts the writer's child ahead of the same look, which reads the child. A step run behind the
+/// child's end would find the new file or the stand-in.
 #[test]
-fn the_step_of_executable_beside_runs_where_neither_the_stand_in_nor_the_new_file_stands() {
+fn the_step_of_executable_beside_runs_ahead_of_the_start_of_the_writer_s_child() {
+    const TEXT: &str = "#!/bin/sh\n";
     let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "stand-in-step", 0o700);
+    let mut behind = None;
+    written_by_a_child(&scratch.join("control"), TEXT, |writer| {
+        let quiet = spawn_quiet();
+        let child = writer
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        drop(quiet);
+        behind = Some(a_child_stands());
+        child?.wait_with_output()
+    });
     let path = scratch.join("stand-in");
     let mut ahead = None;
-    executable_beside(&path, "#!/bin/sh\n", || {
-        ahead = Some([&path, &path.with_added_extension("staged")].map(|file| file.exists()));
+    executable_beside(&path, TEXT, || {
+        let files = [&path, &path.with_added_extension("staged")].map(|file| file.exists());
+        ahead = Some((a_child_stands(), files));
     });
     let stands = path.exists();
     fs::remove_dir_all(&scratch).unwrap();
     assert_eq!(
+        behind,
+        Some(true),
+        "premise: the look reads a child that this thread started ahead of it"
+    );
+    assert_eq!(
         (ahead, stands),
-        (Some([false, false]), true),
-        "(the stand-in and the new file beside it stand where the step runs, the stand-in stands behind \
-         the call)"
+        (Some((false, [false, false])), true),
+        "(where the step runs: a child of this thread stands, the stand-in and the new file beside it stand; \
+         the stand-in stands behind the call)"
     );
 }
 

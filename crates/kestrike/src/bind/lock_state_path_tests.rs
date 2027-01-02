@@ -289,18 +289,27 @@ impl Sleeper {
         ready.read_exact(&mut [0]).is_ok().then_some(sleeper)
     }
 
-    /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
+    /// Returns `true` when a descriptor of the copy has the device and inode of `file`, and `false` also where
+    /// [`lists`](Self::lists) fails.
     pub(super) fn holds(&self, file: &Path) -> bool {
-        let Ok(wanted) = fs::metadata(file) else {
-            return false;
-        };
-        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.copy)) else {
-            return false;
-        };
-        open.flatten().any(|entry| {
+        self.lists(file).unwrap_or(false)
+    }
+
+    /// Whether a descriptor of the copy has the device and inode of `file`, by the copy's list of descriptors,
+    /// `/proc/<pid>/fd`.
+    ///
+    /// # Errors
+    ///
+    /// The error of the look at `file` or of the read of the list. An ended copy that waits to be reaped holds
+    /// no descriptor, and the read of its list fails, for the copy's own user with `EACCES`. A caller that must
+    /// tell a living copy that holds no descriptor of `file` from an ended one reads the error and no `false`.
+    pub(super) fn lists(&self, file: &Path) -> io::Result<bool> {
+        let wanted = fs::metadata(file)?;
+        let open = fs::read_dir(format!("/proc/{}/fd", self.copy))?;
+        Ok(open.flatten().any(|entry| {
             fs::metadata(entry.path())
                 .is_ok_and(|found| (found.dev(), found.ino()) == (wanted.dev(), wanted.ino()))
-        })
+        }))
     }
 
     /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in

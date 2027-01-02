@@ -573,6 +573,37 @@ pub(crate) fn temp_base() -> PathBuf {
     disk_base_on(base, home.as_deref(), &super::local_fs::type_of).unwrap_or_else(|(base, _)| base)
 }
 
+/// The mount point of the mount that `dir` stands on, where that mount carries the option `noexec`, and `None`
+/// where it carries none. The kernel starts no file of a `noexec` mount, whoever wrote the file and whatever its
+/// mode. A case that starts a file it wrote under `dir` therefore asks this first and ends through [`not_run`]
+/// with a line that names the mount: there a refused start says nothing of the file or of its writer.
+///
+/// The mount is the one whose ID `statx` reports for `dir`, and its point and options are the fifth and sixth
+/// fields of that ID's line in the calling thread's `mountinfo`.
+///
+/// # Panics
+///
+/// If `dir` cannot be opened, `statx` reports no mount ID for it, or the thread's `mountinfo` cannot be read or
+/// holds no line of that ID.
+#[cfg(test)]
+pub(crate) fn noexec_mount(dir: &Path) -> Option<String> {
+    use std::os::fd::AsFd;
+    const PREMISE: &str =
+        "premise: /proc/thread-self/mountinfo holds a line of the mount ID statx reports";
+    let held = File::open(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    let id = crate::scratch::mount_of(held.as_fd()).expect(PREMISE);
+    let table = fs::read_to_string("/proc/thread-self/mountinfo").expect(PREMISE);
+    let line = (table.lines())
+        .find(|line| {
+            let first = line.split(' ').next();
+            first.is_some_and(|first| first.parse() == Ok(id))
+        })
+        .expect(PREMISE);
+    let mut fields = line.split(' ');
+    let (point, options) = (fields.nth(4).expect(PREMISE), fields.next().expect(PREMISE));
+    (options.split(',').any(|option| option == "noexec")).then(|| point.to_owned())
+}
+
 /// State-directory tests use [`disk_base`] because the state-directory checks reject tmpfs and ramfs.
 #[cfg(test)]
 pub(crate) fn disk_temp_base() -> PathBuf {
