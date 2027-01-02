@@ -1,8 +1,13 @@
 # 2027-01-01. Game day GD-7 and its two failure classes wait for the zone loop
 
-Game day GD-7 and the failure classes `control-plane-outage` and
-`reconciler-stop` promise no takeover while the reconciler is stopped or its
-control-plane calls are denied. They promise one behind that:
+Game day GD-7 promises no takeover while the reconciler is stopped or its
+control-plane calls are denied, since the host loss that it injects leaves the
+fence of every shard of that host open. The failure classes
+`control-plane-outage` and `reconciler-stop` hold the rule behind that: while
+the owner stays lost and no eligible standby can pass the fence of the shard's
+active volume and the takeover's other checks, nobody serves new requests of
+that shard; where one can, it takes over with no further act of the loop. In
+GD-7 the takeover comes behind the outage:
 
 - While the deny stands or the reconciler is stopped, no shard of a stopped
   host is taken over. Its record keeps the owner, the attempt and the named
@@ -67,8 +72,9 @@ volume's fence is not complete is served by nobody, and its clients read the
 origin. Nothing bounds that time. It ends where the owner serves again on its
 own host, which it can while the shard's record names it and its attach has not
 ended, or behind the deny's end or the reconciler's return once the fence has
-taken its own time. The alarms of that time name the zone and no shard, and
-each has a window of its own: a stopped loop can raise `status-late` and
+taken its own time. A last mark of that fence that was sent can end the wait
+inside the outage as well. The alarms of that time name the zone and no shard,
+and each has a window of its own: a stopped loop can raise `status-late` and
 `status-absent`, a denied one `instances-unread` and `volumes-unread`. GD-7
 takes the unbounded wait out of its claim by name.
 
@@ -113,10 +119,7 @@ re-enrollment drain has to hold both. It counts from the deny's end and from
 the reconciler's return, for each shard that the stopped host owned or stood by
 for. For a shard that the host owned, the fence and the takeover stand ahead of
 the repair in that time. The drain's budget is null today, and whoever sets it
-has to hold the fence, the takeover and the repair in it. The two times that the
-run records for a shard that the host owned have no target of their own, and the
-completed repair is still due within the drain, which bounds the takeover that
-stands ahead of it.
+has to hold the fence, the takeover and the repair in it.
 
 No code changes. Each item of the two classes keeps its id, kind, source, floor
 and grade, each package keeps its count of prerequisites, and every package
@@ -170,8 +173,8 @@ attach stands live in the volume's record, and a stopped loop ends no attach:
 
 The former texts are false of a shard whose active volume's fence is not
 complete. The fence is a fact of one volume and not of a host: one lost host can
-own two shards on two volumes, one fenced and one not. And on one volume another
-displaced host can stand unmarked beside the lost owner, where the takeover
+own two shards on two volumes, one fenced and one not. And on one volume one
+other unfenced host can stand beside the lost owner, where the takeover
 refuses `Unfenced` as well. A third case shows that:
 
 - `failover::takeover::tests::step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gone_entry`
@@ -191,3 +194,31 @@ What is lost against the former texts: while the deny stands or the reconciler
 is stopped, a user of a shard whose owner is lost and whose active volume's
 fence is not complete gets no answer from the cache and reads the origin, and
 nothing bounds that time.
+
+GD-7's reach is narrower as well. The run asks for no served request behind a
+takeover: it records the standby's first hit where it reads one, and a run with
+no such hit leaves that time unobserved and disproves nothing. The former
+`oracle.expected` asked that the standby serve each shard of the stopped host by
+the window's end. What is lost: a pass of GD-7 shows the takeover and the
+completed repair, and need not show that a user's request was served behind
+them.
+
+### The other hosts of a volume record
+
+- `docs/runbooks/failover/RB-host-replacement.md`, in step 4, on the takeover of
+  the old host as the named standby: "Its takeover commits only behind the zone
+  loop's fence mark of the owner: a detach event of the owner's host with no
+  instance, behind the owner's ended entry on the shard's active volume record,
+  and only while every other host of that record but the standby reads gone or
+  marked as well."
+
+It leaves out a third form of a fenced host, a history of detach and gone events
+alone, which the fence passed under the former words too (`VolumeRecord::fenced`
+of `crates/kestrike/src/failover/records.rs`). The rows "a mark alone" and "an
+earlier mark, then a mark alone" of one case hold it:
+
+- `failover::records::tests::fenced_beside_passes_a_gone_or_marked_latest_entry_of_every_other_host_and_names_the_first_that_fails`
+
+What is lost: an operator who finds another host of the record with such a
+history can no longer take the former words as the reason that the old host's
+takeover cannot commit.

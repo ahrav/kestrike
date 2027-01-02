@@ -52,15 +52,20 @@ For a caller:
   needs a session of the former owner that is still active at that turn and that
   the route's move withholds first. Where the session ended ahead of it, as one
   whose send sequence a later send spent, the purge ends by its deadline, by a
-  cancel or at a later activation of its own endpoint. A purge that was sent
-  is sent to no second owner, and no acknowledgment of the successor ends it;
-  its own deadline can outlast the takeover.
-- A purge submitted behind the READY, while it is live and no equal one of its
-  key and interval is pending at the successor, is offered to it while the route
-  and the session stand, and is acknowledged by a matching INVALIDATED that the
-  client takes while the purge is pending. Behind an equal one that waits there
-  for its coverage page it stays unsent, and can end so at its deadline or by a
-  cancel.
+  cancel or at a later activation of its own endpoint. A matching
+  acknowledgement that the client took ahead of that session's end, or in the
+  poll that ended it, still ends the purge `Acknowledged`, also in the READY's
+  own turn; a deadline or a cancel that stands in that turn comes ahead of it. A
+  purge that was sent is sent to no second owner, and no acknowledgment of the
+  successor ends it; its own deadline can outlast the takeover.
+- The route's move takes away the wait behind an equal purge at the former
+  endpoint. While the route and the session stand, a live purge can be offered to
+  the successor in a pass that reaches it with no equal one of its key and
+  interval pending there and with no INVALIDATE that the transport refused there
+  ahead of it in that pass. Its own matching INVALIDATED alone acknowledges it,
+  where the client takes that while the purge is pending. Behind an equal one
+  that waits there for its coverage page, or behind such a refused send in each
+  pass, it stays unsent, and can end so at its deadline or by a cancel.
 - The question itself changes nothing of the session that asks. The
   questions' schedule, and what a get, a put and a cancel show the policy,
   stay as they were. The purge is sent once and ends `Acknowledged` on the
@@ -99,7 +104,8 @@ or for a datagram it drew, schedules no opening by its wait.
 
 ## Superseded
 
-These are former sentences of the header and of the guides, each with its place.
+These are former sentences of the header, of the guides and of one source
+comment, each with its place.
 The text that stands at that place now supersedes them. A figure that a run read
 is left out, as [the decision on run figures](2026-12-31-0915-run-figures.md)
 asks, and `[...]` marks its place.
@@ -155,7 +161,9 @@ invalidates", in the paragraph on a successor on another host:
   first submit behind it was."
 - "So no deadline of a purge rides out a takeover: [...]"
 
-Three cases show them false. In the first, the former owner's endpoint is
+The three quoted sentences hold four claims that were read as general rules.
+Three cases show them false as general rules, and no count that a former run read
+is called wrong here. In the first case, the former owner's endpoint is
 polled ahead of the successor's, so the purge that waits there ends one turn
 behind the READY, and a deadline or a cancel of that turn comes first.
 In the second, a purge that waited unsent behind an equal one goes to the
@@ -172,6 +180,45 @@ What a service loses against the former sentences: the READY is no receipt. The
 service cannot take the READY's turn as the end of each purge that it sent ahead
 of it, a purge that it submitted ahead of it as one that no owner acknowledged,
 or a first submit behind it as done. It reads each purge's own ending.
+
+### The time that a turn returns
+
+- `crates/kestrike/src/net/driver/mod.rs`, the comment of `Driver::turn`, a
+  member of the list in the sentence that opens "Returns the earliest time the
+  driver knows a turn has work that no arriving datagram brings": "the time at
+  which an endpoint's next question is due while its record reads up"
+
+It is false of an invalidate that the same turn sent, since the turn's step reads
+the requests that wait ahead of the turn's offers. No case reads that returned
+time; the order inside `Driver::turn` gives it.
+
+What a caller loses: the turn that sends a purge does not name that purge's first
+question, so a caller that turns at returned times alone can come back at the
+purge's deadline with no question asked.
+
+### When a service that only invalidates purges again
+
+Both stood in `docs/agents/hosted-client.md`:
+
+- Under "Silence does not name a successor", in the first of the contract's
+  words for the session policy: "Await a new READY before deciding on a fresh
+  purge." This one still stands, and the sentence at the end of its item now
+  excepts a service that only invalidates.
+- Under "A service that only invalidates", in the paragraph on a successor on
+  another host: "It counts a key as unresolved from its first ending other than
+  `Acknowledged`, and submits it again once the endpoint's row shows a new
+  READY", with a link to the section named above.
+
+For such a service they can wait for a READY that nothing brings: a purge that
+ended with no question due need not have scheduled an opening, and the wait of a
+further purge can. One case holds a service that submits its next purge with no
+regard to a READY, and whose purges reach the successor:
+
+- `net::driver_tests::owners::a_service_that_only_purges_reaches_the_successor_behind_a_second_move`
+
+What a service loses against the former sentences: the READY is no longer its
+word to purge again. It spends purges ahead of it, each of which can end
+unacknowledged, and bounds them by a budget of its own.
 
 ### What opens while a client is quiet
 

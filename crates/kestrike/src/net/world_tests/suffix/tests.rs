@@ -663,7 +663,10 @@ pub(crate) fn deeper_composed_bounded_trees_account_every_leaf_and_frontier() ->
 /// a hung node a third to report. The nine and the six seconds are
 /// deadlines counted from the root's first fork, so they are nominal room:
 /// the forks ahead of an honest child and its waits for a processor come
-/// out of it.
+/// out of it. A watchdog of two seconds would tell a new hang up to seven
+/// seconds sooner, and it is too short: it leaves an honest node of the
+/// second level four thirds of a second and the parent of a hung node two
+/// thirds, which waits for a processor can spend.
 const HANG_WATCHDOG: &str = "9";
 
 /// Trees with one hanging, panicking or dying node: that node's loss is
