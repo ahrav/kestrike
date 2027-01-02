@@ -514,3 +514,62 @@ fn a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_ow
     assert_eq!(crossed.cell.shard(1).standby, Some(standby));
     crossed.cell.clean();
 }
+
+/// A survey that lags behind the provider holds no gone write that the tick's own listings let end. The scene
+/// is `Crossed::due` with the whole plan: shard 2's release of the last host under its census slot, on the
+/// volume that names shard 1, and shard 1's own release of the same entry. On every tick the survey's listing
+/// omits the row of shard 1's standby, which holds its live, enrolled attach and reads live. Where each point
+/// answer of the tick shows that row, shard 2's release writes the mark on the first tick, as it does with no
+/// wait for the named shard's hosts at all: the waits that stand beside shard 2's own test take the tick's
+/// point answer, and `Reconciler::release_attach` takes its own last listing behind it. Shard 1's own test
+/// stays on the survey, so shard 1's release writes nothing. Where the point answers omit the row as well,
+/// both releases wait on every tick and the entry is not marked. A step that holds the added waits to the
+/// survey alone never writes in the first half, and one that drops them writes in the second.
+#[test]
+fn a_gone_write_under_another_shard_s_name_takes_the_tick_s_point_answer_where_the_survey_lags() {
+    for shown in [true, false] {
+        let mut crossed = Crossed::due();
+        let (standby, last) = (crossed.standby, crossed.last);
+        let clean = attachments(&mut crossed.cell).clone();
+        assert!(clean.contains(&row(standby)), "the standby's row");
+        let own = |number: u32| Step::ReleaseAttach {
+            shard: shard(number),
+            host: last,
+        };
+        let config = crossed.cell.bounds.config();
+        let rounds = 2 * config.detach_settle_us / config.tick_us;
+        let mut seen = Vec::new();
+        for _ in 0..rounds {
+            let attached = instance(standby.get());
+            crossed.cell.fixture.world.detach(volume(1), attached);
+            let entries = nominating(&crossed.cell, standby);
+            let survey = crossed.cell.survey_of(entries);
+            let view = survey.observation().zone.as_ref().unwrap();
+            let surveyed = view.listing(volume(1)).unwrap();
+            assert!(!surveyed.contains(&row(standby)), "the survey's rows");
+            if shown {
+                let answers = &mut crossed.cell.fixture.world.faults.answers;
+                answers.insert(volume(1), vec![Ok(clean.clone()); 8].into());
+            }
+            let (_, outcomes) = crossed.actuated(&survey);
+            crossed.cell.fixture.world.faults.answers.remove(&volume(1));
+            let ran = |step: Step| outcomes.iter().find(|of| of.step == step);
+            let verdicts = [LATER, 1].map(|number| ran(own(number)).map(|of| of.verdict));
+            seen.push((verdicts[0], verdicts[1]));
+            if crossed.cell.volume(1).fenced(last) {
+                break;
+            }
+        }
+        let unlisted = Some(Verdict::Wait(Reason::Unlisted));
+        let writes =
+            |(_, named): &(Option<Verdict>, Option<Verdict>)| *named == Some(Verdict::Advance);
+        assert!(!seen.iter().any(writes), "shard 1's own release: {seen:?}");
+        let asking: Vec<Option<Verdict>> = seen.iter().map(|(asking, _)| *asking).collect();
+        let landed = crossed.cell.volume(1).fenced(last);
+        match shown {
+            true => assert_eq!((asking, landed), (vec![Some(Verdict::Advance)], true)),
+            false => assert_eq!((asking, landed), (vec![unlisted; rounds as usize], false)),
+        }
+        crossed.cell.clean();
+    }
+}

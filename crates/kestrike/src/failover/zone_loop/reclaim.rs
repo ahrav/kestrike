@@ -1400,7 +1400,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let spared = |taker: &Host| fence.is_none() && absent.contains(taker);
         let asked = fence.is_some() || (!fenced && waits);
         let takers = takers(held, host).filter(|taker| asked && !spared(taker));
-        if own.into_iter().chain(theirs).chain(takers).any(unlisted) {
+        // The survey can lag behind the provider, and the waits of the two lines above hold no write that the
+        // tick's own listing lets end: where the newest point answer of this tick shows each row that they
+        // ask for, they pass, and `Reconciler::release_attach` asks its own last listing behind them. The
+        // test of this shard's awaited standby stays on the survey.
+        let added: Vec<Host> = theirs.chain(takers).collect();
+        let point = tick.fresh.get(&volume).and_then(|read| read.last());
+        let shown = |ids: &Vec<String>| !added.iter().any(|&each| standby_awaited(held, each, ids));
+        let lags = point.is_some_and(shown);
+        if own.is_some_and(unlisted) || (!lags && added.iter().copied().any(unlisted)) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {
