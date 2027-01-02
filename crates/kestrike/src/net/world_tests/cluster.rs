@@ -2214,6 +2214,9 @@ struct Part<'s, 'm> {
     stand: Stand<'s, 'm>,
     /// The cluster's logical clients, which every partition shares.
     clients: Rc<RefCell<Clients<'m>>>,
+    /// The key function the drivers of those clients were given, which
+    /// the wrong-owner plant's mark reads.
+    key_function: KeyFunction,
     owner_due: u64,
     service_due: u64,
     gets: [Vec<Get>; CLIENTS],
@@ -2560,15 +2563,22 @@ impl<'s, 'm> Part<'s, 'm> {
     }
 
     /// Whether the wrong-owner plant acted in the decision of `key` whose
-    /// terminal names `endpoint`. The plant is the drivers' key function,
-    /// and it acted where an endpoint other than the slot [`key_number`]
-    /// names among the run's owners decided. The mark reads nothing of the
+    /// terminal names `endpoint`: one predicate for a complete read, a
+    /// publication and an acknowledgment. The plant is the drivers' key
+    /// function. It has an effect on a key where the slot it names among
+    /// the run's owners is another than the slot [`key_number`] names,
+    /// and it acted where that planted endpoint decided. A terminal that
+    /// names no endpoint, the endpoint the contract names or a number no
+    /// owner has shows no effect of the plant. The mark reads nothing of the
     /// checker, so a judgment that took such a decision would leave the
     /// run's end [`UNSEEN`], and not that of a plant with no effect.
     fn diverted(&self, plant: Plant, key: u8, endpoint: Option<u32>) -> bool {
         let owners = self.clients.borrow().owners();
+        let key = key_bytes(key);
+        let planted = (self.key_function)(&key, owners);
         plant == Plant::WrongOwner
-            && endpoint.is_some_and(|endpoint| endpoint != key_number(&key_bytes(key), owners))
+            && planted != key_number(&key, owners)
+            && endpoint == Some(planted)
     }
 
     /// Collects the terminal of each tracked invalidate that has one, and
@@ -2833,7 +2843,7 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.acted |= decoded(&older).is_some_and(|(_, _, version)| version < get.floor);
             bytes = older;
         }
-        checker.acted |= plant == Plant::WrongOwner && complete && owner != checker.route(get.key);
+        checker.acted |= complete && self.diverted(plant, get.key, terminal.endpoint);
         // The plant acted once a GET issued after an acknowledgment of its
         // key completes with a version that acknowledgment named.
         checker.acted |= plant == Plant::Unremoved
@@ -4622,6 +4632,7 @@ fn partitioned(
                 cell: cell as u8,
                 stand,
                 clients: Rc::clone(&clients),
+                key_function,
                 owner_due: 0,
                 service_due: 0,
                 gets: [Vec::new(), Vec::new()],

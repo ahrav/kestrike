@@ -4841,11 +4841,12 @@ fn driven_together(
     now: &mut u64,
     done: impl Fn(&[Box<dyn super::Cell + '_>], &Checker, &[super::Candidate]) -> bool,
 ) {
-    driven_to(parts, checker, now, u64::MAX, done);
+    driven_to(parts, checker, now, (u64::MAX, Plant::None), done);
 }
 
 /// Drives as [`driven_together`] does, and stops as well once the time
-/// reached stands at or behind `until`.
+/// reached stands at or behind `until`. Each partition applies its events
+/// and takes its acknowledgments under `plant`.
 fn driven_to(
     (cells, clients): (
         &mut [Box<dyn super::Cell + '_>],
@@ -4853,7 +4854,7 @@ fn driven_to(
     ),
     checker: &mut Checker,
     now: &mut u64,
-    until: u64,
+    (until, plant): (u64, Plant),
     done: impl Fn(&[Box<dyn super::Cell + '_>], &Checker, &[super::Candidate]) -> bool,
 ) {
     use crate::sim::choice::Domain;
@@ -4887,10 +4888,10 @@ fn driven_to(
         if turns_a_driver(event) {
             clients.turn(usize::from(event.0[3]), *now);
         } else {
-            cells[usize::from(event.0[2])].apply(event, *now, checker, Plant::None);
+            cells[usize::from(event.0[2])].apply(event, *now, checker, plant);
         }
         for cell in cells.iter_mut() {
-            cell.acknowledged(checker, Plant::None);
+            cell.acknowledged(checker, plant);
             cell.absorb();
         }
     }
@@ -5777,6 +5778,108 @@ fn the_wrong_owner_plants_mark_stands_where_a_checker_takes_the_planted_decision
     assert!(judged);
 }
 
+/// The wrong-owner plant's mark reads one predicate where a complete read,
+/// a publication and an acknowledgment are collected: the drivers' key
+/// function names another endpoint for the key than the contract's
+/// function does among the run's owners, and that planted endpoint
+/// decided. Two versioned partitions hold one upload of key 0, a read of
+/// it by the other client and its invalidate, each collected under the
+/// armed plant while the clients hand out every terminal under one
+/// endpoint. With drivers that send key 0 to owner 1, the mark stands in
+/// all three under endpoint 1 and in none under endpoint 0, which the
+/// contract names, under endpoint 256, which no owner has, or under no
+/// endpoint. With drivers under the contract's own function the plant has
+/// no effect on key 0 in this topology, and a terminal that names
+/// endpoint 1 marks nothing. A mark that read any endpoint but the
+/// contract's as the plant's effect would stand under 256, and one that
+/// read the judged owner of a read would stand under no endpoint.
+#[test]
+fn the_wrong_owner_plants_mark_stands_only_where_the_planted_endpoint_decided() {
+    use crate::net::driver::{KeyFunction, Outcome as Ended, key_number};
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let planted: KeyFunction = super::next_owner_for_key_zero;
+    // The drivers' key function, the endpoint every terminal is handed
+    // out under, and whether the plant's mark stands.
+    let rows: [(KeyFunction, Option<u32>, bool); 5] = [
+        (planted, Some(1), true),
+        (planted, Some(0), false),
+        (planted, Some(256), false),
+        (planted, None, false),
+        (key_number, Some(1), false),
+    ];
+    for (at, (function, named, acted)) in rows.into_iter().enumerate() {
+        let mut marks = Vec::new();
+        super::partitioned(
+            (&setups[..2], &draws, true),
+            (4096, crate::net::link::UNBOUNDED),
+            function,
+            &mut |mut cells, mut clients| {
+                // The partition that holds key 0's operations is the one
+                // the drivers send them to.
+                let owner = function(&super::key_bytes(0), 2) as u8;
+                let home = usize::from(owner);
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[home].active(0) && cells[home].active(1),
+                );
+                let put = cells[home].put(0, 0, content(0, 0, owner, 2000), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, owner, 2000);
+                let collection =
+                    upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, owner);
+                let _witness = super::clients::witnessing();
+                let _named = super::clients::naming(named);
+                let handed = |ended: Ended| {
+                    let witnessed = super::clients::witnessed();
+                    witnessed.iter().any(|(outcome, _)| *outcome == ended)
+                };
+                cells[home].apply(&collection, now, &mut checker, Plant::WrongOwner);
+                assert!(
+                    handed(Ended::Published),
+                    "the premise: a publication was collected"
+                );
+                marks.push(std::mem::take(&mut checker.acted));
+                let get = cells[home].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_to(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    (u64::MAX, Plant::WrongOwner),
+                    |cells, _, _| cells[home].pending(1) == 0,
+                );
+                assert!(
+                    handed(Ended::Complete),
+                    "the premise: a complete read was collected"
+                );
+                marks.push(std::mem::take(&mut checker.acted));
+                let invalidate = cells[home].invalidate(0, now, &mut checker, Plant::None);
+                assert_eq!(invalidate, super::APPLIED);
+                driven_to(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    (u64::MAX, Plant::WrongOwner),
+                    |_, _, _| handed(Ended::Acknowledged),
+                );
+                assert!(
+                    handed(Ended::Acknowledged),
+                    "the premise: an acknowledgment was collected"
+                );
+                marks.push(std::mem::take(&mut checker.acted));
+            },
+        );
+        assert_eq!(
+            marks, [acted; 3],
+            "row {at}, under endpoint {named:?}: the mark at the publication, the read and the acknowledgment"
+        );
+    }
+}
+
 /// A probe counts as healthy only where each engine at the probed owner
 /// holds no live request and no receive reservation, beside the handles'
 /// retirement. The wrong form is a driver that releases a get's entry and
@@ -6517,7 +6620,7 @@ fn the_first_read_of_a_client_that_came_back_is_held_to_the_floor_at_its_issue()
                             (&mut cells[..], &mut *clients),
                             &mut checker,
                             &mut now,
-                            until,
+                            (until, Plant::None),
                             |_, _, _| false,
                         );
                         assert!(now > from, "the run's clock moves while owner 0 is silent");
