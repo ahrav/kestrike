@@ -3449,12 +3449,13 @@ fn full_device() -> std::fs::File {
 /// lab word behind it, for no word, and for a first word that is no text, the bytes of `run` and one byte
 /// that no UTF-8 text holds, with `reset` behind it, the answer is the status of a refused command line
 /// and two lines,
-/// the lab line and the lab build's refusal. `--version` with `run` behind it, and `format-set` with
+/// the lab line and the lab build's refusal. `--version` with `run` or `-V` behind it, `-V` with `run` or
+/// `--version` behind it, and `format-set` with
 /// `--version` or `-V` behind it, get that status and those two lines as well, and `run` with `--version`
 /// behind it gets that status and, behind the lab line, the usage of `run`: the entry answers a version
 /// option only as the command line's one word, so the option changes the answer of no command line that
 /// holds another word. An entry that took the option at any place among the words, as the kernel crate's
-/// `version::asked` reads it for the other programs, answers the version for each of the four and fails
+/// `version::asked` reads it for the other programs, answers the version for each of the seven and fails
 /// here. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
@@ -3485,6 +3486,9 @@ fn unanswered() {
         Vec::new(),
         vec![undecodable, "reset".into()],
         words(&["--version", "run"]),
+        words(&["--version", "-V"]),
+        words(&["-V", "--version"]),
+        words(&["-V", "run"]),
         words(&["format-set", "--version"]),
         words(&["format-set", "-V"]),
     ];
@@ -3563,7 +3567,11 @@ fn unanswered() {
 /// `option_env!`, with the empty value read as none. For a recorded revision the answer is status 0, the one
 /// line `kestrike-owner REVISION` on standard output and the lab line alone on standard error. For none it is
 /// status 1, the line `kestrike-owner unrecorded` on standard output and, behind the lab line on standard
-/// error, the line that names the variable the build command left out. The lab line is put together as
+/// error, the line that names the variable the build command left out. `--version` is then sent twice more,
+/// with the full device ([`full_device`]) and then a pipe whose reading end is closed in standard output's
+/// place, neither of which takes a byte of the line: for either build the answer is status 1 and, behind the
+/// lab line on standard error, one line, which opens `kestrike-owner: the version text: ` ahead of the
+/// write's error and so is not the line that names the variable. The lab line is put together as
 /// [`unanswered`] puts it together.
 fn versioned() {
     let pair = crate::lab::pair(kestrike::native::PATCHES);
@@ -3602,6 +3610,32 @@ fn versioned() {
                 "`{option}` of a build whose command recorded no revision"
             ),
         }
+    }
+    let full = full_device();
+    let (gone, unread) = io::pipe().expect("a pipe");
+    drop(gone);
+    let refusing = [
+        (full.as_fd(), "the full device"),
+        (unread.as_fd(), "a pipe whose reader has gone"),
+    ];
+    for (stream, named) in refusing {
+        let (said, saying) = io::pipe().expect("a pipe");
+        let answer = {
+            let _refusing = swapped(stream, io::stdout().as_fd());
+            let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+            crate::answered(&words(&["--version"]))
+        };
+        drop(saying);
+        let said = heard(said);
+        let refused = said.strip_prefix(lab_line.as_str()).map(|line| {
+            let opens = line.starts_with("kestrike-owner: the version text: ");
+            (opens, line.lines().count())
+        });
+        assert_eq!(
+            (answer, refused),
+            (Some(1), Some((true, 1))),
+            "`--version` over {named}: {said}"
+        );
     }
 }
 
@@ -4070,9 +4104,13 @@ fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_
 /// or, for a build whose command recorded none, with `unrecorded` in the revision's place, a line on
 /// standard error that names the variable, and status 1 ([`versioned`]). No format line follows the first
 /// line. An entry that refuses the option as it refuses an unknown first word fails the case, and so does
-/// one that prints the line on standard error, one that lists formats behind it, one that ends a recorded
-/// revision's answer with another status than 0 or an unrecorded one's with another than 1, and one that
-/// reads the revision from another variable than the build command's. The build of a run records one of the
+/// one that prints the line on standard error, one that lists formats behind it, and one that ends a recorded
+/// revision's answer with another status than 0 or an unrecorded one's with another than 1. Where standard
+/// output takes no byte of the line, the answer of either build is status 1 and the one line behind the lab
+/// line on standard error is that of the failed text, not the line that names the variable: an entry that
+/// returns 0 for the option whatever the write gave fails there in a build that records a revision, and one
+/// that gives the unrecorded build's line behind a write that failed fails there in a build that records
+/// none. The build of a run records one of the
 /// two, so a run holds the one answer its build gives: the other is held by a run of a build whose command
 /// gave the other value. The child's deadline runs from its start.
 #[test]

@@ -136,8 +136,8 @@ const REVISION: Option<&str> = kestrike::version::revision(option_env!("KESTRIKE
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2. `--version` and `-V` are answered where one
 /// of them is the command line's one word, with the status of the kernel crate's `version::answer` for
-/// `REVISION` and no format: 0 behind a recorded revision's line, and 1 behind `unrecorded` or where standard
-/// output refuses the line. At every other place each is a word like any other: ahead of further words an
+/// `REVISION` and no format: 0 behind a recorded revision's line that standard output took whole, and 1
+/// otherwise. At every other place each is a word like any other: ahead of further words an
 /// unknown first argument, behind `format-set` a trailing argument, and behind another lab word a word of
 /// the command line that word's module judges.
 ///

@@ -1,29 +1,38 @@
 # A lab build of `kestrike-owner` answers `--version` with its source revision
 
-A build of `kestrike-owner` under the lab cfg answers `--version` and
-`-V`, where one of them is the first word and stands alone, with the one
-line `kestrike-owner REVISION` on standard output, behind its lab line
-on standard error, and exits 0. It calls `answer` of
-`crates/kestrike/src/version.rs`, as the seven other programs do, and
-reads its revision from `KESTRIKE_SOURCE_REVISION` of its build command
-in a constant. A build whose command gave none answers
-`kestrike-owner unrecorded`, names the variable on standard error and
-exits 1, and a nonempty value of another form fails the build.
+A build of `kestrike-owner` under `kestrike_lab` keeps its existing
+startup sequence, including the attempted lab line on standard error,
+before answering a sole `--version` or `-V`. Once that sequence
+succeeds, it calls `answer` of `crates/kestrike/src/version.rs` with the
+name `kestrike-owner`, its recorded revision and no format rows. With a
+recorded revision and successful output, standard output is exactly
+`kestrike-owner REVISION` followed by a newline, and the process exits
+0. The program reads `KESTRIKE_SOURCE_REVISION` through `option_env!` and
+validates it with `revision` in a constant compiled only under the lab
+cfg. The existing revision form remains 40 or 64 lowercase hexadecimal
+digits with an optional `-dirty`; any other nonempty value fails the lab
+build. An absent or empty value gives an unrecorded revision: the answer
+attempts `kestrike-owner unrecorded` followed by a newline on standard
+output, attempts the diagnostic naming the variable on standard error,
+and exits 1. Startup failures retain their existing handling, and the
+caller returns `answer`'s status, including 1 when its signal
+preparation or output fails.
 
 It prints no format line. Its word `format-set` prints the whole
 declared set, and the rule of 2026-12-24 on format lines is for a
 shipped binary, which a lab build is not.
 
-With another word behind it, or behind another word, `--version` changes
-nothing: such a command line gets the answer it got before. A word of
-this program can open a device, and the meaning of a command line that
-opens one does not turn on an option inside it.
+With another word after either option, or either option after another
+word, neither `--version` nor `-V` changes dispatch: such a command line
+gets the answer it got before. A word of this program can open a device,
+and the meaning of a command line that opens one does not turn on an
+option inside it.
 
 Reason: on a test host the owner is a lab build, and its two companions
 of the same build, `kestrike-bind` and `kestrike-inspect`, state their
-commit. Nothing on the host showed the commit of the owner that serves
-behind them, and an owner of an older commit that declares the same
-formats read as the right one.
+commit. The owner's existing digest and declared formats do not
+themselves name its source commit, so an older owner that declares the
+same formats can pass a formats-only comparison.
 
 What it changes in `docs/DECISIONS.md`:
 
@@ -44,8 +53,11 @@ What it changes in `docs/DECISIONS.md`:
 What it does not show: the revision is the builder's statement of the
 source, and no part of the build holds it against a repository. The word
 says which commit a build says it is of. It does not show that the bytes
-came from that commit.
+came from that commit. The printed revision does not replace a build
+record relating the source tree to the built executable, or a comparison
+of that record's digest with the file that is to run.
 
-Rejected: the program's SHA-256 beside the build's record as the only
-witness. It shows the commit to a person who holds that record, and
-nothing on the host alone.
+Rejected as the only on-host answer: a SHA-256 read cannot name a
+revision without the build record, and the new version answer does not
+replace either that record or the comparison with the executable that
+will run.
