@@ -879,14 +879,17 @@ fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() 
     let landed = "B3? B4? A1w? A2? 0<A 0<B T<0 rA T<0 rA";
     assert_eq!(word(&steps(landed)), Ok(None));
     assert_eq!(word(&steps(&format!("{landed} {wide}"))), Err(stopped));
-    // The other key's entry is a member that nothing served, and that is a failure.
-    let restored = covered("", "rA rC");
-    let alone = steps(&format!("A1? A2? 0<A {wide} T<0 rA"));
+    // An entry that nothing served is a failure also beside the stop: one of the other key, and
+    // one of the same key that no row can have taken out. Where one cover can have, the stop is
+    // the reason.
+    let unserved = Some((Obligation::Restart, NEVER_SERVED));
+    let alone = |cover: &str| steps(&format!("A1? A2? 0<A {cover} {wide} T<0 rA"));
     for (restored, due) in [
-        (restored, Some((Obligation::Restart, NEVER_SERVED))),
-        (alone, None),
+        (covered("x1-2?", "rA rC"), unserved),
+        (alone("m"), unserved),
+        (alone("x1-2?"), None),
     ] {
-        assert_eq!(word(&restored), Ok(None));
+        assert!(!matches!(word(&restored), Ok(Some(_))));
         let account = preserved(&stored(&rows(&restored).expect("a script")));
         let account = account.expect_err("a search that stops");
         assert_eq!(account.violated(), due);

@@ -206,7 +206,10 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let excluded = last(DurableFact::RecoveryExclusion).is_some() && speaks(activation.at);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.retained_set().find(named);
-            let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
+            let (always, ever) = match of {
+                Some(of) => (of.always, of.ever),
+                None => (unknown.is_some() && nothing_removes(&rows, entry), false),
+            };
             let doubt = (ever && !always).then_some(left(entry.op));
             if excluded {
                 let revived = revived(&rows, &live, &log, activation, entry);
@@ -320,6 +323,27 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
         row.kind == ActionKind::Invalidate && row.pending_effect() && row.key() == entry.key()
     });
     of_key.filter(|row| row.invoked < Some(at)).collect()
+}
+
+/// Whether no row of `entry`'s key can have taken it out of a retained set, so that it is a
+/// member in each order that the key has, also where no search read them: each publication of
+/// the key is of its label and without the witness, no invalidation covers a version of them,
+/// and no row ends the label.
+fn nothing_removes(rows: &[&Row], entry: &Row) -> bool {
+    let publishes = |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+    let of_key = || rows.iter().filter(|row| row.key() == entry.key());
+    !of_key().any(|row| match row.kind {
+        ActionKind::Publish | ActionKind::Replace => {
+            row.label != entry.label || row.provider.is_some()
+        }
+        ActionKind::Invalidate => of_key()
+            .filter(|row| publishes(row))
+            .any(|landing| (row.covers).is_none_or(|cover| cover.contains(landing.version))),
+        ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => {
+            row.label == entry.label
+        }
+        _ => false,
+    })
 }
 
 /// What a binding of a captured entry says of it at an activation.
