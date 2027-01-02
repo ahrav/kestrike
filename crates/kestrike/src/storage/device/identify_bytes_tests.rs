@@ -108,7 +108,7 @@ fn text(field: &[u8]) -> Result<String, IdentifyMalformed> {
 
 /// The facts the two pages hold at the specification's offsets, refusing
 /// text, then the format index, then the block size.
-fn expected(nsid: u32, c: &Page, n: &Page) -> Result<IdentifyFacts, IdentifyMalformed> {
+pub(super) fn expected(nsid: u32, c: &Page, n: &Page) -> Result<IdentifyFacts, IdentifyMalformed> {
     let (serial, model, firmware) = (text(&c[4..24])?, text(&c[24..64])?, text(&c[64..72])?);
     let (nlbaf, flbas) = (n[25], n[26]);
     // FLBAS bits 3:0 hold the format index; bits 6:5 hold its two high bits
