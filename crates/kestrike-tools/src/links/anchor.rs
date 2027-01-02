@@ -1,5 +1,6 @@
-//! For each anchor of a row, the module checks its path, the one location of its quote in code, and
-//! the digest of the item the quote opens.
+//! For each anchor of a row on a code site, the module checks its path, the one location of its quote in
+//! code, and the digest of the item the quote opens. An action's own anchor, on the model of its row, stays
+//! outside this module: `check` compares it.
 //!
 //! Every offset, slice and count is in code points, and a slice that reaches past a text's end stops
 //! at that end. A cited path that ends in `.rs` is a Rust file: the module decodes it with

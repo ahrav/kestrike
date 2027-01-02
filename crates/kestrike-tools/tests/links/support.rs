@@ -63,7 +63,7 @@ pub(super) fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
 
 #[test]
 fn runner_definitions_and_identifiers_match_the_recorded_answers() {
-    use kestrike_tools::tla_check::{definitions, identifiers};
+    use kestrike_tools::tla_check::{Definition, definitions, identifiers};
 
     fn read(value: &Value) -> &str {
         match value {
@@ -99,7 +99,16 @@ fn runner_definitions_and_identifiers_match_the_recorded_answers() {
                     let found = definitions(read(member(request, "text"))).expect("a module");
                     if let Some(next) = found.get("Next") {
                         assert_eq!(string(&next.body), *member(expected, "next"), "{name}");
-                        let found = found.ordered().iter().map(|d| string(&d.name)).collect();
+                        // The pattern names each field, so it builds only while a client can name them all.
+                        let names = found.ordered().iter().map(
+                            |Definition {
+                                 name,
+                                 start: _,
+                                 end: _,
+                                 body: _,
+                             }| string(name),
+                        );
+                        let found = names.collect();
                         assert_eq!(Value::Array(found), *member(expected, "names"), "{name}");
                     } else {
                         assert_eq!(Value::Null, *member(expected, "next"), "{name}");
@@ -129,8 +138,9 @@ pub(crate) fn string(text: &str) -> Value {
 
 pub(crate) const ALL: [&str; 3] = ["Lifecycle", "Identity", "Recovery"];
 
-/// `MODEL_PROBES` counts probe calls for all three models with zero cited Rust paths.
-pub(super) const MODEL_PROBES: usize = 1 + 3 * ALL.len();
+/// `MODEL_PROBES` counts probe calls for all three models with zero cited Rust paths: one behind the
+/// registry's read, three for each model and one ahead of the reading of each of their sixteen actions.
+pub(super) const MODEL_PROBES: usize = 1 + 3 * ALL.len() + 16;
 
 pub(crate) fn object(value: &mut Value) -> &mut Object {
     match value {
@@ -196,7 +206,7 @@ pub(super) fn own_anchor(model: &str, action: &str, reading: &str) -> Value {
 }
 
 /// The anchors of `row`. Each row of a TLA+ model in the trees holds its anchor on that model last.
-pub(super) fn anchors(row: &mut Object) -> &mut Vec<Value> {
+pub(crate) fn anchors(row: &mut Object) -> &mut Vec<Value> {
     match row.get_mut("anchors") {
         Some(Value::Array(anchors)) => anchors,
         _ => panic!("the row holds anchors"),
@@ -204,13 +214,13 @@ pub(super) fn anchors(row: &mut Object) -> &mut Vec<Value> {
 }
 
 /// Puts `sites` behind the row's anchors on the code and ahead of its anchor on the model, and returns the
-/// number of the last one.
-pub(super) fn add_sites(row: &mut Object, sites: Vec<Value>) -> usize {
+/// number of the row's last anchor on the code, or `None` where it holds none.
+pub(super) fn add_sites(row: &mut Object, sites: Vec<Value>) -> Option<usize> {
     let anchors = anchors(row);
     let own = anchors.pop();
     anchors.extend(sites);
     anchors.extend(own);
-    anchors.len() - 2
+    anchors.len().checked_sub(2)
 }
 
 pub(crate) fn declared_models(
@@ -447,7 +457,8 @@ impl Tree {
 
     /// `probed` returns the outcome and the probe's call count. The probe returns `false` on each
     /// call. The check calls the probe once after reading the registry, three times per model it reads,
-    /// and once before reading each cited Rust path.
+    /// once before it reads the definition of each action of a TLA+ model and once before reading each
+    /// cited Rust path.
     pub(super) fn probed(&self) -> (Outcome, usize) {
         let mut asks = 0_usize;
         let outcome = self.check_with(&mut || {

@@ -37,10 +37,11 @@ fn anchor_at(path: Value, quote: &str, digest: Option<&str>) -> Value {
 }
 
 fn append(tree: &Tree, name: &str, anchor: Value) -> String {
-    let mut number = 0;
+    let mut number = None;
     tree.change_row(name, |rows, at| {
         number = add_sites(object(&mut rows[at]), vec![anchor]);
     });
+    let number = number.expect("the row holds the added anchor");
     format!("{MODEL} action {name} anchor {number}")
 }
 
@@ -935,6 +936,10 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
         &tree,
         &[
             &format!("{MODEL} action Bogus: the row names no action of {MODEL}"),
+            &format!(
+                "{MODEL} action Bogus anchor 2: the quote 'CBegin' on the row's own model is not the name \
+                 of its action"
+            ),
             &format!(
                 "{MODEL} action Bogus anchor 1: the quote 'absent site' occurs 0 times in \
                  docs/anchors.txt"

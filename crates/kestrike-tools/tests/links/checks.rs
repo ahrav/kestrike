@@ -189,6 +189,7 @@ fn row_with_anchor_and_abstraction() {
     );
 }
 
+/// The row is a copy of `Done`'s, so its anchor on the model quotes the name of another action.
 #[test]
 fn row_for_an_unknown_action() {
     row_case(
@@ -199,7 +200,11 @@ fn row_for_an_unknown_action() {
             object(&mut row).insert("name", string("Bogus"));
             rows.push(row);
         },
-        &["tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla"],
+        &[
+            "tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla",
+            "tla/Lifecycle.tla action Bogus anchor 0: the quote 'Done' on the row's own model is not the \
+             name of its action",
+        ],
     );
 }
 
@@ -514,8 +519,9 @@ fn coverage_filters_by_target_before_reading_status_in_case_order() {
     assert_eq!(stopped, Outcome::Stopped);
 }
 
+/// The model without `Next` gives up two probes of its own and the one ahead of each of its ten actions.
 #[test]
-fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
+fn a_definition_refusal_can_be_preempted_and_missing_next_skips_the_later_probes() {
     for stop in [false, true] {
         let tree = Tree::new("stop-before-definitions");
         std::fs::write(tree.path(MODEL), b"Next == A\n").unwrap();
@@ -544,7 +550,7 @@ fn a_definition_refusal_can_be_preempted_and_missing_next_skips_two_probes() {
         outcome,
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
     );
-    assert_eq!(probes, MODEL_PROBES - 2);
+    assert_eq!(probes, MODEL_PROBES - 2 - 10);
 }
 
 #[test]
@@ -774,10 +780,16 @@ fn refusals_of_several_rows_come_in_file_order_and_each_row_takes_every_rule() {
         lines(&[
             "tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla",
             "tla/Lifecycle.tla action Bogus: the row holds neither of an anchor and an abstraction text",
+            "tla/Lifecycle.tla action Bogus anchor 0: the quote 'CSend' on the row's own model is not the \
+             name of its action",
             "tla/Lifecycle.tla action Bogus: the row names no action of tla/Lifecycle.tla",
             "tla/Lifecycle.tla action Bogus: two rows name this action",
             "tla/Lifecycle.tla action Bogus: the row holds neither of an anchor and an abstraction text",
+            "tla/Lifecycle.tla action Bogus anchor 0: the quote 'CSend' on the row's own model is not the \
+             name of its action",
             "tla/Lifecycle.tla action Aardvark: the row names no action of tla/Lifecycle.tla",
+            "tla/Lifecycle.tla action Aardvark anchor 0: the quote 'CSend' on the row's own model is not \
+             the name of its action",
         ])
     );
 }

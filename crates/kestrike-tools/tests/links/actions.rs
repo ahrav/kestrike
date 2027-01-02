@@ -72,9 +72,10 @@ fn a_conjunct_moved_to_another_depth_is_refused() {
     assert_eq!(tree.check(), lines(&[&changed("CClose", 0, reading)]));
 }
 
-/// The control moves both lists, joins and parts tokens that stay the same tokens, and changes, adds and
-/// drops comments, one of which holds a conjunct at the first column. A digest of the text as written, or
-/// one that keeps the columns themselves, changes.
+/// The control moves the list of conjuncts and the list of disjuncts inside it to other columns, joins and
+/// parts tokens that stay the same tokens, and changes, adds and drops comments, one of which holds a
+/// conjunct at the first column. A digest of the text as written, or one that keeps the columns of either
+/// list, changes.
 #[test]
 fn comments_and_blanks_alone_pass() {
     let tree = Tree::new("action-blanks");
@@ -84,7 +85,7 @@ fn comments_and_blanks_alone_pass() {
         MODEL,
         "CClose ==\n    \\* A client closes behind either count.\n    /\\ \\/ c = 1\n       \\/ c = 2\n    \
          /\\ c' = 0\n    /\\ UNCHANGED <<stop, o>>\n",
-        "CClose   == (* Two counts\n/\\ c' = 7\n*)\n\n  /\\   \\/ c=1 \\* the first\n       \\/ c  =  2\n\n  \
+        "CClose   == (* Two counts\n/\\ c' = 7\n*)\n\n  /\\    \\/ c=1 \\* the first\n        \\/ c  =  2\n\n  \
          /\\ c'=0\n  /\\ UNCHANGED\n       <<stop,o>>\n",
     );
     assert_ne!(read(), before, "the body on disk changed");
@@ -159,5 +160,64 @@ fn a_name_that_the_action_binds_reaches_no_definition() {
     });
     assert_eq!(tree.check(), lines(&[]));
     tree.edit(MODEL, "later == 3\n", "later == 4\n");
+    assert_eq!(tree.check(), lines(&[]));
+}
+
+/// The assumption is a unit of the module and no part of the definition above it, at each column. A reader
+/// that ends a definition at the next line of the first column takes the indented one into `CExpire`.
+#[test]
+fn an_assumption_behind_an_action_is_no_part_of_it_at_any_column() {
+    for column in ["", "  "] {
+        let tree = Tree::new("action-unit");
+        let action = "CExpire == stop' = TRUE /\\ UNCHANGED <<c, o>>\n";
+        tree.edit(MODEL, action, &format!("{action}{column}ASSUME TRUE\n"));
+        assert_eq!(tree.check(), lines(&[]), "{column:?}");
+    }
+}
+
+/// The parameter of `CSend` has the name of an operator that a `RECURSIVE` line declares below. A reader that
+/// takes such a line for the whole module takes the operator in and refuses its change.
+#[test]
+fn an_operator_declared_recursive_below_an_action_is_no_reach_of_it() {
+    let tree = Tree::new("action-declared-below");
+    tree.edit(
+        MODEL,
+        "CSend(i) == o' = i /\\",
+        "CSend(Down) == o' = Down /\\",
+    );
+    tree.edit(
+        MODEL,
+        "\nNext ==\n",
+        "\nRECURSIVE Down(_)\nDown(n) == IF n = 0 THEN 0 ELSE Down(n - 1)\n\nNext ==\n",
+    );
+    let reading = "CSend ( Down ) == o ' = Down /\\ UNCHANGED << stop , c >>";
+    own(&tree, "CSend", |anchor| {
+        anchor.insert("digest", string(&sha256(reading)));
+    });
+    assert_eq!(tree.check(), lines(&[]));
+    tree.edit(MODEL, "THEN 0 ELSE", "THEN 1 ELSE");
+    assert_eq!(tree.check(), lines(&[]));
+}
+
+/// `Op` is an operator and `Cap` a constant of the module `Other`, which the instance takes. A reader that
+/// takes each name for one of this module takes the three definitions in and refuses their change.
+#[test]
+fn a_name_that_belongs_to_an_instance_reaches_no_definition() {
+    let tree = Tree::new("action-instance");
+    let held = |value: u8| format!("\nOp == {value}\nCap == {value}\nOther == {value}\n");
+    let instance = "Inst == INSTANCE Other WITH Cap <- 3\n\nInit ==";
+    tree.edit(MODEL, "\nInit ==", &format!("{}{instance}", held(1)));
+    tree.edit(
+        MODEL,
+        "CSend(i) == o' = i /\\",
+        "CSend(i) == o' = Inst!Op /\\",
+    );
+    let reading = "CSend ( i ) == o ' = Inst ! Op /\\ UNCHANGED << stop , c >>\n\
+                   Inst == INSTANCE Other WITH Cap <- 3";
+    own(&tree, "CSend", |anchor| {
+        anchor.insert("digest", string(&sha256(reading)));
+    });
+    assert_eq!(tree.check(), lines(&[]));
+    tree.edit(MODEL, &held(1), &held(2));
     assert_eq!(tree.check(), lines(&[]));
 }

@@ -11,7 +11,7 @@ use super::push::{
 };
 use super::sent::tracks_an_unrelated_root;
 #[cfg(target_os = "linux")]
-use crate::links::support::{abstraction_row, declared_models, rows};
+use crate::links::support::{abstraction_row, anchors, declared_models, object, rows};
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -501,6 +501,9 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     assert!(run.stderr.contains(LINKS_FAILED), "{}", run.stderr);
 }
 
+/// The last registry cites no model: each of its rows gives up its anchor on the model, so the alias stands
+/// in the enrollment alone. A planner that reads the cited paths and not the enrolled ones starts no check
+/// for that push. The check refuses such rows, and its line shows that it ran.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
@@ -544,6 +547,30 @@ fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
     assert!(run.stderr.contains(
         "tla/Lifecycle.tla: action PanelOnly of Next is in no completing case's coverage"
     ));
+
+    fx.clear();
+    fx.git(&["checkout", "-q", "--detach", &control]);
+    let mut uncited = kestrike_tools::json::parse_unique(&registry).expect("the registry parses");
+    for row in rows(&mut uncited) {
+        let row = object(row);
+        anchors(row).pop();
+        if anchors(row).is_empty() {
+            row.remove("anchors");
+        }
+    }
+    let base = fx.commit(&[(REGISTRY, &kestrike_tools::json::line(&uncited))]);
+    let tip = fx.commit(&[(backing, &format!("{source}\n\n"))]);
+    fx.git(&["checkout", "-q", "--detach", &ordinary]);
+    let run = fx.push(&[(&tip, &base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.linked(&tip), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(
+            ": no anchor on tla/Lifecycle.tla records the digest of the action's definition;"
+        ),
+        "{}",
+        run.stderr
+    );
 }
 
 #[cfg(target_os = "linux")]

@@ -319,11 +319,14 @@ fn help_prints_the_usage_and_the_help_text_on_standard_output() {
         "- a row of a TLA+ model that records no digest of its action's definition, or another one than \
          the current,",
         "- an anchor on a code site whose path is other than a tree-relative path spelled without",
+        "The rules below on an anchor's path, quote and digest are of the anchors on code sites;",
         "- a digest other than the item digest, printed beside the row and the anchor.",
         "These end the check with exit 2 and one line: a root that cannot be resolved or whose \
          walk stops at a looping link; a registry that cannot be read",
         "a model the runner refuses to parse or a case with an unknown outcome.",
         "A pass shows that at the checked tree",
+        "`git diff BASE TIP -- tla/<file>` prints where they differ,",
+        "`git diff BASE:<path> TIP:<path>`",
     ] {
         assert!(spaced.contains(part), "{part:?} in {help}");
     }

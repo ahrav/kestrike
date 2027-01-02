@@ -39,18 +39,22 @@ of the action and its `digest` that of the action's definition. A row of a Quint
   on a code site and an abstraction text;
 - a row of a TLA+ model that records no digest of its action's definition, or another one than the
   current, which the check prints behind the row and the action; and an own anchor that quotes another
-  name than the row's. The digest is the SHA-256 of the UTF-8 bytes of one text, made of the action's
+  name than the row's, on a row that names no action too. The rules below on an anchor's path, quote and
+  digest are of the anchors on code sites; the name that an own anchor quotes can stand at any number of
+  places in the model. The digest is the SHA-256 of the UTF-8 bytes of one text, made of the action's
   definition and of each definition of the same module that it reaches by name, through any number of
   steps, in the order of their names. Comments drop, and so do the blanks that carry no meaning: each
   definition is written as its TLA+ tokens with one blank between two. The layout of a list of conjuncts
   or disjuncts carries meaning, so each item of such a list stands in brackets. Definitions of an extended
   or an instanced module, the module's constants, variables and assumptions and the configuration stay
-  out. TLA+ refuses a local binding of a name that stands defined or declared above it, and a use of a
-  name above its definition unless a `RECURSIVE` line declares it. A name therefore reaches the
-  definitions above the one that holds it and those that the module declares `RECURSIVE`; any other name
-  is bound locally, as by a `LET`, a quantifier or a parameter, or is no definition of the module. The
-  name of a field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a name inside a
-  string or the field of `[f : S]`;
+  out, and a definition ends where the next unit of its module begins, at any column. TLA+ refuses a local
+  binding of a name that stands defined or declared above it, and a use of a name above its definition
+  unless a `RECURSIVE` line above the use declares it. A name therefore reaches the definitions above the
+  one that holds it and those that a `RECURSIVE` line above that one declares; any other name is bound
+  locally, as by a `LET`, a quantifier or a parameter, or is no definition of the module. The name of a
+  field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a name inside a string, the
+  field of `[f : S]` or a name that belongs to an instance: the one behind a `!`, the one ahead of a `<-`
+  and the module's own behind `INSTANCE`;
 - an anchor on a code site whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
   a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
@@ -112,10 +116,11 @@ runner parses the models and supplies the cases. The check reads outcomes only f
 each cited Rust file. `--root` selects the registry, the models and the cited files. Coverage agrees
 with the parser and completing cases compiled into the binary, and the rules a cited Rust file is
 read by are those of the binary as well. The pre-push hook uses the pushing checkout's binary to
-check the pushed tip's tree. The built check runs in its own process and reads the registry,
-models and cited files from the selected tree. The registry open and each model open give
-write-lease retries a one-second budget. An anchor open retries a write lease until the lease
-breaks or the check stops.
+check the pushed tip's tree, and refuses there a registry whose rows or digests have another form than
+that binary reads: push such a tip from a checkout of its own version. The built check runs in its own
+process and reads the registry, models and cited files from the selected tree. The registry open and
+each model open give write-lease retries a one-second budget. An anchor open retries a write lease until
+the lease breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
 check goes to standard error as one line behind `model-links: `, with a carriage return, a line
@@ -124,21 +129,27 @@ escape character among them, as its `\x`, `\u` or `\U` escape. A backslash print
 name that holds a line feed and a name that holds a backslash and `n` print alike. A write to
 either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
-or SIGHUP the tool stops the check before its next model step, before its next read of a cited Rust
-file or at its next look at a leased file, prints no further line and
-exits 128 plus the signal's number.
+or SIGHUP the tool stops the check before its next model step, before it reads the definition of its
+next action, before its next read of a cited Rust file or at its next look at a leased file, prints no
+further line and exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
 on a code site names one place, every digest equals the one recorded in its row and each action set
 equals the runner's coverage, or for a Quint model the actions of its reached recipes. For an action of a
 TLA+ model it also shows that its definition and each one that it reaches in its module read, token by
-token and in the same lists, as they did when the row's digest was recorded. A change of a definition of an extended or an
-instanced module, of the module's constants, variables or assumptions or of the configuration changes
-no digest. That is a reviewed mapping only when the person who recorded each digest read the item and the
-row, and for an action whose digest changed the old text and the new one beside each other, of its
-definition and of each one that it reaches: `git diff BASE -- tla/<file>` prints where they differ, with
-the commit that recorded the old digest as `BASE`. A digest can be pasted without reading the item or the
-texts, and no check enforces the reading. No row holds the text of an action of a Quint model, nor the
-text of `Next`, which names the actions. Whether a pairing is right and whether a model matches or refines
-the code stay outside the check, which validates no trace. No performance threshold applies beyond the
-time limit of the job that runs the check.
+token and in the same lists, as they did when the row's digest was recorded. A change of a definition of
+an extended or an instanced module, of one that an instance takes for a name that its `WITH` leaves out,
+of the module's constants, variables or assumptions or of the configuration changes no digest. That is
+a reviewed mapping only when the person who recorded each digest read the item and the row, and for an
+action whose digest changed the old text and the new one beside each other, of its definition and of each
+one that it reaches. `git diff BASE TIP -- tla/<file>` prints where they differ, with the commit that
+recorded the old digest as `BASE` and the commit whose tree the check read as `TIP`: at a push the pushed
+tip, and not the tree that the person stands in. Where the check read a tree with changes that no commit
+holds, `git -C DIR diff BASE -- tla/<file>` compares with that tree, whose root is `DIR`. For a model that
+is a symbolic link both print the text of the link at most. There `git diff BASE:<path> TIP:<path>`
+compares the files themselves, with the path that the link leads to at each commit, and for such a tree
+`git -C DIR diff BASE -- <path>`. A digest can be pasted without reading the item or the texts, and no
+check enforces the reading. No row holds the text of an action of a Quint model, nor the text of `Next`,
+which names the actions. Whether a pairing is right and whether a model matches or refines the code stay
+outside the check, which validates no trace. No performance threshold applies beyond the time limit of the
+job that runs the check.

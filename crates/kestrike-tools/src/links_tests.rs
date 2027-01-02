@@ -898,9 +898,9 @@ fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
             "given up" => {
                 assert_eq!(outcome, super::Outcome::Refused(Vec::new()), "{arm}");
                 assert_eq!(
-                    asks, 5,
-                    "one ask under the lease, one after the registry's read and three ahead of \
-                     the model's steps"
+                    asks, 6,
+                    "one ask under the lease, one after the registry's read, three ahead of the \
+                     model's steps and one ahead of the reading of its action"
                 );
             }
             "stopped" => {
@@ -934,7 +934,7 @@ const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["act
 /// returns `false`; `check` returns `Outcome::Refused(Vec::new())`.
 ///
 /// Where the file system makes an unnamed file, the probe asserts a zero link count at each of the
-/// first four readings and links the cited file into the tree after the fourth, at the last ask
+/// first five readings and links the cited file into the tree after the fifth, at the last ask
 /// before `check` opens the file. Those readings therefore hold whatever another process opens by
 /// a name of the tree. From the link on, whichever conflicting open comes first begins the lease
 /// break, and the check's open fails with `EWOULDBLOCK` in either order. With `ahead`, the probe
@@ -946,10 +946,10 @@ const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["act
 /// in the arms without `ahead`, with no open of the linked file by another process.
 ///
 /// Where the file system makes no unnamed file, the cited file has its name from the start, and an
-/// open by another process before the fourth reading fails the case.
+/// open by another process before the fifth reading fails the case.
 #[test]
 fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
-    const READINGS: [bool; 5] = [false, false, false, false, true];
+    const READINGS: [bool; 6] = [false, false, false, false, false, true];
     for (stopping, ahead) in [(true, false), (false, false), (true, true), (false, true)] {
         let scratch = Scratch::new("links-lease-check");
         let root = scratch.0.join("root");
@@ -1024,7 +1024,7 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
         assert_eq!(
             asked, READINGS,
             "{stopping} {ahead}: one ask after the registry's read, three ahead of the model's \
-             steps, and one under the breaking lease"
+             steps, one ahead of the reading of its action, and one under the breaking lease"
         );
     }
 }

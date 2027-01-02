@@ -1,7 +1,7 @@
 //! Reads top-level TLA+ definitions and their name references. Span offsets count code points
 //! in the comment-blanked module. Delimiter scans mask string contents; returned bodies keep them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -29,25 +29,36 @@ static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
         *WORD
     ))
 });
-static LOCAL: LazyLock<Regex> = LazyLock::new(|| compiled(r"LET|IN|=="));
+/// What [`unit_heads`] reads: the two words of a `LET`, the sign of a definition and each head of a unit that
+/// opens no definition, also of one that the reader refuses at column 0. `INSTANCE` stands ahead of `IN`,
+/// which it begins with.
+static MARK: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(
+        r"LET|INSTANCE|IN|==|-{4,}|ASSUMPTION|ASSUME|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|CONSTANTS?|VARIABLES?|RECURSIVE|LOCAL|USE|HIDE",
+    )
+});
 
-/// `start..end` counts code points in the comment-blanked module; `body` begins just after `==`.
-/// `written` is the same span of the module as it stands, with its comments.
+/// `start..end` counts code points in the comment-blanked module; `body` begins just after `==`. The span
+/// runs to the module's next line at column 0, so it holds each unit that stands indented behind the
+/// definition.
 #[derive(Debug)]
 pub struct Definition {
     pub name: String,
     pub start: usize,
     pub end: usize,
     pub body: String,
-    written: String,
 }
 
 /// Name lookup and iteration refer to the same entry in module order.
 #[derive(Debug, Default)]
 pub struct Definitions {
     ordered: Vec<Definition>,
+    /// The text of each entry of `ordered` as the module holds it, with its comments, up to the next unit of
+    /// the module at any column.
+    written: Vec<String>,
     indices: HashMap<String, usize>,
-    recursive: HashSet<String>,
+    /// Each name that a `RECURSIVE` line declares, with the count of the definitions above its first line.
+    recursive: HashMap<String, usize>,
 }
 
 impl Definitions {
@@ -74,24 +85,27 @@ impl Definitions {
     /// Comments drop, and so do the blanks that carry no meaning: each definition is written as its TLA+
     /// tokens with one blank between two. The layout of a list of conjuncts or disjuncts carries meaning, so
     /// each item of such a list stands in brackets. Definitions of an extended or an instanced module, the
-    /// module's constants, variables and assumptions and the configuration stay out.
+    /// module's constants, variables and assumptions and the configuration stay out, and a definition ends
+    /// where the next unit of its module begins, at any column.
     ///
     /// TLA+ refuses a local binding of a name that stands defined or declared above it, and a use of a name
-    /// above its definition unless a `RECURSIVE` line declares it. A name therefore reaches the definitions
-    /// above the one that holds it and those that the module declares `RECURSIVE`; any other name is bound
-    /// locally, as by a `LET`, a quantifier or a parameter, or is no definition of the module. The name of a
-    /// field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a name inside a string or
-    /// the field of `[f : S]`.
+    /// above its definition unless a `RECURSIVE` line above the use declares it. A name therefore reaches the
+    /// definitions above the one that holds it and those that a `RECURSIVE` line above that one declares;
+    /// any other name is bound locally, as by a `LET`, a quantifier or a parameter, or is no definition of
+    /// the module. The name of a field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a
+    /// name inside a string, the field of `[f : S]` or a name that belongs to an instance: the one behind a
+    /// `!`, the one ahead of a `<-` and the module's own behind `INSTANCE`.
     pub fn reading(&self, name: &str) -> Option<String> {
         let root = self.get(name)?;
         let mut texts = BTreeMap::new();
         following(Some(root.name.as_str()), |name| {
             let at = self.indices[name];
-            let (text, named) = reading::laid_out(&self.ordered[at].written);
+            let (text, named) = reading::laid_out(&self.written[at]);
             texts.insert(name, text);
             let reached = named.into_iter().filter_map(|name| {
                 let (name, &above) = self.indices.get_key_value(&name)?;
-                (above < at || self.recursive.contains(name)).then_some(name.as_str())
+                let declared = self.recursive.get(name).is_some_and(|&above| above <= at);
+                (above < at || declared).then_some(name.as_str())
             });
             reached.collect()
         });
@@ -180,7 +194,7 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
         let raw = &text[byte_start..byte_end];
         let span = &plain[byte_start..byte_end];
         let point_end = point_start + raw.chars().count();
-        let written = source.by_ref().take(point_end - point_start).collect();
+        let written: String = source.by_ref().take(point_end - point_start).collect();
         let line = || {
             repr(
                 raw.split(|c: char| text::is_line_break(c.into()))
@@ -188,14 +202,10 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
                     .unwrap_or(""),
             )
         };
-        let header_end = if let Some(m) = MODULE_LINE.find(span).filter(|m| {
+        let (defined, from) = if MODULE_LINE.find(span).is_some_and(|m| {
             m.as_str().starts_with('-') || !span[m.end()..].chars().next().is_some_and(is_word)
         }) {
-            if m.as_str() == "RECURSIVE" {
-                let declared = identifiers(&span[m.end()..]).map(str::to_owned);
-                found.recursive.extend(declared);
-            }
-            m.end()
+            (false, 0)
         } else if let Some(m) = DEFINITION.captures(span) {
             let name = &m[1];
             if found
@@ -211,20 +221,30 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
                 start: point_start,
                 end: point_end,
                 body: raw[head..].to_owned(),
-                written,
             });
-            head
+            (true, head)
         } else {
             return Err(refused(format!(
                 "module line {} opens no definition the reader knows",
                 line()
             )));
         };
-        if let Err(reason) = local_definitions(span, header_end) {
-            return Err(refused(format!(
-                "the span of module line {} {reason}",
-                line()
-            )));
+        let heads = unit_heads(span, from)
+            .map_err(|reason| refused(format!("the span of module line {} {reason}", line())))?;
+        if defined {
+            let end = heads.first().copied().unwrap_or(span.len());
+            let points = raw[..end].chars().count();
+            found.written.push(written.chars().take(points).collect());
+        }
+        let mut end = span.len();
+        for &head in heads.iter().rev() {
+            if let Some(declared) = span[head..end].strip_prefix("RECURSIVE") {
+                for name in identifiers(declared) {
+                    let above = found.ordered.len();
+                    found.recursive.entry(name.to_owned()).or_insert(above);
+                }
+            }
+            end = head;
         }
         point_start = point_end;
         byte_start = byte_end;
@@ -232,33 +252,39 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
     Ok(found)
 }
 
-fn local_definitions(span: &str, header_bytes: usize) -> Result<(), &'static str> {
+/// Where each unit of `span` begins that opens no definition, from `from` on and outside each `LET`. An
+/// `INSTANCE` behind a `==` is the body of its definition, and a word behind a `.` or ahead of a `|->` is the
+/// name of a field, for which TLA+ takes its reserved words too. Neither begins a unit.
+fn unit_heads(span: &str, from: usize) -> Result<Vec<usize>, &'static str> {
+    let mut heads = Vec::new();
     let mut depth = 0_usize;
-    for m in LOCAL.find_iter(&span[header_bytes..]) {
-        if m.as_str() == "==" {
-            if depth == 0 {
-                return Err("holds a definition outside a LET");
-            }
-        } else if !span[..header_bytes + m.start()]
-            .chars()
-            .next_back()
-            .is_some_and(is_word)
-            && !span[header_bytes + m.end()..]
-                .chars()
-                .next()
-                .is_some_and(is_word)
-        {
-            if m.as_str() == "LET" {
-                depth += 1;
-            } else {
+    let field = |ahead: &str, behind: &str| {
+        let behind = text::strip_str(behind);
+        text::strip_str(ahead).ends_with('.')
+            || behind.starts_with("|->")
+            || behind.starts_with('↦')
+    };
+    for m in MARK.find_iter(&span[from..]) {
+        let (ahead, behind) = (&span[..from + m.start()], &span[from + m.end()..]);
+        let part = ahead.chars().next_back().is_some_and(is_word)
+            || behind.chars().next().is_some_and(is_word);
+        match m.as_str() {
+            "==" if depth == 0 => return Err("holds a definition outside a LET"),
+            "==" => {}
+            mark if part && !mark.starts_with('-') => {}
+            "LET" => depth += 1,
+            "IN" => {
                 depth = depth
                     .checked_sub(1)
                     .ok_or("closes a LET it does not open")?;
             }
+            "INSTANCE" if text::strip_str(ahead).ends_with("==") => {}
+            _ if depth > 0 || field(ahead, behind) => {}
+            _ => heads.push(ahead.len()),
         }
     }
     if depth == 0 {
-        Ok(())
+        Ok(heads)
     } else {
         Err("leaves a LET open")
     }

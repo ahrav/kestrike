@@ -1945,7 +1945,7 @@ the push and run the full gate on that same tip after publication.
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 | `comment-policy` | the test selector's check of the inventory, the registry and the obligation catalog, which the pre-push hook runs too | every landing: `bash scripts/tool.sh select-tests check`, one of the job's script commands |
 | `comment-policy` | the receipt admission of the obligation catalog, which the pre-push hook runs too | for each merge of a landing, against that merge's first parent: `bash scripts/tool.sh verify-receipts admit --base HEAD^1`, as the paragraph above this table and the decision under [Landing](../DECISIONS.md#landing) ask. Today the gate runs the admission once at every landing, as `bash scripts/tool.sh verify-receipts admit --base` and the commit that `main` held ahead of the push, which for a landing of one pull request is the merge's first parent. Not run by the gate today: the run for each merge of a landing of several pull requests, where a `contract-change` row of one pull request can cover a later pull request's change of the same record's `invariant`. As an entry it takes the first command at each merge of the batch |
-| none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction, and the row of an action of a TLA+ model records the digest of its definition and of each one that it reaches in its module | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
+| none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction, and the row of an action of a TLA+ model records the digest of its definition and of each one of its module that the check's reader follows from it by name | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
 | none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
 | none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
 
@@ -7174,8 +7174,13 @@ require:
   model, or one that it reaches there, changed, the writer reads its old text and
   the new one beside each other, those of each definition that it reaches
   included, and the row, and only then records the digest that the check prints.
-  `git diff BASE -- tla/<file>` prints where the two differ, with the commit that recorded
-  the old digest as `BASE`;
+  `git diff BASE TIP -- tla/<file>` prints where the two differ, with the commit that
+  recorded the old digest as `BASE` and the commit whose tree the check read, the
+  pushed tip, as `TIP`: the tree that the writer stands in can hold another text. For
+  a model that is a symbolic link that command prints the text of the link at most, and
+  `git diff BASE:<path> TIP:<path>` compares the files, with the path that the
+  link leads to at each commit. The tool's help, `-h`, gives the command for a
+  tree with changes that no commit holds;
 - the links check's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any

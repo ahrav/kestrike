@@ -184,7 +184,8 @@ impl Layout {
 }
 
 /// The text of `source`, one definition with its comments, and each name that the definition refers to. A
-/// field behind a `.` and a field that a record or a set of records names is no such name.
+/// field behind a `.` and a field that a record or a set of records names is no such name, and neither is a
+/// name that belongs to an instance: one behind a `!`, one that its `WITH` gives a value and its module's.
 pub(super) fn laid_out(source: &str) -> (String, Vec<String>) {
     let text = uncommented(source);
     let mut columns = source.chars().scan(0, |next, c| {
@@ -210,13 +211,15 @@ pub(super) fn laid_out(source: &str) -> (String, Vec<String>) {
         tokens.push(word);
     }
     layout.end(0);
-    let field = |at: usize| {
+    let foreign = |at: usize| {
         let ahead = at.checked_sub(1).map_or("", |at| tokens[at]);
         let behind = tokens.get(at + 1).copied().unwrap_or_default();
-        ahead == "." || (matches!(ahead, "[" | ",") && matches!(behind, "|->" | "↦" | ":"))
+        matches!(ahead, "." | "!" | "INSTANCE")
+            || matches!(behind, "<-" | "←")
+            || (matches!(ahead, "[" | ",") && matches!(behind, "|->" | "↦" | ":"))
     };
     let names = (0..tokens.len())
-        .filter(|&at| name_start(tokens[at]) && !field(at))
+        .filter(|&at| name_start(tokens[at]) && !foreign(at))
         .map(|at| tokens[at].to_owned())
         .collect();
     (layout.text, names)

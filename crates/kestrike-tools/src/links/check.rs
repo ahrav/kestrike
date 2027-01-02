@@ -22,8 +22,9 @@ pub enum Outcome {
     /// escapes them. The two lines on a model the runner refuses and on a case with an unknown
     /// outcome quote the model path, and the second the case name, as [`Text::repr`] writes them.
     Ended(Text),
-    /// `stop` returned `true` after the registry's read, before a library step, before reading a
-    /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.
+    /// `stop` returned `true` after the registry's read, before a library step, before the definition of an
+    /// action is read, before reading a cited Rust file, or during a write-lease wait on the registry, a
+    /// model or a cited file.
     Stopped,
 }
 
@@ -33,8 +34,8 @@ pub enum Outcome {
 /// tree.
 ///
 /// `check` treats an enrolled model or anchor file as outside the tree when path resolution stops
-/// at a symlink cycle. A row's anchor passes when its tree-relative path is in normal form and
-/// resolves to a regular file under `root`, its quote matches exactly once in that file, and its
+/// at a symlink cycle. An anchor on a code site passes when its tree-relative path is in normal form
+/// and resolves to a regular file under `root`, its quote matches exactly once in that file, and its
 /// digest, if present, equals the digest of the Rust item the quote opens. For `.rs` files, `check`
 /// counts a match when its span contains a non-whitespace character in the masked text:
 /// [`crate::rust_text::code_text`] blanks each comment, and [`crate::rust_text::masked_literals`]
@@ -42,10 +43,11 @@ pub enum Outcome {
 /// its `r`; a `b` or `c` prefix stays. In every other file, `check` counts each occurrence of the
 /// quote.
 ///
-/// An anchor of a row of a TLA+ model on that model itself is the action's own: it quotes the action's
-/// name and records the digest of [`Definitions::reading`], the text of the action's definition and of each
-/// one of the same module that it reaches. `check` refuses a row of an action that records no such digest
-/// and each digest that differs from it.
+/// An anchor of a row of a TLA+ model on that model itself is the action's own and names no code site, so
+/// none of those rules holds for it. It quotes the name of the row, which can stand in the model at any
+/// number of places, and records the digest of [`Definitions::reading`], the text of the action's definition
+/// and of each one of the same module that it reaches. `check` refuses another quote on any row, and for a
+/// row of an action each digest that differs from the current one and a row that records none.
 ///
 /// `check` combines coverage from unmodified cases whose expected exit status is zero.
 #[must_use]
@@ -76,7 +78,7 @@ fn judge(
         })? == root;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
-    let mut read: BTreeMap<&Text, Definitions> = BTreeMap::new();
+    let mut digests: BTreeMap<(Text, Text), String> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
         let Some((name, file)) = root_valid.then(|| inside(path)).flatten() else {
@@ -149,8 +151,14 @@ fn judge(
                 " in the TLC runner is no action of Next"
             ));
         }
+        for action in &defined {
+            live(stop)?;
+            let reading = action.to_str().and_then(|name| found.reading(name));
+            let reading = reading.expect("an action of Next names a definition of its model");
+            let digest = crate::python::hexdigest(reading.as_bytes());
+            digests.insert((path.clone(), action.clone()), digest);
+        }
         known.insert(path.clone(), defined);
-        read.insert(path, found);
     }
     let mut seen: BTreeMap<(Text, Text, Text), usize> = BTreeMap::new();
     let mut across = Across::default();
@@ -204,11 +212,8 @@ fn judge(
                 " of an anchor and an abstraction text"
             ));
         }
-        if let Some(found) = read.get(&row.model)
-            && known[&row.model].contains(&row.name)
-        {
-            refusals.extend(recorded(&label, row, found, &own));
-        }
+        let current = digests.get(&(row.model.clone(), row.name.clone()));
+        refusals.extend(recorded(&label, row, current, &own));
         for (number, held) in sites {
             let label = text!(label, " anchor ", number);
             refusals.extend(anchor(stop, &mut across, root, &label, held)?);
@@ -231,13 +236,15 @@ fn on_its_model(row: &Row, held: &Object) -> bool {
         && matches!(held.get("path"), Some(Value::String(path)) if *path == row.model)
 }
 
-/// Holds the anchors of `row` on its own model to the text of the action's definition, which `found` holds,
-/// and of each one of the same module that it reaches.
-fn recorded(label: &Text, row: &Row, found: &Definitions, own: &[(usize, &Object)]) -> Vec<Text> {
-    let name = row.name.to_str();
-    let reading = name.and_then(|name| found.reading(name));
-    let reading = reading.expect("an action of Next names a definition of its model");
-    let current = crate::python::hexdigest(reading.as_bytes());
+/// The refusals of `own`, the anchors of `row` on its own model. `current` is the digest of the text of the
+/// action's definition and of each one of the same module that it reaches, and `None` for a row that names
+/// no action of a TLA+ model that the check read.
+fn recorded(
+    label: &Text,
+    row: &Row,
+    current: Option<&String>,
+    own: &[(usize, &Object)],
+) -> Vec<Text> {
     let mut refusals = Vec::new();
     let mut digests = 0_usize;
     for (number, held) in own {
@@ -254,7 +261,9 @@ fn recorded(label: &Text, row: &Row, found: &Definitions, own: &[(usize, &Object
         }
         if let Some(Value::String(digest)) = held.get("digest") {
             digests += 1;
-            if *digest != current.as_str() {
+            if let Some(current) = current
+                && *digest != current.as_str()
+            {
                 refusals.push(text!(
                     label,
                     ": the definition of ",
@@ -268,7 +277,9 @@ fn recorded(label: &Text, row: &Row, found: &Definitions, own: &[(usize, &Object
             }
         }
     }
-    if digests == 0 {
+    if let Some(current) = current
+        && digests == 0
+    {
         refusals.push(text!(
             label,
             ": no anchor on ",

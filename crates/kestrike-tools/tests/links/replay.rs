@@ -581,6 +581,27 @@ fn the_readers_and_the_tool_give_the_frozen_judge_s_results_on_every_recorded_ro
     );
 }
 
+/// A recorded row that lists no anchor leaves `CAbandon` its anchor on the model alone, and the tool gives
+/// its refusal of that row.
+#[test]
+fn a_row_that_lists_no_anchor_reaches_the_tool() {
+    let mut row = list(&FILES, "rows")[0].clone();
+    object(&mut row).insert("anchors", Value::Array(Vec::new()));
+    let tree = planted(&row, "no-anchor").expect("the row's tree is made");
+    let expected = pairs([
+        ("stdout", string("")),
+        (
+            "stderr",
+            string(
+                "model-links: tla/Lifecycle.tla action CAbandon: the row holds neither of an anchor and \
+                 an abstraction text\n",
+            ),
+        ),
+        ("exit", count(2)),
+    ]);
+    assert_eq!(ran(&tree), expected);
+}
+
 /// The rewrite keeps the file's length and inode, so on a coarse clock the digest alone separates
 /// the first and third listings of that file when their timestamps match.
 #[test]
