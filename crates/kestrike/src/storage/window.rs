@@ -42,8 +42,6 @@ enum Phase {
     Idle,
     Pass,
     Commit,
-    /// The removal refused the victim named last, and the next step decides again over the same span.
-    Refused,
     Wait,
     Rest,
 }
@@ -117,10 +115,6 @@ pub(super) struct Window {
     payload: u64,
     victims: u128,
     chosen: u128,
-    /// The index of the holder named last.
-    named: u32,
-    /// The holders whose commit ended Replacing in this span. Each keeps its units, so no position covers them.
-    aside: u128,
     tried: u32,
     rotor: u64,
     turn: u32,
@@ -133,8 +127,6 @@ pub(super) struct Window {
     yielding: bool,
     begun: bool,
     barren: u64,
-    /// `barren` ahead of the position chosen last.
-    passed: u64,
     goes: bool,
     names: bool,
     pub(super) ahead: Ahead,
@@ -159,8 +151,6 @@ impl Window {
             payload: 0,
             victims: 0,
             chosen: 0,
-            named: 0,
-            aside: 0,
             tried: 0,
             rotor: 0,
             turn: 0,
@@ -173,7 +163,6 @@ impl Window {
             yielding: false,
             begun: false,
             barren: 0,
-            passed: 0,
             goes: false,
             names: false,
             ahead: Ahead::none(),
@@ -185,7 +174,7 @@ impl Window {
     }
 
     pub(super) fn chosen(&self) -> bool {
-        matches!(self.phase, Phase::Commit | Phase::Refused | Phase::Wait)
+        matches!(self.phase, Phase::Commit | Phase::Wait)
     }
 
     pub(super) fn names_runs(&mut self, names: bool) {
@@ -210,7 +199,7 @@ impl Window {
     }
 
     pub(super) fn leave(&mut self) {
-        if matches!(self.phase, Phase::Commit | Phase::Refused) {
+        if self.phase == Phase::Commit {
             self.end();
         }
     }
@@ -219,20 +208,6 @@ impl Window {
         self.victims = 0;
         self.chosen = 0;
         self.rest();
-    }
-
-    /// Sets the holder named last aside: its commit ended Replacing, so it stays, and the next step decides again over
-    /// the same span as if its units were fixed. What the window evicted for the refused position can be lost for that
-    /// run. The counts that bring the window to its rest stand as they stood ahead of the position, so a span whose
-    /// positions are all refused counts as a span with no position.
-    pub(super) fn set_aside(&mut self) {
-        self.aside |= 1 << self.named;
-        self.begun = false;
-        if self.goes {
-            self.rotor = self.start + u64::from(self.units);
-            self.barren = self.passed;
-        }
-        self.phase = Phase::Refused;
     }
 }
 
@@ -254,7 +229,6 @@ impl Window {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.begun = false;
-        self.aside = 0;
         self.class = [UNNAMED; SPAN];
         (self.count, self.cursor, self.listed) = (0, 0, 0);
         self.phase = Phase::Pass;
@@ -526,7 +500,6 @@ impl Window {
             }
         }
         self.spared |= spared;
-        evictable &= !self.aside;
         let (ahead, wide) = (self.goes, self.units as usize);
         let found = Found {
             free,
@@ -540,10 +513,10 @@ impl Window {
             self.pass_over(tables, records.len());
             return;
         };
-        (self.chosen, self.victims) = (holders, holders & evictable);
+        (self.chosen, self.victims, self.tried) = (holders, holders & evictable, 0);
         if ahead {
             self.rotor = self.start + (cost.3 + wide) as u64;
-            (self.passed, self.barren) = (self.barren, 0);
+            self.barren = 0;
         }
         self.phase = if self.victims == 0 {
             Phase::Wait
@@ -641,7 +614,7 @@ impl Window {
                     if room.is_none_or(|room| u64::from(units) > room) {
                         return Some((Stepped::Allowance, None));
                     }
-                    (self.begun, self.named) = (true, index);
+                    self.begun = true;
                     let victim = Victim::read(live, slot, holder.incarnation);
                     return Some((Stepped::Named, Some((victim, units))));
                 }
@@ -698,7 +671,6 @@ impl Window {
                         return (stepped, scanned, named);
                     }
                 }
-                Phase::Refused => self.decide(tables, live, held),
                 Phase::Wait => {
                     let tail = live.suffix_tail.load(Ordering::Acquire);
                     if (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0 {
