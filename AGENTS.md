@@ -93,6 +93,8 @@ Difficulty, cost and time are never grounds. If it is disputed whether a require
 
 A frozen line, test, bar or definition changes on one road: both forms whole, the evidence with its command, and what is lost, in the decision record, signed by two reviewers of two other model families and by a frozen path's judges. The old form stays in sight as superseded; what rested on it is open again. Until it lands, the old line binds.
 
+Of the order's "strongest version that can be kept": The gate is judged on that version only from the landed change on that names the gate, the exact cases, the proof and the reviewers who agreed. Until then, and for every other case and gate, the promise binds as it is written. That change takes this road, which comes on top of each older approval and takes the place of none; [the guide](docs/agents/ci.md#approvals-for-a-protected-text) names each.
+
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
