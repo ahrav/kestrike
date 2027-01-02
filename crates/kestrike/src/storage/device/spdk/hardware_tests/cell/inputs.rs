@@ -26,6 +26,14 @@ shape passes the checks a record passes: a workload whose rates.concurrency is a
 operations is refused at the input check, with both counts, and so is a population whose attach passes the
 kind's attach budget, at the input check or, on the plan sized from the tape, behind the bind with exit 1.
 Such a run takes a smaller count or population, or names a record.
+For a workload of the kind ebs that names no record, the input check reads the plan sized from the tape as
+well, and a shape whose attach passes the budget there is refused at the input check, with exit 2, and not
+behind the bind. The input check has the pinned tools print the tape of the run's seed as the run has them
+print it behind the bind, with their output held in memory, and sizes the plan from it; its refusal states the
+charge at the sized plan, the charge at the population and the bytes the check admits. Where the tools print no
+tape that stands, the input check reads the population alone and the run meets the tape's refusal behind the
+bind. For that kind the shape of a volume of no stated rate is laid with a receive buffer for each fill in
+flight and one more where the host's plan states fewer: the attach asks that many.
 A run for a row that an earlier seal holds names KESTRIKE_CELL_CLOCK=scripted and its shape record. Where such
 a row ran with no record, it ran with the harness's bounds: a command table of 8
 over a requested SPDK queue depth of 10, 4 read commands, 1 metadata command, 2 reservation commands, a read-ahead
@@ -193,7 +201,9 @@ Where the shape has a warm guard the input check charges the warm attach of the 
 clean stop whose checkpoint holds one unit and one more for each 41 keys of the plan, rounded up, the units a
 clean stop writes for that many objects of one extent each. The check runs once more behind the bind, on the
 plan sized for the tape, whose keys hold the tape's new keys, and a refusal there ends the run ahead of its
-first open with exit 1 and its cut. The clean stop charges the checkpoint it wrote, by the function the input
+first open with exit 1 and its cut. For a workload of the kind ebs that names no record the input check has
+read that plan already, from the tape that the tools print there, and refuses such a shape with exit 2.
+The clean stop charges the checkpoint it wrote, by the function the input
 check charges with, ahead of the restart, against that attach
 budget, before the stop writes or publishes anything: a shape that fails there cuts the run at that stop
 with `warm-envelope` and the refusal named, ahead of the restart's first reading, and emits no MEASURE line.
