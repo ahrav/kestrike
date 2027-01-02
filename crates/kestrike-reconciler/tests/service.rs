@@ -1780,23 +1780,21 @@ mod format_set {
     }
 
     /// `format-set` takes no argument: with a configuration named behind it the command line is refused with
-    /// exit 2, the refusal and the usage on standard error and no set, and the named file is not read, so the
-    /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
-    /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
-    /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
-    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
-    /// would print one.
+    /// exit 2, the refusal and the usage on standard error and no set. The case names a file that does not
+    /// exist and holds the run to that refusal, byte for byte, on the standard error as the program wrote
+    /// it; it does not observe which files the program opens. The same run under a hard core limit of zero
+    /// writes the same bytes: the refusal stands ahead of the one command that says such a limit stays, so a
+    /// line on the core limit ahead of the refusal fails the case. A word behind `format-set` other than
+    /// `--version` and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on
+    /// a device that takes no byte and at the process's file size limit, where no signal ends the run. The
+    /// word `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its
+    /// set would print one.
     #[test]
     fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
         format_set_refusal::ends_2_where_standard_error_takes_no_byte(
             env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
         );
-        let output = command("format-set", Path::new("/nonexistent/config.json"));
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert_eq!(
-            stderr(&output),
-            "kestrike-reconciler: `format-set` takes no argument\n\
+        let refusal = "kestrike-reconciler: `format-set` takes no argument\n\
              usage: kestrike-reconciler init --config <file>\n       \
              kestrike-reconciler run --config <file>\n       \
              kestrike-reconciler verdict --config <file>\n       \
@@ -1809,8 +1807,25 @@ mod format_set {
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
              kestrike-reconciler report --config <file> <report file>\n       \
-             kestrike-reconciler running-file [--kept <file>]...\n"
-        );
+             kestrike-reconciler running-file [--kept <file>]...\n";
+        let output = command("format-set", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(stderr(&output), refusal);
+        let mut at_zero = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+        at_zero.args(["format-set", "--config", "/nonexistent/config.json"]);
+        core_limit_child(&mut at_zero, 0, 0);
+        for output in [output, at_zero.output().unwrap()] {
+            assert_eq!(
+                (
+                    output.status.code(),
+                    output.stdout.as_slice(),
+                    raw_stderr(&output)
+                ),
+                (Some(2), &b""[..], refusal.to_owned()),
+                "the refusal as the program wrote it, with no line ahead of it"
+            );
+        }
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
         assert!(unknown.stdout.is_empty());
