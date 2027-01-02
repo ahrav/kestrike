@@ -149,7 +149,9 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     });
     let mut roomy = config();
     roomy.entries = 8;
+    // The runtime stands in a `ManuallyDrop` from its start to its handoff: a call of this thread that failed between the two would unwind through a plain runtime, whose drop parks this thread behind the port's refused stop.
     let runtime = (scene.start(roomy, None, plant)).expect("the start needs no owner");
+    let runtime = ManuallyDrop::new(runtime);
     let handle = runtime.handle();
     let _ = held.0.handle.set(handle.clone());
     let (unread, read) = (get(&handle, KEY), get(&handle, KEY));
@@ -161,7 +163,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"body"));
     let put = lent.put(KEY, 1, 0, 4, 1_000, 0, deadline_us);
-    // The two gets and the put are kept as the table answered them and asserted behind the stop's start. A stall of the host ahead of one of them passes the requests' deadline, the table then refuses it, and an assertion that failed here would drop the runtime on this thread.
+    // The two gets and the put are kept as the table answered them and asserted behind the stop's start. A stall of the host ahead of one of them passes the requests' deadline, and the table then refuses it.
     let submitted = [queued(), queued(), put];
     let tickets = submitted.iter().flatten().map(|taken| taken.ticket);
     let tickets: Vec<_> = tickets.collect();
@@ -170,7 +172,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         ended_as
     });
     let ended_as: Vec<_> = ended_as.collect();
-    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: this thread still owns the runtime, and a failed assertion here would drop it into the port's unproven stop, where the drop holds this thread. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline.
+    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: what it found is asserted behind the stop's start. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline.
     let began = Instant::now();
     let parked = loop {
         if tickets
@@ -187,7 +189,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     // The loan stands in a `ManuallyDrop` until the stop has returned: its drop takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
     let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     assert!(lent.write(b"body"));
-    let stopped = stopping(runtime);
+    let stopped = stopping(ManuallyDrop::into_inner(runtime));
     let refused = submitted.map(|taken| taken.err().map(|refused| refused.cause));
     assert_eq!(
         refused, [None; 3],
@@ -299,7 +301,8 @@ fn the_pin_stands_behind_a_containment() {
             allow_no_iommu: true,
         };
         let runtime = scene.start(admitting, None, None);
-        let runtime = runtime.expect("the start needs no owner");
+        // The runtime stands in a `ManuallyDrop` from its start to its handoff: a premise that failed between the two would unwind through a plain runtime, whose drop parks this thread behind the port's refused stop.
+        let runtime = ManuallyDrop::new(runtime.expect("the start needs no owner"));
         let pinned = made.journal.events();
         let pins = pinned
             .iter()
@@ -310,7 +313,7 @@ fn the_pin_stands_behind_a_containment() {
         );
         let given_back = |event: &Event| matches!(event, Event::Unpin(..) | Event::End);
         assert!(!pinned.iter().any(given_back), "premise: {pinned:?}");
-        let stopped = stopping(runtime);
+        let stopped = stopping(ManuallyDrop::into_inner(runtime));
         assert_eq!(held.0.asked(), [None], "the port asked the supervisor once");
         let report = stopped.recv_timeout(PROMPT);
         assert_eq!(

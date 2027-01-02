@@ -832,7 +832,7 @@ pub(super) fn handed<G: Send + 'static, T: Send + 'static>(
     thread::spawn(move || then(ManuallyDrop::into_inner(given)))
 }
 
-/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes. The asking thread gives up at the same bound, and lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
+/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes: that wait is the bound. The asking thread reads its own time between two lends alone, so it ends at that bound where each lend returns, and a lend that waits for a held lock keeps it for the life of the test program. It lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
 pub(super) fn admission_closed(handle: &Handle, unmet: &str) {
     let (tell, told) = mpsc::channel();
     let asking = handle.clone();
