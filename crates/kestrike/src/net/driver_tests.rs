@@ -218,14 +218,25 @@ fn plant(plant: Plant) -> Planted {
 
 /// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.
 fn rows_kept<'m, D: Datagrams<'m>>(driver: &mut Driver<'m, D>, kept: &mut Vec<PeerRow>) -> bool {
-    let changed = driver.peers_changed();
-    let rows: Vec<PeerRow> = driver.peers().collect();
+    rows_held(driver.peers_changed(), driver.peers().collect(), kept)
+}
+
+/// [`rows_kept`] behind its two reads of the driver: `changed` is the word as the read took it and `rows` are the rows as read behind it.
+fn rows_held(changed: bool, rows: Vec<PeerRow>, kept: &mut Vec<PeerRow>) -> bool {
     assert!(
         changed || rows == *kept,
         "a row changed under a word that read false: {kept:?} became {rows:?}"
     );
     *kept = rows;
     changed
+}
+
+/// Runs `call` and adds the heap allocations this thread made inside it to `allocated`.
+fn counting<R>(allocated: &mut usize, call: impl FnOnce() -> R) -> R {
+    let before = crate::instrument::allocations();
+    let result = call();
+    *allocated += crate::instrument::allocations() - before;
+    result
 }
 
 /// A second client of the owner on a link of its own, the owner's peer 1 under a session of its own. A case begins an upload through it and leaves the upload unfinished, which holds a fill of the upload's key open at the owner while the driver asks for that key.
@@ -279,7 +290,7 @@ struct Scene<'s, 'm> {
     /// The time of each round whose driver turn left in the link's queue toward the owner a HELLO whose bootstrap sequence stands above that of the last one listed, and that last sequence, by which a HELLO that waits at a silent owner's address counts once. Two HELLOs are not listed: one that a link rule or a link fault dropped at its send, which the link took and never queued, and one sent again under a sequence already listed. The list is no count of sends, which a tap on the link's chain alone sees.
     hellos: Vec<u64>,
     last_hello: u64,
-    /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
+    /// Heap allocations on this thread inside each call of the driver that a method of the scene makes, its reads of the driver among them; the link keeps its own out of the count.
     allocated: usize,
     /// The most source slots a device reference held behind a turn of the driver, read while the datagrams that turn sent stand on the link, ahead of the owner's receive.
     in_flight: usize,
@@ -879,11 +890,14 @@ impl<'m> Scene<'_, 'm> {
             if *lost {
                 net.borrow_mut().clear(0);
             }
-            let before = crate::instrument::allocations();
-            next = driver.turn(now);
-            *allocated += crate::instrument::allocations() - before;
-            rows_kept(driver, rows);
-            let lent = driver.client().sources().iter();
+            next = counting(allocated, || driver.turn(now));
+            // The rows are read into room that the scene made outside the count, so the count holds what the driver's reads allocate and nothing of the scene's own list.
+            let (changed, count) =
+                counting(allocated, || (driver.peers_changed(), driver.peers().len()));
+            let mut read = Vec::with_capacity(count);
+            counting(allocated, || read.extend(driver.peers()));
+            rows_held(changed, read, rows);
+            let lent = counting(allocated, || driver.client()).sources().iter();
             *in_flight = (*in_flight).max(lent.filter(|slot| slot.device_held()).count());
             // Every datagram the link queued toward the owner is in flight here at least once, since the owner receives after the driver's turn. One that a link rule or a link fault dropped at its send was taken, never queued, and is recorded nowhere below.
             net.borrow_mut().retain(1, |bytes| {
@@ -950,7 +964,7 @@ impl<'m> Scene<'_, 'm> {
     /// Rounds until the driver's session generation is `generation`.
     fn open(&mut self, generation: u64) {
         for _ in 0..5_000 {
-            if self.driver.session_generation(0) == generation {
+            if self.counted(|driver| driver.session_generation(0)) == generation {
                 return;
             }
             self.round();
@@ -1029,21 +1043,24 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.cancel(id))
     }
 
-    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene.
+    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene, and the drain's own reads of the driver are counted with them.
     fn drain(&mut self) {
         for _ in 0..2_000 {
-            if self.driver.counters().entries_in_use == 0 {
+            if self.counted(|driver| driver.counters()).entries_in_use == 0 {
                 break;
             }
             self.round();
         }
-        let (census, _) = self.driver.client().admission_state();
+        let (entries, filed) =
+            self.counted(|driver| (driver.counters().entries_in_use, driver.gets_filed()));
+        let client = counting(&mut self.allocated, || self.driver.client());
+        let (census, _) = client.admission_state();
         assert_eq!(
             (
-                self.driver.counters().entries_in_use,
+                entries,
                 census.active + census.draining,
-                self.driver.gets_filed(),
-                self.driver.client().reserved(),
+                filed,
+                client.reserved(),
                 self.receive.report().data + self.receive.report().control,
             ),
             (0, 0, 0, 0, 0),
@@ -1054,10 +1071,7 @@ impl<'m> Scene<'_, 'm> {
 
     /// Counts the allocations of `call` on the driver toward the scene's total.
     fn counted<R>(&mut self, call: impl FnOnce(&mut Driver<'m, LinkEnd<'m>>) -> R) -> R {
-        let before = crate::instrument::allocations();
-        let result = call(&mut self.driver);
-        self.allocated += crate::instrument::allocations() - before;
-        result
+        counting(&mut self.allocated, || call(&mut self.driver))
     }
 
     /// Ends the owner as a process that stops: it closes, which ends its sessions and its sends, drains in rounds the driver takes its turns in, and shuts down. No owner stands at the address until [`launch`](Self::launch), and what the driver sends there vanishes.

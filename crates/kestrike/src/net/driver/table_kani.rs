@@ -6,9 +6,9 @@
 //!
 //! Each proof covers one symbolic call from its own starting state.
 //!
-//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. The model counts the starts and holds each start to the next number of that count, from 1. A report carries its entry's generation and any dispatch number, and the model expects it to apply under the number of the entry's last start alone: a publication under another number comes back whole and then goes under its start's own. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
+//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. The model counts the starts and holds each start to the next number of that count, from 1. A report carries its entry's generation and any dispatch number, and the model expects it to apply under the number of the entry's last start alone: a publication under another number comes back whole and then goes under its start's own. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry and holds each step: the lend, the first submit and the cancellation succeed at every initial generation, and at the last one, and there alone, the second submit is refused `Busy`. `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
 //!
-//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. The harness calls none of `Table::unlend`, `Table::release`, `Table::unstarted` and `Table::contain`, and calls `Table::closed_by` and `Table::put` only as the table's own calls run them, `closed_by` inside its lend and its put and `put` inside its submit, on the loan that submit made: no caller holds a lent buffer or a taken terminal ahead of a proof's one call, and no start of a proof goes back. No path of the two one-call proofs has a `Busy` refusal or a late result either. The walk alone holds those six: an unlend, a put through a caller's loan, a release, a start that goes back, a `Busy` refusal and a late result. Beside those, no path of the two one-call proofs reaches a cancel of a live request, a turn's notice of a cancel, a turn that finds a queued request at its deadline, a retirement that applies or a stop that ends a request, so the model's writes behind those five are checked by neither proof; the walk holds them as well. A proof starts one request at most, so the model's count holds the first start's number alone: that a later start bears a higher one is the walk's. `Table::contain` is called by neither the two proofs nor the walk, and neither calls `Table::closed_by` directly: the cases of `net::driver::table_tests` hold what a containment ends and refuses and read `closed_by` itself, and the walk holds the cause a closed table refuses with. The harness calls none of the rekey's four methods either, `Table::ask_rekey`, `Table::rekey_answer`, `Table::decide_rekey` and `Table::rekey_awaited`, so no proof asks a rekey: `net::driver::table_rekey_tests` walks every sequence of six calls with a rekey among them and holds the rekey's place among the queued requests.
+//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. The harness calls none of `Table::unlend`, `Table::release`, `Table::unstarted` and `Table::contain`, and calls `Table::closed_by` and `Table::put` only as the table's own calls run them, `closed_by` inside its lend and its put and `put` inside its submit, on the loan that submit made: no caller holds a lent buffer or a taken terminal ahead of a proof's one call, and no start of a proof goes back. No path of the two one-call proofs has a `Busy` refusal or a late result either. The walk alone holds those six: an unlend, a put through a caller's loan, a release, a start that goes back, a `Busy` refusal and a late result; of them the proof of the reused entry reaches one, the `Busy` refusal of its second submit at the last generation, and reads no count behind it. Beside those, no path of the two one-call proofs reaches a cancel of a live request, a turn's notice of a cancel, a turn that finds a queued request at its deadline, a retirement that applies or a stop that ends a request, so the model's writes behind those five are checked by neither proof; the walk holds them as well. A proof starts one request at most, so the model's count holds the first start's number alone: that a later start bears a higher one is the walk's. `Table::contain` is called by neither the two proofs nor the walk, and neither calls `Table::closed_by` directly: the cases of `net::driver::table_tests` hold what a containment ends and refuses and read `closed_by` itself, and the walk holds the cause a closed table refuses with. The harness calls none of the rekey's four methods either, `Table::ask_rekey`, `Table::rekey_answer`, `Table::decide_rekey` and `Table::rekey_awaited`, so no proof asks a rekey: `net::driver::table_rekey_tests` walks every sequence of six calls with a rekey among them and holds the rekey's place among the queued requests.
 
 #[cfg(kani)]
 mod verification {
@@ -614,25 +614,38 @@ mod verification {
         Some((stale, reuse, table.take(stale, DEADLINE_US)))
     }
 
-    /// On the table as it stands, the first ticket of a reused entry reads `Gone` at any initial generation, and the second ticket names a higher generation. The table refuses the calls at the last generation alone, where the first ticket retires its entry.
+    /// The reused entry by the table's own calls, each step held: at every initial generation the table lends one entry, takes a first request into the other and cancels it while it is queued. Below the last generation a second request then takes the first one's entry at a higher generation, and the first ticket's take at the deadline reads `Gone`. At the last generation, and there alone, the first ticket retired its entry, so the second submit finds no free entry and is refused `Busy`.
     #[kani::proof]
     #[kani::unwind(3)]
     fn a_stale_ticket_of_a_reused_entry_reads_gone() {
         let generation = kani::any();
-        let table = Table::starting_at(ENTRIES as u32, LIMITS, generation);
-        let Some((stale, reuse, read)) = stale_take(table) else {
-            assert_eq!(
-                generation,
-                u64::MAX,
-                "the table refused a reuse below the last generation"
-            );
-            return;
+        let mut table = Table::starting_at(ENTRIES as u32, LIMITS, generation);
+        let other = table.lend(EARLY_US);
+        assert!(other.is_ok(), "the table refused the lend");
+        let Ok(stale) = table.submit(KEY, Request::Get, STALE_MARKER, DEADLINE_US, EARLY_US) else {
+            panic!("the table refused the first submit");
         };
         assert_eq!(stale.generation, generation);
+        assert!(
+            table.cancel(stale),
+            "the table refused the cancellation of a queued request"
+        );
+        let later = STALE_MARKER + 1;
+        let second = table.submit(KEY, Request::Get, later, DEADLINE_US, EARLY_US);
+        if generation == u64::MAX {
+            assert!(
+                matches!(second, Err(Refusal::Busy)),
+                "the table took a second request behind a ticket of the last generation"
+            );
+            return;
+        }
+        let Ok(reuse) = second else {
+            panic!("the table refused a reuse below the last generation");
+        };
         assert_eq!(reuse.entry, stale.entry);
         assert!(reuse.generation > stale.generation);
         assert!(
-            matches!(read, Taken::Gone),
+            matches!(table.take(stale, DEADLINE_US), Taken::Gone),
             "a stale ticket read its entry's later request"
         );
         kani::cover!(
