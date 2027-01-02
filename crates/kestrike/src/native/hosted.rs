@@ -79,6 +79,7 @@
 //!   The arena's stage maps the validated configuration's backing and populates every page of it, in pages of the words' size, so the first count less the arena count is the backing pages for that size and nothing for every other size; the end record holds the size as `page` and the pages as `backing`.
 //!   One count stands between the view's drop and the arena's release: it shows the pages still out with every release step run but the arena's unmap, so a deficit that `check` reports behind the exit can be told to the arena's unmap, or to the stages ahead of it together: that reading less the second count, where the start asked for one, is what the release steps ahead of the unmap returned, and the third count less that reading is what came back from the unmap on.
 //!   That reading is one observation and no bound: no status, no verdict and no `check` reads it, an unread or unasked reading changes none, and the rule still cannot tell a page the environment keeps from another stage's page within that share.
+//!   It asks the host for no memory: each count keeps the count file of each page size open beside its numbers, and this reading reads each kept file again from its start into a buffer on the stack. It reads `unread` where the count ahead of it read none or a read of a kept file fails.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
 //!   After process exit, `check` compares the host's count with the first count.
@@ -458,7 +459,7 @@ use std::net::Ipv4Addr;
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileExt, FileTypeExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1212,27 +1213,67 @@ pub(crate) type Free = BTreeMap<u64, u64>;
 /// [`COUNT_BYTES`] allows 20 decimal digits for a `u64` count plus one line feed.
 const COUNT_BYTES: u64 = 21;
 
+/// What a count of the pools keeps for a count that reads them again: the count file of each page size, held open, and the count itself, whose numbers the later count writes over.
+struct Pools {
+    files: Vec<(u64, File)>,
+    free: Free,
+}
+
+impl Pools {
+    /// The count again, with no memory asked of the host: each kept count file is read from its start into a buffer on the stack, and its number stands in the place the earlier count took for it. `None` where a read fails or a file's text is no count.
+    fn again(mut self) -> Option<Free> {
+        for (size, count) in &self.files {
+            *self.free.get_mut(size)? = reread(count)?;
+        }
+        Some(self.free)
+    }
+}
+
+/// The count `file` holds, read from its start into a buffer on the stack: `None` where a read fails, where the file holds more than [`COUNT_BYTES`] bytes and where its text is no count.
+fn reread(file: &File) -> Option<u64> {
+    // One byte beyond the bound tells a count that fits from a longer file.
+    let mut bytes = [0; COUNT_BYTES as usize + 1];
+    let mut held = 0;
+    while held < bytes.len() {
+        match file.read_at(&mut bytes[held..], u64::try_from(held).ok()?) {
+            Ok(0) => break,
+            Ok(read) => held += read,
+            Err(interrupted) if interrupted.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let text = bytes.get(..held).filter(|_| held < bytes.len())?;
+    number(std::str::from_utf8(text).ok()?.trim())
+}
+
 /// `root` names the kernel's hugepage pool directory.
-/// `free_hugepages` returns `None` unless `root` opens as a directory on sysfs and every entry is a pool directory `hugepages-<size>kB` whose count file `free_hugepages` parses as a count.
-/// `free_hugepages` returns `None` if any count file exceeds [`COUNT_BYTES`].
+/// `pools` returns `None` unless `root` opens as a directory on sysfs and every entry is a pool directory `hugepages-<size>kB` whose count file `free_hugepages` parses as a count.
+/// `pools` returns `None` if any count file exceeds [`COUNT_BYTES`].
 /// It returns `None` as well where a pool or a count is a symbolic link, and where one stands on another mount than the directory above it or the two mounts cannot be compared, as on a kernel that reports no mount ID.
-/// A directory that holds no entry has no mount to compare and gives an empty map.
-pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
+/// A directory that holds no entry has no mount to compare and gives an empty count.
+fn pools(root: &Path) -> Option<Pools> {
     let pools = HeldDirectory::open(root).ok()?;
     if pools.file_system_type().ok()? != libc::SYSFS_MAGIC {
         return None;
     }
-    let mut free = Free::new();
+    let (mut files, mut free) = (Vec::new(), Free::new());
     for name in pools.names().ok()? {
         let size = name.to_str()?.strip_prefix("hugepages-")?;
         let size = number(size.strip_suffix("kB")?)?;
         let pool = pools.placed(&name).ok()?;
         let pool = HeldDirectory::duplicate(pool.as_fd()).ok()?;
         let count = pool.regular_placed(OsStr::new("free_hugepages"), false);
-        let count = Host::bounded(count.ok()?, COUNT_BYTES)?;
-        free.insert(size, number(count.trim())?);
+        let count = count.ok()?;
+        let pages = Host::bounded(&count, COUNT_BYTES)?;
+        free.insert(size, number(pages.trim())?);
+        files.push((size, count));
     }
-    Some(free)
+    Some(Pools { files, free })
+}
+
+/// The free hugepages of each page size under `root`, the kernel's hugepage pool directory, as [`pools`] reads them, with nothing kept.
+pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
+    pools(root).map(|pools| pools.free)
 }
 
 fn above(count: &Free, bound: &Free) -> bool {
@@ -1819,12 +1860,48 @@ impl End {
 /// share. COUNTS says which thread reads which count: the starter is
 /// inside the start's call or the stop's whenever the polling thread
 /// reads, so the reads stand in one order.
-pub(crate) type Counts = Arc<Mutex<dyn FnMut() -> Option<Free> + Send>>;
+pub(crate) type Counts = Arc<Mutex<dyn Reads>>;
 
-/// The program's reader of the kernel's pools under `root`, for a start's two threads: each count reads them as [`free_hugepages`] does.
+/// What a start's reader of the host's free hugepages reads.
+pub(crate) trait Reads: Send {
+    /// One count; `None` where the pools do not read.
+    fn count(&mut self) -> Option<Free>;
+
+    /// The count ahead of the arena's release. A hosted start whose initialization failed makes it between that failure and its hold, where a refused allocation would end the process, so the program's reader asks the host for no memory here ([`Kernel`]); a reader that keeps nothing counts as it does elsewhere.
+    fn again(&mut self) -> Option<Free> {
+        self.count()
+    }
+}
+
+impl<R: FnMut() -> Option<Free> + Send> Reads for R {
+    fn count(&mut self) -> Option<Free> {
+        self()
+    }
+}
+
+/// The program's reader: the kernel's pools under `root`. Each count lists the pools and keeps what it opened, in the place of what the count ahead of it kept, and the count ahead of the arena's release reads the kept files again ([`Pools::again`]). That count spends what was kept, and reads as unread where the count ahead of it read none.
+struct Kernel {
+    root: PathBuf,
+    kept: Option<Pools>,
+}
+
+impl Reads for Kernel {
+    fn count(&mut self) -> Option<Free> {
+        self.kept = pools(&self.root);
+        self.kept.as_ref().map(|kept| kept.free.clone())
+    }
+
+    fn again(&mut self) -> Option<Free> {
+        self.kept.take()?.again()
+    }
+}
+
+/// The program's reader of the kernel's pools under `root` ([`Kernel`]), for a start's two threads.
 pub(crate) fn kernel_counts(root: &Path) -> Counts {
-    let root = root.to_owned();
-    Arc::new(Mutex::new(move || free_hugepages(&root)))
+    Arc::new(Mutex::new(Kernel {
+        root: root.to_owned(),
+        kept: None,
+    }))
 }
 
 /// A value the start's two threads share, as it stands. A thread that
@@ -1835,7 +1912,7 @@ fn shared<T: ?Sized>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One read of `counts`.
 fn count(counts: &Counts) -> Option<Free> {
-    (shared(counts))()
+    shared(counts).count()
 }
 
 /// What a start's polling thread saw and left for its starter.
@@ -1899,9 +1976,9 @@ impl Observer for Probe {
         second_count(&self.seen, &self.counts);
     }
 
-    /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
+    /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line. The read asks the host for no memory ([`Reads::again`]).
     fn ahead_of_arena_release(&mut self, view: bool) {
-        let read = count(&self.counts);
+        let read = shared(&self.counts).again();
         shared(&self.seen).view = Some((view, read));
     }
 

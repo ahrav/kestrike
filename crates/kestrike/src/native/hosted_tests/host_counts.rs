@@ -3,7 +3,7 @@
 use std::os::fd::BorrowedFd;
 use std::os::unix::fs::symlink;
 
-use super::super::hosted::{Free, free_hugepages};
+use super::super::hosted::{Free, Reads, free_hugepages, kernel_counts};
 use super::*;
 use crate::bind::local_fs::Magic;
 use crate::bind::{PINNED, STAND_IN_TYPE, UNREAD, UNREPORTED};
@@ -111,4 +111,44 @@ fn a_pool_and_its_count_are_each_held_to_the_mount_of_the_directory_above() {
     );
     assert_eq!((count, armed), ((None, None), false), "the count's is");
     assert_eq!(control, Some(Free::from([(2048, 12)])));
+}
+
+/// The program's count ahead of the arena's release reads again the count file of each page size that the count ahead of it kept open: it gives what those files hold at that moment, for the page sizes of that earlier count, and spends what was kept. It reads nothing where no count stands ahead of it, where it was made once already, where a kept file holds no count or more than 21 bytes by then, and where the count ahead of it read nothing.
+///
+/// The case rejects a later count that gives the earlier count's numbers, one that lists the directory again and so names a page size the earlier count did not hold, and one that reads from what an earlier count kept behind a count that read nothing.
+#[test]
+fn the_count_ahead_of_the_arena_s_release_reads_each_kept_count_file_again() {
+    let root = pools("count-again", "12\n");
+    let small = root.join("hugepages-2048kB/free_hugepages");
+    let large = root.join("hugepages-1048576kB");
+    std::fs::create_dir(&large).unwrap();
+    std::fs::write(large.join("free_hugepages"), "3\n").unwrap();
+    STAND_IN_TYPE.set(Some(sysfs));
+    let counts = kernel_counts(&root);
+    let listed = || counts.lock().unwrap().count();
+    let again = || counts.lock().unwrap().again();
+    assert_eq!(again(), None, "no count stands ahead");
+    assert_eq!(listed(), Some(Free::from([(2048, 12), (1_048_576, 3)])));
+    // The pools change behind the count: one count falls, and a third page size appears.
+    std::fs::write(&small, "7\n").unwrap();
+    std::fs::create_dir(root.join("hugepages-64kB")).unwrap();
+    std::fs::write(root.join("hugepages-64kB/free_hugepages"), "5\n").unwrap();
+    let kept = Free::from([(2048, 7), (1_048_576, 3)]);
+    assert_eq!(again(), Some(kept), "the kept files, read again");
+    assert_eq!(again(), None, "the count spent what was kept");
+    let three = Free::from([(64, 5), (2048, 7), (1_048_576, 3)]);
+    assert_eq!(listed(), Some(three.clone()), "a count lists the pools");
+    std::fs::write(&small, "many\n").unwrap();
+    assert_eq!(again(), None, "a kept file that holds no count");
+    std::fs::write(&small, "7\n").unwrap();
+    assert_eq!(listed(), Some(three.clone()), "the control: the pools read");
+    std::fs::write(&small, "18446744073709551615\n\n").unwrap();
+    assert_eq!(again(), None, "a kept file of 22 bytes");
+    std::fs::write(&small, "7\n").unwrap();
+    assert_eq!(listed(), Some(three), "the control: a count that keeps");
+    std::fs::create_dir(root.join("other")).unwrap();
+    assert_eq!(listed(), None, "an entry that is no pool");
+    assert_eq!(again(), None, "the count ahead read nothing");
+    STAND_IN_TYPE.set(None);
+    let _ = std::fs::remove_dir_all(&root);
 }
