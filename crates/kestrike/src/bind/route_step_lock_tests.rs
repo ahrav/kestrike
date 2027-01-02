@@ -126,16 +126,19 @@ const UNHELD: &str = "kestrike-bind-case-program-that-no-directory-holds";
 /// number of the file's device and the file's inode number.
 type FlockKey = (u32, u32, u64);
 
-/// The keys of the `flock` lines in `printed`, the text of a descriptor's `fdinfo`: of each such line the
-/// word that names the lock's file, read in its three parts. A lock line reads
-/// `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`, and the key is its word
-/// `<major>:<minor>:<inode>`, the third from the line's end: two numbers that the kernel prints in
-/// hexadecimal and one that it prints in decimal. A word of another form is no key, so a reader that took
-/// another word of the line, as the `0` behind the key, finds no key in a line that holds one.
+/// The keys of the exclusive `flock` lines in `printed`, the text of a descriptor's `fdinfo`: of each
+/// such line the word that names the lock's file, read in its three parts. The line of an exclusive
+/// `flock` reads `lock: <n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`, and the key is
+/// its word `<major>:<minor>:<inode>`, the third from the line's end: two numbers that the kernel prints
+/// in hexadecimal and one that it prints in decimal. A word of another form is no key, so a reader that
+/// took another word of the line, as the `0` behind the key, finds no key in a line that holds one. The
+/// line of a shared `flock` reads `READ` where this one reads `WRITE` and gives no key: the route-step
+/// lock is taken exclusively, so a shared lock on its file is not the guard's.
 fn flock_keys(printed: &str) -> Vec<FlockKey> {
     fn key(line: &str) -> Option<FlockKey> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if words.first() != Some(&"lock:") || words.get(2) != Some(&"FLOCK") {
+        let exclusive = words.get(2) == Some(&"FLOCK") && words.get(4) == Some(&"WRITE");
+        if words.first() != Some(&"lock:") || !exclusive {
             return None;
         }
         let mut parts = words.iter().rev().nth(2)?.split(':');
@@ -150,52 +153,98 @@ fn flock_keys(printed: &str) -> Vec<FlockKey> {
     printed.lines().filter_map(key).collect()
 }
 
-/// The key of the one `flock` that `held`, a descriptor of this process, lists in this process's own
-/// `fdinfo` of it ([`flock_keys`]). A case reads it ahead of a start and holds what a started program's
-/// descriptor lists to it ([`flocks_of`]), so both are the kernel's words for one file in one view: the
-/// numbers that a `stat` of the lock's entry gives need not be the ones the kernel prints there. The key
-/// says nothing of which file the descriptor holds; [`holds_the_entry`] asks that.
+/// The text of the `fdinfo` of `held`, a descriptor of the thread that asks. The thread reads it under
+/// `/proc/thread-self`, which the kernel resolves to the task that opens it: the table that is looked at
+/// is the one that `held` is a number of. A path under a process's number names whichever process has
+/// that number where this `/proc` was mounted.
+fn own_fdinfo(held: BorrowedFd<'_>) -> String {
+    fs::read_to_string(format!("/proc/thread-self/fdinfo/{}", held.as_raw_fd()))
+        .expect("premise: a thread reads the `fdinfo` of its own descriptor")
+}
+
+/// Whether the descriptor whose `fdinfo` reads `printed` carries the close-on-exec flag: the line
+/// `flags:` holds, in octal, the flags of the descriptor's open file and that flag of the descriptor
+/// itself. `None` where the text holds no such line that reads. A descriptor that a program holds
+/// behind its exec carries none, and the copy of it in the process that started the program can carry
+/// it: the two list the same locks, and this flag tells the lines of one from the lines of the other.
+fn closes_on_exec(printed: &str) -> Option<bool> {
+    let flags = (printed.lines()).find_map(|line| line.strip_prefix("flags:"))?;
+    let flags = libc::c_int::from_str_radix(flags.trim(), 8).ok()?;
+    Some(flags & libc::O_CLOEXEC != 0)
+}
+
+/// The key of the one exclusive `flock` that `held`, a descriptor of this thread, lists in the thread's
+/// own `fdinfo` of it ([`own_fdinfo`], [`flock_keys`]). A case reads it ahead of a start and holds what a
+/// started program's descriptor lists to it ([`flocks_of`]), so both are the kernel's words for one file
+/// in one view: the numbers that a `stat` of the lock's entry gives need not be the ones the kernel
+/// prints there. The key says nothing of which file the descriptor holds; [`holds_the_entry`] asks that.
+///
+/// # Panics
+///
+/// Where the descriptor lists another count of exclusive `flock` lines than one, and where it carries no
+/// close-on-exec flag ([`closes_on_exec`]): a case tells a started program's lines from the lines of
+/// this descriptor by that flag.
 fn own_flock_key(held: BorrowedFd<'_>) -> FlockKey {
-    let own = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()))
-        .expect("premise: this process reads the `fdinfo` of its own descriptor");
+    let own = own_fdinfo(held);
     let keys = flock_keys(&own);
     assert_eq!(
-        keys.len(),
-        1,
-        "premise: the guard's own descriptor lists one `flock`: {own:?}"
+        (keys.len(), closes_on_exec(&own)),
+        (1, Some(true)),
+        "premise: (the exclusive `flock` lines that the guard's own descriptor lists, whether that \
+         descriptor carries the close-on-exec flag): {own:?}"
     );
     keys[0]
 }
 
-/// How many `flock` lines of `printed`, the text of a started program's `fdinfo` of its descriptor, hold
-/// `key` ([`flock_keys`]).
+/// How many exclusive `flock` lines of `printed`, the text of a descriptor's `fdinfo`, hold `key`
+/// ([`flock_keys`]).
 fn flocks_of(printed: &str, key: FlockKey) -> usize {
     let listed = flock_keys(printed);
     listed.iter().filter(|found| **found == key).count()
 }
 
-/// The file at `held`, a descriptor of this process, as the kernel itself names it, in the three parts of
-/// a [`FlockKey`] and from no lock line. The device is the one that `/proc/self/mountinfo` lists, as two
-/// decimal numbers in its third field, for the mount that the descriptor's own `fdinfo` names by `mnt_id`:
-/// the device of that mount's file system, which is the one a lock line prints, where a `stat` can give
-/// another. The inode is the one that a `stat` of the descriptor gives. `None` where a look fails. A case
-/// holds the key it read from a lock line to this, so the order of the key's parts and the base of each
-/// are shown by the kernel's own words on a file that the case holds.
+/// What a case holds of `printed`, the lines that a started program printed of the `fdinfo` of its own
+/// descriptor: whether that descriptor carries the close-on-exec flag ([`closes_on_exec`]), and how many
+/// of its exclusive `flock` lines hold `key` ([`flocks_of`]). The lines of the program's own descriptor
+/// read `Some(false)` first: the program holds it behind its exec. The lines of the descriptor of that
+/// number in the process that started the program, which lists the same lock, read `Some(true)`
+/// ([`own_flock_key`]), so a program that printed those is told.
+fn held_by_the_program(printed: &str, key: FlockKey) -> (Option<bool>, usize) {
+    (closes_on_exec(printed), flocks_of(printed, key))
+}
+
+/// The file at `held`, a descriptor of this thread, as the kernel itself names it, in the three parts of
+/// a [`FlockKey`] and from no lock line. The device is the one that `/proc/thread-self/mountinfo` lists,
+/// as two decimal numbers in its third field, for the mount that the descriptor's own `fdinfo`
+/// ([`own_fdinfo`]) names by `mnt_id`: the device of that mount's file system, which is the one a lock
+/// line prints, where a `stat` can give another. The inode is the one that a `stat` of the descriptor
+/// gives. `None` where no row of the listing shows that mount: the thread's view then names no device
+/// for the file, and a case has nothing to hold a key's device to. A case holds the key it read from a
+/// lock line to this, so the order of the key's parts and the base of each are held to the kernel's own
+/// words on a file that the case holds, as far as the numbers of that file's device tell them apart.
+///
+/// # Panics
+///
+/// Where a look fails: the `fdinfo` names no mount, the listing of the mounts cannot be read, the row of
+/// the mount holds no device of two decimal numbers, or the descriptor's `stat` fails.
 fn file_as_the_kernel_names_it(held: BorrowedFd<'_>) -> Option<FlockKey> {
-    let own = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).ok()?;
-    let mount = own.lines().find_map(|line| line.strip_prefix("mnt_id:"))?;
-    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let device = mounts.lines().find_map(|line| {
-        let mut fields = line.split(' ');
-        (fields.next() == Some(mount.trim())).then(|| fields.nth(1))?
-    })?;
-    let (major, minor) = device.split_once(':')?;
-    let file = fs::File::from(held.try_clone_to_owned().ok()?);
-    Some((
-        major.parse().ok()?,
-        minor.parse().ok()?,
-        file.metadata().ok()?.ino(),
-    ))
+    let own = own_fdinfo(held);
+    let mount = (own.lines().find_map(|line| line.strip_prefix("mnt_id:")))
+        .expect("premise: the `fdinfo` of a descriptor names its mount");
+    let mounts = fs::read_to_string("/proc/thread-self/mountinfo")
+        .expect("premise: a thread reads the listing of its mounts");
+    let row = (mounts.lines()).find(|line| line.split(' ').next() == Some(mount.trim()))?;
+    let device = row.split(' ').nth(2).and_then(|device| {
+        let (major, minor) = device.split_once(':')?;
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    });
+    let (major, minor) =
+        device.unwrap_or_else(|| panic!("premise: a mount's row names its device: {row:?}"));
+    let inode = (held.try_clone_to_owned().map(fs::File::from))
+        .and_then(|file| file.metadata())
+        .expect("premise: a `stat` of the descriptor answers")
+        .ino();
+    Some((major, minor, inode))
 }
 
 /// Whether the file that `held`, a guard's descriptor, holds is the one that stands at `entry`, the name
@@ -973,6 +1022,64 @@ fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_
     });
 }
 
+/// The lines of a descriptor's `fdinfo` ahead of its lock lines, as the kernel prints them.
+const UNLOCKED: &str = "pos:\t0\nflags:\t0400002\nmnt_id:\t68\nino:\t9087316\n";
+/// The line of an exclusive `flock` in a descriptor's `fdinfo`, as the kernel prints it: the two numbers
+/// of the file's device read `fd:1a` there, in hexadecimal, and the file's inode reads in decimal.
+const LOCK_LINE: &str = "lock:\t1: FLOCK  ADVISORY  WRITE 116794 fd:1a:9087316 0 EOF\n";
+/// The file of [`LOCK_LINE`] as a key: major number 253 and minor number 26 of its device, and its
+/// inode 9087316.
+const LISTED: FlockKey = (253, 26, 9_087_316);
+
+/// The reader of a lock line's key ([`flocks_of`]) counts a line for a file only where the line is an
+/// exclusive `flock` whose three parts are that file's: the major and the minor number of its device, in
+/// that order and in hexadecimal, and its inode number in decimal. The lines are fixed, so the case
+/// holds the same on every host, whatever device the host's files stand on. The two device numbers of
+/// the line differ, and each is above nine and holds a letter in hexadecimal: a reader that took them in
+/// each other's places reads another key, and one that read them in decimal reads none. No departure
+/// from the line counts for the file: a wrong first part, a wrong second part, the two parts exchanged,
+/// a wrong inode, a shared lock in the place of the exclusive one, and no line at all.
+///
+/// The wrong readers this rejects: one that counts each `flock` line whatever its key, one that reads
+/// the two device numbers in decimal, and one that takes a shared lock as it takes an exclusive one.
+#[test]
+fn a_lock_line_counts_for_a_key_only_as_an_exclusive_flock_of_its_device_and_its_inode() {
+    let counted = |line: &str| flocks_of(&format!("{UNLOCKED}{line}"), LISTED);
+    assert_eq!(
+        counted(LOCK_LINE),
+        1,
+        "the exclusive `flock` lines of the key {LISTED:?} in a text whose one lock line is {LOCK_LINE:?}"
+    );
+    let departures = [
+        (
+            "a wrong first part",
+            LOCK_LINE.replace(" fd:1a:", " fe:1a:"),
+        ),
+        (
+            "a wrong second part",
+            LOCK_LINE.replace(" fd:1a:", " fd:1b:"),
+        ),
+        (
+            "the two parts exchanged",
+            LOCK_LINE.replace(" fd:1a:", " 1a:fd:"),
+        ),
+        (
+            "a wrong inode",
+            LOCK_LINE.replace(":9087316 0", ":9087317 0"),
+        ),
+        ("a shared lock", LOCK_LINE.replace("WRITE", "READ ")),
+        ("no line at all", String::new()),
+    ];
+    let still_counted: Vec<&str> = (departures.iter())
+        .filter(|(_, line)| counted(line) != 0)
+        .map(|(departure, _)| *departure)
+        .collect();
+    assert!(
+        still_counted.is_empty(),
+        "the departures from {LOCK_LINE:?} that still count for the key {LISTED:?}: {still_counted:?}"
+    );
+}
+
 /// The shell can reuse the descriptor number after exec. A matching
 /// `FLOCK` record in the shell's `fdinfo`, one whose key is the key that
 /// the guard's own descriptor lists ahead of the call ([`own_flock_key`]),
@@ -988,21 +1095,33 @@ fn a_program_started_holding_the_route_step_lock_s_file_keeps_the_lock_until_it_
 /// descriptor lists, both as the kernel prints them in an `fdinfo`.
 ///
 /// The key is read in three parts, a device's major and minor number in
-/// hexadecimal and an inode number in decimal. That reading is held to
-/// the guard's file here: the guard's key is the device that the kernel
-/// lists for the descriptor's mount and the inode of the descriptor
+/// hexadecimal and an inode number in decimal. The guard's key is held
+/// to the guard's file here, where the thread's listing of its mounts
+/// shows the descriptor's mount: the key is the device that the kernel
+/// lists for that mount and the inode of the descriptor
 /// ([`file_as_the_kernel_names_it`]). The device of a `stat` of the
 /// lock's entry is not taken for that: a file system can list its locks
 /// under another device number than its files read, and the device of
-/// the descriptor's mount is the one that a lock line prints. A reader
-/// that took the two device numbers in each other's places, or read
-/// them in decimal, reads another key only where those numbers differ
-/// and one of them is above nine. That the first two parts are
-/// hexadecimal is so shown by a run on a host whose device has such
-/// numbers, and by nothing else. The case holds that as its premise: on
-/// a device whose two numbers are equal or both below ten a key reads
-/// alike under either reader, the run would show nothing of the order
-/// or the base, and the case fails with those words.
+/// the descriptor's mount is the one that a lock line prints. Where no
+/// row of the listing shows the mount, the key is held to no device,
+/// the assertion's text says so, and the case holds the rest. This look
+/// tells a reader that took the two device numbers in each other's
+/// places only on a device whose two numbers differ, and one that read
+/// them in decimal only on a device with a number above nine; on
+/// another device the key reads alike under such a reader and the case
+/// holds all the same. The order and the base of the parts are held on
+/// every host over fixed lines
+/// ([`a_lock_line_counts_for_a_key_only_as_an_exclusive_flock_of_its_device_and_its_inode`]).
+///
+/// The program reads `/proc/self/fdinfo/<n>` by the redirection of its
+/// loop, which the shell itself opens, so the process that opens the
+/// file is the one whose descriptor is listed; a path under the shell's
+/// number names whichever process has that number where this `/proc`
+/// was mounted. The lines are held to be the program's own: they show no
+/// close-on-exec flag, which the guard's descriptor of the same number
+/// carries ([`held_by_the_program`]). A command that printed the lines
+/// of that descriptor in the process that started the program, which
+/// lists the same lock under the same key, is told by the flag.
 ///
 /// The wrong builds this rejects: a lock taken on another file than the
 /// named entry and handed on faithfully, where the two keys agree and the
@@ -1026,31 +1145,34 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
         let key = guard.as_ref().map(|guard| own_flock_key(guard.as_fd()));
         let known =
             (guard.as_ref().ok()).and_then(|guard| file_as_the_kernel_names_it(guard.as_fd()));
-        let keyed = key.as_ref().ok().copied() == known && known.is_some();
-        assert!(
-            known.is_none_or(|(major, minor, _)| major != minor && major.max(minor) > 9),
-            "premise: the two numbers of the device that the case's directory stands on differ and \
-             one of them is above nine: {known:?}. On this device a key reads alike in hexadecimal \
-             and in decimal, or with its two device numbers in each other's places, so this run \
-             would not show the order and the base of a key's parts"
+        let keyed = known.is_none_or(|known| key.as_ref().ok() == Some(&known));
+        let compared = known.map_or_else(
+            || "no row shows it, and the key is held to no device here".to_owned(),
+            |known| format!("{known:?}"),
         );
         let printed = guard.as_ref().map_err(|kind| *kind).and_then(|guard| {
             let held = guard.as_fd();
             let own = format!(
-                "while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/{}",
+                "while read -r line; do echo \"$line\"; done < /proc/self/fdinfo/{}",
                 held.as_raw_fd()
             );
             (SysfsKernel.run_holding("sh", &["-c", &own], "", held)).map_err(|error| error.kind())
         });
-        let flocks = |printed: &String| key.as_ref().map_or(0, |key| flocks_of(printed, *key));
-        let held = printed.as_ref().map(flocks).map_err(|kind| *kind);
+        let own = |printed: &String| {
+            let key = key.as_ref().ok()?;
+            Some(held_by_the_program(printed, *key))
+        };
+        let held = printed.as_ref().map(own).map_err(|kind| *kind);
         assert_eq!(
             (named, keyed, held),
-            (Ok(Some(true)), true, Ok(1)),
+            (Ok(Some(true)), true, Ok(Some((Some(false), 1)))),
             "(whether the file that the guard holds is the entry named `route-step.lock`, by the device \
              and the inode that a `stat` of each gives; whether the guard's own key is the device of \
-             the descriptor's mount and the descriptor's inode, {known:?}; the `flock` lines of the \
-             guard's own key that the program's own descriptor lists): {printed:?} for the key {key:?}"
+             the descriptor's mount and the descriptor's inode, where a row of the thread's mounts \
+             shows that mount: {compared}; of the lines that the program printed of its own \
+             descriptor, whether they show the close-on-exec flag, which the guard's descriptor of \
+             that number carries, and the exclusive `flock` lines of the guard's own key among them): \
+             {printed:?} for the key {key:?}"
         );
     });
 }
@@ -1069,12 +1191,16 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
 /// set, as the tool's own descriptor of the lock carries it, asks for
 /// `sh` to be started holding it, and puts back what stood there, with
 /// the flag that stood. The program makes a file, its mark, and prints
-/// the lines of its own `fdinfo` for descriptor 3; a program that did
+/// the lines of `/proc/self/fdinfo/3`, which the shell itself opens by
+/// the redirection of its loop; a program that did
 /// start is run to its exit before the case looks for the mark. At 3 the
 /// case counts, in what the program printed, the `flock` lines whose key
 /// is the key that the guard's own descriptor lists ahead of the calls
 /// ([`own_flock_key`]), as the case of `run_holding` above does: one. As
-/// that case does, it holds the guard's file to the entry that is named,
+/// that case does, it holds the lines to be the program's own by the
+/// close-on-exec flag, which they do not show and which the case's copy
+/// at 3 carries ([`held_by_the_program`]), and it holds the guard's file
+/// to the entry that is named,
 /// by the device and the inode of a `stat` ([`holds_the_entry`]).
 ///
 /// Each row is asked twice: of the start itself, `SysfsKernel::spawn_holding`,
@@ -1133,7 +1259,7 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
              and the inode that a `stat` of each gives"
         );
         let key = own_flock_key(guard.as_fd());
-        let flocks = |printed: String| flocks_of(&printed, key);
+        let flocks = |printed: String| held_by_the_program(&printed, key);
         let mark = fixture.root.join("started");
         let made = mark.to_str().expect("premise: the fixture's root is UTF-8");
         let absent = fixture.root.join("no-program-stands-here");
@@ -1145,7 +1271,7 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
             "premise: no file stands at the absent program's path in the case's directory"
         );
         let absent = (absent.to_str()).expect("premise: the fixture's root is UTF-8");
-        let own = ": > \"$0\"; while read -r line; do echo \"$line\"; done < /proc/$$/fdinfo/3";
+        let own = ": > \"$0\"; while read -r line; do echo \"$line\"; done < /proc/self/fdinfo/3";
         let asked = |direct: bool, number: RawFd, program: &str| {
             // SAFETY: the guard's descriptor is open. The copy at `saved` keeps the open file that stood
             // at `number`, a standard stream of this process at 0, 1 and 2, with `flags` the descriptor
@@ -1234,15 +1360,17 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the
                     refused(0),
                     refused(1),
                     refused(2),
-                    (Ok(Ok(1)), true),
+                    (Ok(Ok((Some(false), 1))), true),
                     refused(1),
                     refused(1),
                     missing(),
                     missing(),
                 ],
                 "{entry}: (outside, what the entry returned, and inside what the run of a program that \
-                 the start returned gave, at 3 as the `flock` lines of the guard's own key that the \
-                 program's descriptor 3 lists; whether the program made its mark), for the lock's file \
+                 the start returned gave, at 3 as whether the lines that the program printed of its \
+                 descriptor 3 show the close-on-exec flag, which the case's copy at 3 carries, and the \
+                 exclusive `flock` lines of the guard's own key among them; whether the program made \
+                 its mark), for the lock's file \
                  at descriptors 0, 1, 2 and 3 with `sh`, then at 1 and at 3 with a bare name that no \
                  directory of the tool path holds and with a path at which no file stands"
             );
