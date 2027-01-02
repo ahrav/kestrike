@@ -491,22 +491,42 @@ fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
             drop(store);
             let store = Store::open(&host.case.state).unwrap();
             let job = verified_job(&store, &job);
+            let admission = job.record().clone();
             if directory.join("attempt").exists() && !directory.join("intent").exists() {
-                let attempt = Attempt::current(&store, job).unwrap().unwrap();
+                let mut attempt = Attempt::current(&store, job).unwrap().unwrap();
                 let mut custody = host.custody();
                 if directory.join("reservation").exists() {
                     reservation_only += 1;
                 } else {
                     uncharged += 1;
-                    assert!(
-                        attempt.recover_reservation(&store).unwrap(),
+                    let before = crate::store::fixture::snapshot(&host.case.state);
+                    assert!(matches!(
+                        attempt.reconcile(&store, &mut custody, super::super::EVIDENCE_BOUND),
+                        Err(super::super::Error::Held(
+                            "pending attempt lacks reservation"
+                        ))
+                    ));
+                    assert!(!directory.join("finished").exists());
+                    assert_eq!(
+                        crate::store::fixture::snapshot(&host.case.state),
+                        before,
                         "start cut {index}"
                     );
+                    let recovered =
+                        Attempt::recovered(&store, verified_job(&store, &admission)).unwrap();
+                    assert!(directory.join("reservation").exists(), "start cut {index}");
+                    attempt = recovered.unwrap();
                 }
                 let completed = attempt
                     .reconcile(&store, &mut custody, super::super::EVIDENCE_BOUND)
                     .unwrap_or_else(|error| panic!("start cut {index}: {error:?}"));
                 assert_ne!(completed.finished().record().class, Class::Pass);
+                assert_eq!(
+                    completed.finished().record().class,
+                    Class::Interrupted,
+                    "start cut {index}"
+                );
+                assert!(!directory.join("started").exists(), "start cut {index}");
                 assert!(directory.join("finished").exists());
                 assert!(!directory.join("reservation").exists());
                 assert!(!group.exists());
@@ -529,15 +549,19 @@ fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
                     .parent()
                     .and_then(std::path::Path::parent)
                     .unwrap();
-                let admission = job.record().clone();
                 if directory.exists() {
                     minted += 1;
+                    assert!(matches!(
+                        Attempt::current(&store, verified_job(&store, &admission)),
+                        Err(super::super::Error::Held("attempt record missing"))
+                    ));
                     let recovered =
                         Attempt::recovered(&store, verified_job(&store, &admission)).unwrap();
                     assert!(recovered.is_none(), "start cut {index}");
                     assert!(!directory.exists(), "start cut {index}");
+                } else {
+                    retried += usize::from(shard.is_dir());
                 }
-                retried += usize::from(shard.is_dir());
                 assert!(Attempt::current(&store, job).unwrap().is_none());
                 let mut custody = host.custody();
                 let launch = host.launch(&store, &admission);
@@ -564,7 +588,7 @@ fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
         reservation_only > 0,
         "reservation-only recovery was reached"
     );
-    assert!(uncharged > 0, "record-before-charge recovery was reached");
+    assert!(uncharged > 0, "record-before-charge hold was reached");
     assert!(
         minted > 0,
         "recovery of an empty numbered directory was reached"

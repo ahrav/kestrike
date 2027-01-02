@@ -2795,7 +2795,15 @@ ahead of the cgroup. The job recovery of `dispatch`, `calibrate`,
 so the job's next start takes its number, which spends no attempt. If
 the `attempt` record stands alone, that recovery
 writes the reservation and records the attempt as interrupted, which
-spends one attempt as above. `dispatch` then applies its usual admission
+spends one attempt as above. It does either only where a start could have
+made that number: the job has no pin and no result, the attempt ahead
+reads as finished, with its evidence intact and its reservation and its
+cgroup gone, each earlier attempt ended in a class that is tried again,
+and the directory holds no other entry. In every other state it changes
+nothing, and the job is refused with `attempt record missing` or `pending
+attempt lacks reservation`. Behind a removal the attempt ahead is settled
+as at any recovery, which can still write its capture marker and a
+finding. `dispatch` then applies its usual admission
 rules to the queued jobs, and the other three go on with their own work.
 A kill between cgroup creation and the `started`
 record can leave `cgroup lacks matching started`. The attempt's `intent`

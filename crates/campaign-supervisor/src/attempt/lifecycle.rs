@@ -8,7 +8,7 @@ use crate::record::{
     Admission, Attempt as Record, BOUND, Class, Digest, Finished, Intent, Purpose, Started, Text,
     Verified,
 };
-use crate::store::{Creation, Dir, ReadStore, Store};
+use crate::store::{Creation, Dir, Name, ReadStore, Store};
 
 use super::binding::{self, Evidence};
 use super::{BoundArtifact, Error, Launch, classify, name};
@@ -151,31 +151,71 @@ fn start_purpose(
     }
     store.barrier(job.read())?;
     let old = history(store, job.record())?;
+    let number = old.as_ref().map_or(1, |(_, number)| number + 1);
+    follows(store, &job, old.as_ref(), number)?;
+    start_after(store, custody, job, launch, number)
+}
+
+/// What a start asks of the job's records ahead of making attempt `number`,
+/// where `listed` is the job's history: no pin and no result stand, the
+/// attempt ahead reads as finished, with its evidence bound, no reservation
+/// and no cgroup, in a class that is tried again, and the frozen limit
+/// admits the number. Recovery asks the same of a last number that a start
+/// left ahead of its reservation.
+fn follows(
+    store: &Store,
+    job: &Verified<Admission>,
+    listed: Option<&(Dir, u64)>,
+    number: u64,
+) -> Result<(), Error> {
     if settlement_entries(store, job.record())? {
-        return Err(if old.as_ref().is_some_and(|(_, maximum)| *maximum > 0) {
+        return Err(if number > 1 {
             Error::Rejected("job already has a settlement entry")
         } else {
             Error::Held("settlement entry has no attempt history")
         });
     }
-    let number = old.as_ref().map_or(1, |(_, number)| number + 1);
-    if let Some((root, maximum)) = &old
-        && *maximum > 0
-    {
-        let previous = load(store, job, root, *maximum)?;
-        let completed = previous.read_finished(store)?;
-        if number > previous.job.record().job().experiment().attempts {
-            return Err(Error::Rejected("frozen attempt limit exhausted"));
+    let previous = match listed {
+        Some((root, maximum)) if number > 1 => {
+            let (directory, record) = read_attempt(store, job.record(), root, number - 1)?;
+            token(store, job, &record, *maximum)?;
+            Some(read_completed(
+                store,
+                &directory,
+                record.record(),
+                job.record().command(),
+            )?)
         }
-        if !super::settle::retryable(completed.finished().record().class) {
-            return Err(Error::Rejected("finished verdict requires settlement"));
-        }
-        return start_after(store, custody, previous.job, launch, number);
-    }
+        _ => None,
+    };
     if number > job.record().job().experiment().attempts {
         return Err(Error::Rejected("frozen attempt limit exhausted"));
     }
-    start_after(store, custody, job, launch, number)
+    if previous
+        .is_some_and(|previous| !super::settle::retryable(previous.finished().record().class))
+    {
+        return Err(Error::Rejected("finished verdict requires settlement"));
+    }
+    Ok(())
+}
+
+/// Holds unless `last` is still the last number of the job's history, and
+/// makes the job's record and the attempt's `record` durable.
+fn token(
+    store: &Store,
+    job: &Verified<Admission>,
+    record: &Verified<Record>,
+    last: u64,
+) -> Result<(), Error> {
+    let Some((_, maximum)) = history(store, job.record())? else {
+        return Err(Error::Held("attempt history vanished"));
+    };
+    if maximum != last {
+        return Err(Error::Held("attempt is not the current publish token"));
+    }
+    store.barrier(job.read())?;
+    store.barrier(record.read())?;
+    Ok(())
 }
 
 fn start_after(
@@ -336,44 +376,51 @@ impl Attempt {
     }
 
     /// [`Attempt::current`] for the recovery that a controller runs ahead
-    /// of its starts, under the store's lock and with no start of this job
-    /// in flight. A start makes an attempt's numbered directory ahead of
-    /// every record of the attempt, so a last number whose directory is
-    /// empty ran nothing, and as the last number it keeps the attempt ahead
-    /// of it from publishing. This removes that directory where a start
-    /// could have made it, as `mintable` reads: the attempt ahead of it
-    /// is the current one again and has nothing to publish, and the job's
-    /// next start takes the number. Any other empty last directory stays,
-    /// and its `attempt` record reads as missing.
+    /// of its starts, under the store's lock, with no start of this job in
+    /// flight and with the job's frozen inputs checked. A start makes an
+    /// attempt's numbered directory, then writes `attempt`, then
+    /// `reservation`, and only behind these the intent and the cgroup. So a
+    /// last number that holds nothing, or its `attempt` record and no other
+    /// entry, ran nothing. Where a start could have made that number, as
+    /// `mintable` asks ahead of the first write, this repairs the cut:
+    ///
+    /// - The empty directory is removed. The attempt ahead of it is the
+    ///   current one again, as it was ahead of the cut start, and the job's
+    ///   next start takes the number.
+    /// - The record alone gets its reservation, and reconciliation goes on
+    ///   as for a reservation alone.
+    ///
+    /// In every other state this writes nothing and reads as
+    /// [`Attempt::current`] does: an empty last directory holds with
+    /// `attempt record missing`, and reconciliation holds an attempt that
+    /// has no reservation and no finish.
     pub(crate) fn recovered(
         store: &Store,
         job: Verified<Admission>,
     ) -> Result<Option<Self>, Error> {
-        let Some((root, mut maximum)) = history(store, job.record())? else {
+        let Some(listed) = history(store, job.record())? else {
             return Ok(None);
         };
-        if maximum > 0 {
-            let entry = name(&format!("{maximum:04}"));
-            let last = store
-                .open_dir(&root, &entry)
-                .map_err(|error| held_read(error, "attempt unreadable"))?
-                .ok_or(Error::Held("attempt vanished"))?;
-            // A listing that the store refuses for an entry's name or for
-            // its length holds an entry.
-            let empty = match store.list(&last, crate::scan_bound()) {
-                Ok(entries) => entries.is_empty(),
-                Err(crate::store::Error::Foreign(_) | crate::store::Error::ScanBound) => false,
-                Err(error) => return Err(error.into()),
-            };
-            if empty && mintable(store, job.record(), &root, maximum)? {
-                store.rmdir(&root, &entry)?;
-                maximum -= 1;
-            }
-        }
+        let (root, maximum) = (&listed.0, listed.1);
         if maximum == 0 {
             return Ok(None);
         }
-        load(store, job, &root, maximum).map(Some)
+        let entry = name(&format!("{maximum:04}"));
+        let cut = cut_start(store, root, &entry);
+        let cut = cut.filter(|_| mintable(store, &job, &listed));
+        if cut == Some(Cut::Minted) {
+            store.rmdir(root, &entry)?;
+            return match maximum - 1 {
+                0 => Ok(None),
+                number => load(store, job, root, number).map(Some),
+            };
+        }
+        let current = load(store, job, root, maximum)?;
+        if cut == Some(Cut::Recorded) {
+            store.barrier(current.record.read())?;
+            crate::custody::charge(store, &current.directory, current.identity())?;
+        }
+        Ok(Some(current))
     }
 
     pub fn identity(&self) -> &Text {
@@ -387,45 +434,12 @@ impl Attempt {
         Ok(crate::custody::charged(store, &self.directory, self.identity())?.is_some())
     }
 
-    /// Whether the attempt holds its reservation, which this writes first
-    /// where the attempt's start was cut ahead of it: the attempt then
-    /// holds none of `reservation`, `intent`, `started` and `finished`. A
-    /// start writes the reservation ahead of the intent and the intent
-    /// ahead of the cgroup, so no cgroup and no worker of such an attempt
-    /// exist. A finish is durable before its reservation is released, so
-    /// no ended attempt is charged again. Reconciliation then goes on as
-    /// for a reservation alone.
-    pub(crate) fn recover_reservation(&self, store: &Store) -> Result<bool, Error> {
-        if self.reservation(store)? {
-            return Ok(true);
-        }
-        for record in ["intent", "started", "finished"] {
-            if store
-                .open_file(&self.directory, &name(record))
-                .map_err(|error| held_read(error, "attempt lifecycle unreadable"))?
-                .is_some()
-            {
-                return Ok(false);
-            }
-        }
-        crate::custody::charge(store, &self.directory, self.identity())?;
-        Ok(true)
-    }
-
     pub(crate) fn output(&self) -> u64 {
         self.record.record().file_bytes
     }
 
     pub(super) fn current_token(&self, store: &Store) -> Result<(), Error> {
-        let Some((_, maximum)) = history(store, self.job.record())? else {
-            return Err(Error::Held("attempt history vanished"));
-        };
-        if maximum != self.number() {
-            return Err(Error::Held("attempt is not the current publish token"));
-        }
-        store.barrier(self.job.read())?;
-        store.barrier(self.record.read())?;
-        Ok(())
+        token(store, &self.job, &self.record, self.number())
     }
 
     pub fn finish(
@@ -676,22 +690,44 @@ pub(super) fn prior_finish(
     Ok((directory, finished))
 }
 
-/// Whether a start could have made the numbered directory `number` of
-/// `job`: no pin and no result stand, and each attempt ahead of `number` is
-/// finished in a class that is tried again. A settlement of the attempt
-/// ahead then publishes nothing, with that directory or without it.
-fn mintable(store: &Store, job: &Admission, root: &Dir, number: u64) -> Result<bool, Error> {
-    if settlement_entries(store, job)? {
-        return Ok(false);
-    }
-    for prior in 1..number {
-        match prior_finish(store, job, root, prior) {
-            Ok((_, finish)) if super::settle::retryable(finish.record().class) => {}
-            Ok(_) | Err(Error::Held(_)) => return Ok(false),
-            Err(error) => return Err(error),
+/// What a start that was cut ahead of its reservation leaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// The numbered directory, with no entry.
+    Minted,
+    /// The `attempt` record, with no other entry.
+    Recorded,
+}
+
+/// The cut that the numbered directory `entry` of `root` reads as, `None`
+/// for any other content and for a directory that does not read. A finished
+/// or reserved attempt is none, and its directory is not listed.
+fn cut_start(store: &Store, root: &Dir, entry: &Name) -> Option<Cut> {
+    let directory = store.open_dir(root, entry).ok()??;
+    for record in ["finished", "reservation"] {
+        if !matches!(store.open_file(&directory, &name(record)), Ok(None)) {
+            return None;
         }
     }
-    Ok(true)
+    match store.list(&directory, crate::scan_bound()).ok()?.as_slice() {
+        [] => Some(Cut::Minted),
+        [only] if only.as_str() == "attempt" => Some(Cut::Recorded),
+        _ => None,
+    }
+}
+
+/// Whether a start could have made the last number of `listed`, the history
+/// of `job`: the number follows the attempt ahead of it as [`follows`] asks,
+/// and each earlier attempt is finished in a class that is tried again, as a
+/// settlement ahead of that start read it. A question that does not read is
+/// answered with no, so the caller holds the number with its standing
+/// refusal.
+fn mintable(store: &Store, job: &Verified<Admission>, listed: &(Dir, u64)) -> bool {
+    let (root, number) = (&listed.0, listed.1);
+    (1..number - 1).all(|earlier| {
+        prior_finish(store, job.record(), root, earlier)
+            .is_ok_and(|(_, finish)| super::settle::retryable(finish.record().class))
+    }) && follows(store, job, Some(listed), number).is_ok()
 }
 
 pub(crate) fn read_completed(

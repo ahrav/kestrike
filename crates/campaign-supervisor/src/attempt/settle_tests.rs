@@ -1358,11 +1358,13 @@ fn new_attempt_before_retained_acknowledgement_keeps_records_and_refuses() {
 /// from publishing. Recovery removes an empty last directory only where a
 /// start could have made it: the attempt ahead is finished in a class that
 /// is tried again, and no pin and no result stand. The settlement of that
-/// attempt then publishes nothing, as it did ahead of the directory. Where
-/// the attempt ahead holds a verdict, or its pin stands, recovery changes
-/// nothing, and the settlement of the attempt ahead stays refused.
+/// attempt then publishes no pin and no result, as it did ahead of the
+/// directory, and it writes the attempt's capture marker as any settlement
+/// does. Where the attempt ahead holds a verdict, or its pin stands,
+/// recovery changes nothing, and the settlement of the attempt ahead stays
+/// refused.
 #[test]
-fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_publishes_nothing() {
+fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_is_tried_again() {
     // The class of attempt 1, whether its pin stands when the empty
     // directory of attempt 2 appears, and whether recovery removes it.
     for (class, pinned, removed) in [
@@ -1414,6 +1416,7 @@ fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_publishes_not
             assert!(!next.exists(), "{row}");
             assert!(settled.unwrap().is_none(), "{row}");
             assert!(!f.path("pin").exists(), "{row}");
+            assert!(f.attempt_path(1).join("captured").exists(), "{row}");
         } else {
             assert_eq!(recovered, Err("attempt record missing"), "{row}");
             assert!(
@@ -1427,6 +1430,147 @@ fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_publishes_not
         }
         assert!(!f.path("result").exists(), "{row}");
     }
+}
+
+/// What a cut start, or something else, left as a job's last numbered
+/// directory.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tail {
+    Empty,
+    Record,
+    RecordBeside,
+}
+
+/// A start makes attempt `n` behind what it asks: no pin and no result
+/// stand, and the attempt ahead is finished in a class that is tried again,
+/// with its evidence bound, its reservation released and its cgroup gone.
+/// A kill ahead of the reservation then leaves the number empty or with its
+/// `attempt` record alone. Recovery repairs those two, and it changes
+/// nothing where one of the questions has another answer, where an earlier
+/// attempt holds a verdict, or where an entry stands beside the record.
+#[test]
+fn recovery_repairs_a_cut_start_only_behind_what_a_start_asks() {
+    let states: [(&str, &[Class]); 10] = [
+        ("first", &[]),
+        ("retryable", &[Class::Incomplete]),
+        ("two-retryable", &[Class::Incomplete, Class::Watchdog]),
+        ("result-alone", &[Class::Incomplete]),
+        ("pin-alone", &[Class::Violation]),
+        ("earlier-verdict", &[Class::Pass, Class::Incomplete]),
+        ("unfinished", &[Class::Incomplete]),
+        ("charged", &[Class::Incomplete]),
+        ("live-cgroup", &[Class::Incomplete]),
+        ("changed-evidence", &[Class::Incomplete]),
+    ];
+    let mut repaired = Vec::new();
+    for (state, classes) in states {
+        for tail in [Tail::Empty, Tail::Record, Tail::RecordBeside] {
+            let row = format!("{state}, {tail:?}");
+            let f = Fixture::new(classes);
+            let id = f.job.job().id().to_string();
+            let jobs = crate::layout::jobs(&f.store, &id).unwrap().unwrap();
+            match state {
+                "result-alone" => {
+                    let entry = name(&format!("{id}{}", JobResult::SUFFIX));
+                    f.store
+                        .create_record(&jobs, &entry, &f.expected(1))
+                        .unwrap();
+                }
+                "pin-alone" => {
+                    let pin = Pin {
+                        result: f.expected(1),
+                    };
+                    let entry = name(&format!("{id}{}", Pin::SUFFIX));
+                    f.store.create_record(&jobs, &entry, &pin).unwrap();
+                }
+                "unfinished" => fs::remove_file(f.attempt_path(1).join("finished")).unwrap(),
+                "charged" => {
+                    let identity = text(&format!("{id}-0001"));
+                    crate::custody::charge(&f.store, &f.directory(1), &identity).unwrap();
+                }
+                "live-cgroup" => {
+                    let directory = f.directory(1);
+                    let cgroup = text("/sys/fs/cgroup");
+                    let intent = f.store.read_record::<Intent>(&directory, &name("intent"));
+                    let mut intent = intent.unwrap().unwrap().record().clone();
+                    let started = f.store.read_record::<Started>(&directory, &name("started"));
+                    let mut started = started.unwrap().unwrap().record().clone();
+                    (intent.cgroup, started.cgroup) = (cgroup.clone(), cgroup);
+                    f.store
+                        .replace_record(&directory, &name("intent"), &intent)
+                        .unwrap();
+                    f.store
+                        .replace_record(&directory, &name("started"), &started)
+                        .unwrap();
+                }
+                "changed-evidence" => f
+                    .store
+                    .replace(&f.artifact_directory(1), &name("bundle"), b"another")
+                    .unwrap(),
+                _ => {}
+            }
+            let number = classes.len() as u64 + 1;
+            fs::create_dir_all(f.attempt_path(number)).unwrap();
+            if tail != Tail::Empty {
+                let record = AttemptRecord {
+                    attempt: text(&format!("{id}-{number:04}")),
+                    file_bytes: BOUND,
+                    job: f.job.job().id().digest(),
+                    manifest: f.job.job().manifest_sha256(),
+                    number,
+                };
+                f.store
+                    .create_record(&f.directory(number), &name("attempt"), &record)
+                    .unwrap();
+            }
+            if tail == Tail::RecordBeside {
+                fs::write(f.attempt_path(number).join("launcher.stdout"), b"").unwrap();
+            }
+            let last = f.attempt_path(number);
+            let last = last.strip_prefix(&f.case.state).unwrap();
+            let before = snapshot(&f.case.state);
+            let recovered = Attempt::recovered(&f.store, verified_job(&f.store, &f.job));
+            let after = snapshot(&f.case.state);
+            let recovered = match recovered {
+                Ok(current) => Ok(current.map_or(0, |attempt| attempt.number())),
+                Err(crate::attempt::Error::Held(reason)) => Err(reason),
+                Err(error) => panic!("{row}: {error:?}"),
+            };
+            let mut expected = before.clone();
+            if after == before {
+                let refused = match tail {
+                    Tail::Empty => Err("attempt record missing"),
+                    Tail::Record | Tail::RecordBeside => Ok(number),
+                };
+                assert_eq!(recovered, refused, "{row}");
+                continue;
+            }
+            repaired.push(row.clone());
+            if tail == Tail::Empty {
+                assert_eq!(recovered, Ok(number - 1), "{row}");
+                expected.remove(last);
+            } else {
+                assert_eq!(recovered, Ok(number), "{row}");
+                let reservation = last.join("reservation");
+                expected.insert(reservation.clone(), after[&reservation].clone());
+                let identity = text(&format!("{id}-{number:04}"));
+                let charge = crate::custody::charged(&f.store, &f.directory(number), &identity);
+                assert!(charge.unwrap().is_some(), "{row}");
+            }
+            assert_eq!(after, expected, "{row}");
+        }
+    }
+    assert_eq!(
+        repaired,
+        [
+            "first, Empty",
+            "first, Record",
+            "retryable, Empty",
+            "retryable, Record",
+            "two-retryable, Empty",
+            "two-retryable, Record",
+        ]
+    );
 }
 
 #[test]
