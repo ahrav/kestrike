@@ -346,7 +346,10 @@ impl FormatSet {
     /// [`compatible`] admits it beside a build that reads both and writes format 2, and refuses it, in both
     /// directions, beside a build that reads and writes format 2 alone.
     ///
-    /// The receipt's write range names the formats this build may introduce.
+    /// The receipt's write range names the formats this build may introduce: formats 1 to 2 in a lab build, whose
+    /// ceiling for the loss fence's mark stands at format 2 (`loss::RECEIPT_WRITE_MAX`), and format 1 in every other
+    /// build. Both read formats 1 to 4, so [`compatible`] admits the two beside each other and refuses a lab build
+    /// beside a build that reads format 1 alone.
     ///
     /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
     /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and

@@ -333,6 +333,32 @@ impl ZoneView {
         !bound.any(|instance| listed.contains(&instance))
     }
 
+    /// Why a write over this view introduces no fence mark in a build that writes one (MARK-WRITER), or `None` where
+    /// the zone holds no disk that one host reaches. In this order: the directory lists a disk, and the first one in
+    /// volume order is named; a shard's record states a reach other than [`Reach::Shared`]; a shard's records did not
+    /// read, since an unread record shows no reach. Of several shards the lowest is named. The view reads the
+    /// directory's shards alone, so a record of such a reach that the directory omits is not seen here.
+    pub(crate) fn unmarked(&self) -> Option<Unmarked> {
+        if let Some(disk) = self.directory.disks().first() {
+            return Some(Unmarked::Disk(disk.volume));
+        }
+        let stated = |shard: &ShardView| match &shard.records {
+            Ok(Some(records)) if records.record.reach != Reach::Shared => Some(shard.shard),
+            _ => None,
+        };
+        let unread = |shard: &ShardView| shard.records.is_err().then_some(shard.shard);
+        let reach = self.shards.iter().find_map(stated).map(Unmarked::Reach);
+        reach.or_else(|| self.shards.iter().find_map(unread).map(Unmarked::Unread))
+    }
+
+    /// MARK-WRITER: whether a write over this view may introduce a fence mark. The build writes one
+    /// (`loss::marks_written`) and the zone holds no disk that one host reaches ([`Self::unmarked`]). In a zone that
+    /// holds one, the loop of a build that writes the mark does what a build that writes none does: its fence's
+    /// write carries no mark, its fence has no lapse, and a mark that a receipt already holds stays.
+    pub(crate) fn marks_written(&self) -> bool {
+        crate::failover::loss::marks_written() && self.unmarked().is_none()
+    }
+
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
     /// `volume` agree up to attachment order, each attachment ID parses as an `InstanceId`, and every matching
     /// `InUse` row lists at least one attachment.
@@ -454,6 +480,58 @@ impl RefusedReports {
         }
         self.0 = held;
         changes
+    }
+}
+
+/// Why a zone goes on without the writer of the fence mark in a build that writes one (MARK-WRITER).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmarked {
+    /// The directory lists a disk that one host reaches: this volume, the first in volume order.
+    Disk(VolumeId),
+    /// The shard's record states a reach of one host.
+    Reach(Shard),
+    /// The shard's records did not read.
+    Unread(Shard),
+}
+
+impl std::fmt::Display for Unmarked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "this build writes the loss fence's mark and this zone's loop writes none: "
+        )?;
+        match *self {
+            Self::Disk(volume) => write!(
+                f,
+                "the directory lists the disk {}, which one host reaches",
+                volume.as_str()
+            ),
+            Self::Reach(shard) => write!(
+                f,
+                "the record of shard {} states a reach of one host",
+                shard.get()
+            ),
+            Self::Unread(shard) => {
+                write!(f, "the records of shard {} did not read", shard.get())
+            }
+        }
+    }
+}
+
+/// What [`MarkHolds::change`] last found to hold the fence mark back in a zone.
+#[derive(Debug, Clone, Default)]
+pub struct MarkHolds(Option<Unmarked>);
+
+impl MarkHolds {
+    /// What holds the fence mark back in `observation`'s zone, in a build that writes one, where it differs from
+    /// what the last call with a zone view found. A cause is returned on the first observation that holds it and
+    /// not again while it holds, and an observation with no zone view keeps the cause. In a build that writes no
+    /// mark every call returns `None`.
+    pub fn change(&mut self, observation: &Observation) -> Option<Unmarked> {
+        let view = observation.zone.as_ref().ok()?;
+        let held = (view.unmarked()).filter(|_| crate::failover::loss::marks_written());
+        let changed = std::mem::replace(&mut self.0, held) != held;
+        held.filter(|_| changed)
     }
 }
 

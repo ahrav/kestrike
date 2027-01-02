@@ -2935,7 +2935,9 @@ whose owner the loop reads lost (UNFENCED-EXIT in
 no such replacement. A release is an `OperatorRelease`, which the
 crate's tests alone construct. The step also needs a build that writes
 receipt format 4, where this tree's builds write format 1, and a table
-policy that grants the reconciler a write of coverage page 0.
+policy that grants the reconciler a write of coverage page 0. A lab build
+writes receipt format 2 at the most
+([The fence mark's writer](#the-fence-marks-writer)).
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
 replacement that the survey reads able to send one, and the calls that
@@ -5423,6 +5425,46 @@ The service's own report source answers `Unreachable` for every host, so
 the service prints neither line until a report source reaches it. A line
 that standard error refuses ends nothing, as the lines of
 [Failed reads](#failed-reads).
+
+## The fence mark's writer
+
+A lab build, one compiled under the lab cfg `kestrike_lab`, writes the
+loss fence's mark into a replacement receipt (`RECEIPT_WRITE_MAX` in
+`crates/kestrike/src/failover/loss.rs`). No other build writes it. The
+loop of a lab build writes the mark only in a zone that holds no disk
+which one host reaches (`ZoneView::marks_written` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`). Behind a tick's
+status line the run of such a build names on standard error what holds
+the mark back in its zone, one of three lines:
+
+```text
+kestrike-reconciler: tick 7: this build writes the loss fence's mark and this zone's loop writes none: the directory lists the disk vol-0a, which one host reaches
+kestrike-reconciler: tick 7: this build writes the loss fence's mark and this zone's loop writes none: the record of shard 2 states a reach of one host
+kestrike-reconciler: tick 7: this build writes the loss fence's mark and this zone's loop writes none: the records of shard 2 did not read
+```
+
+- The loop reads the three in that order and the line names the first
+  that holds: the directory's first disk in volume order, then the lowest
+  shard whose record states the reach `instance` or `attached`, then the
+  lowest shard whose records did not read, since an unread record shows no
+  reach.
+- The line prints on the first tick that holds a cause and again on a
+  tick that holds another one. A cause that stands prints once. A tick
+  that read no directory prints no line and leaves the cause as it
+  stands. No line says that a cause ended: a cause that returns behind a
+  tick that held none prints again.
+- While a cause holds, the loop does what the loop of a build that writes
+  no mark does: its fence's write carries no mark, its fence has no lapse,
+  and behind its own detach it waits under the fence alarm until a person
+  acts
+  ([RB-correlated-hold step 5](../runbooks/failover/RB-correlated-hold.md#step-5-watch-the-replacement)).
+  A mark that a receipt already holds stays.
+- The loop reads the shards that the directory lists. A shard record of
+  such a reach that the directory omits holds nothing back, and no line
+  names it.
+- A build without the lab cfg writes no mark in any zone and prints no
+  such line. A line that standard error refuses ends nothing, as the lines
+  of [Failed reads](#failed-reads).
 
 ## Undecoded lookups
 

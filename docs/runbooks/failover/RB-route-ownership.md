@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-by-format`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first five, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -266,7 +266,7 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     on, every session of the displaced generation is refused at page 0, and the shard has no owner until the
     flip stands. Two things have to hold for a loop to start the receipt: its zone configuration carries the
     operator's release, which the configuration file has no key for; and its build writes receipt format 4,
-    where this tree's builds write format 1. The page write needs a third: the table policy grants the
+    where this tree's builds write format 1. A lab build writes format 2 at the most. The page write needs a third: the table policy grants the
     reconciler a write of coverage page 0, which the deployed policy denies. A loop with the first two and
     without the third stops at the page write with its spare named, page 0 unchanged and no flip. No build
     outside the tests meets the first two, so none writes this cause. A receipt of this cause that the store

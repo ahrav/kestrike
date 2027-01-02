@@ -1914,7 +1914,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         (unspent, batch) = (refused, Vec::new());
                     }
                 }
-                let mark = (!batch.is_empty() && crate::failover::loss::marks_written())
+                let mark = (!batch.is_empty() && tick.view.marks_written())
                     .then(|| self.fence_mark(tick, shard))
                     .flatten();
                 witness = match self.bar(gate, tick, &witness, overdue, mark, budget) {

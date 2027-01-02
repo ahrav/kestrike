@@ -8,9 +8,10 @@
 //! the stored bytes to it, so a change of the assignment format fails that case with the bytes to store. The
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
 //! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
-//! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
+//! lab line to its form and to the two digests the kernel crate's `native` module states, the case behind them
 //! holds the word `format-set` to its dispatch and to the text the kernel crate writes for a digest; it reads
-//! no digest through the word and starts no lab binary.
+//! no digest through the word and starts no lab binary. The last case holds the receipt's row of the set this
+//! build declares to the writes of a lab build.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -2281,4 +2282,47 @@ fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_be
     let behind = [OsString::from("--config")].into_iter();
     let unanswered = format_set(behind, || panic!("a word behind format-set prints nothing"));
     assert_eq!(unanswered, None);
+}
+
+/// A lab build declares reads of receipt formats 1 to 4 and writes of formats 1 to 2: the loss fence's mark is
+/// the one mark its writes may introduce. Each receipt ceiling of the kernel crate is format 1 or its own
+/// mark's format, 2 for the fence's mark, 3 for the judged tenure and 4 for the stated cause, and the row's
+/// write range ends at the highest of the three. A range that ends at 2 therefore holds the fence mark's
+/// ceiling at format 2 and the other two at format 1: a lab build whose ceiling stood at format 1 declares
+/// `writes=1-1` here, and one that raised another ceiling ends the range at 3 or 4.
+///
+/// The deploy gate's comparison of two host builds admits this build beside a build without the lab cfg, which
+/// declares the same reads and writes of format 1 alone, in both orders, and refuses it beside a build that
+/// reads format 1 alone, on the receipt's family, whichever of the two is the target.
+#[test]
+fn a_lab_build_declares_writes_of_the_fence_mark_s_receipt_format_and_of_no_higher_one() {
+    use kestrike::failover::rollout::{Family, FormatRefusal, FormatSet, Versions, compatible};
+
+    let lab = FormatSet::current();
+    let declared = Versions {
+        reads: (1, 4),
+        writes: (1, 2),
+    };
+    assert_eq!(lab.versions(Family::Receipt), declared);
+    let beside = |reads, writes| {
+        let row = |family| match family {
+            Family::Receipt => Versions { reads, writes },
+            family => lab.versions(family),
+        };
+        FormatSet::new(Family::ALL.map(row)).expect("a row that reads each format it writes")
+    };
+    let shipped = beside((1, 4), (1, 1));
+    for rollback in [false, true] {
+        assert_eq!(compatible(&lab, &shipped, rollback), Ok(()), "{rollback}");
+        assert_eq!(compatible(&shipped, &lab, rollback), Ok(()), "{rollback}");
+    }
+    let unmarked = beside((1, 1), (1, 1));
+    assert_eq!(
+        compatible(&lab, &unmarked, true),
+        Err(FormatRefusal::TargetReads(Family::Receipt))
+    );
+    assert_eq!(
+        compatible(&unmarked, &lab, false),
+        Err(FormatRefusal::PresentReads(Family::Receipt))
+    );
 }

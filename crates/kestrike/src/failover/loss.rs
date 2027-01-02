@@ -479,8 +479,17 @@ pub(crate) const RECEIPT_FENCE_VERSION: u16 = 2;
 /// The format of a receipt that carries [`Cause::OwnerLostUnfenced`].
 pub(crate) const RECEIPT_CAUSE_VERSION: u16 = 4;
 /// Outside tests, a write may introduce a [`FenceMark`] only where `RECEIPT_WRITE_MAX >= RECEIPT_FENCE_VERSION`
-/// ([`marks_written`]).
+/// ([`marks_written`]). A build without the lab cfg holds the ceiling at format 1: it reads a marked receipt, keeps
+/// a stored mark through each rewrite inside its attempt and introduces none.
+#[cfg(not(kestrike_lab))]
 pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_VERSION;
+/// The ceiling of a lab build, the one build outside tests whose writes may introduce a [`FenceMark`]. The
+/// receipt's row of `FormatSet::current` ends that build's write range at format 2, so the deploy gate admits it
+/// beside a build that reads format 2 and refuses it beside one that reads format 1 alone. The zone loop of such a
+/// build writes the mark only in a zone that holds no disk which one host reaches (MARK-WRITER,
+/// `ZoneView::marks_written`).
+#[cfg(kestrike_lab)]
+pub(crate) const RECEIPT_WRITE_MAX: u16 = RECEIPT_FENCE_VERSION;
 /// The format of a receipt that carries a [`JudgedTenure`].
 pub(crate) const RECEIPT_JUDGED_VERSION: u16 = 3;
 /// Outside tests, a write may introduce a [`JudgedTenure`] only where

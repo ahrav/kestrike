@@ -825,6 +825,48 @@ fn a_detached_volume_with_no_status_waits_under_the_fence_alarm_until_it_lists_o
     }
 }
 
+/// MARK-WRITER at the loop's fence: while the directory lists a disk that one host reaches, the loop's own detach
+/// of a lost volume stores no fence mark, and a volume that then lists no status leaves the loop under the fence
+/// alarm with no flip, as in a build that writes no mark. Once the disk has left the directory the next tick's
+/// view admits the mark: the same detach stores it, and the flip follows.
+#[test]
+fn a_fence_stores_no_mark_while_the_directory_lists_a_disk_and_stores_it_once_the_disk_has_left() {
+    use crate::failover::zone_loop::directory::DiskEntry;
+    let lists_disks = |cell: &mut Cell, disks: &[DiskEntry]| {
+        let mut listing = cell.fixture.listing.clone().unwrap();
+        listing.version += 1;
+        listing.disks = disks.to_vec();
+        cell.fixture.listing = Some(listing);
+    };
+    for leaves in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let disk = DiskEntry {
+            host: lost.owner,
+            volume: VolumeId::new("vol-d1").unwrap(),
+            reach: crate::failover::records::Reach::Instance,
+            units: 66,
+        };
+        lists_disks(&mut cell, &[disk]);
+        cell.fixture.waiting = true;
+        named(&mut cell);
+        if leaves {
+            lists_disks(&mut cell, &[]);
+        }
+        assert_eq!(turn(&mut cell).detaches.len(), 2, "{leaves}");
+        let mark = receipt(&cell, 1).unwrap().fence;
+        assert_eq!(mark.is_some(), leaves, "{leaves}");
+        cell.fixture.world.volume(lost.active, unvalued());
+        let mut last = None;
+        for _ in 0..ROUNDS / 5 {
+            last = verdict(&turn(&mut cell));
+        }
+        assert_eq!(flipped(&cell, &lost), leaves, "{leaves}");
+        if !leaves {
+            assert_eq!(last, Some(Verdict::Alarm(Reason::Fence)), "{leaves}");
+        }
+    }
+}
+
 #[test]
 fn an_attach_entry_planned_with_no_receipt_leaves_its_row_to_a_receipt_that_opens_behind_the_survey()
  {

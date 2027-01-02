@@ -622,7 +622,9 @@ fn the_recorded_disk_bound_again_keeps_its_generation_and_yields_the_unit() {
 
         cell.fixture.world.volume(volume(2), in_use());
         end_owner(&mut cell, 1);
-        cell.run_until(80, |cell| cell.shard(1).generation.get() > FIRST);
+        // The directory lists disks, so the loop writes no fence mark (MARK-WRITER): the attempt of shard 2 over
+        // the volume that reads healthy again ends by its withdrawal, and until then it holds the zone's unit.
+        cell.run_until(400, |cell| cell.shard(1).generation.get() > FIRST);
         moved_to(&cell, 1, &disks[1], FIRST + 1);
         let last = receipt(&cell, 1).unwrap();
         let mark = last.judged.unwrap();

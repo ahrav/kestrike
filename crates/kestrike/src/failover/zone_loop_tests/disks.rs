@@ -728,3 +728,122 @@ mod pass {
         );
     }
 }
+
+/// A view of two shards: the records of shard 1 state shared reach, and shard 2's read as `second` gives them.
+fn marked_view(disks: &[DiskEntry], second: Result<Reach, Source>) -> ZoneView {
+    let mut scene = scene(2, disks);
+    scene.shards[0].record.reach = Reach::Shared;
+    scene.shards[1].record.reach = second.unwrap_or(Reach::Shared);
+    let mut view = scene.observation().zone.unwrap();
+    if let Err(source) = second {
+        view.shards[1].records = Err(source);
+    }
+    view
+}
+
+/// MARK-WRITER: a view admits the fence mark's writer where its directory lists no disk and each shard's records
+/// read and state shared reach. A listed disk, a record of a reach of one host and a record that did not read
+/// each hold the writer back, named in that order: the first disk in volume order ahead of a shard's stated
+/// reach, and a stated reach ahead of an unread record. A build that writes no mark has no writer in any view.
+#[test]
+fn a_listed_disk_a_record_of_one_host_s_reach_and_an_unread_record_each_hold_the_mark_writer_back()
+{
+    use crate::failover::zone_loop::observe::Unmarked;
+    let (first, second) = (disk(13, "vol-0b", NEEDED), disk(12, "vol-0a", NEEDED));
+    let unread = || Err(Source::Directory);
+    let whole = marked_view(&[], Ok(Reach::Shared));
+    assert_eq!(whole.unmarked(), None);
+    assert!(whole.marks_written());
+    let held = [
+        (
+            marked_view(&[first, second], Ok(Reach::Shared)),
+            Unmarked::Disk(named("vol-0a")),
+        ),
+        (
+            marked_view(&[], Ok(Reach::Instance)),
+            Unmarked::Reach(id(2)),
+        ),
+        (
+            marked_view(&[], Ok(Reach::Attached)),
+            Unmarked::Reach(id(2)),
+        ),
+        (marked_view(&[], unread()), Unmarked::Unread(id(2))),
+        (
+            marked_view(&[first], Ok(Reach::Attached)),
+            Unmarked::Disk(named("vol-0b")),
+        ),
+        (
+            marked_view(&[first], unread()),
+            Unmarked::Disk(named("vol-0b")),
+        ),
+    ];
+    for (view, cause) in &held {
+        assert_eq!(view.unmarked(), Some(*cause));
+        assert!(!view.marks_written(), "{cause:?}");
+    }
+    let mut both = marked_view(&[], Ok(Reach::Instance));
+    both.shards[0].records = Err(Source::Directory);
+    assert_eq!(both.unmarked(), Some(Unmarked::Reach(id(2))));
+    let _unwritten = crate::failover::loss::WriterHeld::set();
+    assert!(!whole.marks_written(), "a build that writes no mark");
+}
+
+/// MARK-WRITER: the service's line names what holds the fence mark back once for as long as it holds. A cause is
+/// named on the first observation that holds it, a changed cause is named anew, an observation with no zone view
+/// keeps the named cause, and a cause that returns behind a view that held none is named again. A build that
+/// writes no mark names none.
+#[test]
+fn what_holds_the_mark_writer_back_is_named_once_while_it_holds_and_by_no_build_that_writes_no_mark()
+ {
+    use crate::failover::zone_loop::observe::{MarkHolds, Unmarked};
+    let observed = |view: Option<ZoneView>| {
+        let mut observation = scene(1, &[]).observation();
+        observation.zone = view.ok_or(Source::Directory);
+        observation
+    };
+    let listed = || {
+        Some(marked_view(
+            &[disk(12, "vol-0a", NEEDED)],
+            Ok(Reach::Shared),
+        ))
+    };
+    let stated = || Some(marked_view(&[], Ok(Reach::Instance)));
+    let unread = || Some(marked_view(&[], Err(Source::Directory)));
+    let whole = || Some(marked_view(&[], Ok(Reach::Shared)));
+    let causes = [
+        Unmarked::Disk(named("vol-0a")),
+        Unmarked::Reach(id(2)),
+        Unmarked::Unread(id(2)),
+    ];
+    let [of_disk, of_reach, of_record] = causes.map(Some);
+    let history = [
+        (whole(), None),
+        (listed(), of_disk),
+        (listed(), None),
+        (None, None),
+        (listed(), None),
+        (stated(), of_reach),
+        (unread(), of_record),
+        (unread(), None),
+        (whole(), None),
+        (None, None),
+        (unread(), of_record),
+    ];
+    let mut holds = MarkHolds::default();
+    for (at, (view, named)) in history.iter().enumerate() {
+        assert_eq!(holds.change(&observed(view.clone())), *named, "{at}");
+    }
+    let lines = causes.map(|cause| cause.to_string());
+    let opening = "this build writes the loss fence's mark and this zone's loop writes none: ";
+    let words = [
+        "the directory lists the disk vol-0a, which one host reaches",
+        "the record of shard 2 states a reach of one host",
+        "the records of shard 2 did not read",
+    ];
+    assert_eq!(lines, words.map(|cause| format!("{opening}{cause}")));
+    let _unwritten = crate::failover::loss::WriterHeld::set();
+    let mut holds = MarkHolds::default();
+    for (at, (view, _)) in history.iter().enumerate() {
+        assert_eq!(holds.change(&observed(view.clone())), None, "{at}");
+    }
+}

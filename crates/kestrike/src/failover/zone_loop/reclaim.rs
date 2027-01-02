@@ -1479,10 +1479,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let target = Target::of(record);
         let read =
             (self.reconciler).deposition(gate, record.shard, target, standby, host, peers, last);
-        let lapsed = records(tick.view, record.shard).and_then(|held| {
-            let at = (tick.started_us, tick.surveyed_us);
-            self.lapse(at, record.shard, held)
-        });
+        let lapsed = self.lapse(tick.view, (tick.started_us, tick.surveyed_us), record.shard);
         let witness = read.map(|witness| witness.behind_lapse(lapsed));
         witness.map_err(|error| self.failed(error))
     }
@@ -2072,7 +2069,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .is_some_and(|fencing| fencing.overdue(floor, self.bounds.fence_us(), tick.surveyed_us))
     }
 
-    /// ONE-FENCE: `lapsed` returns shards whose loss fence is overdue at `now_us` and still awaits its first detach.
+    /// ONE-FENCE: `lapsed` returns shards whose loss fence is overdue at `now_us` and still awaits its first detach,
+    /// over a view that admits the fence mark's writer (MARK-WRITER, `ZoneView::marks_written`): over every other
+    /// view no fence has a lapse.
     pub(super) fn lapsed(
         &self,
         view: Option<&ZoneView>,
@@ -2080,21 +2079,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> BTreeSet<Shard> {
         let lapsed = |shard: &Shard| {
-            let held = view.and_then(|view| records(view, *shard));
-            held.is_some_and(|held| self.lapse((started_us, now_us), *shard, held).is_some())
+            view.is_some_and(|view| self.lapse(view, (started_us, now_us), *shard).is_some())
         };
         self.fences.keys().copied().filter(lapsed).collect()
     }
 
     fn lapse(
         &self,
+        view: &ZoneView,
         (started_us, surveyed_us): (u64, u64),
         shard: Shard,
-        held: &ShardRecords,
     ) -> Option<(Request, u32)> {
-        if !crate::failover::loss::marks_written() {
+        if !view.marks_written() {
             return None;
         }
+        let held = records(view, shard)?;
         let floor = started_us.saturating_add(self.bounds.config().tick_us);
         let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
         let unsent = fencing.last.is_none();

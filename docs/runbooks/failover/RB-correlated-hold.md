@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
@@ -63,6 +63,15 @@ that entry where no request was sent
 ([RB-retirement step F1](RB-retirement.md#step-f1-find-what-stops-the-fence)). A standing mark of the owner closes the
 loss path until the takeover commits: the fence then ends and marks every other displaced host under the hold as well,
 and the takeover waits for no release.
+
+The sentence above that no build outside the tests writes a fence mark speaks of each build but a lab build. A lab
+build, one compiled under the lab cfg `kestrike_lab`, which no shipped binary is, writes the mark
+(`RECEIPT_WRITE_MAX` in `failover/loss.rs` stands at format 2 there) and has the lapse, in a zone that holds no disk
+which one host reaches. In a zone that holds one, its loop writes no mark and has no lapse
+(`ZoneView::marks_written`, the rule MARK-WRITER): there the release alone ends the wait, as in a build
+that writes none, and the service's line names what holds the mark back
+([the decision on the lab build's writer](../../decisions/2027-01-02-0430-lab-build-writes-the-fence-mark.md)). A
+panel reads that sentence and this paragraph as one: the sentence keeps its words until the panel has ruled on them.
 
 A shard whose record states single reach (`Reach::Instance` or `Reach::Attached`) is given no standby need and is
 refused by the flip and by `Reconciler::replacement` with `SingleReach`. Its receipt is opened by

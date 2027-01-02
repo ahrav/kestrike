@@ -50,7 +50,7 @@ use kestrike::failover::zone_loop::ZoneLoop;
 use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
-use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
+use kestrike::failover::zone_loop::observe::{MarkHolds, RefusedReports, Source, UndecodedLookups};
 use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
 use kestrike::storage::store::{Client, Key};
@@ -374,6 +374,7 @@ where
     };
     let mut announced = false;
     let mut foreign = false;
+    let mut mark_holds = MarkHolds::default();
     let directory_path = config.directory.clone();
     let facts = status::Run::of(config, std::env::var_os(status::INVOCATION).as_deref());
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
@@ -598,6 +599,9 @@ where
                 service.table,
                 directory_path.display()
             ));
+        }
+        if let Some(held) = mark_holds.change(tick.survey.observation()) {
+            cli::report(format_args!("tick {}: {held}", tick.survey.status().tick));
         }
         let cap_below = tick.survey.status().cap_below;
         name_cap(
