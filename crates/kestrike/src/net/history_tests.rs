@@ -24,7 +24,7 @@ use crate::sim::action::{ActionKind as Action, Profile};
 use crate::storage::owner_fixture::{QuiesceMode, SimControl, arena, reserve, storage};
 use crate::storage::{CommandToken, EngineBudget, PoolKind, Storage, WorkBudget};
 
-use super::adapters::{ID, clock, fills_written, served, share, shares};
+use super::adapters::{ID, clock, last_written, served, share, shares};
 use super::client::{Client, GetRefused, SessionState};
 use super::fetch::{FragmentLease, Outcome as Fetched, Releases};
 use super::frame::Status;
@@ -272,17 +272,9 @@ fn episode() -> (Vec<Row>, Script) {
         &[(key(2), 0, &served_object)],
         vec![b_owner_end],
     );
-    let held_written = Some(
-        fills_written(&owner_a, &control_a)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let held_written = Some(last_written(&owner_a, &control_a, &key(1)));
     rec.published_written(HELD, HELD_LABEL, 0, &held_object, ID, held_written);
-    let served_written = Some(
-        fills_written(&owner_b, &control_b)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let served_written = Some(last_written(&owner_b, &control_b, &key(2)));
     rec.published_written(SERVED, A, 0, &served_object, ID, served_written);
     let mut client_a = client(0, &client_pool, &releases[0], a_client_end);
     let mut client_b = client(0, &client_pool, &releases[1], b_client_end);
@@ -595,11 +587,7 @@ fn episode() -> (Vec<Row>, Script) {
         &mut turn,
     );
     rec.invalidate(SERVED, Outcome::Acknowledged);
-    let replaced = Some(
-        fills_written(&owner_b, &control_b)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let replaced = Some(last_written(&owner_b, &control_b, &key(2)));
     rec.published_written(SERVED, QUALIFIED, 0, &replacement, REPLACEMENT, replaced);
     script.act(Action::Get);
     let id = get(&mut client_b, 2, turn);
@@ -928,11 +916,7 @@ fn held_readers() -> (Vec<Row>, Script) {
         &[(key(1), 0, &old)],
         vec![owner_end],
     );
-    let old_written = Some(
-        fills_written(&owner, &control)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let old_written = Some(last_written(&owner, &control, &key(1)));
     rec.published_written(READ, OLD, 0, &old, ID, old_written);
     let mut client = client(0, &client_pool, &releases, client_end);
     let mut turn = open(
@@ -962,11 +946,7 @@ fn held_readers() -> (Vec<Row>, Script) {
         &mut turn,
     );
     rec.invalidate(READ, Outcome::Acknowledged);
-    let new_written = Some(
-        fills_written(&owner, &control)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let new_written = Some(last_written(&owner, &control, &key(1)));
     rec.published_written(READ, NEW, 0, &new, REPLACED, new_written);
     let [(delivered, kept, first_read), (cancelled, late, _)] = readers[..] else {
         unreachable!("two readers")

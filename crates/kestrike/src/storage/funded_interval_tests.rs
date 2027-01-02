@@ -191,6 +191,7 @@ fn interval() -> Interval {
         let written = crate::net::fills_written_in(device.volume.bound_tokens(), &device.control)
             .pop()
             .expect("the fresh fill's write evidence");
+        let written = crate::net::with_extent(storage, &fresh, written);
         rec.published_written(
             K,
             A,

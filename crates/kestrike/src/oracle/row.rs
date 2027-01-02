@@ -75,6 +75,9 @@ pub(crate) struct Row {
     pub(crate) frozen: Option<u64>,
     /// The device-boundary evidence of a write submission or completion: each captured write command of the attempt and its delivered terminal.
     pub(crate) commands: Option<Vec<super::command::CommandEvidence>>,
+    /// The device byte ranges that the record of a write completion takes, as [`Written`](super::command::Written)
+    /// states them. A scripted history has no device behind it and states `None`.
+    pub(crate) extent: Option<Vec<std::ops::Range<u64>>>,
     /// The tenure tag of a completed response; on a `Restart`, the tenure it
     /// activates; on a `Dropped` or a `LoadRefused` row, the tenure that
     /// dropped the cut or whose load refused it.
@@ -357,6 +360,7 @@ impl Row {
             open: Open::Settled,
             frozen: None,
             commands: None,
+            extent: None,
             tenure: None,
             target: None,
             client: None,

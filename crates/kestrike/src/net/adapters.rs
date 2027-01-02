@@ -12,13 +12,14 @@
 //! serial, carrying the bytes the client sent for that fragment; a write
 //! completion row naming every write command the simulated device accepted
 //! for the attempt's serial, through the volume's token bindings, with the
-//! terminal the device delivered into the sink; and the publication row once
+//! terminal the device delivered into the sink, beside the extent of the
+//! record they wrote, from the slot table; and the publication row once
 //! the key is bound. [`Attempt::observe`] calls [`census`], which reconciles
 //! the device's capture with the rows and panics on a gap.
 
 use crate::oracle::{
     ActionKind, BoundaryEvent, CommandEvidence, Custodian, KeyId, Label, OpId, Outcome, PutOutcome,
-    Recorder, Serial,
+    Recorder, Serial, Written,
 };
 use crate::storage::device::sim::{Capture, Captured, SimControl};
 use crate::storage::{Bound, Classification, CommandToken, Operation};
@@ -356,7 +357,9 @@ impl<'t> Attempt<'t> {
                 .serial
                 .expect("the authority named a serial before publication");
             let commands = written(scene, serial);
-            rec.owner_written(self.op, (key, self.label), serial, commands);
+            let key_bytes = super::owner_tests::key(self.name);
+            let written = with_extent(scene.storage, &key_bytes, commands);
+            rec.owner_written(self.op, (key, self.label), serial, written);
             rec.owner_publish(self.op, (key, self.label), serial);
             self.published = true;
         }
@@ -632,6 +635,38 @@ pub(crate) fn fills_written_in(
         .into_iter()
         .map(|serial| written_commands((bound, overflow), &capture, serial))
         .collect()
+}
+
+/// The write evidence of `key`'s bound object, which the last fill of `owner`'s volume wrote.
+///
+/// # Panics
+///
+/// When no fill bound a write command, and as [`with_extent`] does.
+pub(super) fn last_written(
+    owner: &TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    key: &[u8; 32],
+) -> Written {
+    let commands = fills_written(owner, control)
+        .pop()
+        .expect("a live fill's write evidence");
+    with_extent(owner.storage(), key, commands)
+}
+
+/// `commands`, the writes of `key`'s bound object, beside the extent that `storage`'s slot table names for its record.
+///
+/// # Panics
+///
+/// When [`Storage::record_extent`] names none.
+pub(crate) fn with_extent(
+    storage: &Storage<TestPlatform>,
+    key: &[u8; 32],
+    commands: Vec<CommandEvidence>,
+) -> Written {
+    let extent = storage
+        .record_extent(key)
+        .expect("one resident slot holds the key's object in one extent");
+    Written { commands, extent }
 }
 
 /// Reconciles the device's capture with the recorded rows.

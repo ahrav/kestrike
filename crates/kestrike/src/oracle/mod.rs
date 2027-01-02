@@ -76,7 +76,7 @@ pub(crate) use self::attempt::{PutOutcome, Serial};
 pub(crate) use self::bounds::{MAX_KEYS, SearchBudget};
 pub(crate) use self::checker::{check, check_clients, check_within};
 pub(crate) use self::clients::Acceptance;
-pub(crate) use self::command::{BoundaryEvent, CommandEvidence, census};
+pub(crate) use self::command::{BoundaryEvent, CommandEvidence, Written, census};
 pub(crate) use self::content::Geometry;
 pub(crate) use self::continuation::{Continuation, Entry, LIMITS, Limits, Pending};
 pub(crate) use self::custody::{Checkpoint, Custodian};

@@ -12,6 +12,8 @@
 //! the device's count, and a terminal missing from both leaves its command
 //! undelivered, which the publication rule refuses.
 
+use std::ops::Range;
+
 use super::action::ActionKind;
 use super::row::Row;
 
@@ -33,6 +35,41 @@ impl CommandEvidence {
     pub(crate) const fn succeeded(&self) -> bool {
         matches!(self.delivered, Some(true))
     }
+}
+
+/// What a device wrote for one publication, as the recorder of a real run states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// The write commands the device accepted for the attempt.
+    pub(crate) commands: Vec<CommandEvidence>,
+    /// The device byte ranges the object's record takes, each in whole units: its own extent and, for a record that
+    /// ends on a shared tail page, that page's unit, which another command writes. The slot table names them once the
+    /// object is bound; a range drawn from `commands` would agree with whatever the owner wrote.
+    pub(crate) extent: Vec<Range<u64>>,
+}
+
+/// Whether `commands`, sorted by their start, tile `extent`: they begin where the record begins, each begins where the
+/// one before it ends, and they end where the record's last unit ends, in each range of a record that takes two.
+pub(super) fn tile(commands: &[CommandEvidence], extent: &[Range<u64>]) -> bool {
+    let ranges = commands
+        .iter()
+        .map(|command| command.start..command.start + u64::from(command.len));
+    joined(ranges) == joined(extent.iter().cloned())
+}
+
+/// `ranges` sorted by their start, with each one that begins where the one before it ends joined to it. A gap and an
+/// overlap both leave two entries.
+fn joined(ranges: impl Iterator<Item = Range<u64>>) -> Vec<Range<u64>> {
+    let mut ranges: Vec<_> = ranges.collect();
+    ranges.sort_by_key(|range| range.start);
+    let mut joined: Vec<Range<u64>> = Vec::new();
+    for range in ranges {
+        match joined.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => joined.push(range),
+        }
+    }
+    joined
 }
 
 /// One captured device-boundary event, in the oracle's own terms.

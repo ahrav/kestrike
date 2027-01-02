@@ -12,7 +12,7 @@
 use std::sync::atomic::Ordering;
 
 use super::allocation::AllocationId;
-use super::held::Held;
+use super::held::{DIRECT_UNITS, Held};
 use super::layout::IO_UNIT;
 use super::os::Platform;
 use super::owner::Storage;
@@ -216,5 +216,34 @@ impl<P: Platform> Storage<P> {
     pub(crate) fn fingerprint_of(&self, key: &[u8; 32]) -> Option<(usize, u16, u64)> {
         let route = self.route(key)?;
         Some((route.shard().0, route.tag(), route.fingerprint()))
+    }
+
+    /// The device byte ranges that the record of `key`'s bound object takes, from the slot table alone: the extent of the
+    /// one resident slot that stores the key's hash, then, for an object that joined a shared tail page, that page's unit.
+    /// The storage writes a slot's key hash when it binds the slot's object, so the slot is the one the record took, and
+    /// neither a write command nor a byte on the device sets a range.
+    ///
+    /// `None` when the storage is no longer live, when no resident slot or more than one stores the hash, or when the
+    /// slot holds a sequence of extents.
+    pub(crate) fn record_extent(&self, key: &[u8; 32]) -> Option<Vec<std::ops::Range<u64>>> {
+        let fingerprint = self.fingerprint_of(key)?.2;
+        let pool = self.live_pool()?;
+        let mut facts = Vec::new();
+        self.slot_facts_into(&mut facts).ok()?;
+        let mut holding = facts
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| fact.resident && fact.fingerprint == fingerprint);
+        let (slot, fact) = holding.next()?;
+        if holding.next().is_some() || fact.len_units > DIRECT_UNITS {
+            return None;
+        }
+        let media = fact.media()?;
+        let own = media.start as u64..media.end as u64;
+        let page = pool.tail_places().get(slot).map(|place| {
+            let unit = pool.descriptor().geometry.metadata_units() + place.unit();
+            unit * IO_UNIT as u64..(unit + 1) * IO_UNIT as u64
+        });
+        Some(std::iter::once(own).chain(page).collect())
     }
 }

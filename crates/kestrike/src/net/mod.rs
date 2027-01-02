@@ -102,7 +102,7 @@ mod adapters;
 #[cfg(test)]
 test_module! { mod adapters_tests; }
 #[cfg(test)]
-pub(crate) use adapters::fills_written_in;
+pub(crate) use adapters::{fills_written_in, with_extent};
 #[cfg(test)]
 mod attribution_tests;
 #[cfg(test)]

@@ -97,7 +97,7 @@ use std::time::{Duration, Instant};
 pub(crate) use self::lent::lent;
 pub(crate) use self::raw_wire::{TAPE_LINES_BYTES, TAPE_ROW_BYTES, tape_bytes};
 use super::Datagrams;
-use super::adapters::{ID, fills_written};
+use super::adapters::{ID, fills_written, with_extent};
 use super::auth::KeyEntry;
 use super::client::{Client, ClientConfig, ClientMemory, GetRefused, SessionState};
 use super::ena_hardware_tests::{
@@ -124,8 +124,8 @@ use crate::native::{
 };
 use crate::oracle::MAX_KEYS;
 use crate::oracle::{
-    ActionKind, CommandEvidence, KeyId, Label, Obligation, Outcome as OracleOutcome,
-    Owner as OracleOwner, Recorder, Verdict,
+    ActionKind, KeyId, Label, Obligation, Outcome as OracleOutcome, Owner as OracleOwner, Recorder,
+    Verdict, Written,
 };
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::device::scripted_reserving;
@@ -1729,13 +1729,13 @@ impl Corpus {
     /// # Panics
     ///
     /// When `fills` holds other than one entry per record.
-    fn written(fills: Vec<Vec<CommandEvidence>>) -> Self {
+    fn written(fills: Vec<Written>) -> Self {
         assert_eq!(fills.len(), RECORDS.len(), "one fill per record");
         let mut fills = fills.into_iter();
         Self::published(|_| fills.next())
     }
 
-    fn published(mut written: impl FnMut(usize) -> Option<Vec<CommandEvidence>>) -> Self {
+    fn published(mut written: impl FnMut(usize) -> Option<Written>) -> Self {
         let mut histories: Vec<_> = (0..RECORDS.len().div_ceil(MAX_KEYS))
             .map(|_| (Recorder::new(1), Cuts::new(OracleOwner(0))))
             .collect();
@@ -1972,7 +1972,12 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .collect();
     let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
-    let corpus = Corpus::written(fills_written(&owner, &control));
+    let fills = fills_written(&owner, &control).into_iter().zip(&published);
+    let corpus = Corpus::written(
+        fills
+            .map(|(commands, (key, ..))| with_extent(&storage, key, commands))
+            .collect(),
+    );
     let mut pump = Simulated {
         owner: &mut owner,
         control: &control,

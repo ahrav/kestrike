@@ -15,7 +15,7 @@ use crate::storage::{EngineBudget, Storage};
 
 use crate::sim::round::{Act, Actor, push_each, round};
 
-use super::adapters::{ID, fills_written, served, share, shares};
+use super::adapters::{ID, fills_written, last_written, served, share, shares, with_extent};
 use super::client::Client;
 use super::fetch::{Outcome as Fetched, Releases};
 use super::link::{Faults, LinkEnd, Net, network};
@@ -115,7 +115,10 @@ fn stopped_owner_beside_a_healthy_one(
         2,
         "both preloads wrote through the device"
     );
-    let mut preloaded = fills_written(&owner_a, &control_a).into_iter();
+    let mut preloaded = fills_written(&owner_a, &control_a)
+        .into_iter()
+        .zip([key(1), key(2)])
+        .map(|(commands, key)| with_extent(&a_storage, &key, commands));
     rec.published_written(HELD, HELD_LABEL, 0, &held_object, ID, preloaded.next());
     rec.published_written(SERVED, A, 0, &served_object, ID, preloaded.next());
     let mut client_a = client(0, &client_pool, &releases[0], a_client_end);
@@ -296,11 +299,7 @@ fn retired_get() -> Vec<Row> {
         &[(key(2), 0, &object)],
         vec![owner_end],
     );
-    let preloaded = Some(
-        fills_written(&owner, &control)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let preloaded = Some(last_written(&owner, &control, &key(2)));
     rec.published_written(SERVED, A, 0, &object, ID, preloaded);
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net.clone()];
@@ -388,11 +387,7 @@ fn an_endpoint_turn_that_unwinds_leaves_the_stream_truncated() {
         &[(key(1), 0, &object)],
         vec![owner_end],
     );
-    let preloaded = Some(
-        fills_written(&owner, &control)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let preloaded = Some(last_written(&owner, &control, &key(1)));
     rec.published_written(HELD, HELD_LABEL, 0, &object, ID, preloaded);
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net.clone()];
@@ -429,6 +424,7 @@ pub(super) fn healthy_gets(
     (held, live): (u32, u32),
 ) -> Verdict {
     let mut rec = Recorder::new(1);
+    let written = with_extent(storage, &key(2), written);
     rec.published_written(SERVED, A, 0, object, ID, Some(written));
     for peer in 0..held {
         rec.take(share(peer), Custodian::Storage, None);

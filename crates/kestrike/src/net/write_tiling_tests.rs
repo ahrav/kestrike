@@ -9,7 +9,7 @@
 //!   (`net::adapters::written`, the device capture through the volume's token bindings) tile the record's
 //!   extent. Sorted by start they begin at the extent's first byte, each begins where the one before it ends,
 //!   and they end at the extent's last byte, so no two overlap and none leaves a hole. The extent is the one
-//!   the storage's slot facts (`Storage::slot_facts_into`) give the one slot that stores the hash of the
+//!   the storage's slot table (`Storage::record_extent`) gives the one slot that stores the hash of the
 //!   uploaded key. The test reads it from the slot table alone, so neither a write command nor a byte on the
 //!   device sets it.
 //!
@@ -45,19 +45,12 @@ struct Seen {
 }
 
 /// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key, or `None` when
-/// no slot or more than one stores it. The storage writes a slot's key hash when it binds the slot's object,
-/// so the slot is the one the upload's record took.
+/// no slot or more than one stores it, or when the record takes more than one range.
 fn extent_of(scene: &Scene<'_, '_>) -> Option<std::ops::Range<u64>> {
-    let storage = scene.media().storage();
-    let fingerprint = storage.fingerprint_of(&key(NAME))?.2;
-    let mut facts = Vec::new();
-    storage.slot_facts_into(&mut facts).ok()?;
-    let mut holding = facts.iter().filter(|fact| fact.fingerprint == fingerprint);
-    let range = holding.next()?.media()?;
-    holding
-        .next()
-        .is_none()
-        .then_some(range.start as u64..range.end as u64)
+    let [range] = &scene.media().storage().record_extent(&key(NAME))?[..] else {
+        return None;
+    };
+    Some(range.clone())
 }
 
 /// Uploads `len` bytes under `NAME` until the client decides the attempt, and returns what the oracle and the

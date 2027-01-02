@@ -93,6 +93,7 @@ const ORACLE: &[&str] = &[
     "a publication before every write of its attempt delivered success",
     "a publication before its writes completed",
     "a publication label was published twice",
+    "a publication whose write commands do not tile its record",
     "a publication whose write commands overlap on the device",
     "a publication without an acknowledged fill",
     "a qualified checkpoint began with a lease outstanding",

@@ -4636,17 +4636,20 @@ fn random_turns_keep_slot_custody_with_the_model() {
 mod shared_oracle {
     use crate::oracle::{
         ActionKind, BoundaryEvent, CommandEvidence, Custodian, Incarnation, KeyId, Label,
-        Obligation, Outcome, PutOutcome, Recorder, Serial, census, check,
+        Obligation, Outcome, PutOutcome, Recorder, Serial, Written, census, check,
     };
 
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::super::adapters::{Attempt, boundary, get, tenures, write_bindings};
+    use super::super::adapters::{
+        Attempt, ID, boundary, get, last_written, tenures, with_extent, write_bindings,
+    };
     use super::super::audit::Reason;
     use super::super::frame::Kind;
     use super::super::link::Draws;
-    use super::super::put_tests::{Drawn, scene_drawn};
+    use super::super::owner_tests::{OWNER, key};
+    use super::super::put_tests::{Drawn, scene_drawn, scene_over};
     use super::super::rules::{Capture, Chain, Decision, Effect, MANIFEST, Rule, Selector};
     use super::{
         FRAGMENT, Faults, PRINCIPALS, Scene, Status, TxRelease, UploadOutcome, drive, payload,
@@ -4654,6 +4657,7 @@ mod shared_oracle {
     };
     use crate::sim::choice::Chooser;
     use crate::sim::entropy::{draw, nonce_site};
+    use crate::storage::owner_fixture::storage_sharing_tails;
 
     fn chain(rules: Vec<Rule>, taps: &[usize]) -> Chain {
         Chain::new(rules, taps, &MANIFEST).unwrap()
@@ -5062,6 +5066,67 @@ mod shared_oracle {
         });
         let refused = Some(Obligation::History);
         assert_eq!(judged, [("short", refused), ("astray", refused)]);
+    }
+
+    /// A record that ends on a shared tail page takes two ranges: its own whole units, and the page's unit, which a
+    /// command of its own writes. The row states both, whatever the commands wrote, so the oracle passes the publication
+    /// and refuses it where either command went wrong. A row that states no extent is held to the length sum and the
+    /// overlap test, which pass the same hole. An [`Attempt`] finds a binding by the record in the slot's own extent and
+    /// so records no publication here; the rows take the volume's evidence, as a preloaded object's do.
+    #[test]
+    fn a_publication_that_shares_a_tail_page_states_the_page_beside_its_own_extent() {
+        const UNIT: u64 = crate::storage::IO_UNIT as u64;
+        const WHOLE: u64 = 3 * FRAGMENT as u64;
+        type Change = fn(&mut [CommandEvidence], usize, usize);
+        let astray: Change = |commands, _, page| commands[page].start += 1 << 40;
+        let short: Change = |commands, own, _| commands[own].len -= UNIT as u32;
+        let untiled = Some((
+            Obligation::History,
+            "a publication whose write commands do not tile its record",
+        ));
+        let arms: [(&str, Change, bool, _); 4] = [
+            ("as recorded", |_, _, _| {}, true, None),
+            ("the page astray", astray, true, untiled),
+            ("the last own unit unwritten", short, true, untiled),
+            ("that unit, no extent stated", short, false, None),
+        ];
+        let mut judged = Vec::new();
+        scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
+            let (mut rec, mut tenures) = (Recorder::new(1), tenures(&scene));
+            let mut attempt =
+                Attempt::begin(&mut scene, &mut rec, (6, Label(1)), WHOLE, &mut tenures);
+            attempt.run(&mut scene, &mut rec, 600);
+            assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
+            let Written { commands, extent } = last_written(&scene.owner, &scene.control, &key(6));
+            let [own, page] = &extent[..] else {
+                panic!("premise: the record takes two ranges: {extent:?}");
+            };
+            let ending = |range: &std::ops::Range<u64>| {
+                let ends = |c: &CommandEvidence| c.start + u64::from(c.len) == range.end;
+                (commands.iter().position(ends)).expect("premise: a command ends the range")
+            };
+            let (own, at) = (ending(own), ending(page));
+            assert_eq!(
+                (commands[at].start, page.end - page.start),
+                (page.start, UNIT),
+                "premise: the page's command writes its unit alone"
+            );
+            for (_, change, stated, _) in arms {
+                let mut commands = commands.clone();
+                change(&mut commands, own, at);
+                let written = with_extent(scene.storage, &key(6), commands);
+                let mut rec = Recorder::new(1);
+                rec.published_written(KeyId(6), Label(1), 0, &attempt.object, ID, Some(written));
+                let mut rows = rec.rows().to_vec();
+                if !stated {
+                    rows.iter_mut().for_each(|row| row.extent = None);
+                }
+                judged.push(check(&Recorder::rebuilt(rows)).violated());
+            }
+        });
+        for (judged, (arm, _, _, expected)) in judged.into_iter().zip(arms) {
+            assert_eq!(judged, expected, "{arm}");
+        }
     }
 
     #[test]

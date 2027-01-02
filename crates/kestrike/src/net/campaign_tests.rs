@@ -43,7 +43,7 @@ use crate::storage::{
     Storage, WorkBudget, WritableFill,
 };
 
-use super::adapters::{ID, fills_written, served, share, shares, written_commands};
+use super::adapters::{ID, last_written, served, share, shares, with_extent, written_commands};
 use super::coverage_tests::{
     CHUNK, CHUNK_16K, Derived, FACTORS, FAULTS, HEADER_SLACK, SPAN, SPAN_8K, arena, owner_config,
     rows, storage,
@@ -969,11 +969,12 @@ impl<'s, 'a> Engine<'s, 'a> {
                 if let Ok(lease) = fill.publish(&mut self.device.volume, u64::MAX, 2, &mut budget())
                 {
                     published = Some(lease.id());
-                    written = Some(written_commands(
+                    let commands = written_commands(
                         self.device.volume.bound_tokens(),
                         &self.device.control.capture(),
                         serial,
-                    ));
+                    );
+                    written = Some(with_extent(self.storage, &key(QUALIFIED), commands));
                     break;
                 }
             }
@@ -1320,17 +1321,9 @@ fn isolated(admitted: &Admitted, plant: Plant, arena_a: &BufferArena<TestPlatfor
         )
     };
     let mut rec = Recorder::new(1);
-    let held_written = Some(
-        fills_written(&owner_a, &control_a)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let held_written = Some(last_written(&owner_a, &control_a, &key(1)));
     rec.published_written(HELD, HELD_LABEL, 0, &held_object, ID, held_written);
-    let served_written = Some(
-        fills_written(&owner_b, &control_b)
-            .pop()
-            .expect("a live fill\'s write evidence"),
-    );
+    let served_written = Some(last_written(&owner_b, &control_b, &key(1)));
     rec.published_written(SERVED, SERVED_LABEL, 0, &served_object, ID, served_written);
     let held = client_a
         .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)

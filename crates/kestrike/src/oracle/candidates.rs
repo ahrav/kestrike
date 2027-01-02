@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::action::ActionKind;
+use super::command::tile;
 use super::ids::{ClockSample, KeyId, OpId, Tenure};
 use super::key_model::{expired, is_searched};
 use super::obligation::Obligation;
@@ -30,7 +31,11 @@ const fn fail(obligation: Obligation, op: OpId, rule: RuleText) -> Violation {
 /// its fill's write completion, since the cache publishes a fill once every
 /// write succeeded; a completion carrying device-boundary evidence must name
 /// a delivered success terminal for every write command the device accepted
-/// for the attempt, covering at least the object's bytes. An acknowledged close is a permanent cutoff: later
+/// for the attempt, covering at least the object's bytes. Where the completion
+/// states the record's extent, as the recorder of each real run does, those
+/// commands tile it to the end of its last unit. A completion that states no
+/// extent, as a scripted history writes it, is held to the length sum and the
+/// overlap test alone. An acknowledged close is a permanent cutoff: later
 /// lookups of its tenure answer nothing informative and later publications
 /// of its tenure land nothing.
 fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
@@ -132,6 +137,20 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
                 Obligation::History,
                 publication.op,
                 rule!("a publication whose write commands overlap on the device"),
+            ));
+        }
+        // A record is longer than its object, so a sum that reaches the object's length can leave the record's last unit
+        // unwritten, and neither test above reads where a command went. Tiling refuses both, and each overlap too. The
+        // sum alone refuses an extent shorter than the object.
+        let tiled = completions().all(|done| {
+            let commands = done.commands.as_deref().unwrap_or_default();
+            (done.extent.as_ref()).is_none_or(|extent| tile(commands, extent))
+        });
+        if !tiled {
+            return Err(fail(
+                Obligation::History,
+                publication.op,
+                rule!("a publication whose write commands do not tile its record"),
             ));
         }
     }

@@ -2,7 +2,7 @@
 
 use super::action::ActionKind;
 use super::attempt::{Open, PutOutcome, Receipt, Serial};
-use super::command::CommandEvidence;
+use super::command::Written;
 use super::content::expected_bytes;
 use super::custody::{Checkpoint, Custodian};
 use super::history::History;
@@ -124,8 +124,9 @@ impl Recorder {
     }
 
     /// [`published_bytes`](Self::published_bytes) for a fill a live device
-    /// wrote: the write completion carries the device's `commands`, each
-    /// with its delivered terminal. Without them the rows state an object
+    /// wrote: the write completion carries the device's commands, each
+    /// with its delivered terminal, and the extent of the record they wrote.
+    /// Without `device` the rows state an object
     /// placed before the episode's device opened.
     pub(crate) fn published_written(
         &mut self,
@@ -134,7 +135,7 @@ impl Recorder {
         metadata: u32,
         payload: &[u8],
         (session, incarnation): (u64, u64),
-        commands: Option<Vec<CommandEvidence>>,
+        device: Option<Written>,
     ) -> OpId {
         let body = payload.len() as u64 - u64::from(metadata);
         let op = self.op();
@@ -152,7 +153,9 @@ impl Recorder {
         self.push_span(receive);
         let mut written = self.base(op, ActionKind::WriteCompleted, Subject::Key(key));
         written.label = Some(label);
-        written.commands = commands;
+        if let Some(Written { commands, extent }) = device {
+            (written.commands, written.extent) = (Some(commands), Some(extent));
+        }
         self.push_at_once(written);
         let mut publish = self.base(op, ActionKind::Publish, Subject::Key(key));
         publish.label = Some(label);
@@ -399,19 +402,20 @@ impl Recorder {
     }
 
     /// Records the write commands the device accepted for attempt `op`
-    /// under `serial`, each with the terminal it delivered, as one write
-    /// completion row.
+    /// under `serial`, each with the terminal it delivered, and the extent
+    /// of the attempt's record, as one write completion row.
     pub(crate) fn owner_written(
         &mut self,
         op: OpId,
         (key, label): (KeyId, Label),
         serial: Serial,
-        commands: Vec<CommandEvidence>,
+        Written { commands, extent }: Written,
     ) {
         let mut written = self.base(op, ActionKind::WriteCompleted, Subject::Key(key));
         written.label = Some(label);
         written.serial = Some(serial);
         written.commands = Some(commands);
+        written.extent = Some(extent);
         self.push_at_once(written);
     }
 
