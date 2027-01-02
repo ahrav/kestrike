@@ -20,6 +20,21 @@ const PORTABLE: &str = "x86_64-unknown-linux-gnu-x86-64-v2";
 const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
+const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
+
+/// The install records the repository ships, in the byte order of their names, each with the
+/// prefix its target line was taken at: the include root of the record's first line without the
+/// final `/include`, read from that line by hand. A checkout may hold further records, which
+/// `regenerate.sh` writes for an install that none of these serves.
+const SHIPPED: [(&str, &str); 7] = [
+    (GRAVITON3, "/usr/local"),
+    (GRAVITON4, "/usr/local"),
+    (GRAVITON4_ASAN, "/opt/spdk-v25.05.1-asan"),
+    (NATIVE, "/usr/local"),
+    (NATIVE_ASAN, "/opt/spdk-v25.05.1-asan"),
+    (PORTABLE, "/opt/spdk-v25.05.1-x86-64-v2"),
+    (PORTABLE_ASAN, "/opt/spdk-v25.05.1-asan"),
+];
 
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
@@ -32,6 +47,24 @@ fn installs() -> Vec<Install> {
     recorded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated")).unwrap()
 }
 
+/// The record of `installs` under each name of [`SHIPPED`], in that order. A set that lacks one
+/// fails the calling case by the record's name.
+fn shipped_of(installs: &[Install]) -> Vec<Install> {
+    let held = |shipped: &str| installs.iter().find(|install| name(install) == shipped);
+    SHIPPED
+        .iter()
+        .map(|(shipped, _)| match held(shipped) {
+            Some(install) => install.clone(),
+            None => std::panic!("the set holds no shipped record {shipped}"),
+        })
+        .collect()
+}
+
+/// The checkout's record of each name of [`SHIPPED`], in that order.
+fn shipped() -> Vec<Install> {
+    shipped_of(&installs())
+}
+
 fn name(install: &Install) -> String {
     install
         .record
@@ -41,11 +74,78 @@ fn name(install: &Install) -> String {
         .into_owned()
 }
 
+/// The names of the shipped records that an install of `target`, `sanitizer` and `cflags`
+/// selects. The selection cases below state what the shipped inventory serves, so a record that
+/// a checkout holds beside it changes none of them.
 fn selected(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> Vec<String> {
-    matching(&flags_line(target, sanitizer, cflags), &installs())
+    matching(&flags_line(target, sanitizer, cflags), &shipped())
         .into_iter()
         .map(name)
         .collect()
+}
+
+/// The names that Git tracks under `src/generated/installs` are the seven of [`SHIPPED`], as a
+/// set: the shipped inventory is closed. The case asks Git for the index of the checkout the
+/// crate stands in and reads no directory. A record that a builder's `regenerate.sh` wrote
+/// into the checkout and that no commit holds passes, and an eighth record that a commit
+/// carries fails, as a shipped record that a commit lost does. The cases on what the shipped
+/// inventory serves read the shipped names out of whatever the directory holds, so each of
+/// them passes a tracked eighth record.
+///
+/// The case holds where Git lists a tracked file of the directory. Where it lists none, it
+/// has looked at nothing: on a host with no `git`, in a tree that stands in no repository, as
+/// a copy that `git archive` wrote, in a repository that refuses the listing, and in one that
+/// tracks no file of the directory. It then says so in one line on standard error, which
+/// names the cause, and passes, as every other case of the crate passes in such a tree; it
+/// fails with that line where `KESTRIKE_REQUIRE_BODY` asks for the case's body.
+#[test]
+fn git_tracks_the_seven_shipped_install_records_and_no_other() {
+    const INSTALLS: &str = "src/generated/installs/";
+    let unlooked = |why: String| {
+        let line = std::format!(
+            "not run: {why}, so the names that Git tracks under {INSTALLS} were not compared \
+             with the seven shipped ones"
+        );
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "{line}"
+        );
+        std::eprintln!("{line}");
+    };
+    let listed = Command::new("git")
+        .args(["ls-files", "-z", "--", INSTALLS])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output();
+    let listed = match listed {
+        Ok(listed) if listed.status.success() => listed,
+        Ok(listed) => {
+            let said = String::from_utf8_lossy(&listed.stderr);
+            let said = said.lines().next().unwrap_or_default();
+            return unlooked(std::format!(
+                "`git ls-files` ended at {}: {said}",
+                listed.status
+            ));
+        }
+        Err(error) => return unlooked(std::format!("`git` did not start: {error}")),
+    };
+    let tracked: BTreeSet<String> = listed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let path = String::from_utf8_lossy(path);
+            let name = path.strip_prefix(INSTALLS);
+            name.expect("a path under the directory").to_string()
+        })
+        .collect();
+    if tracked.is_empty() {
+        return unlooked("Git tracks no file of the directory here".to_string());
+    }
+    let shipped: BTreeSet<String> = SHIPPED.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(tracked, shipped);
 }
 
 /// The include root stands for the install's prefix alone, so the same
@@ -121,7 +221,6 @@ fn another_core_target_or_sanitizer_selects_no_record() {
 /// under another name holds other bindings.
 #[test]
 fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
-    const GRAVITON4: &str = "aarch64-unknown-linux-gnu-neoverse-v2";
     let installs = installs();
     let read = |record: &str, target: &str, host: &str| -> Vec<String> {
         installs
@@ -145,7 +244,7 @@ fn a_bindings_only_build_reads_the_named_record_of_a_foreign_target_alone() {
 
 #[test]
 fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
-    let installs = installs();
+    let installs = shipped();
     let sanitized: Vec<(String, &str)> = installs
         .iter()
         .filter_map(|install| Some((name(install), recorded_sanitizer(install)?)))
@@ -258,29 +357,247 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     }
 }
 
+/// A record as `regenerate.sh` writes it beside the shipped ones, for an install of Neoverse N1,
+/// a core that no shipped record names: its name and its three lines, written out by hand. Its
+/// name sorts ahead of every shipped one and its prefix is none of theirs.
+const EIGHTH: (&str, &str) = (
+    "aarch64-unknown-linux-gnu-neoverse-n1",
+    "Target: aarch64-unknown-linux-gnu. Flags: -I/opt/spdk-n1/include -include rte_config.h \
+     -mcpu=neoverse-n1 -Inative\nHeader digest: \
+     1111111111111111111111111111111111111111111111111111111111111111\nOutput: \
+     0123456789abcdef\n",
+);
+
+/// The directory of the checkout's shipped install records.
+fn shipped_installs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs")
+}
+
+/// The file at `path`, a shipped install record or a patch of the checkout, opened as the
+/// build opens it, through [`crate::select::regular`]: the open does not wait at a FIFO, and
+/// an entry that is no regular file is refused by its path ahead of any read. A case reads a
+/// file of the checkout through this descriptor, so a FIFO with no writer under a record's or
+/// a patch's name fails the case and does not hold it.
+fn checked(path: &Path) -> Result<std::fs::File, String> {
+    match crate::select::regular(path) {
+        Ok(Some(opened)) => Ok(opened),
+        Ok(None) => Err(std::format!("{} is no regular file", path.display())),
+        Err(error) => Err(std::format!("{}: {error}", path.display())),
+    }
+}
+
+/// The bytes of the checkout's file at `path`, read through [`checked`].
+fn checked_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let read = std::io::Read::read_to_end(&mut checked(path)?, &mut bytes);
+    read.map(|_| bytes)
+        .map_err(|error| std::format!("{}: {error}", path.display()))
+}
+
+/// The text of the checkout's file at `path`, read through [`checked`].
+#[track_caller]
+fn checked_text(path: &Path) -> String {
+    String::from_utf8(checked_bytes(path).unwrap()).unwrap()
+}
+
+/// The records of the scratch tree `root`, read as the build reads the checkout's: a copy of
+/// each shipped record of `checkout` under its name, and beside them each record of `more`, a
+/// name and a text. A copy is the record's bytes, read through [`checked`] and written to a
+/// new file, so it takes no permission bit of its source.
+fn scratch_set(checkout: &Path, root: &Path, more: &[(&str, &str)]) -> Vec<Install> {
+    let installs = root.join("installs");
+    std::fs::create_dir_all(&installs).unwrap();
+    for (shipped, _) in SHIPPED {
+        let bytes = checked_bytes(&checkout.join(shipped)).unwrap();
+        std::fs::write(installs.join(shipped), bytes).unwrap();
+    }
+    for (name, text) in more {
+        std::fs::write(installs.join(name), text).unwrap();
+    }
+    recorded(root).unwrap()
+}
+
+/// The name of the duplicate record of [`with_duplicate`], which sorts between the shipped
+/// AArch64 records and the x86-64 ones.
+const COPY: &str = "copy";
+
+/// A set of eight records in a directory of its own under `root`: the seven shipped records of
+/// `checkout` and [`COPY`], whose bytes are the first shipped record's with the include root
+/// alone replaced, so its header digest and its output are the shipped record's own.
+fn with_duplicate(checkout: &Path, root: &Path) -> Vec<Install> {
+    let (first, prefix) = SHIPPED[0];
+    let shipped = checked_text(&checkout.join(first));
+    let include = std::format!("-I{prefix}/include");
+    let moved = shipped.replacen(&include, "-I/elsewhere/include", 1);
+    assert_ne!(moved, shipped, "{first} names the include root {include}");
+    scratch_set(checkout, &root.join("duplicate"), &[(COPY, &moved)])
+}
+
+/// The two sets that each case on the shipped inventory reads: every record of the checkout,
+/// and a scratch set under `tree` of the seven shipped records with [`EIGHTH`] beside them,
+/// eight records by the names written out here. A case that held a set by its count, or the
+/// shipped records by their places in the sorted list, passes on a checkout of the shipped
+/// seven and fails on the second set.
+fn sets(tree: &Tree) -> [Vec<Install>; 2] {
+    let eight = scratch_set(&shipped_installs(), &tree.0, &[EIGHTH]);
+    let names: Vec<String> = eight.iter().map(name).collect();
+    let held = [
+        EIGHTH.0,
+        GRAVITON3,
+        GRAVITON4,
+        GRAVITON4_ASAN,
+        NATIVE,
+        NATIVE_ASAN,
+        PORTABLE,
+        PORTABLE_ASAN,
+    ];
+    assert_eq!(names, held);
+    [installs(), eight]
+}
+
+/// Each record of `installs` that is other than the one record its own target line selects,
+/// with the names of the records that line selects.
+fn served_twice(installs: &[Install]) -> Vec<(String, Vec<String>)> {
+    let selects = |install: &Install| matching(&install.target, installs);
+    installs
+        .iter()
+        .filter(|install| selects(install) != [*install])
+        .map(|install| {
+            let named = selects(install).into_iter().map(name).collect();
+            (name(install), named)
+        })
+        .collect()
+}
+
+/// Every record of a set, a shipped one and one that `regenerate.sh` wrote beside them alike,
+/// is the one record its own target line selects, so no two records serve one install, and none
+/// holds the include root's placeholder in the place of a path. The case reads the checkout's
+/// records and the scratch set of eight: a case that held the checkout to seven records fails
+/// on the second.
 #[test]
 fn no_two_records_name_one_install() {
-    let installs = installs();
-    assert_eq!(installs.len(), 7);
-    for install in &installs {
-        assert_eq!(
-            matching(&install.target, &installs),
-            [install],
-            "{}",
-            install.target
-        );
-        assert!(
-            !install.target.contains(INCLUDE_ROOT),
-            "{} records a real include root",
-            install.target
-        );
+    let tree = Tree::new("select-unique");
+    for installs in sets(&tree) {
+        assert_eq!(served_twice(&installs), []);
+        for install in &installs {
+            assert!(
+                !install.target.contains(INCLUDE_ROOT),
+                "{} records a real include root",
+                install.target
+            );
+        }
     }
-    let asan: Vec<_> = installs
-        .iter()
-        .filter(|install| install.target.contains(" Sanitizer: address. "))
+}
+
+/// A record beside the shipped ones, as `regenerate.sh` writes it for a core that no shipped
+/// record names, is the one record its own target line selects, and each shipped record is
+/// still the one its line selects. A copy of a shipped record under another name and at another
+/// include root is a second record of one install: the check of the case above then names both
+/// records, each with the two that its line selects, and the build script refuses that install
+/// as one of several records. The records are files of a scratch tree, read as the build reads
+/// the checkout's. A selection that went by a record's name, or compared the lines with their
+/// include roots, selects one where the copy stands, and a check that read the shipped records
+/// alone names none. The copy is the eighth record of a set of its own and holds the shipped
+/// record's bytes with another include root alone, so the two state one header digest and one
+/// output: a selection that took two matches of one digest and one output for one record
+/// names no second record here, where the build script refuses the install.
+#[test]
+fn a_local_record_is_selected_by_its_own_line_and_a_copy_of_a_shipped_one_is_a_second() {
+    let tree = Tree::new("select-copy");
+    let [_, eight] = sets(&tree);
+    let local: Vec<String> = matching(&eight[0].target, &eight)
+        .into_iter()
         .map(name)
         .collect();
-    assert_eq!(asan, [GRAVITON4_ASAN, NATIVE_ASAN, PORTABLE_ASAN]);
+    assert_eq!(local, [EIGHTH.0]);
+    assert_eq!(served_twice(&eight), []);
+    let held = with_duplicate(&shipped_installs(), &tree.0);
+    let names: Vec<String> = held.iter().map(name).collect();
+    let eighth = [
+        GRAVITON3,
+        GRAVITON4,
+        GRAVITON4_ASAN,
+        COPY,
+        NATIVE,
+        NATIVE_ASAN,
+        PORTABLE,
+        PORTABLE_ASAN,
+    ];
+    assert_eq!(names, eighth);
+    let (first, copy) = (&held[0], &held[3]);
+    assert_ne!(copy.target, first.target);
+    let stated = |install: &Install| (install.header_digest.clone(), install.output.clone());
+    assert_eq!(stated(copy), stated(&shipped()[0]));
+    let both = [SHIPPED[0].0, COPY].map(String::from).to_vec();
+    assert_eq!(
+        served_twice(&held),
+        [
+            (SHIPPED[0].0.to_string(), both.clone()),
+            (COPY.to_string(), both)
+        ]
+    );
+}
+
+/// A case reads a file of the checkout through [`checked`], which refuses an entry that is no
+/// regular file without waiting on it: beside a regular record stands a FIFO with no writer
+/// under a shipped record's name, and the read gives the record's bytes and refuses the FIFO
+/// by its path inside the limit of [`within`]. A read of the path by `std::fs::read` opens the
+/// FIFO and waits for a writer that never comes.
+#[test]
+fn the_read_of_a_checkout_s_file_refuses_a_fifo_with_no_writer_inside_its_limit() {
+    let tree = Tree::new("checked-fifo");
+    let (record, fifo) = (tree.0.join(EIGHTH.0), tree.0.join(SHIPPED[0].0));
+    std::fs::write(&record, EIGHTH.1).unwrap();
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let refusal = std::format!("{} is no regular file", fifo.display());
+    let [read, refused] = within(move || [checked_bytes(&record), checked_bytes(&fifo)]);
+    assert_eq!(read, Ok(EIGHTH.1.as_bytes().to_vec()));
+    assert_eq!(refused, Err(refusal));
+}
+
+/// A scratch set and its duplicate are made from records of mode 0444: the set holds the seven
+/// shipped names, and the duplicate stands beside them in a directory of its own with both
+/// names for both rows. A set whose copies `std::fs::copy` made takes mode 0444 from each
+/// source, and a duplicate's set written over those copies is refused at the first of them
+/// for a caller that is not root.
+#[test]
+fn a_set_and_its_duplicate_are_made_from_read_only_records() {
+    let tree = Tree::new("select-read-only");
+    let checkout = tree.0.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    for (shipped, _) in SHIPPED {
+        let bytes = checked_bytes(&shipped_installs().join(shipped)).unwrap();
+        std::fs::write(checkout.join(shipped), bytes).unwrap();
+        set_mode(&checkout.join(shipped), 0o444);
+    }
+    let seven = scratch_set(&checkout, &tree.0, &[]);
+    let names: Vec<String> = seven.iter().map(name).collect();
+    assert_eq!(names, SHIPPED.map(|(shipped, _)| shipped));
+    let both = [SHIPPED[0].0, COPY].map(String::from).to_vec();
+    assert_eq!(
+        served_twice(&with_duplicate(&checkout, &tree.0)),
+        [
+            (SHIPPED[0].0.to_string(), both.clone()),
+            (COPY.to_string(), both)
+        ]
+    );
+}
+
+/// A set holds each shipped record under its name, and the sanitized ones among them are the
+/// three that state the address sanitizer in their target lines, in the checkout and in the
+/// scratch set of eight alike.
+#[test]
+fn the_checkout_holds_each_shipped_record_and_three_of_them_are_sanitized() {
+    let tree = Tree::new("select-inventory");
+    for installs in sets(&tree) {
+        let asan: Vec<_> = shipped_of(&installs)
+            .iter()
+            .filter(|install| install.target.contains(" Sanitizer: address. "))
+            .map(name)
+            .collect();
+        assert_eq!(asan, [GRAVITON4_ASAN, NATIVE_ASAN, PORTABLE_ASAN]);
+    }
 }
 
 #[test]
@@ -357,8 +674,8 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// a record's root that holds `-I` inside a name keeps every byte behind the token's first two,
 /// and an install at the root, whose prefix is empty and whose include root is `/include`, gives
 /// that empty prefix and the words that name it. Each
-/// checked-in record's include root gives the prefix it was taken at, so an install at that
-/// prefix is digested with two equal prefixes. The words the build script hands the digest script
+/// shipped record's include root gives the prefix [`SHIPPED`] states beside its name, the one it
+/// was taken at, so an install at that prefix is digested with two equal prefixes. The words the build script hands the digest script
 /// ahead of the install's flags open with `--prefixes`, the install's prefix and the record's, in
 /// that order, ahead of the include root, and are the include root alone where the rule gives no
 /// prefixes. They are formed from the prefix's one word as the reader of `pkg-config`'s answers
@@ -428,14 +745,21 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
             "{recorded}"
         );
     }
-    let installs = installs();
-    let taken: Vec<&str> = installs
-        .iter()
-        .map(|record| prefixes("/opt/spdk", install, &record.target).unwrap()[1])
-        .collect();
-    let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
-    let portable = "/opt/spdk-v25.05.1-x86-64-v2";
-    assert_eq!(taken, [local, local, asan, local, asan, portable, asan]);
+    let tree = Tree::new("select-prefixes");
+    for installs in sets(&tree) {
+        let shipped = shipped_of(&installs);
+        let taken: Vec<(String, &str)> = shipped
+            .iter()
+            .map(|record| {
+                let [_, taken] = prefixes("/opt/spdk", install, &record.target).unwrap();
+                (name(record), taken)
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            SHIPPED.map(|(name, prefix)| (name.to_string(), prefix))
+        );
+    }
 }
 
 /// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
@@ -1261,10 +1585,10 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
 }
 
 /// The test substitutes ENA and EAL archives in a copy of the host installation. A release
-/// build fails for each of the four marked patches whose symbol the archives leave undefined.
+/// build fails for each of the five marked patches whose symbol the archives leave undefined.
 /// The error names that patch file alone, and the build stops before writing the shim,
 /// published copies, or link plan. A debug build of the same install passes and reports the
-/// same line once as a warning. Both profiles pass when the archives define the four symbols,
+/// same line once as a warning. Both profiles pass when the archives define the five symbols,
 /// also with a further mark in the driver.
 #[cfg(not(spdk_sys_asan))]
 #[test]
@@ -1287,6 +1611,10 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
         "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
         "eal_memalloc_set_page_hold",
     );
+    const LOOKUPS: (&str, &str) = (
+        "0013-config-find-no-optional-library-of-the-build-host.patch",
+        "eal_config_finds_no_optional_library",
+    );
     let warm = Warm::new("lacking");
     let prefix = warm.lib.parent().unwrap().to_str().unwrap().to_string();
     let (driver, eal) = (
@@ -1306,6 +1634,9 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
             HOLD.1
         };
         archive_of(&warm.tree.0, &eal, held, "rcs");
+        if without != LOOKUPS.1 {
+            archive_of(&warm.tree.0, &eal, LOOKUPS.1, "rcs");
+        }
     };
     let release = || warm.cargo(&["build", "--release"], None::<&str>, None);
     let debug = || warm.cargo(&["build"], None::<&str>, None);
@@ -1320,7 +1651,7 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
         }
         written
     };
-    for (patch, symbol) in MARKS.into_iter().chain([HOLD]) {
+    for (patch, symbol) in MARKS.into_iter().chain([HOLD, LOOKUPS]) {
         install(symbol, "");
         let line = std::format!("the install under {prefix} lacks {patch} of ");
         let stopped = release();
@@ -1702,7 +2033,21 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
 }
 
 fn sha256(file: &Path) -> String {
-    let output = Command::new("sha256sum").arg(file).output().unwrap();
+    summed(Command::new("sha256sum").arg(file), file)
+}
+
+/// The SHA-256 of the checkout's file `file`, by `sha256sum` over the descriptor that
+/// [`checked`] opens, as its standard input.
+fn checked_sha256(file: &Path) -> String {
+    summed(
+        Command::new("sha256sum").stdin(checked(file).unwrap()),
+        file,
+    )
+}
+
+/// The digest that `sum`, a start of `sha256sum` for `file`, prints.
+fn summed(sum: &mut Command, file: &Path) -> String {
+    let output = sum.output().unwrap();
     assert!(output.status.success(), "sha256sum {}", file.display());
     let line = String::from_utf8(output.stdout).unwrap();
     let digest = line.split_whitespace().next().unwrap();
@@ -2226,12 +2571,15 @@ const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
 /// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
 /// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
-/// build present on a host that holds none.
+/// build present on a host that holds none. Its `pkg-config` knows each package `build` asks for
+/// ahead of its clone, by the query `--exists`, and answers no other query: the host's own may be
+/// a script that asks `rpm` for its platform, which the stub beside it does not name.
 fn host_stubs(stub: &Path) {
     for program in HOST_PROGRAMS {
         executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
     }
     executable(stub, "rpm", "exit 0\n");
+    executable(stub, "pkg-config", "[ \"$1\" = --exists ]\n");
 }
 
 fn pinned(name: &str) -> String {
@@ -2830,8 +3178,14 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     assert_eq!(read_if_present(&called), None, "a refused build called git");
 }
 
+/// `recording_git` stubs the programs `native/install.sh build` starts ahead of its clone and a
+/// `git` that appends its words to the returned file and fails. Its `cc` exits 0 for every
+/// start, the probes of the build host's lookups among them, as the `pkg-config` of
+/// [`host_stubs`] answers the package's: a build that reaches the clone has read no header and
+/// no library of the test host, so a host that lacks one of them reaches the clone as well.
 fn recording_git(stub: &Path) -> PathBuf {
     host_stubs(stub);
+    executable(stub, "cc", "echo 'stub cc 1.0'\n");
     executable(
         stub,
         "git",
@@ -3009,6 +3363,7 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     .unwrap();
     std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
     std::fs::write(replies.join("scratch"), "").unwrap();
+    std::fs::write(replies.join("lookups"), "").unwrap();
     let readable = root.join("midr_el1");
     std::fs::write(&readable, "0x00000000410fd841\n").unwrap();
     symlink("link-to-itself", root.join("link-to-itself")).unwrap();
@@ -3132,7 +3487,13 @@ fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath
         .collect();
     patches.sort();
     assert!(!patches.is_empty());
-    let expected = digests(&patches);
+    let expected: Vec<(String, String)> = patches
+        .iter()
+        .map(|patch| {
+            let name = patch.file_name().unwrap().to_string_lossy().into_owned();
+            (name, checked_sha256(patch))
+        })
+        .collect();
     let applied: Vec<(String, String)> = read_if_present(&dir.join("applied"))
         .unwrap_or_default()
         .lines()
@@ -4187,10 +4548,11 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
     // The stand-in launcher answers for a path of listed bytes, whatever bytes the scratch root holds.
     let prefix = Path::new("/kestrike-stand-in/prefix");
     let path = std::format!("{}\nparent 2049 131\n", prefix.display());
-    // `build` reads the compiler's version through `cleared` and starts `scratch` ahead of its
-    // tree, behind the two answers this case varies.
+    // `build` reads the compiler's version through `cleared`, starts `scratch` ahead of its tree and
+    // `lookups` ahead of its clone, behind the two answers this case varies.
     std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
     std::fs::write(replies.join("scratch"), "").unwrap();
+    std::fs::write(replies.join("lookups"), "").unwrap();
     let answered = |path: &str, part: &str| {
         std::fs::write(replies.join("prefix"), path).unwrap();
         std::fs::write(replies.join("arm-part"), part).unwrap();
@@ -4266,6 +4628,15 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
         let line = std::format!("install.sh: native-install {word} answered ");
         assert!(stderr.contains(&line), "{path:?} {part:?}: {stderr}");
     }
+    // A launcher that answers the word `lookups` with nothing at exit 1, as a tool that started
+    // no probe does: the build names probes that did not run and calls no git. A build that
+    // read every exit 1 of the word as a host that lacks a lookup prints a line of no name.
+    std::fs::remove_file(replies.join("lookups")).unwrap();
+    let (words, stderr) = answered(&path, "");
+    assert_eq!(words, None, "the build called git: {stderr}");
+    let line = "install.sh: the probes of what the build host holds of DPDK's lookups did not \
+                run (exit 1)\n";
+    assert!(stderr.contains(line), "{stderr}");
 }
 
 /// Tests that rebind `MIDR_EL1` source the script and call `build` directly. `install.sh build`
@@ -4300,6 +4671,7 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
             ("arm-part", part.to_string()),
             ("cleared", "stand-in cc 1.0\n".to_string()),
             ("scratch", String::new()),
+            ("lookups", String::new()),
             ("apply", String::new()),
         ] {
             std::fs::write(replies.join(word), answer).unwrap();
@@ -4325,6 +4697,24 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
             lookups,
             [judged[1]],
             "{case}: the build starts one register lookup, of cpu0's file: {stderr}"
+        );
+        // One start of the word `lookups`, with the script's three lists in the word's order and
+        // a file of a directory of the build's scratch tree for the link probe.
+        let probes: Vec<&str> = started
+            .iter()
+            .filter(|line| line.split(' ').nth(1) == Some("lookups"))
+            .copied()
+            .collect();
+        let lists = " numaif.h execinfo.h linux/userfaultfd.h --libraries numa --packages openssl";
+        let file = match probes.as_slice() {
+            [line] => line
+                .strip_suffix(lists)
+                .and_then(|words| words.strip_prefix("native-install lookups ")),
+            _ => None,
+        };
+        assert!(
+            file.is_some_and(|file| file.starts_with('/') && file.ends_with("/probes/probe")),
+            "{case}: the build starts its probes once, over its lists: {probes:?}"
         );
         let words = read_if_present(&replies.join("git")).unwrap_or_default();
         assert!(
@@ -5462,7 +5852,18 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 
 /// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
 /// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
-/// core with no install record it exits 1 and names the missing record and `regenerate.sh`.
+/// core with no install record it exits 1 and names the missing record and the route on: the
+/// regeneration in a private checkout, with the variable that points `regenerate.sh` at this
+/// install, since the script reads `/usr/local/lib/pkgconfig` without it; and on an x86-64
+/// host, where a stand-in `uname` names the machine, the build of the portable install behind
+/// that, with the condition under which its install selects a record. On an AArch64 host the
+/// line goes by the machine that the install's `rte_build_config.h` defines, which the crate's
+/// CPU guard reads, and not by the `-mcpu` word: an install of `-mcpu=neoverse-v1+crypto`
+/// whose header defines `neoverse-v1` is sent to the regeneration; a generic one, whose header
+/// defines `armv8a`, is told its machine and the guard's three and sent to no route; and an
+/// install whose header shows no definition gets the regeneration under the guard's condition.
+/// A line that held the guard to three `-mcpu` words sends the first of them away, and one
+/// that sent every core to `regenerate.sh` sends the builder of the second round a loop.
 /// A flags answer of no word, which `pkg-config` prints for package files whose `Cflags` name
 /// nothing, passes the reader, and `record` refuses it by its rule that the flags name a core.
 /// `-lasan` is one whole word of libdpdk's libraries: an install that links `-lasan2` is an
@@ -5489,22 +5890,97 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
         std::format!("Source: SPDK {spdk} DPDK {dpdk}\n"),
     )
     .unwrap();
-    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    // A copy of the crate that holds no record: each row's record is absent there, a shipped
+    // core's among them, whatever records the checkout holds.
+    let top = root.join("top");
+    crate_copy(&top.join("crates/spdk-sys"));
+    linked_launcher(&top);
+    let copied = top.join("crates/spdk-sys/native/install.sh");
     let named = " -I${includedir} -mcpu=kestrike-stub -march=native";
-    for (flags, libs, core) in [
-        (named, "", Some("kestrike-stub")),
-        (named, " -lasan", Some("kestrike-stub-asan")),
-        (named, " -lasan2", Some("kestrike-stub")),
-        ("", "", None),
-    ] {
+    let graviton2 = " -I${includedir} -mcpu=neoverse-n1";
+    let graviton3 = " -I${includedir} -mcpu=neoverse-v1+crypto";
+    let generic = " -I${includedir} -march=armv8-a+crc";
+    let header = root.join("include/rte_build_config.h");
+    // The regeneration as the line names it, with the install's own metadata directory.
+    let regeneration = std::format!(
+        "in a private checkout on a host that regenerate.sh serves, \
+         SPDK_PKG_CONFIG_PATH={} crates/spdk-sys/regenerate.sh writes this install's record \
+         (the script reads /usr/local/lib/pkgconfig where that variable is unset)",
+        pc.display()
+    );
+    // The portable build as the line names it on x86-64, with the option of a sanitized install.
+    let portable = |option: &str| {
+        std::format!(
+            "; or crates/spdk-sys/native/install.sh build PREFIX \
+             --target-arch=x86-64-v2{option}, where PREFIX is another absolute path, absent or \
+             an empty directory, builds the portable install, which selects a shipped \
+             record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to \
+             PREFIX/lib/pkgconfig"
+        )
+    };
+    // What the line says of the CPU guard on AArch64: the condition, where the header shows no
+    // definition, and the refusal of a header that defines another machine.
+    let guarded = std::format!(
+        "where {0}/include/rte_build_config.h defines RTE_MACHINE as neoverse-n1, neoverse-v1 \
+         or neoverse-v2, the machines that the crate's CPU guard, \
+         crates/spdk-sys/native/cpu.c, holds a rule for, ",
+        root.display()
+    );
+    let unguarded = |defined: &str| {
+        std::format!(
+            "no route goes on for this install: {}/include/rte_build_config.h defines \
+             RTE_MACHINE as \"{defined}\", and the crate's CPU guard, \
+             crates/spdk-sys/native/cpu.c, which the crate's build compiles against that \
+             header, holds a rule for neoverse-n1, neoverse-v1 and neoverse-v2 alone",
+            root.display()
+        )
+    };
+    // The install's flags, a word of its libraries, its record's core and the machine its
+    // header defines, or none for an install of no such header.
+    let rows = [
+        (named, "", Some("kestrike-stub"), None),
+        (named, " -lasan", Some("kestrike-stub-asan"), None),
+        (named, " -lasan2", Some("kestrike-stub"), None),
+        (graviton2, "", Some("neoverse-n1"), Some("neoverse-n1")),
+        (
+            graviton3,
+            "",
+            Some("neoverse-v1+crypto"),
+            Some("neoverse-v1"),
+        ),
+        (generic, "", Some("armv8-a+crc"), Some("armv8a")),
+        ("", "", None, None),
+    ];
+    for (machine, (flags, libs, core, defined)) in ["aarch64", "x86_64"]
+        .into_iter()
+        .flat_map(|machine| rows.map(|row| (machine, row)))
+    {
+        let route = match (machine, libs, defined) {
+            ("x86_64", " -lasan", _) => {
+                std::format!("{regeneration}{}", portable(" --enable-asan"))
+            }
+            ("x86_64", _, _) => std::format!("{regeneration}{}", portable("")),
+            (_, _, None) => std::format!("{guarded}{regeneration}"),
+            (_, _, Some("armv8a")) => unguarded("armv8a"),
+            _ => regeneration.clone(),
+        };
+        match defined {
+            Some(defined) => {
+                let text = std::format!("#define RTE_MACHINE \"{defined}\"\n");
+                std::fs::write(&header, text).unwrap();
+            }
+            None => drop(std::fs::remove_file(&header)),
+        }
+        let answering = std::format!(
+            "[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nPATH=${{PATH#*:}} exec uname \"$@\"\n"
+        );
+        executable(&root.join("stub"), "uname", &answering);
         let line = core.map_or_else(
             || "install.sh: the install's flags name no -mcpu or -march core\n".to_string(),
             |core| {
-                let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
-                assert!(!installs.join(&record).exists(), "{record}");
+                let record = std::format!("{machine}-unknown-linux-gnu-{core}");
                 std::format!(
-                    "install.sh: no install record src/generated/installs/{record}; run \
-                     regenerate.sh against this install first\n"
+                    "install.sh: no install record src/generated/installs/{record}; {route}\n"
                 )
             },
         );
@@ -5522,15 +5998,133 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             .unwrap();
         }
         let refused = Command::new("bash")
-            .arg(script())
+            .arg(&copied)
             .arg("record")
             .arg(root)
             .env("PATH", &path)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert_eq!(refused.status.code(), Some(1), "{core:?}: {stderr}");
-        assert!(stderr.contains(&line), "{core:?}: {stderr}");
+        assert_eq!(
+            refused.status.code(),
+            Some(1),
+            "{machine} {core:?}: {stderr}"
+        );
+        assert!(stderr.contains(&line), "{machine} {core:?}: {stderr}");
+    }
+}
+
+/// An install that selects a record by its name and whose flags are not that record's is
+/// refused by the record's target line, and the line names the routes that
+/// `native/refusal.rs` names for the same mismatch, each with its condition. The first install
+/// is a portable one whose flags hold the `-mno-avx512f` that the pinned DPDK's configuration
+/// adds for a toolchain that fails its probe, in the order that configuration writes its
+/// flags, ahead of `-mrtm`: its line names the regeneration in a private checkout, with the
+/// variable that names this install, in the place of the record of that name, and `record`
+/// behind it under its condition, and it names no build of an install, since this one is a
+/// portable install already. The second is a native install with `-DNDEBUG` behind the native
+/// record's flags: its line names the same regeneration and the portable build as well, with
+/// the condition under which that build's install selects a record. A line that ended at the
+/// two target lines leaves the builder no route; one that named the portable build for the
+/// first install, or kept it from a line written in another order alone, sends that builder
+/// round a loop; and one that named the regeneration alone for the second gives another
+/// instruction than the build's refusal of the same install. Each record keeps its bytes.
+///
+/// The crate is a copy that holds the two shipped records, and a stand-in `uname` names the
+/// machine. The label of the case's tree holds a blank, so the tree's own directory, which
+/// the scratch helper makes at mode 0700, holds the blank and is the scratch directory of
+/// each row. The metadata and `record` name the prefix through a link in the crate's copy,
+/// by the spelling `/proc/self/cwd/linked`: the script enters its crate, and the reader and
+/// `pkg-config` start there, so that one spelling of no blank leads each of them to the
+/// prefix, `pkg-config` answers with words the reader takes, and each row reaches its line.
+/// The link and the prefix stand inside the case's guarded tree. A case that named the
+/// prefix by its own path gets an answer that the blank parts, and neither row reaches its
+/// line. One that held the blank in a directory it made below the tree gives the script a
+/// scratch directory of the umask's mode, which the script refuses under a umask of 002.
+#[test]
+fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build() {
+    let tree = Tree::new("install-record flags");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let (pc, share) = (prefix.join("lib/pkgconfig"), prefix.join("share/spdk-sys"));
+    for directory in [&pc, &share, &prefix.join("include"), &stub] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let answering =
+        "[ \"$*\" != -m ] || { echo x86_64; exit; }\nPATH=${PATH#*:} exec uname \"$@\"\n";
+    executable(&stub, "uname", answering);
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    std::fs::write(share.join("build.txt"), source).unwrap();
+    let top = root.join("top");
+    let krate = top.join("crates/spdk-sys");
+    crate_copy(&krate);
+    linked_launcher(&top);
+    let installs = krate.join("src/generated/installs");
+    std::fs::create_dir_all(&installs).unwrap();
+    let shipped = |name: &str| checked_text(&shipped_installs().join(name));
+    for name in [PORTABLE, NATIVE] {
+        std::fs::write(installs.join(name), shipped(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(&prefix, krate.join("linked")).unwrap();
+    let alias = Path::new("/proc/self/cwd/linked");
+    let at = alias.display();
+    let portable = "; or crates/spdk-sys/native/install.sh build PREFIX \
+                    --target-arch=x86-64-v2, where PREFIX is another absolute path, absent or \
+                    an empty directory, builds the portable install, which selects a \
+                    shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH \
+                    to PREFIX/lib/pkgconfig";
+    // The record the install's core names, the words of its flags behind the forced header,
+    // and the portable build where the line names it.
+    for (name, words, build) in [
+        (PORTABLE, "-march=x86-64-v2 -mno-avx512f -mrtm", ""),
+        (NATIVE, "-march=native -mrtm -DNDEBUG", portable),
+    ] {
+        for package in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
+            std::fs::write(
+                pc.join(std::format!("{package}.pc")),
+                std::format!(
+                    "prefix={at}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\
+                     Name: {package}\nDescription: {package}\nVersion: 1\n\
+                     Cflags: -I${{includedir}} -include rte_config.h {words}\n\
+                     Libs: -L${{libdir}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let refused = bash(&stub)
+            .arg(krate.join("native/install.sh"))
+            .arg("record")
+            .arg(alias)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        let held = shipped(name);
+        let recorded = held.lines().next().unwrap();
+        let line = std::format!(
+            "install.sh: src/generated/installs/{name} records `{recorded}`, not this \
+             install's `Target: x86_64-unknown-linux-gnu. Flags: -I{at}/include -include \
+             rte_config.h {words} -Inative`; in a private checkout on a host that \
+             regenerate.sh serves, SPDK_PKG_CONFIG_PATH={at}/lib/pkgconfig \
+             crates/spdk-sys/regenerate.sh writes this install's record (the script reads \
+             /usr/local/lib/pkgconfig where that variable is unset), in the place of the \
+             record of that name; where that checkout holds the pins, the patch set and the \
+             build inputs that this install's build recorded in \
+             {at}/share/spdk-sys/build.txt, and the install measures as that file records, \
+             install.sh record {at} then writes its lineage{build}\n"
+        );
+        assert_eq!(refused.status.code(), Some(1), "{name}: {stderr}");
+        assert!(stderr.ends_with(&line), "{name}: {stderr}");
+        assert_eq!(
+            stderr.contains("--target-arch"),
+            !build.is_empty(),
+            "{name}: {stderr}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(installs.join(name)).unwrap(),
+            held,
+            "{name}"
+        );
     }
 }
 
@@ -5595,7 +6189,7 @@ fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("native/patches/0003-env-dpdk-log-openssl-init-failures.patch");
-    let patch = std::fs::read_to_string(&path).unwrap();
+    let patch = checked_text(&path);
     let body = |sign: char, header: &str| -> Vec<&str> {
         let lines = patch.lines();
         let signed = lines.filter(|line| line.starts_with(sign) && !line.starts_with(header));
@@ -5646,7 +6240,7 @@ fn defining(directory: &Path, definition: &str) -> Vec<String> {
         if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
             continue;
         }
-        let patch = std::fs::read(directory.join(&name)).unwrap();
+        let patch = checked_bytes(&directory.join(&name)).unwrap();
         let mut changed: &[u8] = b"";
         for line in patch.split(|byte| *byte == b'\n') {
             if let Some(path) = line.strip_prefix(b"+++ b/") {
@@ -5717,7 +6311,7 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
         "a patch of native/patches with no check and no mark, or a name of no patch"
     );
     for (patch, _, symbol) in MARKED_PATCHES {
-        let text = std::fs::read(directory.join(patch)).unwrap();
+        let text = checked_bytes(&directory.join(patch)).unwrap();
         let forms = [
             std::format!("+const char {symbol}[] = "),
             std::format!("+{symbol}("),
@@ -6420,7 +7014,14 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 
 /// The build script rejects an install when its header digest differs from the digest in its
 /// record, and its refusal names a digest other than the record's. The header digest covers
-/// `spdk/keyring.h`, which `spdk/nvme.h` includes.
+/// `spdk/keyring.h`, which `spdk/nvme.h` includes. The refusal is the text of
+/// `native/refusal.rs`: it names the record the install selected, sends the builder to
+/// `rte_build_config.h` and to the build's detections, and gives both routes on, the first
+/// with the options the record's line shows. The case is compiled for an install of no
+/// sanitizer and runs over the install of its host, so it sees the sentence on the portable
+/// build where that install selected the plain native x86-64 record and its absence for every
+/// other record; `refusal_tests.rs` holds the text for each record, the sanitized ones among
+/// them. A build script that printed a text of its own fails the case at the routes.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
@@ -6468,6 +7069,24 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
         assert!(
             resampled(&stood) == stood,
             "{changed}: the refused run wrote a checked copy or the link plan"
+        );
+        let record = Path::new(env!("SPDK_SYS_INSTALL")).file_name().unwrap();
+        let record = record.to_str().unwrap();
+        let options = match record == PORTABLE {
+            true => " --target-arch=x86-64-v2",
+            false => "",
+        };
+        let routes = std::format!(
+            ") differ from the ones src/generated/installs/{record}{}",
+            crate::refusal_tests::routes(record, options)
+        );
+        assert!(refused.stderr.contains(&routes), "{}", refused.stderr);
+        let portable = ". On x86-64 the headers of a -march=native install hold what its build";
+        assert_eq!(
+            refused.stderr.contains(portable),
+            record == NATIVE,
+            "{changed}: {}",
+            refused.stderr
         );
     }
 }
@@ -6849,10 +7468,14 @@ fn a_build_refuses_an_install_whose_environment_archive_defines_no_sigbus_range_
     let line = std::format!(
         "{} defines no sigbus_range_add, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch and \
-         its SIGBUS handler returns to a fault outside every mapped BAR; build the \
-         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-         where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
+         its SIGBUS handler returns to a fault outside every mapped BAR; \
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused install's \
+         own build that names no destination, --enable-asan and --target-arch where it took them, \
+         since a build without them gives an install of another kind; the destination goes as the \
+         positional PREFIX alone\n",
         archive.display()
     );
     assert!(
@@ -6875,7 +7498,7 @@ fn the_patch_the_sigbus_check_names_alone_defines_sigbus_range_add() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, handler) = patch
             .split_once("\n+++ b/lib/env_dpdk/sigbus_handler.c\n")
             .unwrap_or_default();
@@ -6904,10 +7527,14 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
         "{} calls nvme_ctrlr_cmd_doorbell_buffer_config, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and its \
          attach gives a controller that offers Doorbell Buffer Config two pages that a disconnect \
-         or a detach frees while the controller is enabled; build the \
-         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-         where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
+         or a detach frees while the controller is enabled; \
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused install's \
+         own build that names no destination, --enable-asan and --target-arch where it took them, \
+         since a build without them gives an install of another kind; the destination goes as the \
+         positional PREFIX alone\n",
         archive.display()
     );
     assert!(
@@ -6946,7 +7573,7 @@ fn the_patch_the_doorbell_check_names_alone_removes_the_call_of_the_sender() {
     let mut removing = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, controller) = patch
             .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
             .unwrap_or_default();
@@ -6973,10 +7600,14 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_coun
     let line = std::format!(
         "{} defines no spdk_nvme_kept_ctrlr_count, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
-         connect that fails frees its admin queue rings while the controller is enabled; build the \
-         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-         where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
+         connect that fails frees its admin queue rings while the controller is enabled; \
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused install's \
+         own build that names no destination, --enable-asan and --target-arch where it took them, \
+         since a build without them gives an install of another kind; the destination goes as the \
+         positional PREFIX alone\n",
         archive.display()
     );
     assert!(
@@ -7001,7 +7632,7 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, controller) = patch
             .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
             .unwrap_or_default();
@@ -7031,10 +7662,14 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_reaping_poll() {
     let line = std::format!(
         "{} defines no spdk_nvme_qpair_reap_completions, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
-         and the completion poll that leaves delayed submissions unrung; build the \
-         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-         where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
+         and the completion poll that leaves delayed submissions unrung; \
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused install's \
+         own build that names no destination, --enable-asan and --target-arch where it took them, \
+         since a build without them gives an install of another kind; the destination goes as the \
+         positional PREFIX alone\n",
         archive.display()
     );
     assert!(
@@ -7059,7 +7694,7 @@ fn the_patch_the_reap_check_names_alone_defines_the_reaping_poll() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, qpair) = patch
             .split_once("\n+++ b/lib/nvme/nvme_qpair.c\n")
             .unwrap_or_default();
@@ -8232,9 +8867,13 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
         "{}'s ena_rx_queue_release holds no branch on a 64-bit zero test, the null test of a \
          queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close of a port \
          that holds a null slot reads through a null pointer; \
-         build the install from this checkout with crates/spdk-sys/native/install.sh build \
-         PREFIX, where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than the prefix of the refused install, \
+         absent or an empty directory, since the script overwrites no prefix that is not empty, \
+         and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+         install's own build that names no destination, --enable-asan and --target-arch where it \
+         took them, since a build without them gives an install of another kind; the destination \
+         goes as the positional PREFIX alone",
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
@@ -8268,9 +8907,13 @@ fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metr
          the capability's, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a read of \
          a metric by its ID behind a failed copy counts bytes of the stack as the metric; \
-         build the install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-         where PREFIX is another absolute path, absent or an empty directory, and \
-         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
+         build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused install's \
+         own build that names no destination, --enable-asan and --target-arch where it took them, \
+         since a build without them gives an install of another kind; the destination goes as the \
+         positional PREFIX alone",
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
@@ -11117,6 +11760,76 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
             && refusal.contains("no install record names `Target: ")
             && refusal.contains(&selected),
         "absolute: {refusal}"
+    );
+}
+
+/// The build's refusal of an install that no record names gives each target its routes, each
+/// with its condition, whatever host runs the script: for an x86-64 target of the records the
+/// regeneration, in a private checkout and with `SPDK_PKG_CONFIG_PATH` naming this install's
+/// metadata, and the portable build behind it with the condition under which its install
+/// selects a record; for an AArch64 install the regeneration under the condition of the CPU
+/// guard, which reads the machine that the install's header defines and not the `-mcpu` word,
+/// here the stand-in's; and for a target that no script writes a record of, a musl one, the
+/// two targets of the records. The second stand-in's flags name no core, which
+/// `regenerate.sh` refuses: its x86-64 refusal names the portable build and no regeneration,
+/// and its AArch64 one no route. The refusal is one line of the script's error stream. A text
+/// that ended each at the regeneration sends the musl target and the install of no core to a
+/// script that writes no record of them.
+#[test]
+fn the_build_sends_an_install_no_record_names_to_the_portable_build_on_x86_64_alone() {
+    let tree = Tree::new("unrecorded-routes");
+    let metadata = stand_in_metadata(&tree.0.join("install"));
+    let regeneration = "in a private checkout on a host that crates/spdk-sys/regenerate.sh \
+                        serves, run that script with SPDK_PKG_CONFIG_PATH naming this install's \
+                        metadata, as this build read it (the script reads \
+                        /usr/local/lib/pkgconfig where that variable is unset): it writes this \
+                        install's record into that checkout";
+    let portable = "crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2, \
+                    where PREFIX is another absolute path, absent or an empty directory, builds \
+                    the portable install, which selects a shipped \
+                    record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to \
+                    PREFIX/lib/pkgconfig";
+    let guarded = std::format!(
+        "); where this install's rte_build_config.h defines RTE_MACHINE as neoverse-n1, \
+         neoverse-v1 or neoverse-v2, the machines that the crate's CPU guard, \
+         crates/spdk-sys/native/cpu.c, holds a rule for, {regeneration}; the build compiles \
+         that guard against this install's headers, and the guard admits no other machine"
+    );
+    let musl = "x86_64-unknown-linux-musl";
+    let unserved = "); the install records name the targets aarch64-unknown-linux-gnu and \
+                    x86_64-unknown-linux-gnu alone, and crates/spdk-sys/regenerate.sh writes a \
+                    record of the GNU target that its host's machine names, so no regeneration \
+                    writes a record of x86_64-unknown-linux-musl: build the crate for one of \
+                    those two targets";
+    let coreless = "); this install's flags name no -mcpu or -march core, and \
+                    crates/spdk-sys/regenerate.sh refuses an install whose flags name none";
+    let refused = |target: &str, routes: &str| {
+        let variables = [("TARGET", OsStr::new(target)), ("HOST", OsStr::new(target))];
+        let refusal = build_refusal_under(metadata.as_os_str(), None, &variables);
+        let named = std::format!("no install record names `Target: {target}. Flags: ");
+        let lines: Vec<&str> = refusal
+            .lines()
+            .filter(|line| line.contains(&named))
+            .collect();
+        assert!(
+            matches!(lines.as_slice(), [line] if line.ends_with(routes)),
+            "{target}: {refusal}"
+        );
+    };
+    refused(ARM, &guarded);
+    refused(X86, &std::format!("); {regeneration}; or {portable}"));
+    refused(musl, unserved);
+    for entry in std::fs::read_dir(&metadata).unwrap() {
+        let file = entry.unwrap().path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let bare = text.replace(" -mcpu=stub\n", " -include rte_config.h\n");
+        assert_ne!(bare, text, "{}", file.display());
+        std::fs::write(&file, bare).unwrap();
+    }
+    refused(X86, &std::format!("{coreless}; {portable}"));
+    refused(
+        ARM,
+        &std::format!("{coreless}, so no route goes on for this install"),
     );
 }
 

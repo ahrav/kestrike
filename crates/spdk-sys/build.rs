@@ -47,7 +47,7 @@
 //! archive that `nm` cannot list fails the build.
 //!
 //! The build checks one archive symbol per patch in `metadata::MARKED_PATCHES`:
-//! the three marks in the ENA driver's archive and
+//! the three marks in the ENA driver's archive, `eal_config_finds_no_optional_library` and
 //! `eal_memalloc_set_page_hold` in the EAL's archive. An install lacks a
 //! patch when the linked archive does not define the patch's symbol. Cargo
 //! sets `PROFILE` to `debug` for `dev` and its derived profiles, and to
@@ -189,6 +189,8 @@ use std::process::{Child, Command, Stdio};
 mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
+#[path = "native/refusal.rs"]
+mod refusal;
 #[path = "native/select.rs"]
 mod select;
 // `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
@@ -1181,10 +1183,7 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
                 .map(|install| &install.target)
                 .filter(|line| line.starts_with(&format!("Target: {target}. ")))
                 .collect();
-            fail(&format!(
-                "no install record names `{wanted}` (recorded for {target}: {lines:?}); \
-                 run crates/spdk-sys/regenerate.sh on a host with this install"
-            ))
+            fail(&refusal::unrecorded(&wanted, target, &lines))
         }
         several => {
             let records: Vec<&Path> = several
@@ -1251,10 +1250,10 @@ fn check_generation_inputs(
     };
     let header_digest = headers.finish();
     if install.header_digest != header_digest {
-        fail(&format!(
-            "the installed headers (digest {header_digest}) differ from the ones {} records; \
-             install the pinned release or regenerate the bindings",
-            install.record.display()
+        fail(&refusal::other_headers(
+            &header_digest,
+            &install.record,
+            &install.target,
         ));
     }
     let generator_digest = generator.finish();

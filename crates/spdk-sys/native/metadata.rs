@@ -433,9 +433,19 @@ pub const EAL_ARCHIVE: &str = "rte_eal";
 /// `eal_memalloc_set_page_hold` in `librte_eal.a`.
 pub const PAGE_HOLD: &str = "eal_memalloc_set_page_hold";
 
+/// The symbol that `0013-config-find-no-optional-library-of-the-build-host.patch` defines in
+/// `librte_eal.a`, in a member that every target of the controlled build compiles. The patch
+/// changes what DPDK's configuration is given, which the archives of a build host that holds
+/// none of the five libraries do not show, and no code reads the symbol: it is what tells an
+/// archive built from a tree the patch was applied to from an earlier one. It shows that the
+/// patch was applied, and no more: it is a convention of the patch set, as
+/// [`ENA_STATISTICS_MARK`] is, and a change of the patch's lookups renames it, in the patch
+/// and here.
+pub const LOOKUPS_MARK: &str = "eal_config_finds_no_optional_library";
+
 /// Each row of `MARKED_PATCHES` is a patch file of `native/patches`, an archive, and the symbol
 /// that the patch defines in a member of that archive.
-pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
+pub const MARKED_PATCHES: [(&str, &str, &str); 5] = [
     (
         "0008-ena-return-failed-statistics-command.patch",
         ENA_ARCHIVE,
@@ -456,6 +466,11 @@ pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
         EAL_ARCHIVE,
         PAGE_HOLD,
     ),
+    (
+        "0013-config-find-no-optional-library-of-the-build-host.patch",
+        EAL_ARCHIVE,
+        LOOKUPS_MARK,
+    ),
 ];
 
 /// `listings` pairs an archive's name with its `nm --format=posix` listing. A row of
@@ -471,26 +486,36 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
     MARKED_PATCHES.iter().filter(absent).map(patch).collect()
 }
 
-/// What makes a whole install beside one that a check refuses: `install.sh build` takes an absent or
-/// an empty prefix alone, so the prefix of the refused install is no argument for it.
-pub const ANOTHER_INSTALL: &str = "build the install from this checkout with \
+/// The remedy `rebuilt`, for a check that is handed no prefix, as the checks of the patches `0001`,
+/// `0002` and `0003` are: the same sentence, with the prefix of the refused install named in words
+/// where `rebuilt` gives its path.
+pub const ANOTHER_INSTALL: &str = "build the install again from this checkout with \
                                    crates/spdk-sys/native/install.sh build PREFIX, where PREFIX is \
-                                   another absolute path, absent or an empty directory, and name it \
-                                   by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                                   another absolute path than the prefix of the refused install, \
+                                   absent or an empty directory, since the script overwrites no \
+                                   prefix that is not empty, and set SPDK_PKG_CONFIG_PATH to \
+                                   PREFIX/lib/pkgconfig; repeat each option of the refused \
+                                   install's own build that names no destination, --enable-asan \
+                                   and --target-arch where it took them, since a build without \
+                                   them gives an install of another kind; the destination goes \
+                                   as the positional PREFIX alone";
 
 /// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
 const DEBUG: &str = "debug";
 
 /// `absent` lists missing patch files. For a nonempty `absent`, only a build-script `PROFILE`
-/// of [`DEBUG`] yields `Ok`.
+/// of [`DEBUG`] yields `Ok`. The line ends with `rebuilt`, the remedy of the checks of the
+/// patches `0004` to `0007` and `0012`: a build from this checkout into another prefix, with
+/// the options of the refused install's own build that name no destination.
 pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<String>, String> {
     if absent.is_empty() {
         return Ok(None);
     }
     let line = std::format!(
         "the install under {prefix} lacks {} of this checkout's native/patches; a release build \
-         stops on an absent patch and a debug build goes on; {ANOTHER_INSTALL}",
-        absent.join(", ")
+         stops on an absent patch and a debug build goes on; {}",
+        absent.join(", "),
+        rebuilt(prefix)
     );
     match profile {
         DEBUG => Ok(Some(line)),
@@ -552,8 +577,9 @@ fn defined(
     let prefix = shown(prefix);
     Err(std::format!(
         "{} defines no {symbol}, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{patch} and {consequence}; {ANOTHER_INSTALL}",
-        archive.display()
+         crates/spdk-sys/native/patches/{patch} and {consequence}; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 
@@ -598,14 +624,35 @@ pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> R
         "{} {request}, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
          offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
-         controller is enabled; {ANOTHER_INSTALL}",
-        archive.display()
+         controller is enabled; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 
 fn shown(prefix: &[u8]) -> String {
     let prefix = String::from_utf8_lossy(prefix);
     prefix.trim_end_matches('\n').to_string()
+}
+
+/// The remedy that ends the refusal of an install under `prefix` that lacks a patch.
+/// `install.sh build` takes a prefix that is absent or empty and overwrites no other, and the
+/// check that refuses reads no entry of `prefix`, so the remedy names a build into another
+/// prefix, states that rule, and names the variable through which the crate's build reads the
+/// new one. The build named bare gives a native install of no sanitizer, and the check reads no
+/// option of the build that made the install, so the remedy asks in words for each option that
+/// names no destination and names the two that choose the install's record. `build` refuses a
+/// `--prefix` and a `--libdir` option, so the destination goes as PREFIX alone.
+fn rebuilt(prefix: &str) -> String {
+    std::format!(
+        "build the install again from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path than {prefix}, absent or an empty \
+         directory, since the script overwrites no prefix that is not empty, and set \
+         SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+         install's own build that names no destination, --enable-asan and --target-arch where \
+         it took them, since a build without them gives an install of another kind; the \
+         destination goes as the positional PREFIX alone"
+    )
 }
 
 /// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
@@ -698,8 +745,9 @@ pub fn check_ena_metrics_result(
          {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
          the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
          and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
-         the metric; {ANOTHER_INSTALL}",
-        archive.display()
+         the metric; {}",
+        archive.display(),
+        rebuilt(&prefix)
     ))
 }
 

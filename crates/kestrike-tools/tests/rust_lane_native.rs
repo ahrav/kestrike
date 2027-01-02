@@ -9,10 +9,13 @@
 //! or of the lane script takes the lane's environment through [`Lane::run`] or
 //! [`Lane::run_within`]. The cases need `cc`, `ar`, `readelf`, `nproc` and `find` on `PATH`, and each
 //! record's target line names the machine `uname -m` prints. The patch cases are the apply case,
-//! the listing case, the renamed-checkout case, the module case, the exchange case, the FIFO case
+//! the listing case, the renamed-checkout case, the module case, the lookup case, the exchange case, the FIFO case
 //! and the attribute case. They also need `git`, `cp` and `install` on `PATH`, the
 //! renamed-checkout case and the exchange case `mv`, and the FIFO case `mkfifo`: each starts the
-//! host's `git` on a scratch repository. The module case gives `build` a home of its own and
+//! host's `git` on a scratch repository. So does the case of the five unused libraries, which
+//! starts the word `apply` of the tool `native-install` through the checkout's launcher on such
+//! a repository and runs no `install.sh build`: it needs `git` and the pinned toolchain alone.
+//! The module case gives `build` a home of its own and
 //! reads the test process's `HOME` for the toolchain where `RUSTUP_HOME` or `CARGO_HOME` is unset.
 //! The lineage case also needs the
 //! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
@@ -227,7 +230,8 @@ fn stand_in_install(lane: &Lane, install: &Path, archives: &[&str]) {
 /// `stand_in_pkg_config` writes `pkg-config` into the lane's `bin/`, answering for the install at
 /// `lane.path("install")` where `PKG_CONFIG_LIBDIR` names the directory [`asked_over`] wrote
 /// beside it, the lane's own `SPDK_PKG_CONFIG_PATH` until a case names another, and exiting 1
-/// elsewhere. It panics unless that path is a shell word that needs no quoting, since the stand-in
+/// elsewhere. Ahead of that it answers the query `--exists openssl` with exit 0: `build` asks it
+/// of the host ahead of its clone, under no search path. It panics unless that path is a shell word that needs no quoting, since the stand-in
 /// prints it bare.
 fn stand_in_pkg_config(lane: &Lane) {
     let install = lane.path("install");
@@ -237,6 +241,7 @@ fn stand_in_pkg_config(lane: &Lane) {
     let stub = format!(
         concat!(
             "#!/usr/bin/env bash\n",
+            "[ \"$*\" != '--exists openssl' ] || exit 0\n",
             "{guard}",
             "case \" $* \" in\n",
             "  *' --variable=includedir spdk_nvme '*) ;;\n",
@@ -1037,13 +1042,18 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
 
 /// `host_program_stand_ins` writes into the lane's `bin/` the programs whose version `build` reads
 /// ahead of its clone, and a package query `rpm` that answers every package as installed: `build`
-/// then tells the module of its DPDK build present on a host that holds none.
+/// then tells the module of its DPDK build present on a host that holds none. Its `cc` answers
+/// each probe of the build host's lookups at exit 0, a preprocessing of standard input and a
+/// link that names `-lnuma`, and takes every other start with the host's compiler, so no case
+/// reads whether the test host holds libnuma's development files.
 fn host_program_stand_ins(lane: &Lane) {
     for program in ["meson", "ninja", "autoreconf", "nasm"] {
         let version = format!("#!/bin/sh\necho 'stub {program} 1.0'\n");
         executable(&lane.bin().join(program), &version);
     }
     executable(&lane.bin().join("rpm"), "#!/bin/sh\nexit 0\n");
+    let cc = executable_on("cc", &own_path());
+    executable(&lane.bin().join("cc"), &lacking_cc(&cc, &[], None));
 }
 
 /// The variables a Bash script sets for itself under an empty environment.
@@ -2013,6 +2023,166 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
     assert!(listed, "the install script holds no line {roots}");
 }
 
+/// A stand-in `cc` that answers the probes of the build host's lookups itself: a preprocessing
+/// from standard input of a text that names `<NAME>` exits 1 for each NAME of `headers` and 0
+/// for every other, and a link that names `-lnuma` exits 0 where `linker` is `None` and, where it
+/// holds a line, exits 1 behind that line on standard error, as a linker writes that finds no
+/// library or cannot write its output. Each probe first writes the file `side-output` into the directory it starts in, as
+/// a compiler writes an output that its words name by a relative path. Every other start goes
+/// to `cc`, the host's compiler.
+fn lacking_cc(cc: &Path, headers: &[&str], linker: Option<&str>) -> String {
+    let patterns: Vec<String> = headers.iter().map(|name| format!("*'<{name}>'*")).collect();
+    let refused = match patterns.is_empty() {
+        true => String::new(),
+        false => format!("case $text in {}) exit 1 ;; esac; ", patterns.join("|")),
+    };
+    let linked = match linker {
+        None => "exit 0".to_owned(),
+        Some(line) => format!("echo {} >&2; exit 1", shell_word(Path::new(line))),
+    };
+    format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "case \" $* \" in\n",
+            "  *' -E -x c - ') echo probed > side-output; text=$(cat); {refused}exit 0 ;;\n",
+            "  *' -lnuma '*) echo probed > side-output; {linked} ;;\n",
+            "esac\n",
+            "exec {cc} \"$@\"\n",
+        ),
+        refused = refused,
+        linked = linked,
+        cc = shell_word(cc),
+    )
+}
+
+/// `build` tells ahead of its clone whether the host holds what DPDK's configuration looks up
+/// and the host of each install record holds: the headers `numaif.h`, `execinfo.h` and
+/// `linux/userfaultfd.h`, the library `numa` and the pkg-config metadata of `openssl`. For each
+/// one found the configuration writes a line into `rte_build_config.h`, which the records'
+/// digests cover, so the headers of a host without one are other headers than a shipped record
+/// holds. The refusal speaks of the shipped records: a private
+/// checkout can hold a record of an install built without one of these files, and the line
+/// claims nothing of such a record. Each row gives `build` a `cc` that refuses the probes of the row's
+/// headers or of `-lnuma`, answers every other probe at exit 0 and takes every other start with
+/// the host's compiler, so no row reads what the test host holds, and a `pkg-config`
+/// that knows the package or does not. Where a probe fails, `build` exits 1 with one line
+/// of its own that names each failed probe, of a header, the library and the package in that
+/// order, with its program's exit status and what the program printed, here the linker's one
+/// line, and no other. The line claims no proven absence: it says that a failed probe is not
+/// yet a file the host lacks, says what the lookups decide, and names the development
+/// package for a probe that failed on an absent file alone. One row's linker finds no library
+/// and another's cannot write its output, and both get the one line around the linker's
+/// words. A line that named each as a file the host lacks, that sent a probe's words
+/// nowhere, or that ended in an order to install the development files, tells the builder of
+/// a host whose link could not write its output to install
+/// libnuma, and a line that said how far a build on this host would run says it of a build
+/// the script has not read. The build
+/// makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
+/// record keeps its bytes. Where the host holds each, the build reaches its clone. Each probe's
+/// compiler writes a file by a relative name, and the crate holds a file of that name: behind
+/// every row, the refused ones and the one that fails at its clone, the crate's file keeps its
+/// bytes and the scratch directory holds no tree, which a build that started its probes in the
+/// crate's directory fails. The script's three lists are read as text.
+#[test]
+fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahead_of_its_clone() {
+    let lane = Lane::new();
+    let marker = lane.path("cloned");
+    let cloned = format!(
+        ": > {} && [ -z \"${{STUB_CLONE_FAILS:-}}\" ]",
+        shell_word(&marker)
+    );
+    let patched = Patched::new(&lane, &cloned);
+    let machine = machine();
+    let head = record_head(&machine, HEADER_DIGEST);
+    let krate = scratch_crate(&lane);
+    let record = stub_record(&krate, &machine);
+    let cc = executable_on("cc", &own_path());
+    let numa = "numaif.h";
+    let (backtrace, postcopy) = ("execinfo.h", "linux/userfaultfd.h");
+    // The row's missing headers, the line of its failing linker or none where the library
+    // links, whether it holds the package, and the failed
+    // probes of its refusal, or none where the build reaches its clone.
+    let (unfound, unwritten) = (
+        "ld: cannot find -lnuma",
+        "ld: cannot open output file probe: Permission denied",
+    );
+    type Row<'a> = (&'a [&'a str], Option<&'a str>, bool, Option<&'a str>);
+    #[rustfmt::skip]
+    let rows: [Row<'_>; 8] = [
+        (&[numa], None, true, Some("the header numaif.h (cc exited 1 and printed nothing)")),
+        (&[backtrace], None, true, Some("the header execinfo.h (cc exited 1 and printed nothing)")),
+        (&[postcopy], None, true, Some("the header linux/userfaultfd.h (cc exited 1 and printed nothing)")),
+        (&[], Some(unfound), true, Some("the library numa (cc exited 1: ld: cannot find -lnuma)")),
+        (&[], Some(unwritten), true, Some("the library numa (cc exited 1: ld: cannot open output file probe: Permission denied)")),
+        (&[], None, false, Some("the pkg-config metadata of openssl (pkg-config exited 1 and printed nothing)")),
+        (&[numa, postcopy], Some(unfound), false, Some("the header numaif.h (cc exited 1 and printed nothing); the header linux/userfaultfd.h (cc exited 1 and printed nothing); the library numa (cc exited 1: ld: cannot find -lnuma); the pkg-config metadata of openssl (pkg-config exited 1 and printed nothing)")),
+        (&[], None, true, None),
+    ];
+    let none: Vec<OsString> = Vec::new();
+    let side = krate.join("side-output");
+    written(&side, "the crate's own\n");
+    for (headers, linker, package, lacking) in rows {
+        executable(&lane.bin().join("cc"), &lacking_cc(&cc, headers, linker));
+        stand_in_pkg_config(&lane);
+        if !package {
+            let unknown = "#!/bin/sh\n[ \"$*\" != '--exists openssl' ] || exit 1\nexit 2\n";
+            executable(&lane.bin().join("pkg-config"), unknown);
+        }
+        written(&record, &head);
+        let env: &[(&str, &OsStr)] = match lacking {
+            Some(_) => &[],
+            None => &[("STUB_CLONE_FAILS", OsStr::new("1"))],
+        };
+        let step = patched.build(lane.dir(), env);
+        assert_eq!(
+            read(&side),
+            "the crate's own\n",
+            "{lacking:?}: a probe's output"
+        );
+        let Some(lacking) = lacking else {
+            assert!(!absent(&marker), "no clone: {}", step.stderr);
+            assert_ne!(step.code, Some(0), "{}", step.stdout);
+            assert_eq!(entries(&patched.scratch), none, "a scratch tree");
+            continue;
+        };
+        assert_eq!(step.code, Some(1), "{lacking}: {}", step.stderr);
+        let own_lines: Vec<&str> = step
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with("install.sh: "))
+            .collect();
+        let whole = format!(
+            "install.sh: of DPDK's lookups that the host of each shipped install record answers \
+             with \"found\", these probes failed on this host: {lacking}. Each is named with what \
+             its program printed; read it, since a failed probe is not yet a development file \
+             the host lacks, as where the compiler could not write its output. For each of \
+             these lookups that it answers with \"found\", DPDK's configuration writes a line \
+             into rte_build_config.h, which the records' header digests cover. Where a probe \
+             failed because the host lacks the development file it names, install the package \
+             that holds that file and run build again"
+        );
+        assert_eq!(own_lines, [whole.as_str()], "{lacking}: {}", step.stderr);
+        assert!(
+            absent(&marker),
+            "{lacking}: the refused build started its clone"
+        );
+        assert_eq!(entries(&patched.scratch), none, "{lacking}: a scratch tree");
+        assert!(
+            absent(&patched.install),
+            "{lacking}: an entry at the prefix"
+        );
+        assert_eq!(read(&record), head, "{lacking}: the record changed");
+    }
+    for list in [
+        "HOST_HEADERS=(numaif.h execinfo.h linux/userfaultfd.h)",
+        "HOST_LIBRARIES=(numa)",
+        "HOST_PACKAGES=(openssl)",
+    ] {
+        let listed = code_lines(INSTALL).iter().any(|line| line == list);
+        assert!(listed, "the install script holds no line {list}");
+    }
+}
+
 /// The files the generator digest hashes, by their paths from the crate, in the order of its
 /// listing.
 const GENERATOR_FILES: [&str; 6] = [
@@ -2396,7 +2566,8 @@ fn the_install_script_unsets_each_name_it_assigns_outside_a_function() {
 /// build wrote in its scratch tree ahead of its first read and again ahead of its write, and reads
 /// the lineage from the scratch tree's file. The stand-in `pkg-config`, which `record` starts
 /// between the two comparisons, appends an empty line to the install's `build.txt` on its first
-/// start: the file's lineage lines stay those the build measured, and its bytes are no longer the
+/// start behind the build's own query of the host, `--exists`, which stands ahead of the clone:
+/// the file's lineage lines stay those the build measured, and its bytes are no longer the
 /// ones the build wrote. `build` exits 1 at the second comparison and leaves the record as it
 /// stood.
 #[test]
@@ -2429,7 +2600,7 @@ fn the_controlled_build_refuses_a_build_txt_that_changed_between_record_s_two_co
         .unwrap_or_else(|error| panic!("{}: {error}", real.display()));
     let marker = lane.path("appended");
     let hook = format!(
-        "#!/usr/bin/env bash\n[ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
+        "#!/usr/bin/env bash\n[ \"$1\" = --exists ] || [ -e {marker} ] || {{ : > {marker}; echo >> {built}; }}\nexec {real} \"$@\"\n",
         marker = shell_word(&marker),
         built = shell_word(&used.join("share/spdk-sys/build.txt")),
         real = shell_word(&real),
@@ -2814,6 +2985,342 @@ fn the_controlled_build_records_the_patch_set_it_applied() {
     }
 }
 
+/// Lines 229 to 294 of `config/meson.build` at the DPDK commit the install script pins: the
+/// configuration's lookups of the build host's libraries, each ahead of the line of
+/// `rte_build_config.h` it writes for a library it finds.
+///
+/// The lines are a copy of a part of that file, which opens with the notice
+/// `SPDX-License-Identifier: BSD-3-Clause` and `Copyright(c) 2017-2019 Intel Corporation`.
+/// The copy keeps that notice and stands under the terms of that license, which DPDK states
+/// in its `license/bsd-3-clause.txt`:
+///
+/// Redistribution and use in source and binary forms, with or without modification, are
+/// permitted provided that the following conditions are met:
+///
+/// 1. Redistributions of source code must retain the above copyright notice, this list of
+///    conditions and the following disclaimer.
+///
+/// 2. Redistributions in binary form must reproduce the above copyright notice, this list of
+///    conditions and the following disclaimer in the documentation and/or other materials
+///    provided with the distribution.
+///
+/// 3. Neither the name of the copyright holder nor the names of its contributors may be used
+///    to endorse or promote products derived from this software without specific prior written
+///    permission.
+///
+/// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS
+/// OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+/// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+/// COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+/// EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+/// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+/// HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+/// TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
+/// EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+const HOST_LOOKUPS: &str = r"# check for libraries used in multiple places in DPDK
+has_libnuma = false
+find_libnuma = true
+if meson.is_cross_build() and not meson.get_external_property('numa', true)
+    # don't look for libnuma if explicitly disabled in cross build
+    find_libnuma = false
+endif
+if find_libnuma
+    numa_dep = cc.find_library('numa', required: false)
+    if numa_dep.found() and cc.has_header('numaif.h')
+        dpdk_conf.set10('RTE_HAS_LIBNUMA', true)
+        has_libnuma = true
+        add_project_link_arguments('-lnuma', language: 'c')
+        dpdk_extra_ldflags += '-lnuma'
+    endif
+endif
+
+has_libfdt = false
+fdt_dep = cc.find_library('fdt', required: false)
+if fdt_dep.found() and cc.has_header('fdt.h')
+    dpdk_conf.set10('RTE_HAS_LIBFDT', true)
+    has_libfdt = true
+    add_project_link_arguments('-lfdt', language: 'c')
+    dpdk_extra_ldflags += '-lfdt'
+endif
+
+libexecinfo = cc.find_library('execinfo', required: false)
+if libexecinfo.found()
+    add_project_link_arguments('-lexecinfo', language: 'c')
+    dpdk_extra_ldflags += '-lexecinfo'
+endif
+dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)
+
+libarchive = dependency('libarchive', required: false, method: 'pkg-config')
+if libarchive.found()
+    dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)
+endif
+
+# check for libbsd
+libbsd = dependency('libbsd', required: false, method: 'pkg-config')
+if libbsd.found()
+    dpdk_conf.set('RTE_USE_LIBBSD', 1)
+endif
+
+jansson_dep = dependency('jansson', required: false, method: 'pkg-config')
+if jansson_dep.found()
+    dpdk_conf.set('RTE_HAS_JANSSON', 1)
+endif
+
+# check for OpenSSL
+openssl_dep = dependency('openssl', required: false, method: 'pkg-config')
+if openssl_dep.found()
+    dpdk_conf.set('RTE_HAS_OPENSSL', 1)
+endif
+
+# check for pcap
+pcap_dep = dependency('libpcap', required: false, method: 'pkg-config')
+pcap_lib = is_windows ? 'wpcap' : 'pcap'
+if not pcap_dep.found()
+    # pcap got a pkg-config file only in 1.9.0
+    pcap_dep = cc.find_library(pcap_lib, required: false)
+endif
+if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
+    dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
+    dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)
+endif
+";
+
+/// The DPDK commit whose `config/meson.build` [`HOST_LOOKUPS`] was read from.
+const HOST_LOOKUPS_AT: &str = "cf36799c473a686fa14fde9af97f917a2125d3d5";
+
+/// Lines 1 to 12 of `lib/eal/common/eal_common_config.c` at the DPDK commit of
+/// [`HOST_LOOKUPS_AT`]: the lines around the place where the patch of the lookups defines its
+/// mark. The lines are a copy of the head of that file and open with its own notice; the copy
+/// stands under the terms of that license, which the comment on [`HOST_LOOKUPS`] states.
+const EAL_CONFIG_HEAD: &str = "/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright(c) 2020 Mellanox Technologies, Ltd
+ */
+
+#include <rte_string_fns.h>
+
+#include \"eal_private.h\"
+#include \"eal_memcfg.h\"
+
+/* early configuration structure, when memory config is not mmapped */
+static struct rte_mem_config early_mem_config = {
+\t.mlock = RTE_RWLOCK_INITIALIZER,
+";
+
+/// The definition of its mark that the patch of the lookups adds to the EAL's file.
+const LOOKUPS_MARK_DEFINITION: &str = "const char eal_config_finds_no_optional_library[] = \"1\";";
+
+/// The five libraries the install does not require: the variable that holds the configuration's
+/// lookup of each, and that lookup as the pinned text holds it.
+const UNUSED_LOOKUPS: [(&str, &str); 5] = [
+    ("fdt_dep", "cc.find_library('fdt', required: false)"),
+    (
+        "libarchive",
+        "dependency('libarchive', required: false, method: 'pkg-config')",
+    ),
+    (
+        "libbsd",
+        "dependency('libbsd', required: false, method: 'pkg-config')",
+    ),
+    (
+        "jansson_dep",
+        "dependency('jansson', required: false, method: 'pkg-config')",
+    ),
+    (
+        "pcap_dep",
+        "dependency('libpcap', required: false, method: 'pkg-config')",
+    ),
+];
+
+/// The compiler's second lookup of libpcap, as the pinned text holds it.
+const PCAP_BY_THE_COMPILER: &str = "if not pcap_dep.found()
+    # pcap got a pkg-config file only in 1.9.0
+    pcap_dep = cc.find_library(pcap_lib, required: false)
+endif
+";
+
+/// The names of `directory` that the install takes as patches, as the tool's word `patches`
+/// takes them: a name that opens with a dot or ends otherwise than in `.patch` is none, and
+/// the caller opens no such entry.
+fn patch_names(directory: &Path) -> Vec<OsString> {
+    let taken = |name: &OsString| {
+        let name = name.as_bytes();
+        !name.starts_with(b".") && name.ends_with(b".patch")
+    };
+    entries(directory).into_iter().filter(taken).collect()
+}
+
+/// The bytes of the patch `path`, read as the tool's words read a patch of the set (row P3 of
+/// the install script's table): the open does not wait for a writer, and the kind is read from
+/// the descriptor it gives, so an entry that is no regular file, a FIFO with no writer among
+/// them, is refused ahead of any read of its bytes.
+fn patch_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    let mut opened = options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !opened.metadata()?.is_file() {
+        return Err(std::io::Error::other("the entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The scan of a patch directory: the names [`patch_names`] takes, in sorted order whatever
+/// order the directory lists them in, as the tool's words sort the names of a patch set, each
+/// with what [`patch_bytes`] reads of it.
+fn patch_scan(directory: &Path) -> Vec<(OsString, std::io::Result<Vec<u8>>)> {
+    let mut names = patch_names(directory);
+    names.sort_unstable();
+    let read = |name: OsString| {
+        let bytes = patch_bytes(&directory.join(&name));
+        (name, bytes)
+    };
+    names.into_iter().map(read).collect()
+}
+
+/// Beside one patch stand a copy an editor left, a hidden file, a directory and two FIFOs with
+/// no writer under a patch's name, one that sorts ahead of the patch and one that sorts behind
+/// it: the scan names the patch and the two FIFOs, the entries the install takes by their
+/// names, in sorted order, reads the patch's bytes and refuses each FIFO by its kind. The scan
+/// is [`patch_scan`], the one through which the case below reads the checkout's patches, and
+/// it runs on a thread of its own: the case fails where it has not answered within the lane's
+/// limit. A scan that read each entry stops at the directory, one that took each name that
+/// holds `.patch` counts the editor's copy as a second patch of the same file, a read that
+/// opened a FIFO as a file waits for a writer that never comes, and one that read no kind
+/// from the opened file takes a FIFO's empty read for a patch of no byte. The sort holds the
+/// order whatever the directory lists first; the FIFOs are made out of that order, so a scan
+/// that left the names as the directory lists them fails the case on a file system that
+/// lists them as they were made.
+#[test]
+fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
+    let lane = Lane::new();
+    let directory = lane.path("patches");
+    made(&directory.join("notes.patch.d"));
+    for name in ["0001-one.patch", "0001-one.patch.orig", ".0002-two.patch"] {
+        written(&directory.join(name), "+++ b/dpdk/config/meson.build\n");
+    }
+    let pipes = ["0003-pipe.patch", "0000-pipe.patch"].map(|name| directory.join(name));
+    drop(ran("mkfifo", &pipes.each_ref().map(AsRef::as_ref), None));
+    let (answer, answered) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(patch_scan(&directory));
+    });
+    let scanned = answered
+        .recv_timeout(LIMIT)
+        .expect("the read of a FIFO with no writer waits for one");
+    let shown = |(name, read): (OsString, std::io::Result<Vec<u8>>)| {
+        (name, read.map_err(|error| error.to_string()))
+    };
+    let refused = || Err("the entry is no regular file".to_owned());
+    assert_eq!(
+        scanned.into_iter().map(shown).collect::<Vec<_>>(),
+        [
+            (OsString::from("0000-pipe.patch"), refused()),
+            (
+                OsString::from("0001-one.patch"),
+                Ok(b"+++ b/dpdk/config/meson.build\n".to_vec())
+            ),
+            (OsString::from("0003-pipe.patch"), refused()),
+        ]
+    );
+}
+
+/// An install record's header digest covers `rte_build_config.h`, into which the pinned DPDK's
+/// configuration writes a line for each of five libraries it finds on the build host, so a host
+/// with the development files of one built headers no record holds. The case applies the
+/// checkout's patches that name the configuration's file to [`HOST_LOOKUPS`], through the word
+/// `apply` of the tool `native-install`, as `install.sh build` applies them. One patch names
+/// that file. The patched text is the pinned text with two kinds of change and no other: each
+/// of the five lookups, which the pinned text holds once, is one assignment of Meson's
+/// dependency that is never found, and the compiler's second lookup of libpcap is gone. So no
+/// answer of a build host reaches the header, each line the configuration writes still stands
+/// inside the condition of its lookup, and the lookups the records' hosts answer with "found"
+/// stand as the pinned text holds them. The same patch defines its mark in a file of the EAL,
+/// whose head stands in the tree as [`EAL_CONFIG_HEAD`]: the patched file is the pinned lines
+/// in their order with one further line of code among them, [`LOOKUPS_MARK_DEFINITION`], and
+/// with comment lines and blank lines beside it. A checkout with no such patch fails the case at the
+/// count of patches. A patch that leaves the compiler's second lookup of libpcap in place,
+/// moves a line of the header out of its condition or takes out a lookup of the records' hosts
+/// fails it at the text. The case reads the patched text and runs no configuration. The copy
+/// is of one commit: where the install script pins another, the case fails ahead of its patch,
+/// until the copy is read again from the new commit's file, which can hold a further lookup.
+#[test]
+fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_found() {
+    assert_eq!(
+        script_pin("DPDK_COMMIT"),
+        HOST_LOOKUPS_AT,
+        "HOST_LOOKUPS is the text of another commit than the script pins: read it again there"
+    );
+    let lane = Lane::new();
+    let git = executable_on("git", &own_path());
+    let (root, tree) = (lane.path("root"), lane.path("tree"));
+    let file = tree.join("dpdk/config/meson.build");
+    let marked = tree.join("dpdk/lib/eal/common/eal_common_config.c");
+    made(&root.join("patches"));
+    made(&tree.join("dpdk/config"));
+    made(&tree.join("dpdk/lib/eal/common"));
+    written(&file, HOST_LOOKUPS);
+    written(&marked, EAL_CONFIG_HEAD);
+    let init = host_git(&lane, &git, &tree, &["init", "--quiet"].map(OsStr::new));
+    assert_eq!(init.code, Some(0), "{}", init.stderr);
+    let patches = top().join(PATCHES);
+    let mut changing = Vec::new();
+    for (name, text) in patch_scan(&patches) {
+        let path = patches.join(&name);
+        let text = text.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        if String::from_utf8_lossy(&text).contains("\n+++ b/dpdk/config/meson.build\n") {
+            written(&root.join("patches").join(&name), &text);
+            changing.push(name);
+        }
+    }
+    assert_eq!(
+        changing.len(),
+        1,
+        "one patch of {PATCHES} changes dpdk/config/meson.build: {changing:?}"
+    );
+    let mut apply = lane.command("bash");
+    apply
+        .arg(top().join("scripts/tool.sh"))
+        .args(["native-install", "apply"])
+        .arg(&root)
+        .arg(lane.path("copy"))
+        .arg(&tree);
+    let applied = lane.run(apply);
+    assert_eq!(applied.code, Some(0), "{}", applied.stderr);
+    let mut expected = HOST_LOOKUPS.to_owned();
+    for (variable, lookup) in UNUSED_LOOKUPS {
+        let pinned = format!("\n{variable} = {lookup}\n");
+        let held = format!("\n{variable} = dependency('', required: false)\n");
+        assert_eq!(expected.matches(&pinned).count(), 1, "{variable}");
+        expected = expected.replacen(&pinned, &held, 1);
+    }
+    assert_eq!(expected.matches(PCAP_BY_THE_COMPILER).count(), 1);
+    expected = expected.replacen(PCAP_BY_THE_COMPILER, "", 1);
+    assert_eq!(read(&file), expected);
+    let patched = read(&marked);
+    let mut pinned = EAL_CONFIG_HEAD.lines().peekable();
+    let mut added = Vec::new();
+    for line in patched.lines() {
+        if pinned.peek() == Some(&line) {
+            pinned.next();
+        } else {
+            added.push(line);
+        }
+    }
+    assert_eq!(
+        pinned.next(),
+        None,
+        "a pinned line is gone or moved:\n{patched}"
+    );
+    let comment = |line: &&str| line.is_empty() || line.starts_with("/*") || line.starts_with(" *");
+    let code: Vec<&str> = added.into_iter().filter(|line| !comment(line)).collect();
+    assert_eq!(code, [LOOKUPS_MARK_DEFINITION], "{patched}");
+}
+
 #[test]
 fn measure_refuses_a_failed_read_of_the_build_inputs() {
     let lane = Lane::new();
@@ -3042,7 +3549,7 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     );
     let reason = format!(
         "records headers with digest {digest}, and this install's headers digest {HEADER_DIGEST}; \
-         run regenerate.sh against this install, then install.sh record"
+         read what DPDK's configuration found on the build host"
     );
     recorder.refused_keeping(&reason);
     let kept = read(record);
@@ -3222,6 +3729,38 @@ fn record_refuses_a_record_whose_target_line_is_outside_the_form_the_build_reads
     let step = recorder.run(None);
     assert_eq!(step.code, Some(0), "{}", step.stderr);
     assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+}
+
+/// `record` asks for an install's inputs and for no one checkout: it writes the lineage of an
+/// install whose build record names the pins of the checkout it runs in and that measures as
+/// that record says. The install's build record is the one the first scratch crate's script
+/// measured. A second scratch crate under another directory, which holds the same script, the
+/// same patch set and a record of the same head, records that install: it exits 0, its record
+/// holds the pinned `Source` line, and the first crate's record keeps its bytes. A `record`
+/// that took an install from the checkout that built it alone refuses the second crate's
+/// call, and a refusal that names that condition turns the builder of an identical checkout
+/// away from a step that serves it.
+#[test]
+fn record_writes_the_lineage_of_an_install_that_an_identical_checkout_built() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let twin = scratch_crate_under(&recorder.lane.path("twin"));
+    let record = stub_record(&twin, &machine());
+    written(&record, &recorder.head);
+    let first = bytes(&recorder.record);
+    asked_over(&recorder.lane, &recorder.install.join("lib/pkgconfig"));
+    let mut command = recorder.lane.command("bash");
+    command
+        .arg(twin.join("native/install.sh"))
+        .arg("record")
+        .arg(&recorder.install);
+    let step = recorder.lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+    let written = read(&record);
+    assert!(written.contains(&recorder.source()), "{written}");
+    let kept = bytes(&recorder.record) == first;
+    assert!(kept, "the first crate's record changed");
 }
 
 /// `record` takes its record's header digest from the tool's word `header-digest`, which reads
@@ -4719,6 +5258,126 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
     refused(&step, &reason);
     let kept = read(&pair.record);
     assert_eq!(kept, pair.head, "the refusal changed the record");
+}
+
+/// Where `install.sh record` refuses an install by its header digest, its line names the record
+/// and both digests, sends the builder to what DPDK's configuration found on the build host and
+/// to the install's `rte_build_config.h`, names the host's library discovery as what can move a
+/// line of that header, and gives both routes on: a build on a host with the development files
+/// of the record's host, into a new, empty prefix and with the options of the install's own
+/// build, and a regeneration in a private checkout, named with the variable that points the
+/// generator at this install, with `install.sh record` behind it under its condition, the
+/// pins, the patch set and the build inputs that the install's build recorded: the
+/// regeneration cures the headers, and `record` then measures the install against the
+/// checkout it runs in, so a line that sent every builder on to `record` sends the one of an
+/// install of an earlier patch set to a step that refuses it, and one that asked for the
+/// checkout that built the install turns an identical checkout away.
+///
+/// Each install holds the first's headers and the line DPDK's configuration writes where it
+/// finds jansson, and its flags name `-march=native`. On an x86-64 host, which a stand-in
+/// `uname` names, the line also names the build of the portable install, with the condition
+/// under which that install selects a record. On an AArch64 host the line goes by the machine
+/// the install's header defines, which the crate's CPU guard reads. The stand-in's header
+/// holds a bare word, which is no definition the script reads, and its line gives the two
+/// routes under the guard's condition. A header that defines `neoverse-v1` gets the two routes
+/// outright. A header that defines `armv8a`, as a generic install's does, gets no route: such
+/// an install can select a record that a regeneration once wrote for it, and a line that gave
+/// it the two routes sends its builder to a build and a regeneration behind each of which the
+/// guard refuses the install. Each record keeps its bytes.
+#[test]
+fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on_x86_64_the_portable_build()
+ {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let first = shown(&pair.first);
+    let found = "#define RTE_CACHE_LINE_SIZE 64\n#define RTE_HAS_JANSSON 1\n";
+    let host = executable_on("uname", &own_path());
+    let root = shown(&pair.first.join("include"));
+    let portable = ". On x86-64 the headers of a -march=native install hold what its build host's \
+                    compiler and DPDK's configuration gave, so such an install of another CPU or \
+                    toolchain than the record's can digest otherwise as well: \
+                    crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2, \
+                    where PREFIX is another absolute path, absent or an empty directory, builds \
+                    the portable install, which selects a shipped \
+                    record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to \
+                    PREFIX/lib/pkgconfig";
+    // The machine the stand-in `uname` names, the install's directory, and the machine its
+    // header defines, or none for the stand-in's bare word.
+    for (machine, at, defined) in [
+        ("aarch64", "third", None),
+        ("x86_64", "third", None),
+        ("aarch64", "graviton3", Some("neoverse-v1")),
+        ("aarch64", "generic", Some("armv8a")),
+    ] {
+        let install = lane.path(at);
+        let prefix = shown(&install);
+        if absent(&install) {
+            let config = build_config(&prefix, found);
+            let config = match defined {
+                Some(defined) => {
+                    let quoted = format!("RTE_MACHINE \"{defined}\"");
+                    config.replacen("RTE_MACHINE stub", &quoted, 1)
+                }
+                None => config,
+            };
+            relocatable_install(&lane, &pair.krate, &install, &config);
+        }
+        let other = digest(&lane, &pair.krate, Some([&prefix, &first]), &install);
+        assert_ne!(other, pair.digest);
+        let named = format!(
+            "#!/bin/sh\n[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nexec {} \"$@\"\n",
+            shell_word(&host)
+        );
+        executable(&lane.bin().join("uname"), &named);
+        let name = format!("src/generated/installs/{machine}-unknown-linux-gnu-native");
+        let record = pair.krate.join(&name);
+        let head = relocatable_head(machine, &root, &pair.digest);
+        written(&record, &head);
+        let step = recorded(&lane, &pair.krate, &install, None);
+        let routes = format!(
+            "build again on a host that holds the development files of the record's host, \
+             into a PREFIX that is another absolute path, absent or an empty directory, and \
+             with each option this install's own build took, --enable-asan and --target-arch \
+             among them, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; or, in a private \
+             checkout on a host \
+             that regenerate.sh serves, SPDK_PKG_CONFIG_PATH={prefix}/lib/pkgconfig \
+             crates/spdk-sys/regenerate.sh writes this install's record (the script reads \
+             /usr/local/lib/pkgconfig where that variable is unset); where that checkout holds \
+             the pins, the patch set and the build inputs that this install's build recorded \
+             in {prefix}/share/spdk-sys/build.txt, and the install measures as that file \
+             records, install.sh record {prefix} then writes its lineage"
+        );
+        let behind = match (machine, defined) {
+            ("x86_64", _) => format!("Two routes go on: {routes}{portable}"),
+            (_, None) => format!(
+                "Where {prefix}/include/rte_build_config.h defines RTE_MACHINE as neoverse-n1, \
+                 neoverse-v1 or neoverse-v2, the machines that the crate's CPU guard, \
+                 crates/spdk-sys/native/cpu.c, holds a rule for, two routes go on: {routes}"
+            ),
+            (_, Some("armv8a")) => format!(
+                "No route goes on for this install: {prefix}/include/rte_build_config.h defines \
+                 RTE_MACHINE as \"armv8a\", and the crate's CPU guard, \
+                 crates/spdk-sys/native/cpu.c, which the crate's build compiles against that \
+                 header, holds a rule for neoverse-n1, neoverse-v1 and neoverse-v2 alone"
+            ),
+            _ => format!("Two routes go on: {routes}"),
+        };
+        let line = format!(
+            "install.sh: {name} records headers with digest {}, and this install's headers \
+             digest {other}; read what DPDK's configuration found on the build host, the \
+             `found` and `Has header` lines of the build's output, against \
+             {prefix}/include/rte_build_config.h: a library that the host's discovery finds or \
+             misses changes a line of that header. {behind}\n",
+            pair.digest
+        );
+        refused(&step, &line);
+        assert_eq!(
+            read(&record),
+            head,
+            "{machine} {at}: the refusal changed the record"
+        );
+        fs::remove_file(&record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    }
 }
 
 /// The replacement rewrites every quoted path under the install's prefix, a fixed one too, so an

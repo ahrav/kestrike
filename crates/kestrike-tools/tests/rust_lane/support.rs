@@ -179,8 +179,11 @@ fn a_lane_command_sets_the_scratch_paths_and_the_marker_and_removes_the_fixed_na
     let lane = Lane::new();
     let command = lane.command("bash");
     let value = |name: &str| set(&command, name);
+    // `CC` is among them: the lane's stand-in `cc` answers the install script's probes, and a
+    // lane that left `CC` as inherited would start the test process's compiler in its place.
     for name in [
         "WEAKEN_BUILD_RECORD",
+        "CC",
         "BASH_ENV",
         "SHELLOPTS",
         "BASHOPTS",

@@ -19,7 +19,7 @@ const BOUNDED: [&str; 6] = ["--seconds", "30", "--bytes", "4096", "--", SCAN];
 
 /// `DEFAULTS` runs the supervisor through `/usr/bin/env` with HUP, INT and TERM reset to their
 /// default dispositions before the supervisor installs its handlers.
-const DEFAULTS: [&str; 2] = ["/usr/bin/env", "--default-signal=HUP,INT,TERM"];
+pub(super) const DEFAULTS: [&str; 2] = ["/usr/bin/env", "--default-signal=HUP,INT,TERM"];
 
 const MARKING: &str = "printf 'ran\\n' >> \"$BOUNDED_START_SCRATCH/ran\"\nexit 1\n";
 

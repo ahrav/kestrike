@@ -82,6 +82,108 @@ a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
 install already under `PREFIX`.
 
+The repository ships seven records. Three serve AArch64: an install built on
+Neoverse V1 (Graviton3), one built on Neoverse V2 or V3 (Graviton4 and
+Graviton5), and a sanitized one (`--enable-asan`) of the latter. Four serve
+x86-64: the portable install, built with `--target-arch=x86-64-v2`, plain and
+sanitized, whose records a portable install selects on a host where DPDK's
+configuration adds no flag of its own: where its probe of the toolchain
+fails it adds `-mno-avx512f`, and such an install names other flags than its
+record holds. And the `-march=native` install, plain and sanitized, whose
+records hold the headers of the one build they were taken from: another
+build digests alike where its compiler and DPDK's configuration wrote the
+same bytes, on whatever CPU it ran. A record's header digest also covers what
+DPDK's configuration found on the build host, which it writes into the
+installed `rte_build_config.h`. Each record's host held libnuma with
+`numaif.h`, `execinfo.h`, `linux/userfaultfd.h` and the pkg-config metadata
+of OpenSSL. The command probes the host for each ahead of its clone, and
+where a probe fails it ends there with a line that names the probe and what
+its program printed: a failed probe is not yet a file the host lacks, as
+where the compiler could not write its output, so read that text. The
+configuration also looks for
+libfdt, libarchive, libbsd, jansson and libpcap, which the install does not
+require; a patch of `crates/spdk-sys/native/patches/` gives it "not found" for
+each on every host, so their development files change no line of that header
+and no link word of DPDK. SPDK's own `configure` still looks up libbsd and
+libarchive: where it finds one, one line of the install's `spdk/config.h`
+reads `#define` where it read `#undef`, and `spdk_syslibs.pc` holds one link
+word more. The command measures those defines into the install's own
+`share/spdk-sys/build.txt` and holds the install to that measurement when it
+records the lineage; no record's header digest covers that header.
+
+The records turn an install down in three ways, and `cargo build` refuses the
+same install with the same routes on. No record names the install's target
+and core, as on Graviton2 or for another `--target-arch`: the command's last
+step exits 1 and names the missing record. Or the record of the install's
+core holds other flags, as where the configuration added `-mno-avx512f` to a
+portable install's: the last step exits 1 with both target lines. Or the
+record the install selects holds another header digest, as a `-march=native`
+build can on another x86-64 CPU or with another toolchain than the record's:
+the last step exits 1 with both digests. Two installs have no route on. The
+shipped records are of the two supported targets,
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`, and each of the
+two scripts names its record by the machine it runs on with the GNU suffix,
+so neither writes a record of another target, a musl one among them, and
+`cargo build` says so in the place of a route. And the crate's CPU guard,
+`crates/spdk-sys/native/cpu.c`, holds a rule for an AArch64 install whose
+`rte_build_config.h` defines the machine `neoverse-n1`, `neoverse-v1` or
+`neoverse-v2` alone, whatever record names the install and whatever `-mcpu`
+word its flags hold: the command's last step reads that header and says so
+for another machine, and `cargo build` names its routes under that condition.
+The generic install that the pinned build makes on a host where `uname -p`
+prints `unknown` defines another machine; the command's own platform flag
+for Graviton5 stands behind that choice and replaces it there. For every
+other install the
+routes on differ by the refusal, and each is named with the condition under
+which it applies. Where no record names the target and core,
+or the record holds other flags, the install has the second route below,
+and an x86-64
+install that is no portable one has the portable install of the first as
+well, which selects a shipped record where its flags are that record's.
+Where the digests differ, both routes go on:
+
+- Build again into a new, empty prefix, with what the record's host had: on
+  x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
+  the portable install, with `--enable-asan` beside it for a sanitized
+  install, and on any host the development files named above. A build that
+  repeats the refused install's kind takes the options of that install's own
+  build, `--enable-asan` and `--target-arch` among them: named bare it makes
+  a native install of no sanitizer, whose flags select another record. The
+  portable build takes `--target-arch=x86-64-v2` in the place of the
+  install's own.
+  The command takes no prefix that holds an entry, so the refused install
+  stays where it is; set `SPDK_PKG_CONFIG_PATH` to the new prefix's
+  `lib/pkgconfig`.
+- Record the install as it stands, in a private checkout: a clone of your own
+  on that host, from which you build, at a path that stays as it is while the
+  commands run. There
+  `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh`
+  writes the install's record and its generated output, beside the shipped
+  records or in the place of the one its flags name, and the crate's build
+  accepts that record as it accepts a shipped one. Without the variable the
+  script reads the install at `/usr/local`.
+  `crates/spdk-sys/native/install.sh record PREFIX` then writes the lineage of
+  an install whose build record names the commits that checkout pins and
+  that measures as that record says, under the patch set and the build inputs
+  that checkout holds. `record` compares files and measures: it refuses an
+  install whose evidence is missing or differs, as one that holds no build
+  record or one of another patch set, whoever made the install, and the
+  build takes such an install's regenerated record with a warning that it
+  holds no lineage. The crate's tests pass with a record under a name of its
+  own beside the seven; a record that takes the place of a shipped one at
+  another prefix fails, in that checkout, the test that holds each shipped
+  record to its prefix. `regenerate.sh` needs three programs beside the
+  build's own: `bindgen` 0.73.2, `rustfmt` 1.10.0 and clang 15.0.7 as Amazon
+  Linux 2023 packages it. The script holds the opening of each program's
+  version line to those words, clang's to that package's text, and ends at
+  that check for a program that prints another. It writes a
+  record of the GNU target of the machine it runs on and of no other. It
+  takes the checkout by the path it was started from: the change stays in
+  that checkout where that path names it for the whole run, and a checkout
+  renamed or replaced under that path while the script runs is outside what
+  the script holds. Every other checkout holds the shipped records and builds
+  against the installs they serve.
+
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
 cargo build --locked --release -p kestrike --bins      # target/release/kestrike-bind, kestrike-client, kestrike-end-to-end, kestrike-inspect, kestrike-record, kestrike-soak

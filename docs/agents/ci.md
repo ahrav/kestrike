@@ -2752,11 +2752,16 @@ when the step's test selection or the nightly pin changes.
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
-  host's `-march=native` build. A build without `--target-arch=x86-64-v2`
+  host's `-march=native` build.
+  **NOT KEPT:** "on every x86-64 host". The selection takes the flags line whole, each word in its order (`matching` of `crates/spdk-sys/native/select.rs`), and DPDK's configuration adds `-mno-avx512f` where its probe of the assembler or of the compiler fails, so the install of such a toolchain selects no shipped record: `an_install_that_no_script_serves_is_told_so_and_sent_round_no_loop` of `crates/spdk-sys/src/refusal_tests.rs` holds what the build script tells that install, and `record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build` of `crates/spdk-sys/src/select_tests.rs` what `record` tells it.
+  A build without `--target-arch=x86-64-v2`
   selects that record, and `install.sh` refuses it on a host whose compiler
   reads other CPU features: `rte_build_config.h` names them
   (`RTE_COMPILE_TIME_CPUFLAGS`), and it is among the headers the digest
-  covers. On aarch64 the command takes no `--target-arch`, and the install
+  covers.
+  **NOT KEPT:** "on a host whose compiler reads other CPU features". `record` of `crates/spdk-sys/native/install.sh` compares the digest of the covered headers and reads no CPU (its line `[ "$recorded" = "$headers" ]`), so it passes an install of a host of other features whose covered headers are the same bytes, and it refuses one of the record's own features whose headers differ.
+  That refusal, and the build script's refusal of the same install,
+  name the build with `--target-arch=x86-64-v2 --enable-asan` into a new, empty prefix. On aarch64 the command takes no `--target-arch`, and the install
   selects `aarch64-unknown-linux-gnu-neoverse-v2-asan`, which Graviton4 and
   Graviton5 builds share. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0 from an install under

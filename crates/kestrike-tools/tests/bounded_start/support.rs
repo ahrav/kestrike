@@ -185,7 +185,7 @@ const THREAD: First = Some((
 /// `errno`. `None` matches every invocation of the specified system call. An `errno` of 0 returns
 /// success and skips the call. `waitpid` is the call `wait4`, and the C library starts a thread
 /// through `clone3` or `clone`.
-const FILTERS: [(&str, libc::c_long, First, libc::c_int); 9] = [
+pub(super) const FILTERS: [(&str, libc::c_long, First, libc::c_int); 9] = [
     (PIDFD_REFUSED, libc::SYS_pidfd_open, None, libc::EPERM),
     (WAIT_REFUSED, libc::SYS_waitid, PIDFD, libc::EPERM),
     (WAIT_CHILDLESS, libc::SYS_waitid, PIDFD, libc::ECHILD),

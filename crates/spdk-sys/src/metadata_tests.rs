@@ -588,9 +588,14 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
     }
     let named = "/opt/spdk/lib/libspdk_env_dpdk.a's member init.o defines spdk_env_init and names \
                  ERR_print_errors_fp, so the init writes OpenSSL's errors past SPDK's log; \
-                 build the install from this checkout with crates/spdk-sys/native/install.sh build \
-                 PREFIX, where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than the prefix of the \
+                 refused install, absent or an empty directory, since the script overwrites no \
+                 prefix that is not empty, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; \
+                 repeat each option of the refused install's own build that names no destination, \
+                 --enable-asan and --target-arch where it took them, since a build without them \
+                 gives an install of another kind; the destination goes as the positional PREFIX \
+                 alone";
     for refused in [
         std::format!("{env}{unpatched}"),
         std::format!("{unpatched}{env}"),
@@ -685,13 +690,14 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
 }
 
 /// `lacking` returns `Ok(None)` under every profile when the driver listing defines the three
-/// marks and the EAL listing defines the setter, regardless of extra symbols. With one of the
-/// four symbols undefined, `lacking` names that patch file alone: in `Ok(Some(line))` under
+/// marks and the EAL listing defines the setter and the mark of the lookups' patch, regardless
+/// of extra symbols. With one of the
+/// five symbols undefined, `lacking` names that patch file alone: in `Ok(Some(line))` under
 /// `debug` and in `Err(line)` under every other profile value.
 #[test]
 fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_s_file() {
     const PREFIX: &str = "/opt/kestrike/spdk";
-    const ROWS: [(&str, &str, &str); 4] = [
+    const ROWS: [(&str, &str, &str); 5] = [
         (
             "0008-ena-return-failed-statistics-command.patch",
             "rte_net_ena",
@@ -712,10 +718,23 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
             "rte_eal",
             "eal_memalloc_set_page_hold",
         ),
+        (
+            "0013-config-find-no-optional-library-of-the-build-host.patch",
+            "rte_eal",
+            "eal_config_finds_no_optional_library",
+        ),
     ];
-    const ACT: &str = "crates/spdk-sys/native/install.sh build PREFIX, \
-                       where PREFIX is another absolute path, absent or an empty directory, and \
-                       name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+    // The remedy `rebuilt`. A remedy that names the bare build alone sends the builder of a
+    // sanitized or a portable install to a build of another kind.
+    const ACT: &str = "; build the install again from this checkout with \
+                       crates/spdk-sys/native/install.sh build PREFIX, where PREFIX is another \
+                       absolute path than /opt/kestrike/spdk, absent or an empty directory, since \
+                       the script overwrites no prefix that is not empty, and set \
+                       SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the \
+                       refused install's own build that names no destination, --enable-asan and \
+                       --target-arch where it took them, since a build without them gives an \
+                       install of another kind; the destination goes as the positional PREFIX \
+                       alone";
     let listing = |archive: &str, without: &str, more: &str| {
         let mut records = std::format!("/opt/kestrike/spdk/lib/lib{archive}.a[member.o]:\n");
         for (_, of, symbol) in ROWS {
@@ -775,12 +794,12 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
     assert_eq!(crossed, every, "a symbol read in another archive's listing");
     assert_eq!(
         absent_patches(&[("rte_net_ena", &driver)]),
-        [ROWS[3].0],
+        [ROWS[3].0, ROWS[4].0],
         "an archive with no listing read as whole"
     );
     assert_eq!(absent_patches(&[]), every, "no listing");
     let Err(line) = lacking(&every, "release", PREFIX) else {
-        std::panic!("a release build passes without the four")
+        std::panic!("a release build passes without the five")
     };
     let named = std::format!(" lacks {} of ", every.join(", "));
     assert!(line.contains(&named), "{line}");
@@ -814,10 +833,14 @@ fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_pat
     let named = "/opt/spdk/lib/libspdk_env_dpdk.a defines no sigbus_range_add, so the install \
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch \
-                 and its SIGBUS handler returns to a fault outside every mapped BAR; build the \
-                 install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-                 where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 and its SIGBUS handler returns to a fault outside every mapped BAR; \
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than /opt/spdk, absent or an \
+                 empty directory, since the script overwrites no prefix that is not empty, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+                 install's own build that names no destination, --enable-asan and --target-arch \
+                 where it took them, since a build without them gives an install of another kind; \
+                 the destination goes as the positional PREFIX alone";
     let unpatched = handler("g_sigbus_handler d 0 10\nsigbus_fault_sighandler t 0 54\n");
     for refused in [
         String::new(),
@@ -842,7 +865,8 @@ fn an_environment_archive_that_defines_no_sigbus_range_add_is_refused_by_its_pat
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
-        lossy.contains("the install under /opt/sp\u{fffd}dk lacks "),
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("another absolute path than /opt/sp\u{fffd}dk, absent"),
         "{lossy}"
     );
 }
@@ -891,10 +915,14 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
                  install under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and \
                  its attach gives a controller that offers Doorbell Buffer Config two pages that a \
-                 disconnect or a detach frees while the controller is enabled; build the \
-                 install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-                 where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 disconnect or a detach frees while the controller is enabled; \
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than /opt/spdk, absent or an \
+                 empty directory, since the script overwrites no prefix that is not empty, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+                 install's own build that names no destination, --enable-asan and --target-arch \
+                 where it took them, since a build without them gives an install of another kind; \
+                 the destination goes as the positional PREFIX alone";
     let unpatched = caller(
         "nvme_ctrlr_cmd_doorbell_buffer_config U         \n\
          nvme_ctrlr_set_doorbell_buffer_config_done t 1300 c0\n",
@@ -946,7 +974,8 @@ fn an_nvme_archive_that_calls_the_doorbell_buffer_config_sender_is_refused_by_it
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
-        lossy.contains("the install under /opt/sp\u{fffd}dk lacks "),
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("another absolute path than /opt/sp\u{fffd}dk, absent"),
         "{lossy}"
     );
 }
@@ -977,10 +1006,13 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
                  connect that fails frees its admin queue rings while the controller is enabled; \
-                 build the install from this checkout with \
-                 crates/spdk-sys/native/install.sh build PREFIX, \
-                 where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than /opt/spdk, absent or an \
+                 empty directory, since the script overwrites no prefix that is not empty, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+                 install's own build that names no destination, --enable-asan and --target-arch \
+                 where it took them, since a build without them gives an install of another kind; \
+                 the destination goes as the positional PREFIX alone";
     let unpatched = controller("nvme_ctrlr_destruct_poll_async T 3a40 138\n");
     for refused in [
         String::new(),
@@ -1005,7 +1037,8 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
-        lossy.contains("the install under /opt/sp\u{fffd}dk lacks "),
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("another absolute path than /opt/sp\u{fffd}dk, absent"),
         "{lossy}"
     );
 }
@@ -1037,10 +1070,14 @@ fn an_nvme_archive_that_defines_no_reaping_poll_is_refused_by_its_patch_and_pref
     let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_qpair_reap_completions, so the \
                  install under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
-                 and the completion poll that leaves delayed submissions unrung; build the \
-                 install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-                 where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 and the completion poll that leaves delayed submissions unrung; \
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than /opt/spdk, absent or an \
+                 empty directory, since the script overwrites no prefix that is not empty, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+                 install's own build that names no destination, --enable-asan and --target-arch \
+                 where it took them, since a build without them gives an install of another kind; \
+                 the destination goes as the positional PREFIX alone";
     let unpatched = qpair("spdk_nvme_qpair_process_completions T 1ae0 1b8\n");
     for refused in [
         String::new(),
@@ -1139,9 +1176,13 @@ fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_r
             "/opt/spdk/lib/librte_net_ena.a's {function} holds no branch on a 64-bit zero test, \
              the null test of a queue slot that 0002-ena-skip-null-queue-release.patch adds, so \
              the close of a port that holds a null slot reads through a null pointer; \
-             build the install from this checkout with crates/spdk-sys/native/install.sh build \
-             PREFIX, where PREFIX is another absolute path, absent or an empty directory, and \
-             name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig"
+             build the install again from this checkout with crates/spdk-sys/native/install.sh \
+             build PREFIX, where PREFIX is another absolute path than the prefix of the refused \
+             install, absent or an empty directory, since the script overwrites no prefix that is \
+             not empty, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option \
+             of the refused install's own build that names no destination, --enable-asan and \
+             --target-arch where it took them, since a build without them gives an install of \
+             another kind; the destination goes as the positional PREFIX alone"
         )
     };
     for plain in unguarded {
@@ -1233,10 +1274,14 @@ fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_a
                  under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a \
                  read of a metric by its ID behind a failed copy counts bytes of the stack as the \
-                 metric; build the \
-                 install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
-                 where PREFIX is another absolute path, absent or an empty directory, and \
-                 name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+                 metric; \
+                 build the install again from this checkout with crates/spdk-sys/native/install.sh \
+                 build PREFIX, where PREFIX is another absolute path than /opt/spdk, absent or an \
+                 empty directory, since the script overwrites no prefix that is not empty, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; repeat each option of the refused \
+                 install's own build that names no destination, --enable-asan and --target-arch \
+                 where it took them, since a build without them gives an install of another kind; \
+                 the destination goes as the positional PREFIX alone";
     let unpatched = disassembled(copy, &[failed_command]);
     let elsewhere = |function: &str| disassembled(function, &[moves[0]]);
     for refused in [
@@ -1285,7 +1330,8 @@ fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_a
     assert_eq!(reason(b"/opt/spdk\n\n"), named);
     let lossy = reason(b"/opt/sp\xffdk\n");
     assert!(
-        lossy.contains("the install under /opt/sp\u{fffd}dk lacks "),
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("another absolute path than /opt/sp\u{fffd}dk, absent"),
         "{lossy}"
     );
 }
