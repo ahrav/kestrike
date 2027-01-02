@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-conservation-holds-after-every-turn-charged-bytes",
+  "kind": "contract-change",
+  "changed": "The invariant of the record conservation-holds-after-every-turn says what its raw reserved, resident and retired terms count for a slot that shares a tail page. Such a slot is charged its payload bytes, and no more of them than its own units hold. The shared unit is charged to no slot and counts whole in the waste term. The case a_clean_snapshot_and_an_abandoned_resident_pass holds the figures of such a slot worked by hand, and a_member_of_a_shared_tail_page_is_charged_what_its_own_unit_holds holds them over a live storage.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row contract-change-conservation-holds-after-every-turn-every-raw-term adds the property that holds the raw terms to the slots. This row says how that property counts a slot that shares a tail page, and adds none."
+  }
+}
