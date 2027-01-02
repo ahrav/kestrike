@@ -243,11 +243,28 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// capture that overflowed tells nothing and fails too.
 ///
 /// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
-/// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, whole and in
+/// own capture pass, and the check holds it to that: such reads are none, or they cover each unit once, whole and in
 /// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
 /// read behind a write fails, also one of a unit of that capture.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
+    let failed = failed_reads(report).into_iter().map(|(_, said)| said);
+    let failed: Vec<String> = failed.collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The two checks of [`each_takeover_s_load_reads_its_named_checkpoint_alone`] on one takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// The load's reads of the checkpoint slots.
+    Load,
+    /// The reads behind a write that covers them.
+    Back,
+}
+
+/// Each of the two checks that fails on a takeover of `report`, with its shard and what it says, in the order of the shards.
+fn failed_reads(report: &Report) -> Vec<((u32, Reads), String)> {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
+    let mut failed = Vec::new();
     let units = |checkpoint: NamedCheckpoint| {
         let first = FIRST_SLOT_UNIT as u32 + checkpoint.slot * layout().slot_units;
         first..first + checkpoint.units
@@ -263,22 +280,37 @@ fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
         let own = own.expect("a later version names the taker's own capture");
         assert_eq!(row.slot_reads.len(), row.recoveries.len());
         let (load, back) = (row.slot_reads.last().cloned().flatten()).unzip();
-        assert_eq!(
-            load,
-            Some(units(named).collect()),
-            "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}",
-            shard.get()
-        );
+        let named = Some(units(named).collect());
+        if load != named {
+            let said = format!(
+                "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}: \
+                 {load:?} for {named:?}",
+                shard.get()
+            );
+            failed.push(((shard.get(), Reads::Load), said));
+        }
         let back = back.expect("a capture that holds every read");
         let whole = last.pass_bytes == back.len() as u64 * crate::storage::IO_UNIT as u64;
-        assert!(
-            whole && (back.is_empty() || back.iter().copied().eq(units(own))),
-            "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
-             units {back:?}, {} bytes",
-            shard.get(),
-            last.pass_bytes
-        );
+        if !(whole && (back.is_empty() || back.iter().copied().eq(units(own)))) {
+            let said = format!(
+                "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
+                 units {back:?}, {} bytes",
+                shard.get(),
+                last.pass_bytes
+            );
+            failed.push(((shard.get(), Reads::Back), said));
+        }
     }
+    failed
+}
+
+/// Runs the check on a control's `report`, where `alone`, one of its two checks on one shard, fails and no other does.
+fn fails_alone(report: &Report, alone: (u32, Reads)) {
+    let failed: Vec<_> = (failed_reads(report).into_iter())
+        .map(|(pair, _)| pair)
+        .collect();
+    assert_eq!(failed, [alone], "the control fails one check of one shard");
+    each_takeover_s_load_reads_its_named_checkpoint_alone(report);
 }
 
 /// The control of [`each_takeover_s_load_reads_its_named_checkpoint_alone`]: the host loss on root 1 in which each
@@ -308,8 +340,8 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_f
     a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(true);
 }
 
-/// The read-back of a part of each unit: the passing host loss on root 1, in whose report the two whole reads of
-/// s1's read-back stand replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
+/// The read-back of a part of each unit: the passing host loss on root 1, in whose report s1's whole read-back, of two
+/// units, stands replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
 /// of the same units. The units are alike, since a read touches the whole unit it reads a part of, and the check
 /// fails on the bytes alone.
 #[test]
@@ -328,11 +360,11 @@ fn control_a_read_back_of_one_sector_of_each_unit_fails_the_check_of_a_takeover_
     });
     *back = reads.expect("a whole capture").1;
     row.recoveries.last_mut().expect("a takeover").pass_bytes = bytes;
-    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+    fails_alone(&report, (2, Reads::Back));
 }
 
 /// The host loss on root 1 with the stray read of both controls, behind a write of the unit where `behind_write` says
-/// so, and then the case's two checks.
+/// so, and then the case's two checks, of which that of s0's load or that of s0's read-backs fails alone.
 fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: bool) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     let config = Config::host_loss(1);
@@ -345,7 +377,12 @@ fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: b
     let report = fleet.play_script(draws).expect("a run inside the limits");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     the_lost_host_s_shards_are_served_warm_by_their_standbys(&report);
-    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+    let check = if behind_write {
+        Reads::Back
+    } else {
+        Reads::Load
+    };
+    fails_alone(&report, (1, check));
 }
 
 fn the_lost_host_s_shards_are_served_warm_by_their_standbys(report: &Report) {
@@ -13488,7 +13525,7 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 
 /// A wait's rerun exit queues its process's next incarnation once. s0's record comes to name its standby's host owner
 /// while the boot owner holds the cell, so the standby's next period reads the restart role and ends
-/// `Rerun(RoleChanged)`: the host log lists the role change, and the next incarnation is queued from that round with
+/// `Rerun(RoleUnsettled)`: the host log lists the role change, and the next incarnation is queued from that round with
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
 /// its round and its loss, and the host log lists no role change. The period runs one round after the round an
 /// earlier entry names, so a kept entry reads the round before its period's. Either way the period that ended the
@@ -16666,7 +16703,7 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
 /// from s0's volume record. Two of its view periods lose their enrollment write and end `Stopped` with the host
 /// unenrolled: its supervisor for s0 started one child at the first, and the second runs under the same child.
 /// The store then commits a version of s0's record that names host 3 owner: the next period's role read reads
-/// the restart role and the period ends `Rerun(RoleChanged)`. The host's next period does not run under the
+/// the restart role and the period ends `Rerun(RoleUnsettled)`. The host's next period does not run under the
 /// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
 /// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
 /// That period ends the same way, and the one behind it reads its child's end and starts a third.

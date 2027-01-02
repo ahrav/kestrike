@@ -5508,7 +5508,8 @@ fn seated(record: &ShardRecord) -> Actuated {
 /// tick: the bytes that the agent fixture of that host sealed. One loop runs the whole stream, so each tick plans
 /// behind what the loop kept of the ticks ahead of it. The directory gives the host that fixture's report key from its
 /// next version on, so the loop's own intake reads the bytes, and behind each tick the latest report that the loop holds
-/// of the host is the one published. Every other host reports what its records ask.
+/// of the host is the one published, and the store holds the shard's record as it was seated. Every other host reports
+/// what its records ask.
 pub(crate) fn ticked_behind(
     record: &ShardRecord,
     reports: &[Vec<u8>],
@@ -5537,8 +5538,9 @@ pub(crate) fn ticked_behind(
         let taken = cell.zone.reports.latest(record.owner);
         assert_eq!(taken.map(|taken| &**taken), sent.as_ref().ok());
         ticks.push(ticked);
+        let stored = cell.shard(record.shard.get());
+        assert_eq!(stored, *record, "behind tick {}", ticks.len());
     }
-    assert_eq!(cell.shard(record.shard.get()), *record);
     ticks
 }
 
