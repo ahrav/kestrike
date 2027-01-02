@@ -520,7 +520,9 @@ fn a_word_of_another_run_seed_or_trial_and_a_file_with_no_whole_word_admit_nothi
 /// the second name. The look reads the second file where it listed it: it finds no word and counts two files
 /// that held none. A look that joined the directory's name with an entry's name for its read would take the
 /// other directory's word for an entry of the directory it listed. The control is the look that follows: it
-/// opens the name anew and finds the word in the directory the name names now.
+/// opens the name anew and finds the word in the directory the name names now, where it follows no link
+/// that stands at a word's name: a linked file with a word that admits is counted as a file that held none. A
+/// look at a name that names no directory finds nothing.
 #[test]
 fn a_look_reads_the_entries_of_the_directory_it_listed_whatever_its_name_names_since() {
     let base = crate::bind::fixture::temp_base();
@@ -540,6 +542,10 @@ fn a_look_reads_the_entries_of_the_directory_it_listed_whatever_its_name_names_s
     std::fs::write(dir.join(&first), "").unwrap();
     std::fs::write(dir.join(&second), "").unwrap();
     std::fs::write(other.join(&second), format!("{}\n", word(2).line())).unwrap();
+    // The other directory also holds a link under a third word's name, to a file with a word that admits.
+    let third = Handoff::file_name(3, 0);
+    std::fs::write(own.join("elsewhere"), format!("{}\n", word(3).line())).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", other.join(&third)).unwrap();
     let (listed, stands_in) = (dir.clone(), other.clone());
     crate::bind::PINNED.set(Some(Box::new(move || {
         std::fs::rename(&listed, beside(&listed, "-listed")).unwrap();
@@ -548,6 +554,7 @@ fn a_look_reads_the_entries_of_the_directory_it_listed_whatever_its_name_names_s
     let looked = look(&dir, run, 0);
     let exchanged = crate::bind::PINNED.take().is_none();
     let again = look(&dir, run, 0);
+    let absent = look(&own.join("absent"), run, 0);
     std::fs::remove_dir_all(&own).unwrap();
     assert!(
         exchanged,
@@ -560,8 +567,13 @@ fn a_look_reads_the_entries_of_the_directory_it_listed_whatever_its_name_names_s
     );
     assert_eq!(
         (again.word, again.others),
-        (Some((second, word(2))), 0),
-        "the next look opens the name anew"
+        (Some((second, word(2))), 1),
+        "the next look opens the name anew, and follows no link at a word's name"
+    );
+    assert_eq!(
+        (absent.word, absent.others),
+        (None, 0),
+        "a name that names no directory holds no word"
     );
 }
 
