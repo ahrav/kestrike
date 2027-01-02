@@ -1126,6 +1126,88 @@ fn a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s
     }
 }
 
+/// Behind the page the owner seals one report that reads served, and then its instance ends. Each read of its report
+/// fails until `ANSWERED`, where the read answers that no report stands. A retired host is gone once its last report is
+/// older than the fresh window, so each survey from `GONE` on raises the alarm, which stands and begins once. Each
+/// failed read keeps the verdict on an active host short of lost, so there no survey raises the alarm on the 30 ticks
+/// behind `BOUND_TICKS`, and the answered read begins it again.
+#[test]
+fn one_serving_report_ahead_of_the_end_of_a_retired_owner_s_host_begins_no_second_alarm() {
+    // Ticks 109, 110, 114 and 140. The report of tick 110 stays fresh for three ticks.
+    const SERVED: usize = BOUND_TICKS + 1;
+    const GONE: usize = SERVED + FRESH_TICKS + 1;
+    const ANSWERED: usize = BOUND_TICKS + SERVED_TICKS + 1;
+    let (retired, active) = (DirectoryState::Retired, DirectoryState::Active);
+    for (state, raised, begun) in [(retired, GONE, 1), (active, ANSWERED, 2)] {
+        let mut cell = served_cell(1);
+        let owner = cell.shard(1).owner;
+        let mut parts = rounds(&mut cell, &[1], SERVED);
+        parts.extend(rounds(&mut cell, &[], 1));
+        let counts = [BOUND_TICKS - 1, BOUND_TICKS, SERVED];
+        let counts = counts.map(|at| events(&parts[at], Alarmed::Unserved));
+        assert_eq!(counts, [[0, 0], [1, 1], [1, 1]], "alarms and beginnings");
+        cell.list(owner, state);
+        cell.lose(owner.get());
+        cell.fixture.world.faults.reports.insert(owner);
+        for at in SERVED + 1..=ANSWERED {
+            if at == ANSWERED {
+                cell.fixture.world.faults.reports.clear();
+                cell.fixture.world.reports.remove(&owner);
+            }
+            let tick = ticked(&mut cell, &[]);
+            let alarms = 1 + (at + 1).saturating_sub(raised) as u32;
+            let expected = [alarms, if at < ANSWERED { 1 } else { begun }];
+            let counts = events(&tick.part, Alarmed::Unserved);
+            assert_eq!(counts, expected, "{state:?}, tick {at}");
+            parts.push(tick.part);
+        }
+        assert_eq!(cell.shard(1).owner, owner);
+        assert_eq!(fired_on_parts(UNSERVED, &parts) as u32, begun, "{state:?}");
+    }
+}
+
+/// A host that the directory retires reads lost from the first tick on, and its instance runs with its status checks
+/// impaired from that tick, for 180 s at tick 18. The loop accepts the owner's last report at tick 19. Each later read
+/// fails on the ticks of `failed` and is refused on every other, and a refusal leaves the loop's answered time running.
+/// The host is gone from `first` on: with no failed read the silence and the answered time are 60 s at tick 25 and 70 s
+/// at tick 26, and behind the failed read of tick 30 the answered time alone is 60 s at tick 36 and 70 s at tick 37.
+#[test]
+fn a_retired_host_beside_an_impaired_instance_is_gone_behind_the_silence_and_the_answered_time() {
+    use crate::failover::zone_loop::evidence::StatusCheck;
+    const REFUSED: usize = 20;
+    for (failed, first) in [(REFUSED..REFUSED, 26), (REFUSED..31, 37)] {
+        let mut cell = served_cell(1);
+        let owner = cell.shard(1).owner;
+        cell.list(owner, DirectoryState::Retired);
+        let own = crate::failover::sim::instance(owner.get());
+        let mut listed = cell.fixture.world.instances.iter_mut();
+        let listed = listed.find(|listed| listed.instance == own).unwrap();
+        listed.instance_check = StatusCheck::Impaired;
+        let mut parts = Vec::new();
+        for at in 0..=first + BOUND_TICKS {
+            publish(&mut cell, |_, _| Vec::new());
+            if at >= REFUSED {
+                cell.fixture.world.reports.get_mut(&owner).unwrap()[5] += 1;
+            }
+            cell.fixture.world.faults.reports.clear();
+            if failed.contains(&at) {
+                cell.fixture.world.faults.reports.insert(owner);
+            }
+            let tick = acted(&mut cell);
+            let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+            let held = hosts.iter().find(|held| held.entry.host == owner).unwrap();
+            let counted = clock(&tick).map(|held| held.counted_us);
+            let runs = (at >= first).then(|| (at - first) as u64 * 10 * S);
+            let read = (held.verdict, held.down, counted);
+            let expected = (HostEvidence::Lost, at >= first, runs);
+            assert_eq!(read, expected, "failed {failed:?}, tick {at}");
+            parts.push(tick.part);
+        }
+        assert_eq!(cell.shard(1).owner, owner);
+        fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+    }
+}
+
 /// Every read of a host's report fails, as in a service with no source of host reports. The directories ahead of `LISTED`
 /// list no host, so that source reads complete there. Those behind it list the host under the owner's number, whose
 /// instance has ended, as `state`. The shard's live attach entry names that instance, or one that no directory of the
@@ -1337,6 +1419,61 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
             None => assert_eq!(fired_on_parts(UNSERVED, &parts), 0, "{row}"),
         }
     }
+}
+
+/// This pins a limit of the rule and no wanted end. Every read of a host's report fails, and the run reads the store
+/// table as the zone's own at `TIED`, by the binding of shard 2. From `LISTED` on the directory lists shard 1, which is
+/// another fleet's, beside the retired host of its owner's number, whose instance has ended. The binding that names the
+/// other fleet stands in the record of shard 1's active volume, which does not read ahead of `READ`. So no survey from
+/// `LISTED` on reads the table as another fleet's ahead of `READ`, and the page fires 109 ticks behind the first survey
+/// that counts the shard. The survey that reads the record stops the clock.
+#[test]
+fn a_limit_another_fleet_s_shard_pages_behind_the_zone_s_own_table_while_its_volume_is_unread() {
+    const TIED: usize = 2;
+    const LISTED: usize = 5;
+    const READ: usize = LISTED + BOUND_TICKS + 1;
+    let mut cell = Cell::new(6, 2);
+    let (owner, beside) = (cell.shard(1).owner, cell.shard(2).owner);
+    for (number, bound) in [(1, 900), (2, beside.get())] {
+        plant_volume(&cell, number, |volume| {
+            let attach = volume.events.last_mut().unwrap();
+            attach.instance = Some(crate::failover::sim::instance(bound));
+        });
+    }
+    let active = Key::Volume(cell.shard(1).active);
+    cell.fixture.world.faults.reports = (1..=cell.fixture.hosts).map(host).collect();
+    cell.lose(owner.get());
+    let listing = cell.fixture.listing.as_mut().unwrap();
+    let mut hosts = std::mem::take(&mut listing.hosts);
+    listing.shards = vec![super::directory::shard_entry(2)];
+    let mut parts = Vec::new();
+    for at in 0..=READ {
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        if at == TIED {
+            listing.hosts = std::mem::take(&mut hosts);
+            cell.list(owner, DirectoryState::Retired);
+        } else if at == LISTED {
+            listing.shards = vec![super::directory::shard_entry(1)];
+            cell.list(owner, DirectoryState::Retired);
+        }
+        let unread = (LISTED..READ).contains(&at);
+        cell.faults.borrow_mut().unread = unread.then_some(active);
+        let directory = Ok(cell.fixture.directory());
+        let tick = (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us);
+        cell.now_us += 10 * S;
+        let foreign = [Some(true), Some(false), None, Some(true)];
+        let period = [TIED, LISTED, READ].partition_point(|&from| from <= at);
+        let counted = at.min(READ - 1).checked_sub(LISTED);
+        let held = counted.map(|ticks| Unserved {
+            counted_us: ticks as u64 * 10 * S,
+            past: ticks == BOUND_TICKS,
+            judged: unread,
+        });
+        let read = (tick.survey.observation().records_foreign(), clock(&tick));
+        assert_eq!(read, (foreign[period], held), "tick {at}");
+        parts.push(tick.part);
+    }
+    fires_first_at(UNSERVED, &parts, LISTED + BOUND_TICKS);
 }
 
 #[test]

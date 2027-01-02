@@ -1361,10 +1361,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ] {
         page.states(&format!("{floored} {least}"));
     }
+    let below = RESERVATION_DEADLINE_FLOOR_US - 1;
     page.states(&format!(
         "It refuses a `report_deadline_us` or a `preempt_deadline_us` from 1 to {} by its key",
-        grouped(RESERVATION_DEADLINE_FLOOR_US - 1)
+        grouped(below)
     ));
+    let stated = numbers(&page.raw).filter(|&number| number == below);
+    assert_eq!(stated.count(), 1, "{below} stands in that sentence alone");
     page.states(&format!(
         "A shard of single reach starts only at {} or below (`WINDOW_MAX_US` in \
          `crates/kestrike/src/failover/single_reach.rs`).",
