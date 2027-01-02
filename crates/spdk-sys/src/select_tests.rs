@@ -174,7 +174,7 @@ fn build_script() -> PathBuf {
     BUILT.get_or_init(compiled_build_script).clone()
 }
 
-fn compiled_build_script() -> PathBuf {
+pub(crate) fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
     let compiled = Command::new(env!("SPDK_SYS_RUSTC"))

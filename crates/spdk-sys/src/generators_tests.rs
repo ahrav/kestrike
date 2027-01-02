@@ -461,8 +461,12 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
     }
 }
 
-/// The variable under which [`a_scratch_child_takes_a_directory_and_prints_it`] runs its body.
+/// The variable under which [`a_scratch_child_takes_a_directory_and_prints_it`] runs its body,
+/// with the kind of the body as its value.
 const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
+
+/// The full name of [`a_scratch_child_takes_a_directory_and_prints_it`].
+const CHILD_CASE: &str = "generators_tests::a_scratch_child_takes_a_directory_and_prints_it";
 
 /// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
 /// `statx` calls the C library's and, behind a read of `/`, changes the status as
@@ -509,17 +513,52 @@ pub unsafe extern "C" fn statx(
 }
 "#;
 
-/// Where `SCRATCH_CHILD` is set, in a child of the case below, this case takes a directory from
+/// Where `SCRATCH_CHILD` is set, in a child of the cases below, this case runs the body of the
+/// kind that the variable names. Under `scratch` it takes a directory from
 /// [`scratch`] under the label `child`, writes its path to standard error and removes it. On
 /// one test thread the harness writes the case's start line to standard output with no line
-/// feed, so a path on standard output would stand behind it and start no line.
+/// feed, so a path on standard output would stand behind it and start no line. Under
+/// `build-script` it compiles the build script, as the first case of a process that starts the
+/// script does.
 #[test]
 fn a_scratch_child_takes_a_directory_and_prints_it() {
-    if std::env::var_os(SCRATCH_CHILD).is_some() {
-        let dir = scratch("child");
-        std::eprintln!("{}", dir.display());
-        fs::remove_dir(&dir).unwrap();
+    let Some(kind) = std::env::var_os(SCRATCH_CHILD) else {
+        return;
+    };
+    match kind.to_str() {
+        Some("scratch") => {
+            let dir = scratch("child");
+            std::eprintln!("{}", dir.display());
+            fs::remove_dir(&dir).unwrap();
+        }
+        Some("build-script") => drop(crate::select_tests::compiled_build_script()),
+        _ => panic!("no body of the kind {kind:?}"),
     }
+}
+
+/// Starts this test binary on `case` alone, a case by its full name, under the preloaded library
+/// [`ANSWERED`] that `dir` holds: the child reads `id` as its real user id and `/` as `slash`
+/// names it, and [`SCRATCH_CHILD`] is `kind`. Returns the child's process id, whether the run
+/// passed and what it wrote, standard output ahead of standard error.
+fn answered_child(dir: &Path, case: &str, kind: &str, id: u32, slash: &str) -> (u32, bool, String) {
+    use std::process::Stdio;
+    let child = Command::new(std::env::current_exe().unwrap())
+        .current_dir(dir)
+        .args(["--exact", "--nocapture"])
+        .arg(case)
+        .env(SCRATCH_CHILD, kind)
+        .env("SPDK_SYS_SCRATCH_USER", id.to_string())
+        .env("SPDK_SYS_SCRATCH_SLASH", slash)
+        .env("LD_PRELOAD", "./libanswered.so")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let process = child.id();
+    let output = child.wait_with_output().unwrap();
+    let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    (process, output.status.success(), said.join("\n"))
 }
 
 /// [`scratch`] judges the lineage of `OUT_DIR`, which passes for the run's user in every case of
@@ -541,7 +580,6 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
 /// then holds no directory of the child's label and process id.
 #[test]
 fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
-    use std::process::Stdio;
     let dir = scratch("entry");
     let out = dir.parent().unwrap();
     built(&dir, "cdylib", "answered", ANSWERED);
@@ -558,28 +596,13 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         (user, "root", Some(Path::new("/"))),
         (other, "", first),
     ] {
-        let child = Command::new(std::env::current_exe().unwrap())
-            .current_dir(&dir)
-            .args(["--exact", "--nocapture"])
-            .arg("generators_tests::a_scratch_child_takes_a_directory_and_prints_it")
-            .env(SCRATCH_CHILD, "1")
-            .env("SPDK_SYS_SCRATCH_USER", id.to_string())
-            .env("SPDK_SYS_SCRATCH_SLASH", slash)
-            .env("LD_PRELOAD", "./libanswered.so")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let name = format!("generators-child-{}-", child.id());
-        let output = child.wait_with_output().unwrap();
-        let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
-        let said = said.join("\n");
+        let (process, passed, said) = answered_child(&dir, CHILD_CASE, "scratch", id, slash);
+        let name = format!("generators-child-{process}-");
         let row = format!("as the user id {id}, `/` read as {slash:?}:\n{said}");
         let Some(refused) = refused else {
             let taken = out.join(&name).display().to_string();
             assert!(
-                output.status.success() && said.lines().any(|line| line.starts_with(&taken)),
+                passed && said.lines().any(|line| line.starts_with(&taken)),
                 "the child took no directory {row}"
             );
             continue;
@@ -590,7 +613,7 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
             [refused]
         );
         assert!(
-            !output.status.success() && said.lines().any(|line| line == refusal),
+            !passed && said.lines().any(|line| line == refusal),
             "the child was not refused {row}"
         );
         let left = fs::read_dir(out).unwrap().filter(|entry| {
@@ -600,6 +623,64 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         assert_eq!(left.count(), 0, "the refused child left a directory {row}");
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a case compiles and runs stands below the judged output directory. With `/` read as a
+/// sticky directory of root that others can write, each child that compiles a program there and
+/// runs it is refused by `/` ahead of the compiler: the compile of the build script, and where
+/// the install's driver holds their marks the cases of the ENA driver's probe and start, which
+/// run as they stand. A place that read `OUT_DIR` itself would compile and pass.
+#[test]
+fn no_program_is_compiled_below_an_output_lineage_that_the_judgment_refuses() {
+    let dir = scratch("compiled");
+    built(&dir, "cdylib", "answered", ANSWERED);
+    let refusal = "another user owns or can write [\"/\"]; build under a target directory of your \
+                   own and a umask that clears 022";
+    let mut rows = vec![(CHILD_CASE, "build-script")];
+    if cfg!(spdk_sys_ena_probe_marked) {
+        rows.push((
+            "ena_probe_tests::a_failed_probe_frees_no_memory_whose_address_the_device_holds",
+            "",
+        ));
+    }
+    if cfg!(spdk_sys_ena_start_marked) {
+        rows.push((
+            "ena_start_tests::a_failed_start_keeps_what_the_device_may_hold_until_the_stop",
+            "",
+        ));
+    }
+    let mut taken = Vec::new();
+    for (case, kind) in rows {
+        let (_, passed, said) = answered_child(&dir, case, kind, real_user(), "root");
+        if passed || !said.lines().any(|line| line == refusal) {
+            taken.push(format!("{case} {kind}:\n{said}"));
+        }
+    }
+    assert!(taken.is_empty(), "not refused:\n{}", taken.join("\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// This file alone reads `OUT_DIR`, so every other file of the crate's cases takes the output
+/// directory behind its judgment. A read is `env!`, `option_env!`, `var` or `var_os` on that
+/// name, with any white space between its words; a line that sets the variable for a child or
+/// takes it away is none.
+#[test]
+fn the_helper_s_file_alone_reads_the_output_directory() {
+    let mut read = Vec::new();
+    for entry in fs::read_dir(crate_dir().join("src")).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension() != Some(OsStr::new("rs")) {
+            continue;
+        }
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.retain(|character| !character.is_whitespace());
+        let forms = ["env!(", "var(", "var_os("].map(|form| format!("{form}\"OUT_DIR\""));
+        if forms.iter().any(|form| text.contains(form)) {
+            read.push(file.file_name().unwrap().to_os_string());
+        }
+    }
+    read.sort();
+    assert_eq!(read, ["generators_tests.rs"]);
 }
 
 /// Runs `program` in this process and returns its exit code and standard error.
