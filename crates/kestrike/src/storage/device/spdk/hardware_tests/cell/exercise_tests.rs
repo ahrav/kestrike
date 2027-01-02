@@ -1686,6 +1686,36 @@ fn the_usage_text_names_both_compositions_and_the_boundary_each_pair_of_words_st
     assert!(words.contains(&fallen), "{fallen}");
 }
 
+/// The paragraph of the gated sizing's refusals states the preflight's rule of the PUT width and where it holds:
+/// the buffers a tenure needs, the arena of the kind `ebs`, a start's exit ahead of its launch and of the device's
+/// bind beside the owner's own check, and the kinds that cap a wider workload where `ebs` refuses it. A text that
+/// lists the pattern, class and key-count refusals alone fails here.
+///
+/// The widths are worked by hand from the rule the text states, a buffer for each PUT in flight and one more, and
+/// are read from neither the refusal's line nor the guide: over 16 buffers 15 + 1 fits, 16 needs 17 and 32 needs
+/// 33, and with four of the 16 lent 12 are left, which 11 + 1 fills. A text that lets a width of 16 pass on `ebs`
+/// fails here while the preflight's own cases pass.
+#[test]
+fn the_usage_text_states_the_put_width_a_gated_start_refuses_on_ebs_and_the_cap_on_nvme_and_hdd() {
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, sizing) = words
+        .split_once("The gated cases exit 2 ahead of the launch where their sizing refuses ")
+        .expect("the sentence of the gated sizing's refusals");
+    let (sizing, _) = sizing
+        .split_once(" A gated owner's state directory holds ")
+        .expect("the local record's sentence stands behind the gated sizing's");
+    for sentence in [
+        "Their sizing also holds the workload's rates.concurrency, the tenure's PUT width, to the tenure's arena: a tenure keeps that many PUTs in flight, 2 at the least, and needs a receive-write buffer for each of them and one more.",
+        "On the kind ebs the arena holds 16 receive-write buffers at every width,",
+        "Above its limit a gated start on ebs exits 2 and neither launches its owner nor binds the device, and the owner refuses the same width ahead of its tenure.",
+        "This is no refusal of every kind: on nvme and hdd a workload wider than the host's plan for the kind starts at that plan's PUT count.",
+        "so a width of 15 passes, 16 needs 17 and 32 needs 33;",
+        "where the start is given a takeover's form the tenure lends four of the 16 to the takeover's disk, and 11 is then the greatest width that passes.",
+    ] {
+        assert!(sizing.contains(sentence), "{sentence}");
+    }
+}
+
 /// `open_record` writes the words of the calling thread's composition. A guard of `composing` holds its composition
 /// until it drops, on return and on unwind, and the composition that stood before it then returns. Each thread
 /// starts at the fixture's words.

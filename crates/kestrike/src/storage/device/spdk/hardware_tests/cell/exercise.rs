@@ -30,7 +30,15 @@ owner from the open record; where the last start left none and its gated start's
 stands whole, the refusal of fill and check names the owner that record names, and where that record is
 refused it carries the record's refusal. The gated cases exit 2 ahead of the launch where their sizing refuses
 the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
-refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
+refused there. Their sizing also holds the workload's rates.concurrency, the tenure's PUT width, to the
+tenure's arena: a tenure keeps that many PUTs in flight, 2 at the least, and needs a receive-write buffer for
+each of them and one more. On the kind ebs the arena holds 16 receive-write buffers at every width, so a width
+of 15 passes, 16 needs 17 and 32 needs 33; where the start is given a takeover's form the tenure lends four of
+the 16 to the takeover's disk, and 11 is then the greatest width that passes. Above its limit a gated start on
+ebs exits 2 and neither launches its owner nor binds the device, and the owner refuses the same width ahead of
+its tenure. This is no refusal of every kind: on nvme and hdd a workload wider than the host's plan for the
+kind starts at that plan's PUT count.
+A gated owner's state directory holds a host-local record of the fixture pair for this
 instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, fill and
 check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key
 count than the command's, and behind a refused one where it stands so; its first_publish is null or the
