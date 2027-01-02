@@ -23,6 +23,14 @@ Project conventions:
   writes one line that names the stream on standard error and exits at a
   nonzero status of its table. A case starts the program over `/dev/full`, a
   pipe whose reader has gone and a closed descriptor, and reads the status.
+  A step that has to end where standard error takes no byte writes its
+  diagnostics through a bounded writer in the place of the locked stream,
+  as `complained` of `crates/kestrike/src/native/hosted.rs` does: the
+  lines are a best effort that the step waits on once, for a stated time,
+  with no promise of delivery and no second try, the status stands whether
+  or not a line went out, and its cases hold a stalled stream, a full pipe
+  whose reader is open, apart from a failed one and from one that is not
+  there.
 - Every module file opens with a `//!` comment stating its purpose and the
   invariants it owns. Protocol code names the invariant it upholds and cites
   the paper where the mapping is not obvious. `///` comments follow

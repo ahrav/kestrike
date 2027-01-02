@@ -462,6 +462,9 @@ fn now() -> Instant {
 }
 
 /// `wait` is the sum of the program's waits between the child's spawn and its exit.
+/// `waited` is read by the case's process from ahead of the spawn to behind the child's reaping, so it
+/// is a discriminator that hangs on the machine's schedule, between one wait and two and between a wait
+/// and none, and no proof of a bound of the program's.
 fn held_to(wait: Duration, waited: Duration) {
     assert!(
         waited >= wait && waited < 2 * wait,
@@ -3680,13 +3683,19 @@ const NO_STATUS: &str = "RESULT {\"ok\": false, \"open\": null, \"reason_code\":
 /// whose words run and which ends at 1; a `stop` whose state directory is
 /// refused and whose words end at 1, whose two lines share the one wait;
 /// the word `status` with no service, at 1 with no line on standard
-/// output; and a `check requests` with no service, at 0 with its `RESULT`
-/// line.
+/// output; a `check requests` with no service, at 0 with its `RESULT`
+/// line; and a `check requests` with no service whose standard output is
+/// open for reading alone, at 1, whose two lines share the one wait.
 ///
 /// The case rejects a step that writes a line on the thread that decides
 /// its status, which this case's own kill ends with no status, and a
-/// `stop` that waits once for each of its two lines, which exits four
-/// seconds or more after its spawn.
+/// `stop` or a `check requests` that waits once for each of its two
+/// lines, which exits four seconds or more after its spawn. The time is
+/// the case's own reading around the child ([`held_to`]): a discriminator
+/// that hangs on the machine's schedule, and no proof of a bound. The
+/// mark of the first row shows that the words of that `stop` ran, and not
+/// where they ran against its wait: the built program gives no seam at
+/// the hand-over of its lines.
 #[test]
 fn a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by_their_status() {
     use std::io::Read;
@@ -3695,19 +3704,18 @@ fn a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by
     fs::create_dir(&state).unwrap();
     mode(&state, 0o700);
     let (absent, state) = (absent.as_os_str(), state.as_os_str());
-    for (step, status, line) in [
+    let check = || asking_words(&["check", "requests"], state, &CHECKED_REQUESTS);
+    for (step, piped, status, line) in [
         (
             stop_words(state, &["touch".as_ref(), ran.as_os_str()]),
+            true,
             1,
             "",
         ),
-        (stop_words(absent, &["false".as_ref()]), 1, ""),
-        (asking_words(&["status"], state, &[]), 1, ""),
-        (
-            asking_words(&["check", "requests"], state, &CHECKED_REQUESTS),
-            0,
-            NO_STATUS,
-        ),
+        (stop_words(absent, &["false".as_ref()]), true, 1, ""),
+        (asking_words(&["status"], state, &[]), true, 1, ""),
+        (check(), true, 0, NO_STATUS),
+        (check(), false, 1, ""),
     ] {
         let (mut reader, writer) = full_pipe();
         let (ended, output, waited) = alone(|| {
@@ -3716,7 +3724,10 @@ fn a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by
                 .env_clear()
                 .args(&step)
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
+                .stdout(match piped {
+                    true => Stdio::piped(),
+                    false => Stdio::from(fs::File::open("/dev/null").unwrap()),
+                })
                 .stderr(writer);
             let began = now();
             let child = Started::spawn(&mut command);
@@ -3736,7 +3747,7 @@ fn a_stop_a_word_and_a_check_of_requests_whose_error_stream_takes_no_byte_end_by
             "{step:?}: the pipe's fill"
         );
     }
-    assert!(ran.exists(), "the stop's words ran ahead of its wait");
+    assert!(ran.exists(), "the stop's words ran");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -3800,5 +3811,319 @@ fn a_stop_a_word_and_a_check_of_requests_write_each_line_whole_and_in_its_order(
     let check = || asking_words(&["check", "requests"], state, &CHECKED_REQUESTS);
     ends(check(), true, 0, NO_STATUS, &[&unreached]);
     ends(check(), false, 1, "", &[&unreached, unwritten]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Has `command`'s child start with SIGXFSZ, SIGPIPE and SIGTTOU each at `action` and each masked by `how`,
+/// set between its fork and its exec, so a case knows the start it gives a step.
+fn write_signals_as(
+    command: &mut Command,
+    action: libc::sighandler_t,
+    how: libc::c_int,
+) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    let prepared = move || {
+        // SAFETY: `sigemptyset` initializes `three` before `sigaddset` adds each signal. `signal` and `sigprocmask` change only those signals' dispositions and mask in the calling process. `sigprocmask` accepts a null old-mask pointer.
+        let done = unsafe {
+            let mut three: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut three);
+            [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU]
+                .into_iter()
+                .all(|signal| {
+                    libc::sigaddset(&raw mut three, signal) == 0
+                        && libc::signal(signal, action) != libc::SIG_ERR
+                })
+                && libc::sigprocmask(how, &raw const three, std::ptr::null_mut()) == 0
+        };
+        done.then_some(()).ok_or_else(std::io::Error::last_os_error)
+    };
+    // SAFETY: `pre_exec` requires async-signal-safe code in the child when the parent has several threads. Between `fork` and `exec`, the closure uses only stack-local storage and async-signal-safe operations. `sigemptyset`, `sigaddset`, `signal`, and `sigprocmask` are async-signal-safe; `last_os_error` reads only `errno`.
+    unsafe { command.pre_exec(prepared) }
+}
+
+/// What the words of a `stop` start with, read inside them: the words are `cp /proc/self/status FILE`, so the
+/// file holds the mask and the ignored signals of the very process `stop` started. The two starts of the
+/// `stop` are set between fork and exec: SIGXFSZ, SIGPIPE and SIGTTOU at their default and unblocked, and
+/// the three ignored and blocked. The control runs the same `cp` with no `stop` between and reads each start
+/// as it was given.
+///
+/// Inside the words each of the three is blocked exactly where the `stop` was started with it blocked, and
+/// SIGXFSZ and SIGTTOU are ignored exactly where it was started with them ignored: `stop` changes neither
+/// its thread's mask nor a disposition ahead of its words. SIGPIPE is at its default there from both
+/// starts: the standard library's `Command` puts it back for every program it starts.
+///
+/// The case rejects a `stop` that ignores one of the three for the whole process ahead of its words, whose
+/// words read that signal ignored from the first start, and one that blocks one of them on its thread ahead
+/// of its words, whose words read it blocked from the first start.
+#[test]
+fn the_words_of_a_stop_start_with_the_mask_and_the_ignored_signals_of_its_start_and_the_pipe_signal_at_its_default()
+ {
+    let root = scratch("stop-signals");
+    let (state, shown) = (root.join("state"), root.join("shown"));
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    // Whether SIGXFSZ, SIGPIPE and SIGTTOU stand in the mask that `field` of the shown status names.
+    let listed = |field: &str| {
+        let status = fs::read_to_string(&shown).unwrap();
+        let mask = status.lines().find_map(|line| line.strip_prefix(field));
+        let mask = u64::from_str_radix(mask.expect(field).trim(), 16).unwrap();
+        [libc::SIGXFSZ, libc::SIGPIPE, libc::SIGTTOU].map(|signal| mask & (1 << (signal - 1)) != 0)
+    };
+    let copy: [&OsStr; 3] = [
+        "cp".as_ref(),
+        "/proc/self/status".as_ref(),
+        shown.as_os_str(),
+    ];
+    let none = [false; 3];
+    for (action, how, given, ignored) in [
+        (libc::SIG_DFL, libc::SIG_UNBLOCK, none, none),
+        (
+            libc::SIG_IGN,
+            libc::SIG_BLOCK,
+            [true; 3],
+            [true, false, true],
+        ),
+    ] {
+        let mut control = Command::new(copy[0]);
+        control.env_clear().args(&copy[1..]).stdin(Stdio::null());
+        let control = ran(write_signals_as(&mut control, action, how));
+        assert!(control.status.success(), "the control: {control:?}");
+        assert_eq!(
+            [listed("SigIgn:"), listed("SigBlk:")],
+            [given, given],
+            "the control: the start as it was given, ignored and blocked"
+        );
+        fs::remove_file(&shown).unwrap();
+        let mut stop = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        stop.env_clear()
+            .args(stop_words(state.as_os_str(), &copy))
+            .stdin(Stdio::null());
+        let stop = ran(write_signals_as(&mut stop, action, how));
+        assert_eq!(stop.status.code(), Some(1), "no start is up: {stop:?}");
+        assert_eq!(
+            listed("SigBlk:"),
+            given,
+            "the words' mask, from a start that had the three blocked: {given:?}"
+        );
+        assert_eq!(
+            listed("SigIgn:"),
+            ignored,
+            "the words' ignored signals, from a start that had the three ignored: {given:?}"
+        );
+        fs::remove_file(&shown).unwrap();
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Has `command`'s child start at the account's limit of processes: a soft limit of zero, set between its
+/// fork and its exec. Under it the kernel starts no thread and no child for the process of an account that is
+/// not root's and holds no capability over the limit.
+fn at_the_process_limit(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    let capped = || {
+        // SAFETY: `held` is writable storage for one `rlimit`, which `getrlimit` fills before `setrlimit` reads the changed copy.
+        let done = unsafe {
+            let mut held: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_NPROC, &raw mut held) == 0 && {
+                held.rlim_cur = 0;
+                libc::setrlimit(libc::RLIMIT_NPROC, &raw const held) == 0
+            }
+        };
+        done.then_some(()).ok_or_else(std::io::Error::last_os_error)
+    };
+    // SAFETY: Between fork and exec, `capped` makes system calls on its own stack, takes no lock and allocates nothing: glibc documents `getrlimit` and `setrlimit` as AS-Safe, and `last_os_error` reads `errno` alone.
+    unsafe { command.pre_exec(capped) }
+}
+
+/// A `stop` at the account's limit of processes can start neither its words nor the helper of its lines: no
+/// thread has its line. It writes the line itself, behind one poll of the error stream. Over an error stream
+/// that is read, the `stop` ends at 1 with the one line that its words did not run. Over a pipe with room for
+/// no byte, it ends at 1 at least two but less than four seconds after its spawn, by the case's own reading
+/// around the child ([`held_to`]), and no byte of a line enters the pipe.
+///
+/// The third row holds the one write to the lines that fit `PIPE_BUF` bytes. The state directory of its
+/// `stop` does not stand, under a path so long that its line and the line on the words pass `PIPE_BUF` bytes
+/// together and its own line does not; the control reads that line from a `stop` under no limit whose words
+/// end at 0. Over a pipe with one page free and no reader, the `stop` at the limit ends at 1 and the line of
+/// the directory stands behind the pipe's fill, whole and alone.
+///
+/// The case rejects a `stop` that drops the line where its helper cannot start, which leaves the read stream
+/// empty; one that writes it with no poll ahead, which this case's own kill ends with no status over the
+/// full pipe; and one that writes both lines of the third row in one write, which waits on the pipe for what
+/// the free page did not take until that kill, and on a host with larger pages leaves both lines in the
+/// pipe. The system's words for the refused start differ between C libraries, so the line on the words is
+/// held to its sentence and not to those words. Root's processes stand under no such limit: for root the
+/// body cannot run, and the case says so in the tree's form.
+#[test]
+fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behind_one_poll() {
+    use std::io::Read;
+    if user() == 0 {
+        return format_set_word::not_run(
+            "the account's limit of processes holds no process of root's, so a stop of root's starts its helper",
+        );
+    }
+    let root = scratch("stop-unhelped");
+    let state = root.join("state");
+    fs::create_dir(&state).unwrap();
+    mode(&state, 0o700);
+    let words = stop_words(state.as_os_str(), &["true".as_ref()]);
+    let stop = |words: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+        command.env_clear().args(words).stdin(Stdio::null());
+        command
+    };
+    let sentence = "kestrike-client: the stop's words did not run: ";
+    let heard = ran(at_the_process_limit(&mut stop(&words)));
+    let said = String::from_utf8_lossy(&heard.stderr);
+    assert_eq!(
+        heard.status.code(),
+        Some(1),
+        "a stream that is read: {said}"
+    );
+    assert!(
+        said.starts_with(sentence) && said.ends_with('\n') && said.lines().count() == 1,
+        "the one line of a stop whose words the limit refused: {said:?}"
+    );
+    let (mut reader, writer) = full_pipe();
+    let (ended, waited) = alone(|| {
+        let mut command = stop(&words);
+        command.stdout(Stdio::piped()).stderr(writer);
+        let began = now();
+        let child = Started::spawn(at_the_process_limit(&mut command));
+        // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+        drop(command);
+        let (ended, _) = ended_or_killed(child);
+        (ended, began.elapsed())
+    });
+    let code = ended.and_then(|ended| ended.code());
+    assert_eq!(code, Some(1), "a full pipe: the stop inside the bound");
+    held_to(STREAM_WAIT, waited);
+    let mut taken = Vec::new();
+    reader.read_to_end(&mut taken).unwrap();
+    assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    // A path that does not stand, so long that its line ends within eight bytes of `PIPE_BUF`.
+    let line = |far: &Path| format!("kestrike-client: --state: {far:?} names no entry\n");
+    let mut far = root.clone();
+    while line(&far).len() < libc::PIPE_BUF - 8 {
+        let left = libc::PIPE_BUF - 8 - line(&far).len();
+        far.push("x".repeat(left.saturating_sub(1).clamp(1, 200)));
+    }
+    let words = stop_words(far.as_os_str(), &["true".as_ref()]);
+    let control = ran(&mut stop(&words));
+    let unheld = String::from_utf8_lossy(&control.stderr);
+    assert_eq!(control.status.code(), Some(1), "the control: {unheld}");
+    assert_eq!(unheld, line(&far), "the control: the line of the directory");
+    assert!(
+        unheld.len() <= libc::PIPE_BUF && unheld.len() + sentence.len() > libc::PIPE_BUF,
+        "the premise: the line of the directory fits one write, and the two lines do not: {} bytes",
+        unheld.len()
+    );
+    let (mut reader, writer) = pipe_with_a_page_free();
+    let ended = alone(|| {
+        let mut command = stop(&words);
+        command.stdout(Stdio::piped()).stderr(writer);
+        let child = Started::spawn(at_the_process_limit(&mut command));
+        // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+        drop(command);
+        ended_or_killed(child).0
+    });
+    let code = ended.and_then(|ended| ended.code());
+    assert_eq!(
+        code,
+        Some(1),
+        "a pipe with one page free: the stop's status"
+    );
+    let mut taken = Vec::new();
+    reader.read_to_end(&mut taken).unwrap();
+    let fill = taken.iter().take_while(|byte| **byte == b'.').count();
+    assert_eq!(
+        String::from_utf8_lossy(&taken[fill..]),
+        unheld,
+        "a pipe with one page free: the lines behind the pipe's fill"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The kernel's page size, which is the size of each buffer of a pipe.
+fn page() -> usize {
+    // SAFETY: `sysconf` reads one constant of the system.
+    usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap()
+}
+
+/// A pipe with one page free and every other page full: its read end, and its write end, which waits on a
+/// write as [`full_pipe`]'s does. The pipe reads ready for a write, takes one of at most `PIPE_BUF` bytes
+/// whole, and takes no byte behind that page until its reader frees another.
+fn pipe_with_a_page_free() -> (fs::File, fs::File) {
+    use std::io::Read;
+    let (mut reader, writer) = full_pipe();
+    // The oldest page leaves the pipe whole.
+    reader.read_exact(&mut vec![0; page()]).unwrap();
+    (reader, writer)
+}
+
+/// A pipe with room for `room` bytes in its last page and for no byte more: its read end, and its write end,
+/// which waits on a write as [`full_pipe`]'s does. Every page of the pipe is in use, so a write of at most
+/// `room` bytes joins the last page, and a longer one of at most a page waits, whole, for a page the reader
+/// frees.
+fn pipe_with_room(room: usize) -> (fs::File, fs::File) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (reader, writer) = pipe_with_a_page_free();
+    let page = page();
+    assert!(room > 0 && room < page, "{room} bytes of a page of {page}");
+    // A write of one piece, which joins no full page, takes the free page.
+    let path = format!("/proc/self/fd/{}", writer.as_raw_fd());
+    let mut filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap();
+    let piece = vec![b'.'; page - room];
+    assert_eq!(filler.write(&piece).ok(), Some(piece.len()));
+    (reader, writer)
+}
+
+/// The two lines of a `stop` whose state directory is refused and whose words end at 1 go out together. The
+/// control: over a pipe with room for both lines and no byte more, the `stop` ends at 1 and both stand
+/// behind the pipe's fill, whole and in their order. Over a pipe with room for the first line and not for
+/// the second, the `stop` ends at 1 and no byte of a line enters the pipe.
+///
+/// The case rejects a `stop` that writes its lines one by one: the line of the directory then stands alone
+/// in the second pipe, which reads as the end of a `stop` whose words ended at 0.
+#[test]
+fn the_two_lines_of_a_stop_enter_a_pipe_together_or_not_at_all() {
+    use std::io::Read;
+    let root = scratch("stop-together");
+    let absent = root.join("absent");
+    let unheld = format!("kestrike-client: --state: {absent:?} names no entry\n");
+    let both = format!("{unheld}kestrike-client: the stop's words ended at exit status: 1\n");
+    let words = stop_words(absent.as_os_str(), &["false".as_ref()]);
+    for (room, lines) in [(both.len(), both.as_str()), (unheld.len(), "")] {
+        let (mut reader, writer) = pipe_with_room(room);
+        let ended = alone(|| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(&words)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(writer);
+            let child = Started::spawn(&mut command);
+            // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+            drop(command);
+            ended_or_killed(child).0
+        });
+        let code = ended.and_then(|ended| ended.code());
+        assert_eq!(code, Some(1), "room for {room} bytes: the stop's status");
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        let fill = taken.iter().take_while(|byte| **byte == b'.').count();
+        assert_eq!(
+            String::from_utf8_lossy(&taken[fill..]),
+            lines,
+            "room for {room} bytes: the lines behind the pipe's fill"
+        );
+    }
     let _ = fs::remove_dir_all(&root);
 }

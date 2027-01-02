@@ -366,10 +366,12 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
-//!   five kinds of line: for a guarded start, the ready line and the last
+//!   eight kinds of line: for a guarded start, the ready line and the last
 //!   lines; the retained native log for a start with requested
-//!   containment; usage output for refused words; and the diagnostic of a
-//!   start whose hard core limit stays at zero. Each helper
+//!   containment; usage output for refused words; the diagnostic of a
+//!   start whose hard core limit stays at zero; the refusal of a start
+//!   ahead of its guard; the reasons of a `check`; and the error lines of
+//!   `stop`, of a request word and of `check requests`. Each helper
 //!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
 //!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
@@ -398,9 +400,13 @@
 //!   process exit. The step keeps its exit status in either case, as it
 //!   does where the helper could not block the three and wrote nothing. A `format-set` ignores
 //!   SIGXFSZ ahead of its set and leaves it ignored, so a set at that
-//!   limit fails as a write and the step ends at 2. A `stop` that runs keeps the disposition and
-//!   the mask it was started with, which its words inherit.
+//!   limit fails as a write and the step ends at 2. A `stop` changes neither its thread's mask nor a
+//!   disposition ahead of its words. The words start as `std::process::Command` starts a program: with
+//!   that mask, with each signal ignored that the `stop` was started with ignored, and with SIGPIPE at
+//!   its default action, which `Command` puts back.
 //!   `complained` sends pre-guard start refusals, `check` reasons and the error lines of `stop`, of a request word and of `check requests` to a helper thread. The step waits at most `SAID` for the helper, once for all the lines of one end, and keeps its exit status whether or not a line went out. `stop` hands its lines over behind the return of its words, so the helper starts behind them.
+//!   The lines of one end go out as one buffer in one write, so a pipe with room for a part of them takes none ahead of the rest where the buffer is at most `PIPE_BUF` bytes.
+//!   Where no helper has the lines, because the error stream could not be duplicated or the helper thread could not start, the step writes them on the calling thread (`unhelped`): it blocks SIGXFSZ, SIGPIPE and SIGTTOU there and leaves them blocked, asks the stream once, for at most `SAID`, whether it takes a byte, and makes one write where it does, of the whole lines that fit `PIPE_BUF` bytes. A stream that is not ready in that time gets no line, and the step ends at its status.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 //!   Like usage output, the zero-limit diagnostic is best effort. A helper
 //!   thread writes the diagnostic through a duplicate of the error stream
@@ -2205,21 +2211,53 @@ fn handoff_step() {
     }
 }
 
-/// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error, once for all of `lines`, which go out in their order. Test builds call [`complain`] on the calling thread.
-/// `complained` drops the lines if standard error duplication fails, the helper thread fails to start, or the helper fails to block SIGXFSZ, SIGPIPE and SIGTTOU.
+/// `complained` waits at most [`SAID`] for a helper to write diagnostics to standard error, once for all of `lines`, which go out in their order, joined into one buffer that the helper hands to the stream in one `write_all`. A pipe takes a buffer of at most `PIPE_BUF` bytes whole or not at all, so the first line of an end stands on a pipe only where the pipe took the lines behind it as well. Test builds call [`complain`] on the calling thread.
+/// Where no helper has the lines, because standard error could not be duplicated or the helper thread could not start, `complained` writes them on the calling thread ([`unhelped`]). It drops the lines if the helper fails to block SIGXFSZ, SIGPIPE and SIGTTOU.
 fn complained(lines: Vec<String>) {
     #[cfg(test)]
     lines.iter().for_each(complain);
     #[cfg(not(test))]
-    if !lines.is_empty()
-        && let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned()
-    {
-        let _ = within(SAID, move || {
-            let mut err = File::from(err);
-            for line in lines {
-                let _ = err.write_all(format!("{PROGRAM}: {line}\n").as_bytes());
-            }
+    if !lines.is_empty() {
+        let text: String = lines
+            .iter()
+            .map(|line| format!("{PROGRAM}: {line}\n"))
+            .collect();
+        let text: Arc<[u8]> = text.into_bytes().into();
+        let stream = std::io::stderr();
+        let duplicate = stream.as_fd().try_clone_to_owned();
+        let helper = duplicate.map_err(|_| Unhelped).and_then(|err| {
+            let text = Arc::clone(&text);
+            helped(SAID, move || {
+                let _ = File::from(err).write_all(&text);
+            })
         });
+        if helper.is_err() {
+            unhelped(stream.as_fd(), &text);
+        }
+    }
+}
+
+/// Writes the lines of an end that no helper has on `stream` from the calling thread: of `text`, the whole lines that fit one write of at most `PIPE_BUF` bytes, so the cut falls behind the last whole line that fits and the lines behind it are dropped. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on the calling thread and leaves them blocked, as a helper does on itself: an unblock would deliver the signal that a refused write left pending. It then asks `stream` once, for at most [`SAID`], whether it takes a byte, and makes one write where the answer is yes.
+/// A stream that is not ready inside [`SAID`] gets nothing, and so do a thread that could not block the three and a `text` whose first line alone is longer than `PIPE_BUF` bytes. What one write does not take is not tried again.
+/// A ready stream is no promise for that write. A pipe that reads ready has a page free and takes a write of at most `PIPE_BUF` bytes whole, unless another writer fills that page between the poll and the write; then the write waits on the pipe's reader with no bound. A regular file always reads ready, and the write takes as long as its file system does.
+#[cfg(not(test))]
+fn unhelped(stream: std::os::fd::BorrowedFd<'_>, text: &[u8]) {
+    use std::os::fd::AsRawFd;
+    let fits = &text[..text.len().min(libc::PIPE_BUF)];
+    let whole = fits.iter().rposition(|byte| *byte == b'\n');
+    let whole = whole.map_or(0, |end| end + 1);
+    let mut asked = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let wait = libc::c_int::try_from(SAID.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SIGNAL: the write runs with the three write signals blocked on this thread, or not at all.
+    // SAFETY: `asked` is one initialized `pollfd` on this stack that names the descriptor `stream` borrows, and `poll` reads and writes that one entry. The first `whole` bytes of `text` are initialized bytes that outlive the `write`, which reads them alone.
+    unsafe {
+        if whole > 0 && write_signals_blocked() && libc::poll(&raw mut asked, 1, wait) > 0 {
+            let _ = libc::write(asked.fd, text.as_ptr().cast(), whole);
+        }
     }
 }
 
@@ -2335,7 +2373,18 @@ pub(crate) fn within<T: Send + 'static>(
     bound: Duration,
     job: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    let until = Instant::now().checked_add(bound)?;
+    helped(bound, job).ok().flatten()
+}
+
+/// No helper thread has the job of a [`helped`] call: the thread could not start, or the bound is past the clock's range.
+struct Unhelped;
+
+/// [`within`], with one ending kept apart: `Err` where no helper thread has the job, which is dropped on the calling thread then, and `Ok` with what this thread's wait took wherever a helper thread started.
+fn helped<T: Send + 'static>(
+    bound: Duration,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<Option<T>, Unhelped> {
+    let until = Instant::now().checked_add(bound).ok_or(Unhelped)?;
     // No place is buffered, so a send succeeds only where this thread takes the value.
     let (done, returned) = mpsc::sync_channel(0);
     let blocked = write_signals_blocked;
@@ -2354,12 +2403,12 @@ pub(crate) fn within<T: Send + 'static>(
         }
     });
     // The handle is kept from the thread's start, whatever the thread has done by now.
-    HELPERS.keep([helper.ok()?]);
+    HELPERS.keep([helper.map_err(|_| Unhelped)?]);
     let left = until.saturating_duration_since(Instant::now());
     let taken = returned.recv_timeout(left).ok();
     #[cfg(test)]
     handoff_step();
-    taken
+    Ok(taken)
 }
 
 /// Writes `line`, which ends with its line feed, to the stream `slot`
@@ -3367,8 +3416,9 @@ pub(crate) fn native_stages() -> Native {
 /// Before running `program`, `stop` reads the run and both counts of a complete ready record with [`served_start`]. It treats the end record as absent only when the lookup reports a missing entry.
 /// `stop` reads the end record by STATUS when `program` exits 0 and the pre-run checks found a complete ready record and a missing end entry. The end record must match the ready record on `run`, `first`, and `second`.
 /// A stop that found no complete ready record before `program` has no start to bind the end record to and ends at 1.
-/// `program` runs before every line `stop` writes on the error stream, so a reader that takes none of that stream delays no stop.
-/// Each end of `stop` hands its lines to [`complained`] in one call, the `--state` line of a refused state directory ahead of the line on `program`, so `stop` waits at most [`SAID`] on the error stream in all and ends at its status whether or not a line went out.
+/// `program` runs before every line `stop` writes on the error stream, so a reader that takes none of that stream delays no stop. A `program` that writes on that stream itself waits there for as long as the stream's reader takes: `stop` puts no bound on its run.
+/// `stop` changes neither its thread's mask nor a disposition ahead of `program`, which starts as [`Command`] starts it: with that mask, with each ignored signal still ignored, and with SIGPIPE at its default action.
+/// Each end of `stop` hands its lines to [`complained`] in one call, the `--state` line of a refused state directory ahead of the line on `program`, so `stop` waits once for its lines, at most [`SAID`], and ends at its status whether or not a line went out.
 /// The state directory keeps one end record: a start that begins there between `program`'s return and the read of the end record removes it, and the stop of a start that met its rule then ends at 1.
 fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     let state = held(state);
@@ -3642,6 +3692,7 @@ pub(crate) fn checked(
 /// calling thread.
 /// `complained` sends pre-guard start refusals, `check` reasons and the error lines of `stop`, of a request word and of `check requests` to a helper thread. The call waits at most `SAID` for the helper, once for all the lines of the end it takes.
 /// A helper whose write the error stream has not taken by then keeps running behind the call's return, with its duplicate of that stream, until its write returns or the process exits.
+/// Where no helper thread has the lines, the call writes them on the calling thread behind one poll of at most `SAID` (`unhelped`), and it leaves SIGXFSZ, SIGPIPE and SIGTTOU blocked on that thread.
 /// In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 /// The word `format-set` takes no lock and reads no state
 /// directory: it prints the format set of the program's build and returns the
