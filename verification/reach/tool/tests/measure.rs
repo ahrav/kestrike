@@ -62,18 +62,35 @@ if [ "$1" = sim ]; then
     "$(git -C "$REACH_FIXTURE/repo" rev-parse HEAD)" "${REACH_UNTRACKED:-0}" "$RUSTFLAGS" > "$4/build"
   exit
 fi
+sets=
 while [ $# -gt 1 ]; do
   case $1 in
   --root) root=$2 ;;
   --profiles) profiles=$2 ;;
-  --set) echo "$root $2" >> "$REACH_FIXTURE/sets" ;;
+  --set)
+    echo "$root $2" >> "$REACH_FIXTURE/sets"
+    sets="$sets $2"
+    ;;
   esac
   shift
 done
+count() {
+  for set in $sets; do
+    case $set in "$1="*) echo "$1 = ${set#*=}"; return ;; esac
+  done
+  echo "$1 = $2"
+}
 mkdir -p "$root/manifests"
 for profile in $(echo "$profiles" | tr , ' '); do
-  printf 'toolchain = t\nbuild = b\nexecutable = e\nroot = %s\n' "${root##*/}" \
-    > "$root/manifests/$profile.manifest"
+  {
+    printf 'toolchain = t\nbuild = b\nexecutable = e\n'
+    count turns 20000
+    count same_time 400
+    count restarts 1
+    count records 1000000
+    count bytes 48000000
+    printf 'root = %s\n' "${root##*/}"
+  } > "$root/manifests/$profile.manifest"
 done
 "#;
 
@@ -82,7 +99,7 @@ echo profile > "$(echo "$LLVM_PROFILE_FILE" | sed "s/%p/$$/")"
 if [ "$1" = --capabilities ]; then
   echo "profile: upload class=live"
   if [ -n "$REACH_RECOVERY" ]; then echo "profile: $REACH_RECOVERY class=recovery"; fi
-  if [ -n "$REACH_LIVE" ]; then echo "profile: $REACH_LIVE class=live"; fi
+  for live in $REACH_LIVE; do echo "profile: $live class=live"; done
   exit
 fi
 if [ "$REACH_MODE" = hold ]; then
@@ -93,6 +110,8 @@ mkdir "$REACH_FIXTURE/running/$$"
 ls "$REACH_FIXTURE/running" | wc -l >> "$REACH_FIXTURE/peaks"
 sleep 0.1
 profile=$(basename "$2" .manifest)
+echo "$profile" $(sed -n 's/^\(turns\|same_time\|restarts\|records\|bytes\) = /\1=/p' "$2") \
+  >> "$REACH_FIXTURE/given"
 block() {
   printf 'root: %s\ncode: %s\nterminal: %s\ncounts: %s\nprofile: %s\nend: %s\n' "$1" "$2" "$3" "$4" "$5" "$1"
 }
@@ -1677,6 +1696,107 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
             .expect("the extent profile's manifest");
     assert!(copied.ends_with("\nroot = extent\n"), "{copied}");
     assert_eq!(run["roots"], "1-50");
+}
+
+/// Each batch of a sweep gets the manifest that holds the sweep's count: the worker reads the
+/// count of a recovery profile, of the long profile and of the extent profile from the file it is
+/// given, and the supervisor's own count of every other setting, and the record states the same.
+#[test]
+fn each_batch_of_a_sweep_is_given_the_count_that_the_record_states() {
+    let host = Host::new("given");
+    let output = host
+        .measure("count", None)
+        .env("REACH_RECOVERY", "recovery-fixture")
+        .env("REACH_LIVE", "cluster-long cluster-extent")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let given = std::fs::read_to_string(host.root.join("given")).expect("the workers' counts");
+    let mut given: Vec<&str> = given.lines().collect();
+    given.sort_unstable();
+    let expected = [
+        "cluster-extent turns=20000 same_time=800 restarts=1 records=1000000 bytes=48000000",
+        "cluster-long turns=100000000 same_time=400 restarts=1 records=10000000 bytes=480000000",
+        "recovery-fixture turns=20000 same_time=400 restarts=20 records=1000000 bytes=48000000",
+        "upload turns=20000 same_time=400 restarts=1 records=1000000 bytes=48000000",
+    ];
+    assert_eq!(given, expected.map(|line| [line; 10]).concat());
+    let run: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(host.root.join("scratch/run.json")).expect("the run record"),
+    )
+    .expect("a run record");
+    let counts = serde_json::json!({
+        "cluster-extent": "same_time=800",
+        "cluster-long": "turns=100000000,records=10000000,bytes=480000000",
+        "recovery-fixture": "restarts=20",
+    });
+    assert_eq!(run["counts"], counts);
+}
+
+/// A run that gives a sweep's batches the manifest of the default counts stops with status 2 and
+/// no record. The stand-in `cp` copies the default sweep's manifest of `REACH_LIVE` or
+/// `REACH_RECOVERY` in the place of the one the script names.
+#[test]
+fn a_sweep_given_the_manifest_of_the_default_counts_stops_the_script_before_the_run_record() {
+    let legs = [
+        (
+            "recovery-fixture",
+            "REACH_RECOVERY",
+            "restarts",
+            "restarts=20",
+            "restarts=1",
+        ),
+        (
+            "cluster-extent",
+            "REACH_LIVE",
+            "extent",
+            "same_time=800",
+            "same_time=400",
+        ),
+        (
+            "cluster-long",
+            "REACH_LIVE",
+            "long",
+            "turns=100000000,records=10000000,bytes=480000000",
+            "turns=20000,records=1000000,bytes=48000000",
+        ),
+    ];
+    let path = std::env::var_os("PATH").expect("a search path");
+    let cp = std::env::split_paths(&path)
+        .map(|entry| entry.join("cp"))
+        .find(|cp| cp.is_file())
+        .expect("premise: the search path holds a cp");
+    for (profile, variable, sweep, stated, held) in legs {
+        let host = Host::new(&format!("wrong-{sweep}"));
+        host.stand_in(
+            "cp",
+            &format!(
+                "#!/bin/sh\ncase $1 in\n*/{sweep}/manifests/*)\n  : > \"$REACH_FIXTURE/swapped\"\n  \
+                 from=${{1%/{sweep}/manifests/*}}/default/manifests/${{1##*/}}\n  shift\n  \
+                 set -- \"$from\" \"$@\"\n  ;;\nesac\nexec '{}' \"$@\"\n",
+                cp.display()
+            ),
+        );
+        let output = host
+            .measure("count", None)
+            .env(variable, profile)
+            .output()
+            .expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(host.root.join("swapped").exists(), "premise: {stderr}");
+        assert_eq!(output.status.code(), Some(2), "{profile}: {stderr}");
+        let line = format!(
+            "measure.sh: the sweep {profile} is stated to run under {stated}, and its manifest {} \
+             holds {held}",
+            host.root
+                .join(format!("scratch/manifests/{profile}.manifest"))
+                .display()
+        );
+        let named = stderr.lines().filter(|said| *said == line).count();
+        assert_eq!(named, 1, "{profile}: {stderr}");
+        assert!(!host.root.join("scratch/run.json").exists(), "{profile}");
+    }
 }
 
 /// The launcher waits in a command substitution for a child that sleeps

@@ -4719,7 +4719,11 @@ line, and prints the one executable a `compiler-artifact` message names for the 
 exits 1 where a line is no JSON object or the messages name none or several. `reach-measure batches`
 judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
 clean tree and the flags `FLAGS`. The run's record states `RESTARTS` as the setting of each profile
-of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. For each
+of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. Ahead of the
+record the tool holds each such count of a profile that `PROFILES` names to the setting in
+`SCRATCH/manifests/<profile>.manifest`, the manifest its batches were given. A difference ends the tool
+behind the last batch with exit 2, no file written and one line that names the sweep, both values and the
+manifest, behind the lines of the bad roots. For each
 profile of `PROFILES` and each batch of `WIDTH` roots up to `LAST`, it requires exactly one nonempty
 profile file `<profile>-<first>-<id>.profraw` under `SCRATCH/prof`, the batch's roots and
 no other among the blocks an `end:` line closes in `SCRATCH/out/<profile>-<first>.out`, each of `code`,

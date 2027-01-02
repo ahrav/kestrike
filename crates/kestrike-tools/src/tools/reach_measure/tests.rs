@@ -36,7 +36,9 @@ fn lines(text: &str) -> Vec<Result<String, Stop>> {
 /// operand, and the replay takes it out ahead of the comparison. Two rows hold the tool's own
 /// lines where the program said less: "batches: a profile with no pass and a violation" in
 /// `violations.txt`, and "batches: a credited code with a terminal that is no pass" on standard
-/// error, where the program named the first bad root alone.
+/// error, where the program named the first bad root alone. The manifest of "batches: a recovery
+/// profile and the long profile share a name" holds the count that the row's operand states, as
+/// each manifest of a run does; the program read no count of a manifest.
 #[test]
 fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     replay(include_str!("recorded.json"), |row| {
@@ -207,6 +209,86 @@ fn an_end_at_a_batch_names_what_the_batches_ahead_of_it_hold() {
         "{lines}"
     );
     assert_eq!((unread.code, unread.named), (1, false), "{lines}");
+}
+
+/// A sweep whose manifest holds another count than the operand states ends the run with no record
+/// and one line that names the sweep, both values and the manifest: a recovery profile, the long
+/// profile, whose count is three settings, and the extent profile, which holds no such setting
+/// here. A violation of the run stands behind the line. The manifests that hold the stated counts
+/// leave the record.
+#[test]
+fn a_count_that_a_sweep_s_manifest_does_not_hold_ends_the_run_with_no_record() {
+    const LONG: &str = "turns=100000000,records=10000000,bytes=480000000";
+    let long = |turns: &str| format!("turns = {turns}\nrecords = 10000000\nbytes = 480000000\n");
+    let legs = [
+        (
+            "recover-a",
+            "restarts=20",
+            "restarts = 20\n".to_owned(),
+            "restarts=1",
+            "restarts = 1\n".to_owned(),
+        ),
+        (
+            "cluster-long",
+            LONG,
+            long("100000000"),
+            "turns=20000,records=10000000,bytes=480000000",
+            long("20000"),
+        ),
+        (
+            "cluster-extent",
+            EXTENT,
+            format!("same_time = {}\n", 800),
+            "same_time=None",
+            String::new(),
+        ),
+    ];
+    for (profile, stated, right, held, wrong) in legs {
+        for (text, differs) in [(right, false), (wrong, true)] {
+            with_row(
+                include_str!("recorded.json"),
+                "batches: a run of two profiles in two batches each",
+                |row| {
+                    let scratch = row.dir.join("scratch");
+                    let write = |path: String, text: String| {
+                        std::fs::write(scratch.join(path), text).expect("a file of the run");
+                    };
+                    for (first, ending) in [(1, VIOLATION), (3, PASS)] {
+                        let roots = [
+                            block(profile, first, ending),
+                            block(profile, first + 1, PASS),
+                        ];
+                        let text = format!("sweep: ready\n{}", roots.concat());
+                        write(format!("out/{profile}-{first}.out"), text);
+                        write(
+                            format!("prof/{profile}-{first}-7.profraw"),
+                            "raw".to_owned(),
+                        );
+                    }
+                    write(
+                        format!("manifests/{profile}.manifest"),
+                        format!("version = 2\n{text}"),
+                    );
+                    let mut words = words(row, EXTENT);
+                    words[2] = OsString::from(format!("upload {profile}"));
+                    let ended = answer(&words, row.dir, Vec::new);
+                    let record = scratch.join("run.json");
+                    if !differs {
+                        assert!(ended.is_ok(), "{profile}: {ended:?}");
+                        assert!(record.is_file(), "{profile}");
+                        return;
+                    }
+                    let line = format!(
+                        "measure.sh: the sweep {profile} is stated to run under {stated}, and its \
+                         manifest scratch/manifests/{profile}.manifest holds {held}\n"
+                    );
+                    let lines = [line, violating(profile, 1, 1)].concat();
+                    assert_eq!(ended, Err(Stop::exit(2, lines.trim_end())), "{profile}");
+                    assert!(!record.exists(), "{profile}");
+                },
+            );
+        }
+    }
 }
 
 /// The read of the build's messages ends at the first line that refuses it: the lines behind

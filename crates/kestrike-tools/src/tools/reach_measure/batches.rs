@@ -112,8 +112,27 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
     Ok(found)
 }
 
+/// The settings of the manifest that the batches of the profile `name` were given.
+///
+/// # Errors
+///
+/// `settings` refuses a file it cannot read and a line without ` = `.
+fn settings(scratch: &Path, name: &str) -> Result<Block, Stop> {
+    let path = scratch.join("manifests").join(format!("{name}.manifest"));
+    let mut manifest = Block::default();
+    for line in Text::from(read(&path)?.as_str()).splitlines() {
+        let line = line.to_str().expect("UTF-8");
+        let (key, value) = line
+            .split_once(" = ")
+            .ok_or_else(|| Stop::refused(format!("the manifest line {line:?} holds no ` = `")))?;
+        manifest.set(key, value);
+    }
+    Ok(manifest)
+}
+
 /// What the run's outputs show beside the passes, as far as they are read: a line for the first
-/// bad root of each batch and a line for each violation, each with its line feed.
+/// bad root of each batch, behind them one for each sweep whose manifest holds another count than
+/// the run states, and a line for each violation, each with its line feed.
 #[derive(Default)]
 struct Found {
     bad: String,
@@ -121,7 +140,7 @@ struct Found {
 }
 
 impl Found {
-    /// `end` with the lines of the bad roots ahead of its own and those of the violations behind
+    /// `end` with the lines of `bad` ahead of its own and those of the violations behind
     /// it, so no end of the judgment hides what the run found.
     fn ended(&self, end: Stop) -> Stop {
         if self.bad.is_empty() && self.violations.is_empty() {
@@ -156,7 +175,10 @@ impl Found {
 /// wrote another count of nonempty profiles than one, printed other roots than its own, or printed
 /// a root's `code`, `terminal`, `counts` or `profile` twice. Where roots are no complete run of
 /// their batch's profile, it reads on to the last batch and ends with exit 2 and one such line for
-/// the first of them in each batch. It refuses operands that are no integers, a file it cannot read or
+/// the first of them in each batch. A profile of the run whose stated count, that of the recovery
+/// profiles, of `cluster-long` or of `cluster-extent`, is not the setting in the manifest its
+/// batches were given ends it there too, with one line that names the profile, both values and the
+/// manifest. It refuses operands that are no integers, a file it cannot read or
 /// write, a build record without its provenance, a manifest line without ` = ` and a manifest
 /// without `toolchain`, `build` or `executable`. Each of these ends also names the bad roots and
 /// the violations read ahead of it.
@@ -331,43 +353,52 @@ fn judged(top: &Path, operands: &[OsString; 11], found: &mut Found) -> Result<St
             merged.push_str(&format!("{scratch_text}/prof/{}\n", utf8(&profile_file)?));
         }
     }
+    let mut counts: Vec<(Text, Text)> = Vec::new();
+    let mut count = |profile: Text, value: &OsString| {
+        counts.retain(|(held, _)| *held != profile);
+        counts.push((profile, Text::from_os(value)));
+    };
+    for profile in &recovery {
+        count(profile.clone(), restarts);
+    }
+    count(Text::from("cluster-long"), long);
+    count(Text::from("cluster-extent"), extent);
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
+    for (profile, stated) in &counts {
+        if !profiles.contains(profile) {
+            continue;
+        }
+        let (name, stated) = (utf8(profile)?, utf8(stated)?);
+        let manifest = settings(&scratch, &name)?;
+        let held: Vec<String> = stated
+            .split(',')
+            .map(|setting| setting.split_once('=').map_or(setting, |(key, _)| key))
+            .map(|key| format!("{key}={}", none(manifest.get(key))))
+            .collect();
+        let held = held.join(",");
+        if held != stated {
+            found.bad.push_str(&format!(
+                "measure.sh: the sweep {name} is stated to run under {stated}, and its manifest \
+                 {scratch_text}/manifests/{name}.manifest holds {held}\n"
+            ));
+        }
+    }
     if !found.bad.is_empty() {
         return Err(Stop::exit(2, ""));
     }
     let first_profile = profiles
         .first()
         .ok_or_else(|| Stop::refused("the run names no profile"))?;
-    let manifest_path = scratch
-        .join("manifests")
-        .join(format!("{}.manifest", utf8(first_profile)?));
-    let mut manifest = Block::default();
-    for line in Text::from(read(&manifest_path)?.as_str()).splitlines() {
-        let line = line.to_str().expect("UTF-8");
-        let (key, value) = line
-            .split_once(" = ")
-            .ok_or_else(|| Stop::refused(format!("the manifest line {line:?} holds no ` = `")))?;
-        manifest.set(key, value);
-    }
+    let manifest = settings(&scratch, &utf8(first_profile)?)?;
     let stated = |key: &str| {
         manifest
             .get(key)
             .map(|value| Value::String(Text::from(value)))
             .ok_or_else(|| Stop::refused(format!("the manifest states no {key}")))
     };
-    let mut counts: Vec<(Text, Value)> = Vec::new();
-    let mut count = |profile: Text, value: Value| {
-        counts.retain(|(held, _)| *held != profile);
-        counts.push((profile, value));
-    };
-    for profile in &recovery {
-        count(profile.clone(), text(restarts));
-    }
-    count(Text::from("cluster-long"), text(long));
-    count(Text::from("cluster-extent"), text(extent));
-    counts.sort_by(|left, right| left.0.cmp(&right.0));
     let mut sorted = Object::new();
     for (profile, value) in counts {
-        sorted.insert(profile, value);
+        sorted.insert(profile, Value::String(value));
     }
     let passed = |profile: &Text| {
         passes
