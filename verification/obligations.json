@@ -6940,6 +6940,47 @@
       "reference": "the frozen CUTS matrix in the test module and the parent's case log outside the repository"
     },
     {
+      "id": "binder-finishes-a-record-of-no-shown-stop-only-on-its-kernel-driver",
+      "property": "no-hand-over-of-a-function-whose-stop-is-not-shown",
+      "transition": "Binder::release over a record of the running boot whose last line is nvme.stop=unshown, with the recorded controller on vfio-pci, on no driver and on its kernel driver; the record's reads over a record with that line at its end, inside it, twice and with another value of its key; the crate's sources read for the callers of the read that admits the line",
+      "invariant": "a record whose last line says that no stop is shown for its controller is refused by every read of a record but two, the binder's read of its own record and its consult of another owner's record, and those two refuse the line anywhere but at the end of a record; a release of such a record of the running boot gives the controller to no driver while the controller stands off its kernel driver: it ends with StopUnshown, writes no driver file, keeps the record byte-identical and lays the mark of the boot, by which each later release of that boot in the state directory refuses; where the controller stands on its kernel driver the release finishes as the release of any record does, with the record removed and no mark laid; the line's key stands in no key list of the record's formats 4 and 5, so a build ahead of the line refuses such a record as a key it does not know",
+      "job": "workspace",
+      "tests": [
+        "bind::stop_shown_tests::a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later_act_heals_it",
+        "bind::stop_shown_tests::a_release_of_a_record_with_the_word_finishes_where_the_controller_stands_on_its_kernel_driver",
+        "bind::stop_shown_tests::every_read_refuses_the_word_and_the_binder_s_own_read_admits_it_as_the_last_line_alone",
+        "bind::stop_shown_tests::the_word_s_key_stands_in_no_key_list_so_an_earlier_build_refuses_a_record_that_holds_it",
+        "bind::stop_shown_tests::no_third_reader_admits_the_word"
+      ],
+      "controls": [
+        {
+          "test": "bind::stop_shown_tests::a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later_act_heals_it",
+          "violation": "unshown(binder.release(&[]))"
+        },
+        {
+          "test": "bind::stop_shown_tests::a_release_of_a_record_whose_bind_ended_behind_the_unbind_refuses_and_no_later_act_heals_it",
+          "violation": "Err(BindError::Marked(BootMarkRefusal::Current))"
+        },
+        {
+          "test": "bind::stop_shown_tests::a_release_of_a_record_with_the_word_finishes_where_the_controller_stands_on_its_kernel_driver",
+          "violation": "binder.release(&[]).map_err(|error| error.to_string())"
+        },
+        {
+          "test": "bind::stop_shown_tests::every_read_refuses_the_word_and_the_binder_s_own_read_admits_it_as_the_last_line_alone",
+          "violation": "Err(MappingsError::Format(\"nvme.stop\"))"
+        },
+        {
+          "test": "bind::stop_shown_tests::the_word_s_key_stands_in_no_key_list_so_an_earlier_build_refuses_a_record_that_holds_it",
+          "violation": "assert_eq!(super::mappings::keys(), EARLIER)"
+        },
+        {
+          "test": "bind::stop_shown_tests::no_third_reader_admits_the_word",
+          "violation": "(\"read\", \"bind/lock.rs\".to_owned())"
+        }
+      ],
+      "reference": "a record that the case lays through the record's own writer and extends by the line's bytes, written out in the case; the fixture kernel's log of driver writes and the driver and override it shows for the function; the record's bytes read back from the state directory; the keys of formats 4 and 5 written out in the case as the builds ahead of the line held them; the crate's sources read line by line for the two callers; each control names a case and the text of its body whose assertion fails with one clause taken out of the release (the line ignored, no mark laid, a refusal whatever driver the controller stands on), out of the record's strict read or out of the key lists, or with a third caller added, six clauses in three runs of weakened trees outside the repository; the release's two reads of the driver link, at its consult and at its restore, are taken out together and not told apart; the fixture plays the kernel's driver files and is no kernel, so what a kernel driver's probe does to a controller is the platform's and is read on no device here"
+    },
+    {
       "id": "binder-owner-and-vfio-exclusion",
       "property": "binder-owner-and-vfio-exclusion",
       "transition": "bind and release against a held owner lock, a competitor's device lock, a held or unverifiable VFIO group and a guard/state race",
