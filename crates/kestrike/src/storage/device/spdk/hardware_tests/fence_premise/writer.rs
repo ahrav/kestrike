@@ -25,11 +25,15 @@ use crate::storage::{
 /// the window and a minute a holder waits by default, and a faster one spends it sooner.
 pub(super) const BUDGET: usize = 1 << 23;
 
-/// The times a writer with no write in flight tries again behind a submit the table refused: eight, a working
-/// value. Each try stands in the round behind the refused one, which the writer's loop runs a turn later, so
-/// the eight take eight turns of the side's clock. A side on hardware asks 10 microseconds of a turn: 80
-/// microseconds asked in all, against the 30 seconds a form gives its writer at the least. The turn's real
-/// length is the host's, and no case measures it.
+/// The times on end a writer with no write in flight tries again behind a submit the table refused: eight, a
+/// working value that no measurement chose. Each try stands in the round behind the refused one, which the
+/// writer's loop runs a turn later, so the eight take eight turns of the side's clock. A round that leaves a
+/// write in flight, or whose newest write the table took, starts the count anew. The bound decides which
+/// trials count: behind the ninth refusal on end the trial reads `failure`. A side on hardware asks 10
+/// microseconds of sleep for a turn, 80 microseconds asked in all, against the 30 seconds a form gives its
+/// writer at the least. Those are the sleep that is asked for and no measured bound: the turn's real
+/// length is the host's, and no case measures it. The decision of 2027-01-02 under `docs/decisions/` on
+/// this writer's retries states the bound and what sets it back.
 pub(super) const RETRIES: usize = 8;
 
 /// What became of a write by the time the fence met its writer, or by the trial's end for a write set up behind
