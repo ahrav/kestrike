@@ -369,6 +369,18 @@ fn a_mark_in_another_place_or_above_a_block_in_which_another_begins_is_refused_a
 }
 
 #[test]
+fn a_comment_ties_no_number_to_a_word() {
+    for text in [
+        "After restart, <!-- retry count -->3 of the 10 requests were late.\n",
+        "After restart, <!-- figures: bound -->3 of the 10 requests were late.\n",
+    ] {
+        assert_eq!(readings(text), [1], "{text}");
+    }
+    let named = "The 2 maps were kept in `slot`3 of the zone.\n";
+    assert!(readings(named).is_empty());
+}
+
+#[test]
 fn a_comment_that_speaks_of_figures_is_no_mark() {
     for comment in [
         "<!-- Update figures after review. -->",

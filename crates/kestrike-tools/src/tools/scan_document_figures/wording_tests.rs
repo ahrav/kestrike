@@ -1,4 +1,4 @@
-use super::{SHARE, apart, bare, opens, plain, quantity, share, tells};
+use super::{SHARE, bare, figure, opens, plain, quantity, share, tells};
 
 fn refused(text: &str) -> bool {
     let read = plain(&bare(text));
@@ -118,7 +118,12 @@ fn a_number_in_a_form_that_no_rule_knows_is_a_share_by_its_last_digit() {
         "After replay, p/1.5 of 20 reads were late.",
         "After replay, 1.23.456 in 1000000 reads were late.",
         "The 2 maps were read on node-2 of 3.",
+        "The cache was cold--3 of the 10 reads missed.",
         "Seven failed; 7 of 2FA's 100 probes were late.",
+        "Only 7 of 2FA-Gateway's 100 probes were answered.",
+        "Only 7 of 3DES/EDE's 100 probes were answered.",
+        "The cache was able to load version 1.2.3 in 100 out of 120 recovery attempts.",
+        "The cache was loaded in **100** out of 120 attempts.",
         "Seven failed; 7 of 2FA’s 100 probes were late.",
     ] {
         assert!(refused(text), "{text}");
@@ -208,6 +213,12 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "The client was on step 1/2 **of** 2FA enrollment.",
         "The operator was on step 0xff of the guide.",
         "The median was unavailable in release 1.234.567.",
+        "Version 1.128.256 of the driver was installed.",
+        "Version 1.128.256 was installed on the A10s.",
+        "No median was available on host 192.168.100.101.",
+        "The operator was on step 0XFF of the guide.",
+        "The operator was on step **2** of the guide.",
+        "The last 2 out of the zone were kept.",
     ] {
         assert!(!refused(text), "{text}");
     }
@@ -231,6 +242,9 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "Of the gets 1.234.567 of 2 million were late.",
         "Of the gets 1.234.567 of the 2,000,000 were late.",
         "Of the gets 1.234.567 of the late ones were cold.",
+        "The driver of version 2 served 1.128.256 of the gets late.",
+        "At step 3 in 1 000 reads were late.",
+        "In step 12 of **100** reads were late.",
     ] {
         assert!(refused(text), "{text}");
     }
@@ -239,7 +253,7 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
 }
 
 #[test]
-fn a_grouped_whole_is_read_to_its_end_and_a_grouped_number_is_no_version() {
+fn a_whole_of_grouped_zeros_is_read_to_its_end_and_a_grouped_number_is_no_version() {
     for whole in [
         "3 in 100 000",
         "3 in 10,000",
@@ -255,11 +269,18 @@ fn a_grouped_whole_is_read_to_its_end_and_a_grouped_number_is_no_version() {
         let found = SHARE.captures(&text).expect("a share");
         assert_eq!(&found["number"], number);
     }
-    for number in ["1.234.567", "12.345.678", "123.456.789", "1.234.567.890"] {
-        assert!(!apart(number), "{number}");
+    for number in [
+        "1.234.567",
+        "12.345.678",
+        "123.456.789",
+        "1.128.255",
+        "192.168.100.256",
+    ] {
+        assert!(figure(number), "{number}");
     }
-    assert!(apart("1234.567.890"));
-    assert!(apart("1.2.3"));
+    for number in ["1234.567.890", "1.2.3", "192.168.100.255"] {
+        assert!(!figure(number), "{number}");
+    }
     assert!(share("1.2.3 of 5"));
     for text in [
         "We ran version 1.2.3 in 100 of the deployments.",
