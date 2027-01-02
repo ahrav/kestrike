@@ -3372,6 +3372,73 @@ fn a_resend_behind_a_posted_error_carries_the_same_blocks_or_none() {
     assert_eq!((log.durable(), log.idle()), (9, true));
 }
 
+/// A command that left at a pressed pass's price and failed is sent again whole once the pass has ended, though its
+/// blocks at their full bytes are more than the bucket ever holds (JOURNAL-PRICE beside RESEND-WHOLE). The bucket
+/// holds five blocks and drains one a tick. At a quarter of the price the first send charges each of its eight blocks
+/// alone, two blocks' bytes in all. The resend asks one charge for the eight: two blocks' bytes where the price
+/// stands, which leaves three blocks' bytes free, and eight where it has gone, of which the bucket is charged the five
+/// that it holds and is left full, so a further block fits one tick later and not at that tick.
+#[test]
+fn a_command_taken_at_a_pressed_pass_s_price_is_sent_again_once_the_pass_has_ended() {
+    use super::IoClass::Suffix;
+    const PRESSED: Option<(u64, u64)> = Some((1, 4));
+    let block_bytes = UNIT_LEN as u64;
+    let take_at = |log: &mut SuffixLog, share: &mut super::IoShare, now: u64| {
+        let mut bytes = vec![0xa5; 16 * UNIT_LEN];
+        let (lsn, count) = log.take_within(share, now, &mut bytes)?;
+        let (taken, _) = bytes.as_chunks::<UNIT_LEN>();
+        Some((lsn, taken[..count].to_vec()))
+    };
+    // The price at the resend, and the bytes that the resend's charge leaves free in the bucket of five blocks.
+    for (price, free) in [(PRESSED, 3 * block_bytes), (None, 0)] {
+        let roomy = SuffixLimits {
+            queue_blocks: 16,
+            ..LIMITS
+        };
+        let mut log = opened((roomy, 40), (0, 40), 0);
+        log.runs(16, 0);
+        let host = super::HostShare {
+            bytes: 8 * block_bytes,
+            interval: 8,
+            owners: 1,
+        };
+        let mut share = super::IoShare::of(host, 3 * block_bytes).expect("a bucket of five blocks");
+        share.price_journal(PRESSED);
+        sealed_blocks(&mut log, 8);
+        let (lsn, first) = take_at(&mut log, &mut share, 0).expect("blocks 0 to 7");
+        assert_eq!(
+            (lsn, first.len()),
+            (0, 8),
+            "premise: at a quarter of the price the bucket of five blocks takes a command of eight"
+        );
+        log.failed(0);
+        share.price_journal(price);
+        let now = 1_000;
+        let again = take_at(&mut log, &mut share, now);
+        assert_eq!(
+            again.as_ref().map(|(lsn, units)| (*lsn, units.len())),
+            Some((0, 8)),
+            "price {price:?}: 125 intervals behind the posted error the bucket is empty and the command leaves again"
+        );
+        assert!(
+            again.is_some_and(|(_, units)| units == first),
+            "price {price:?}: the resend carries the eight blocks with the bytes of the first attempt"
+        );
+        assert_eq!(
+            (
+                share.holds(now, free, Suffix),
+                share.holds(now, free + 1, Suffix)
+            ),
+            (true, false),
+            "price {price:?}: the resend is charged what the bucket of five blocks holds and no more, so {free} bytes stay free"
+        );
+        assert!(
+            share.holds(now + 1, free + block_bytes, Suffix),
+            "price {price:?}: the charge drains as any other, one block a tick"
+        );
+    }
+}
+
 #[test]
 fn a_resend_is_the_failed_command_s_three_blocks_and_the_ten_sealed_since_go_in_the_command_behind_it()
  {

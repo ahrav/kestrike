@@ -1109,8 +1109,10 @@ impl SuffixLog {
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
         let whole = self.sent as usize;
         if whole > 0 {
-            // RESEND-WHOLE: one charge admits the failed command's blocks together.
+            // RESEND-WHOLE: one charge admits the failed command's blocks together. It is at most the bucket's capacity, so
+            // a command whose blocks left at a lower price (JOURNAL-PRICE) leaves again once the bucket has drained.
             let bytes = share.journal_charge(whole as u64 * UNIT_LEN as u64);
+            let bytes = bytes.min(share.capacity());
             let held = whole <= units.len().min(self.sealed.len());
             if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
                 return None;

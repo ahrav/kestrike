@@ -42,7 +42,10 @@
 //! faster than that drains one block per such span, and its queue and age caps refuse appends before acknowledgment.
 //! A suffix block may also take bulk room, so sustained suffix demand defers bulk charges and the checkpoints they
 //! carry; the delta region then fills and the log refuses appends before acknowledgment. Attach refuses an owner part
-//! that holds less than its largest bulk charge plus the reserve, so every charge fits an empty bucket.
+//! that holds less than its largest bulk charge plus the reserve, so an empty bucket holds every bulk charge and,
+//! beside it, one suffix block. Attach bounds no suffix command by the bucket: a command's blocks are charged one by
+//! one as the log takes them, and the one charge of a command that is sent again (RESEND-WHOLE in the `suffix`
+//! module) is at most the capacity, so an empty bucket holds that charge too.
 //!
 //! JOURNAL-PRICE: a pressed pass's unit commands are charged the part `fast / paced` of their bytes, so the drain carries
 //! them at the pressed share. While the pass stands pressed a journal block is charged the same part.
@@ -241,11 +244,9 @@ impl IoShare {
         self.saturated
     }
 
-    /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`. [`Self::of`]
-    /// sets `suffix` to the `u64` capacity times the nonzero `interval`, so the quotient is that capacity exactly.
+    /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`.
     pub(crate) fn limit(&self) -> u64 {
-        let capacity = self.suffix / u128::from(self.interval);
-        self.part.saturating_add(capacity as u64)
+        self.part.saturating_add(self.capacity())
     }
 
     /// `span_beside` returns the ticks an empty bucket needs to admit `bytes` bulk bytes while other charges take
@@ -269,6 +270,13 @@ impl IoShare {
     /// An empty bucket admits `capacity - RESERVE` as one bulk charge.
     pub(crate) fn bulk_room(&self) -> u64 {
         (self.bulk / u128::from(self.interval)) as u64
+    }
+
+    /// The capacity: an empty bucket admits it as one suffix charge, and no charge above it at any tick.
+    /// [`Self::of`] sets `suffix` to the `u64` capacity times the nonzero `interval`, so the quotient is that capacity
+    /// exactly.
+    pub(crate) fn capacity(&self) -> u64 {
+        (self.suffix / u128::from(self.interval)) as u64
     }
 
     /// Whether the window open at `now` refused a charge; a window `interval` ticks old reads not full, whether or
