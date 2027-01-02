@@ -7359,6 +7359,10 @@ fn request_held_to_its_deadline(paused: Paused) -> HeldRequest {
                     skipped.set(pause_us);
                 } else if let Some(reason) = super::roll_tests::resumed_reason() {
                     (held.resumed, held.reads.1) = (Some((now, reason)), reads);
+                } else if paused == Paused::AheadOfTheDeadline {
+                    // A turn that paused ahead of the deadline and resumed nothing: the next one samples the
+                    // clock behind that pause, at or past the deadline.
+                    skipped.set(pause_us);
                 }
                 exit
             },
@@ -7371,8 +7375,9 @@ fn request_held_to_its_deadline(paused: Paused) -> HeldRequest {
 
 /// An accepted request's capped deadline is judged on the clock at the roll's step. The turn here that samples
 /// the clock less than the pause ahead of the waiting request's deadline pauses past it before its steps: the
-/// request resumes `deadline` in that turn. Judging the deadline on the turn's sample would leave the request
-/// accepted into the next turn, behind its deadline. The turn that accepts a request reads the turn clock behind
+/// request resumes `deadline` in that turn, the first one whose step reads the clock at or past the deadline, and
+/// in no turn behind it. Judging the deadline on the turn's sample would leave the request
+/// accepted into a later turn, behind its deadline. The turn that accepts a request reads the turn clock behind
 /// its sample twice, for the receipt and for the roll's step, and each turn of a waiting request once.
 #[test]
 fn a_waiting_request_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
@@ -7381,10 +7386,12 @@ fn a_waiting_request_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() 
     let due = held.received.expect("the request was accepted") + u64::from(HELD_DEADLINE_US);
     let (resumed, reason) = held.resumed.expect("the request resumed");
     assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    let first = due - HELD_PAUSE_US;
     assert!(
-        resumed < due && resumed + HELD_PAUSE_US >= due,
-        "the request resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn \
-         samples the clock ahead of the deadline and steps at or past it"
+        (first..first + round).contains(&resumed),
+        "the request resumed in the turn sampled at {resumed}, and its deadline is {due}: the first turn whose \
+         step reads the clock at or past the deadline is the one sampled at {first} or less than a round behind"
     );
     assert_eq!(
         held.reads,
@@ -7413,6 +7420,70 @@ fn a_request_accepted_behind_a_pause_counts_its_deadline_from_its_receipt() {
         held.reads,
         (2, 1),
         "the readings of the clock behind the sample in the accepting turn and in the resuming turn"
+    );
+}
+
+/// Each step of a turn reads the turn clock at its own place. The clock here moves by the request's whole deadline
+/// at each reading of the accepting turn: the receipt is that turn's first reading, and the roll's step judges the
+/// deadline on the second, which lies the deadline behind the receipt, so the request resumes `deadline` in the
+/// turn that accepted it. A turn that took the receipt and the deadline's judgment from one reading, or the
+/// receipt behind the roll's step, reads the request inside its deadline and leaves it accepted. A case clock that
+/// gives each reading of a turn one value tells none of these apart.
+#[test]
+fn a_request_whose_deadline_passes_between_its_receipt_and_the_roll_s_step_resumes_in_the_accepting_turn()
+ {
+    use super::capture_tests::policy_every;
+    use super::step_tests::{NEVER, step_duties};
+    use crate::failover::planned::Deadline;
+    use crate::failover::report::{ExitStatus, Resume};
+    use crate::host::serve::loop_tests::staged_over;
+
+    super::roll_tests::reset();
+    bindings();
+    let deadline_us = u64::from(HELD_DEADLINE_US);
+    let warm = crate::host::serve::tests::warm_volume_certified(0);
+    let (accepted_at, readings, left) = staged_over(warm, |mut stage| {
+        let cap = Deadline::new(1 << 40).unwrap();
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).requesting(key(), cap);
+        let store = stage.store.clone();
+        let mut left = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if left.is_some() {
+                    return Some(Exit::Stopped);
+                }
+                if duties.open() != super::Open::Opened {
+                    return duties.turn(owner, now);
+                }
+                let deadline = NonZeroU32::new(HELD_DEADLINE_US).unwrap();
+                duties.deliver(&sealed_by(&record_of(&store), Kind::Restart, 1, deadline));
+                duties.lane.inline_mut().hold();
+                let moving = super::tests::turn_behind_moving_readings;
+                let (exit, readings) = moving(&mut duties, owner, now, deadline_us);
+                let shown = owner.report_entry(now, &duties.observed());
+                let status = shown.and_then(|entry| entry.exit).map(|exit| exit.status);
+                let resumed = super::roll_tests::resumed_reason();
+                left = Some((now, readings, (last_bound(), resumed, status)));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        left.expect("the open reached `Opened`")
+    });
+    assert_eq!(
+        readings,
+        [accepted_at + deadline_us, accepted_at + 2 * deadline_us],
+        "the accepting turn's readings behind its sample: the receipt, then the roll's step"
+    );
+    assert_eq!(
+        left,
+        (
+            Some(Binding::Accept),
+            Some(Resume::Deadline),
+            Some(ExitStatus::Resumed(Resume::Deadline))
+        ),
+        "the binding, the reason the request resumed for in its accepting turn, and the status the report shows"
     );
 }
 

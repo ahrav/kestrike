@@ -3496,6 +3496,10 @@ fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
                     skipped.set(pause_us);
                 } else if let Some(reason) = resumed_reason() {
                     (roll.resumed, roll.reads.1) = (Some((now, reason)), reads);
+                } else if paused == Paused::AheadOfTheDeadline {
+                    // A turn that paused ahead of the deadline and resumed nothing: the next one samples the
+                    // clock behind that pause, at or past the deadline.
+                    skipped.set(pause_us);
                 }
                 exit
             },
@@ -3508,7 +3512,8 @@ fn roll_held_to_its_deadline(paused: Paused) -> HeldRoll {
 
 /// A planned exit's deadline is judged on the clock at the roll's step. The turn here that samples the clock
 /// less than the pause ahead of the roll's deadline pauses past it before its steps: the roll resumes `deadline`
-/// in that turn. Judging the deadline on the turn's sample would carry the drain into the next turn, behind the
+/// in that turn, the first one whose step reads the clock at or past the deadline, and in no turn behind it.
+/// Judging the deadline on the turn's sample would carry the drain into a later turn, behind the
 /// deadline. Each turn of a running roll reads the turn clock behind its sample once.
 #[test]
 fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
@@ -3516,10 +3521,12 @@ fn a_roll_whose_turn_pauses_past_its_deadline_resumes_in_that_turn() {
     let due = roll.started.expect("the roll started") + STAGE_ONE_CAP_US;
     let (resumed, reason) = roll.resumed.expect("the roll resumed");
     assert_eq!(reason, Resume::Deadline);
+    let round = crate::host::serve::loop_tests::ROUND_US;
+    let first = due - HELD_PAUSE_US;
     assert!(
-        resumed < due && resumed + HELD_PAUSE_US >= due,
-        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the resuming turn samples \
-         the clock ahead of the deadline and steps at or past it"
+        (first..first + round).contains(&resumed),
+        "the roll resumed in the turn sampled at {resumed}, and its deadline is {due}: the first turn whose \
+         step reads the clock at or past the deadline is the one sampled at {first} or less than a round behind"
     );
     assert_eq!(
         roll.reads,

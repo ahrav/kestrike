@@ -6447,6 +6447,63 @@ fn an_incarnation_whose_turn_clock_answers_a_step_hands_its_duties_no_reading() 
     }
 }
 
+/// An incarnation's duties read the turn clock at their own step, through the clock the incarnation shares with
+/// its serving loop (STEP-READING). The turn clock here jumps two listing deadlines ahead at the duties' second
+/// reading behind a turn's sample, the one that dates the adoption of the tenure's first listing: that listing
+/// lies past its deadline at its adoption and is not adopted, so the foreign attachment it names retires the tenure
+/// only behind a second listing. The control's clock jumps nowhere, and the first listing retires the tenure.
+/// Duties that are called with the turn's sample alone make no reading behind it, so the clock never jumps and
+/// the first listing retires the tenure.
+#[test]
+fn an_incarnation_s_duties_read_the_turn_clock_at_their_own_step() {
+    for (jump_us, listings) in [(0_u64, 1), (2_000, 2)] {
+        let (world, link) = (World::warm(false), Link::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        // 0 ahead of the lane's start, 1 behind it, 2 from the reading the duties are built at on.
+        let phase = Rc::new(Cell::new(0_u8));
+        let lane_started = Rc::clone(&phase);
+        // Whether the next reading is a turn's sample: the turn's hook, which runs behind its duties, sets it.
+        let sample = Rc::new(Cell::new(true));
+        let turned = Rc::clone(&sample);
+        let (mut steps, mut ahead) = (0_u32, 0_u64);
+        let drive = Drive {
+            hooked: Some(Box::new(move |_| {
+                turned.set(true);
+                None
+            })),
+            started: Box::new(move || lane_started.set(1)),
+            timed: Box::new(|_, at| {
+                match phase.get() {
+                    0 => {}
+                    1 => phase.set(2),
+                    _ if sample.replace(false) => {}
+                    _ => {
+                        steps += 1;
+                        if steps == 2 {
+                            ahead += jump_us;
+                        }
+                    }
+                }
+                TurnTime::Read(at + ahead)
+            }),
+            serving: retiring_counted(&calls),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(ending.exit, Exit::Retire(_)),
+            "a jump of {jump_us}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            listings,
+            "the listings the tenure sent ahead of its retirement, behind a jump of {jump_us}"
+        );
+    }
+}
+
 /// The link side's hold of a status cell, which refuses every publication until it drops.
 type Hold = Box<dyn std::ops::Deref<Target = Option<Status>>>;
 

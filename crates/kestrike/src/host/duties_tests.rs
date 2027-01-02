@@ -191,6 +191,24 @@ pub(crate) fn turn_behind_a_pause<'w, S: Store, L: WatermarkLog, D: Disk>(
     (exit, reads)
 }
 
+/// One turn of `duties` at the turn's sample `now` whose clock moves inside the turn: the reading numbered `n`
+/// behind the sample, counted from one, is `now + n * step_us`, so each step of the turn that reads the clock
+/// reads a time of its own. Returns the turn's exit and those readings, in the order the turn made them.
+pub(crate) fn turn_behind_moving_readings<'w, S: Store, L: WatermarkLog, D: Disk>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &mut TestOwner<'w, D>,
+    now: u64,
+    step_us: u64,
+) -> (Option<Exit>, Vec<u64>) {
+    let mut readings = Vec::new();
+    let exit = duties.turn_reading(owner, now, &mut || {
+        let at = now + step_us * (readings.len() as u64 + 1);
+        readings.push(at);
+        Some(at)
+    });
+    (exit, readings)
+}
+
 pub(crate) fn rewrite<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let write = Write::Exact {
