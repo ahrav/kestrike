@@ -10,6 +10,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::ffi::{CStr, OsStr};
 use std::fs;
 use std::io::{self, Read};
@@ -1759,8 +1760,9 @@ fn piped() -> (fs::File, fs::File) {
     }
 }
 
-/// The kernel's list of this thread's open descriptors, held open from ahead of a case's filters. A count reads the list
+/// The kernel's list of this thread's open descriptors, held open from ahead of a case's filters. A look reads the list
 /// again with `lseek` and `getdents64`, which no filter of these cases refuses, and leaves the list's own descriptor out.
+/// It gives the numbers, since a total hides a low one that closed beside another that stayed.
 struct Descriptors {
     list: rustix::fs::Dir,
     own: libc::c_int,
@@ -1774,14 +1776,13 @@ impl Descriptors {
         Self { list, own }
     }
 
-    fn open(&mut self) -> usize {
+    fn open(&mut self) -> BTreeSet<libc::c_int> {
         self.list.rewind();
-        let names = self.list.by_ref().map(|entry| {
+        let numbers = self.list.by_ref().filter_map(|entry| {
             let entry = entry.expect("the list of descriptors reads");
-            entry.file_name().to_string_lossy().into_owned()
+            entry.file_name().to_str().ok()?.parse().ok()
         });
-        let numbers = names.filter_map(|name| name.parse::<libc::c_int>().ok());
-        numbers.filter(|number| *number != self.own).count()
+        numbers.filter(|number| *number != self.own).collect()
     }
 }
 
@@ -1976,7 +1977,7 @@ fn a_refused_status_of_a_name_opens_no_descriptor() {
     let after = descriptors.open();
     let kind = io::ErrorKind::PermissionDenied;
     assert_eq!(refusals, vec![Err(kind); 64], "each call is refused");
-    assert_eq!(after, before, "the refused calls changed the count");
+    assert_eq!(after, before, "the refused calls changed the list");
 }
 
 #[test]
@@ -2024,7 +2025,7 @@ fn a_refused_open_leaves_the_count_of_open_descriptors_unchanged() {
         "premise: the listener answered each call"
     );
     assert_eq!(refusals, vec![Err(kind); 64], "{leg}: each call is refused");
-    assert_eq!(after, before, "{leg}: the refused calls changed the count");
+    assert_eq!(after, before, "{leg}: the refused calls changed the list");
     assert_eq!(
         identity(held).ok(),
         Some(pipe),
@@ -2127,42 +2128,36 @@ fn a_word_picks_a_leg_of_its_case_only_where_each_field_is_right() {
     assert_eq!(given("7 module::case second"), Some("second"));
 }
 
-/// A descriptor at 1,024 or above is in the count while it lives. Where the process's hard limit admits no such number,
-/// the case says so and takes a lower one.
+/// The list tells a descriptor at 1,024 or above, and a lower one that closed in its place. A run whose limit or whose free
+/// numbers admit none so high says so and shows nothing of it. The soft limit is raised in the leg's own process, where it
+/// stands in the way.
 #[test]
-fn the_count_of_open_descriptors_holds_one_above_1023() {
-    let name = "the_count_of_open_descriptors_holds_one_above_1023";
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes `limit`, storage for one `rlimit`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
-    assert_eq!(read, 0, "premise: {}", io::Error::last_os_error());
-    let admitted = limit.rlim_max > 1024;
-    if !admitted {
-        println!(
-            "the hard limit {} admits no number of 1,024",
-            limit.rlim_max
-        );
+fn a_descriptor_above_1023_is_listed_beside_a_lower_one_that_closed() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let name = "a_descriptor_above_1023_is_listed_beside_a_lower_one_that_closed";
+    let above = |end: &fs::File| rustix::io::fcntl_dupfd_cloexec(end, 1024);
+    let (low, _writer) = piped();
+    let limits = getrlimit(Resource::Nofile);
+    if limits.maximum.is_some_and(|most| most <= 1024) {
+        println!("the hard limit admits no number of 1,024: nothing shown above 1,023");
+        return;
+    }
+    if matches!(above(&low), Err(rustix::io::Errno::MFILE)) {
+        println!("no number of 1,024 or above is free: nothing shown above 1,023");
+        return;
     }
     if leg(name, &["high"]).is_none() {
         return;
     }
-    limit.rlim_cur = limit.rlim_max;
-    // SAFETY: `setrlimit` reads `limit`, which lives through the call.
-    let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
-    assert_eq!(set, 0, "premise: {}", io::Error::last_os_error());
-    let (reader, _writer) = piped();
     let mut descriptors = Descriptors::listed();
-    let before = descriptors.open();
-    let least = if admitted { 1024 } else { 0 };
-    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number by value.
-    let high = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD_CLOEXEC, least) };
-    assert!(high >= least, "premise: {}", io::Error::last_os_error());
-    // SAFETY: the duplication returned `high`, which this value alone owns.
-    let high = unsafe { OwnedFd::from_raw_fd(high) };
-    assert_eq!(descriptors.open(), before + 1, "{high:?} stands");
-    drop(high);
-    assert_eq!(descriptors.open(), before, "none stands");
+    let mut expected = descriptors.open();
+    let high = above(&low).or_else(|_| {
+        let current = limits.maximum;
+        setrlimit(Resource::Nofile, Rlimit { current, ..limits })?;
+        above(&low)
+    });
+    let high = high.expect("premise: the pipe is duplicated at 1,024 or above");
+    assert!(expected.remove(&low.as_raw_fd()) && expected.insert(high.as_raw_fd()));
+    drop(low);
+    assert_eq!(descriptors.open(), expected, "the low one closed");
 }
