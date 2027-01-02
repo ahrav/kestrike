@@ -166,6 +166,18 @@ thread_local! {
     static COMMANDS: Cell<[Commands; 2]> = const { Cell::new([NONE; 2]) };
     static TIMES_READS: Cell<bool> = const { Cell::new(true) };
     static PAYLOAD_FROM: Cell<Option<u64>> = const { Cell::new(None) };
+    static MOVED: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
+}
+
+/// Starts [`moved`] at nothing for the calling thread, over a volume whose payload starts at the device byte `payload`.
+pub(crate) fn moved_from(payload: u64) {
+    payload_from(Some(payload));
+    MOVED.set([0; 4]);
+}
+
+/// What the calling thread's capped drivers accepted since the last [`moved_from`], in a phase or in none: the bytes written at or past the payload's start, the bytes written below it, the reads, and the device byte at which the furthest read ended.
+pub(crate) fn moved() -> [u64; 4] {
+    MOVED.get()
 }
 
 /// Whether the calling thread notes the time of each read command. The note and its look-up cost tens of nanoseconds a read, which
@@ -436,6 +448,15 @@ impl Out {
         device: DeviceRange,
         depth: impl FnOnce() -> u32,
     ) {
+        // The timed stretch of a measure passes here and in `asked`: each count is a sum or a maximum, with no branch.
+        let (len, [payload, sunk, reads, furthest]) = (u64::from(device.byte_len()), moved());
+        let from = PAYLOAD_FROM.get().unwrap_or(0);
+        let below = from.saturating_sub(device.start()).min(len);
+        let (payload, sunk) = (
+            payload.wrapping_add(len.wrapping_sub(below)),
+            sunk.wrapping_add(below),
+        );
+        MOVED.set([payload, sunk, reads, furthest]);
         if self.took(token, device, WRITES, depth) {
             self.writes += 1;
         }
@@ -447,6 +468,9 @@ impl Out {
         device: DeviceRange,
         depth: impl FnOnce() -> u32,
     ) {
+        let [payload, sunk, reads, furthest] = moved();
+        let furthest = furthest.max(device.end());
+        MOVED.set([payload, sunk, reads.wrapping_add(1), furthest]);
         if TIMES_READS.get() {
             self.took(token, device, READS, depth);
         } else if PHASE.get() != 0 {

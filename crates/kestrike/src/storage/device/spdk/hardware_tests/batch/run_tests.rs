@@ -36,6 +36,8 @@ use crate::storage::{
     BufferArena, Crc32c, DeviceRange, Operation, ReadEvent, ServingAuthority, Storage,
 };
 
+mod read_back;
+
 /// A state directory of the case's own, removed with its entries when the case ends. It stands under the base of [`crate::bind::fixture::temp_base`]: the base that the crate's checked selection returns for the running user, the canonical temporary directory where the rule admits it and else the fallback under `HOME`, or a disk directory under `HOME` where that base is on tmpfs or ramfs and `HOME` gives one. So its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory. Where the rule admits neither base, `new` panics with the selection's refusal and makes no state directory.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the
 /// tools crate, and this crate has no dependency edge to it.

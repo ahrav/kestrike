@@ -2099,7 +2099,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, dir, shape, state_owner, &mount_root, admit)
+    zero_by(rig, dir, shape, 0..0, state_owner, &mount_root, admit)
 }
 
 /// `held` must point through a descriptor the caller keeps open on the state directory. [`state_private`] follows that link. Store admission, owner-file retirement, and store removal use the held directory even if its original path names another directory.
@@ -2109,7 +2109,19 @@ pub(crate) fn zero_held<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, held, shape, state_private, &mount_root, admit)
+    zero_by(rig, held, shape, 0..0, state_private, &mount_root, admit)
+}
+
+/// `zero_blanked` is [`zero_held`] of `dir` where `held` is set and else [`zero`]. Behind the metadata prefix and through the same driver it blanks the device bytes `blank`, by [`blanked`]; an empty range adds no command.
+pub(crate) fn zero_blanked<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    (dir, held): (&Path, bool),
+    shape: &Shape,
+    blank: std::ops::Range<u64>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    let owner = if held { state_private } else { state_owner };
+    zero_by(rig, dir, shape, blank, owner, &mount_root, admit)
 }
 
 /// `zero_with` is [`zero`] under the mount reader `mounted`, which a case hands in the place of [`mount_root`].
@@ -2121,14 +2133,70 @@ pub(super) fn zero_with<'a, R: CellRig<'a>>(
     mounted: Mounted<'_>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, dir, shape, state_owner, mounted, admit)
+    zero_by(rig, dir, shape, 0..0, state_owner, mounted, admit)
 }
 
-/// `zero_by` is the one helper of [`zero`], [`zero_held`] and [`zero_with`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands, under the mount reader `mounted`. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again under the same reader, since the directory can change meanwhile.
+/// Writes zeroes over the device bytes `blank` through `table` and then reads them back, each pass in commands of at most `span` bytes, with as many in flight as the table holds. A byte that reads back other than zero is a cut, and so is a command that does not end whole. Ahead of its read a buffer holds no zero, so a read that moved no byte shows no blank. A cut leaves the commands in flight to the caller's teardown.
+fn blanked<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    table: &mut crate::storage::CommandTable<'a, R::Disk>,
+    span: u64,
+    blank: std::ops::Range<u64>,
+    admit: &mut dyn FnMut() -> Result<(), Cut>,
+) -> Result<(), Cut> {
+    use crate::storage::{DeviceRange, Operation, PoolKind, Terminal};
+    let failed = |cause: String| Cut::new(format!("blank: {cause}"));
+    let (arena, depth) = (rig.arena(), usize::from(table.report().depth));
+    let buffers = (0..depth).map(|_| arena.acquire(PoolKind::ReceiveWrite));
+    let buffers = buffers.collect::<Result<Vec<_>, _>>();
+    let mut free = buffers.map_err(|error| failed(format!("buffer {error:?}")))?;
+    let mut out = Vec::with_capacity(depth);
+    for (operation, byte) in [(Operation::Write, 0), (Operation::Read, 0xff)] {
+        let mut at = blank.start;
+        while at < blank.end || free.len() < depth {
+            while at < blank.end
+                && let Some(mut buffer) = free.pop()
+            {
+                let len = span.min(blank.end - at);
+                let range = DeviceRange::new(at, len as u32);
+                let range = range.map_err(|error| failed(variant(&error)))?;
+                buffer.bytes_mut()[..len as usize].fill(byte);
+                let sent = match operation {
+                    Operation::Write => table.submit_write(buffer, range),
+                    Operation::Read => table.submit_read(buffer, range),
+                };
+                sent.map_err(|rejected| failed(format!("refused {:?}", rejected.refusal)))?;
+                at += len;
+            }
+            admit()?;
+            let ended = waited::<R, _>(|| {
+                rig.service();
+                table.poll(&mut out);
+                (!out.is_empty()).then_some(())
+            });
+            ended.ok_or_else(|| failed("unfinished".to_owned()))?;
+            for done in out.drain(..) {
+                let zero = |bytes: &[u8]| bytes.iter().fold(0, |or, byte| or | byte) == 0;
+                free.push(match done {
+                    Terminal::Written { buffer, .. } => buffer,
+                    Terminal::Read { done, .. } if zero(done.bytes()) => done.into_buffer(),
+                    Terminal::Read { .. } => {
+                        return Err(failed("a byte reads back other than zero".to_owned()));
+                    }
+                    other => return Err(failed(format!("{operation:?} {}", variant(&other)))),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `zero_by` is the one helper of [`zero`], [`zero_held`], [`zero_with`] and [`zero_blanked`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands, under the mount reader `mounted`. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again under the same reader, since the directory can change meanwhile.
 fn zero_by<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
     shape: &Shape,
+    blank: std::ops::Range<u64>,
     owner: fn(&Path) -> Result<u32, Cut>,
     mounted: Mounted<'_>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
@@ -2175,14 +2243,19 @@ fn zero_by<'a, R: CellRig<'a>>(
         return Err(Cut::new(refusal).behind(rig.stop_driver(disk)));
     }
     let arena = rig.arena();
-    let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
+    let pool = arena.report(PoolKind::ReceiveWrite);
+    let depth = match blank.is_empty() {
+        true => 4,
+        false => pool.free.min(disk.geometry().queue_depth) as u16,
+    };
+    let mut budget = EngineBudget::new(usize::MAX);
+    let mut table = match CommandTable::new(disk, arena, depth, &mut budget) {
         Ok(table) => table,
         Err((error, disk)) => {
             return Err(Cut::new(format!("table {error:?}")).behind(rig.stop_driver(disk)));
         }
     };
-    let pool = arena.report(PoolKind::ReceiveWrite).buffer_len;
-    let span = u64::from(table.geometry().max_transfer().min(pool));
+    let span = u64::from(table.geometry().max_transfer().min(pool.buffer_len));
     debug_assert!(span.is_multiple_of(u64::from(table.geometry().block_size())));
     let (mut at, mut out) = (0, Vec::with_capacity(4));
     let mut fault = (span == 0).then(|| Cut::new("zero span"));
@@ -2228,6 +2301,9 @@ fn zero_by<'a, R: CellRig<'a>>(
             Ok(()) => at += len,
             Err(cause) => fault = Some(Cut::new(format!("zero {at} {cause}"))),
         }
+    }
+    if fault.is_none() && !blank.is_empty() {
+        fault = blanked(rig, &mut table, span, blank, admit).err();
     }
     let stopped = match table.release_idle() {
         Ok(disk) => rig.stop_driver(disk),

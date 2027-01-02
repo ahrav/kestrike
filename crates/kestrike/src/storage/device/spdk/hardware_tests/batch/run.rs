@@ -1,17 +1,21 @@
 //! A batch's stretches over any `CellRig`: the owner's zeroing, open, clean stop and stop, and the timed loop's closed mode over the cell's operations, each called as the cell gives it.
 //!
 //! A run is a zeroing, one call of the bench's draw directly behind it and the fill stretch, and for row `hit` the hit stretch behind that. The fill stretch opens cold and sends the fills; row `fill` counts them and ends with the owner's stop, and row `hit` ends with a clean stop. The hit stretch opens warm, sends the counted hits and ends with the owner's stop. Each open takes its session from the rig of its stretch, and a store-backed bench hands out there the sessions its draw brought. Where the bench holds a descriptor on the state directory, the zeroing, each open and the clean stop go by the path of that descriptor, so they act in the directory it holds whatever the directory's name leads to by then. [`Runner`] prints `BATCH` directly ahead of the first counted request. Where the timed loop returns with every counted request ended as the row asks, the runner folds their slots into the digest, 16 bytes a fill and 20 a hit, and prints `WORK`; every other end of the loop is a cut, which leaves `BATCH` the last line. The two lines stand around the counted requests alone: the fills ahead of a row `hit`'s gets end ahead of `BATCH`. An open that reads another word than its stretch asks, and a request that ends otherwise than acknowledged or hit, cuts the run.
+//!
+//! Row `fill` with the word `each` reads its fills back. Its zeroing also blanks the places that the fills' records take, from the first payload byte on. Behind `WORK` the runner holds what the fills sent the device to those records' units, and the fill stretch ends with a clean stop. The hit stretch then sends one get of each key with no `BATCH` and no `WORK` of its own, and its digest and the three counts of the fills are the line `READ`. What `READ` shows, it shows for the run's own tree and seed.
 
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::measure::{inside, tagged};
 use super::super::cell::ops::{Local, Op, Outcome, STAGED_LIMIT, overstaged};
 use super::super::cell::owner::{
     Attach, CellRig, Cut, OpenRecord, Opened, Refused, Storages, Tenure, Turn, clean_stop, open,
-    stop, zero, zero_held,
+    stop, zero_blanked,
 };
+use super::super::cell::seconds;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, Row, fills, hits};
 use super::sums::{Room, Slotted, Summed};
@@ -45,7 +49,15 @@ pub(super) trait Bench<'a> {
 
     /// Draws the sessions that the next `opens` opens can take. The runner calls it once, directly behind the zeroing that ran to its end, when the zeroing's driver has stopped. A cut it returns ends the run ahead of the fills.
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
+
+    /// Asks for a queue of `commands` at the driver of each later stretch and returns the depth asked before. A bench whose drivers' queue is not the run's to set returns `commands` and changes nothing.
+    fn queue(&mut self, commands: u16) -> u16 {
+        commands
+    }
 }
+
+/// The commands in flight that a blanking asks for: the receive buffers of 16 KiB that the arena holds at a workload's concurrency of 8. The blanking writes and reads each byte once in commands of that length, so its time is the count of those commands times the volume's time for one, over this depth, down to the volume's own rate.
+const BLANKING: u16 = 24;
 
 /// What a run holds across its stretches: the clock, the output, the open records and the two lines as printed.
 pub(super) struct Runner<'r, C> {
@@ -57,9 +69,13 @@ pub(super) struct Runner<'r, C> {
     out: &'r mut dyn Write,
     opens: Vec<OpenRecord>,
     lines: Vec<String>,
+    /// The places that the fills' records take on the device, for a run that reads its fills back.
+    places: Option<Range<u64>>,
+    /// The three counts of `READ`, which [`Runner::sent_alone`] states.
+    sent: String,
 }
 
-/// What a run leaves: every open record in order, refusals included, each line that was printed and flushed, and the step that cut the run. `lines` holds `WORK` behind `BATCH` only where every counted request ended as the row asks. It holds `BATCH` alone where the counted loop was cut, by a request, the limit or a failed read step, or where `WORK` could not be printed. It holds no line where the run was cut ahead of `BATCH`: at the zeroing, the draw or an open, and for row `hit` in the fills ahead of its counted gets, which print none. A stop that fails behind `WORK` leaves both lines beside its cut.
+/// What a run leaves: every open record in order, refusals included, each line that was printed and flushed, and the step that cut the run. `lines` holds `WORK` behind `BATCH` only where every counted request ended as the row asks. It holds `BATCH` alone where the counted loop was cut, by a request, the limit or a failed read step, or where `WORK` could not be printed. It holds no line where the run was cut ahead of `BATCH`: at the zeroing, the draw or an open, and for row `hit` in the fills ahead of its counted gets, which print none. A stop that fails behind `WORK` leaves both lines beside its cut. A run that reads its fills back leaves `READ` as a third line, and only where its zeroing read blank, its fills sent their records alone and every key read back; with no `READ` its `WORK` is no result.
 pub(super) struct Ran {
     pub(super) opens: Vec<OpenRecord>,
     pub(super) lines: Vec<String>,
@@ -166,14 +182,14 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Err(other.behind(stop(rig, tenure)))
     }
 
-    /// Sends `rows`, the requests of row `sent`, through the cell's operations in the timed loop's closed mode at the batch's concurrency. The requests of the batch's own row are the counted ones: the runner prints `BATCH` directly ahead of their loop and, where the loop returns whole, folds their slots into the digest and prints `WORK`. The fills ahead of a row `hit`'s gets are sent the same way and end ahead of `BATCH`. Every row must start and end acknowledged or hit. A request that ended acknowledged or hit and left its place empty cuts the stretch in words that name its cause, `<row>: <operation> of key <key> <cause>`: a hit with no sum of a complete read at its version, a fill in a class the stretch does not hold, or a get of another version than the stretch's first; that cut stands in the place of the loop's own, which reads such an end as an error alone. Behind a loop that returned whole, a stretch with no digest is cut as `<row>: no digest of <count> requests`, with the reason behind it. The slots and the sums stand in `room`, which [`Runner::roomed`] reserved for `rows` ahead of the tenure's open.
+    /// Sends `rows`, the requests of row `sent`, through the cell's operations in the timed loop's closed mode at the batch's concurrency. The requests of the batch's own row are the counted ones: the runner prints `BATCH` directly ahead of their loop and, where the loop returns whole, folds their slots into the digest and prints `WORK`. The fills ahead of a row `hit`'s gets are sent the same way and end ahead of `BATCH`. Every row must start and end acknowledged or hit. A request that ended acknowledged or hit and left its place empty cuts the stretch in words that name its cause, `<row>: <operation> of key <key> <cause>`: a hit with no sum of a complete read at its version, a fill in a class the stretch does not hold, or a get of another version than the stretch's first; that cut stands in the place of the loop's own, which reads such an end as an error alone. Behind a loop that returned whole, a stretch with no digest is cut as `<row>: no digest of <count> requests`, with the reason behind it. The slots and the sums stand in `room`, which [`Runner::roomed`] reserved for `rows` ahead of the tenure's open. Returns the digest.
     fn requested<'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
         tenure: &mut Tenure<'_, 'a, R::Disk>,
         sent: Row,
         (rows, room): (&[timed::Row], Room),
-    ) -> Result<(), Cut> {
+    ) -> Result<u32, Cut> {
         let batch = self.batch;
         let (phase, counted) = (sent.word(), sent == batch.row);
         let (seed, classes) = (batch.pattern.seed, batch.shape.classes.as_slice());
@@ -227,20 +243,52 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 "{phase}: no digest of {count} requests: {why}"
             )));
         };
-        match counted {
-            true => self.said("WORK", &format!("{digest:08x}")),
-            false => Ok(()),
+        if counted {
+            self.said("WORK", &format!("{digest:08x}"))?;
         }
+        Ok(digest)
+    }
+
+    /// For a run that reads its fills back, holds what the thread sent the device since [`seconds::moved_from`] to the fills' records: as many bytes written into the payload as their places hold, none below it and no read.
+    fn sent_alone(&mut self) -> Result<(), Cut> {
+        let Some(places) = &self.places else {
+            return Ok(());
+        };
+        let [payload, below, reads, _] = seconds::moved();
+        let due = places.end - places.start;
+        self.sent = format!("{payload} {below} {reads}");
+        if [payload, below, reads] == [due, 0, 0] {
+            return Ok(());
+        }
+        Err(Cut::new(format!(
+            "fill: {payload} bytes written into the payload, {below} below it and {reads} reads, where the records take {due} bytes"
+        )))
+    }
+
+    /// For a run that reads its fills back, prints `READ` with the digest of its gets and the three counts of its fills, unless a read since the fills ended behind the blanked places: such a get shows nothing of a fill that was left out.
+    fn read_back(&mut self, digest: u32) -> Result<(), Cut> {
+        let Some(places) = &self.places else {
+            return Ok(());
+        };
+        let ([.., furthest], end) = (seconds::moved(), places.end);
+        if furthest > end {
+            return Err(Cut::new(format!(
+                "hit: a read ends at byte {furthest}, behind the blanked places, which end at byte {end}"
+            )));
+        }
+        self.said("READ", &format!("{digest:08x} {}", self.sent))
     }
 
     fn zeroed<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         timely(&mut self.clock, batch.limit_us)?;
         let mut admit = || timely(&mut self.clock, batch.limit_us);
-        match &self.held {
-            Some(held) => zero_held(rig, held, &batch.shape, &mut admit),
-            None => zero(rig, &self.dir, &batch.shape, &mut admit),
-        }
+        let dir = match &self.held {
+            Some(held) => (held.as_path(), true),
+            None => (self.dir.as_path(), false),
+        };
+        let blank = self.places.clone().unwrap_or_default();
+        zero_blanked(rig, dir, &batch.shape, blank, &mut admit)
     }
 
     /// The room of a stretch that sends `rows`: their slots, the flights of the batch's concurrency and the sums of those reads. A reservation that is refused is the cut `memory`.
@@ -248,32 +296,36 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Room::reserved(rows.len(), self.slots.get())
     }
 
-    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit` ends it with a clean stop, which leaves the owner file for the warm open. The rows are made and their room is reserved ahead of the open, so no reservation is made while the tenure stands, and one that is refused cuts the run with no tenure standing. Beside the requests the tenure holds its open, the two lines of a row `fill` with the pass that folds the digest, and its stop.
+    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit`, and row `fill` where it reads its fills back, end it with a clean stop, which leaves the owner file for the warm open. The rows are made and their room is reserved ahead of the open, so no reservation is made while the tenure stands, and one that is refused cuts the run with no tenure standing. Beside the requests the tenure holds its open, the two lines of a row `fill` with the pass that folds the digest, and its stop.
     fn filled<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
         let rows = fills(&batch.pattern, batch.pattern.keys)?;
         let room = self.roomed(&rows)?;
         let mut tenure = self.opened(rig, &storages, Opened::Cold)?;
+        if let Some(places) = &self.places {
+            seconds::moved_from(places.start);
+        }
         let sent = self.requested(rig, &mut tenure, Row::Fill, (&rows, room));
-        match (sent, batch.row) {
+        match (sent.and_then(|_| self.sent_alone()), batch.reopens()) {
             (Err(cut), _) => Err(cut.behind(stop(rig, tenure))),
-            (Ok(()), Row::Fill) => stop(rig, tenure),
-            (Ok(()), Row::Hit) => {
+            (Ok(()), false) => stop(rig, tenure),
+            (Ok(()), true) => {
                 let mut admit = || timely(&mut self.clock, batch.limit_us);
                 clean_stop(rig, tenure, &mut admit).map(drop)
             }
         }
     }
 
-    /// The warm open and the counted hits of the filled keys, ended with the owner's stop. The rows are made and their room is reserved ahead of the open.
+    /// The warm open and the gets of the filled keys, ended with the owner's stop: the counted hits of row `hit`, or the gets that read row `fill`'s fills back. The rows are made and their room is reserved ahead of the open.
     fn hit<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
         let rows = hits(&batch.pattern, batch.pattern.keys, batch.hits)?;
         let room = self.roomed(&rows)?;
         let mut tenure = self.opened(rig, &storages, Opened::Warm)?;
-        match self.requested(rig, &mut tenure, Row::Hit, (&rows, room)) {
+        let read = self.requested(rig, &mut tenure, Row::Hit, (&rows, room));
+        match read.and_then(|digest| self.read_back(digest)) {
             Ok(()) => stop(rig, tenure),
             Err(cut) => Err(cut.behind(stop(rig, tenure))),
         }
@@ -293,27 +345,32 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 }
 
-/// The order of a run. The bench's one draw stands directly behind the zeroing that ran to its end, where the cell's store-backed draw asks to be called, since behind a refusal it may remove the session store. It asks for the sessions of every open of the run: one open for row `fill`, and for row `hit` the cold open and the warm open behind the clean stop, whose session stands above the one the owner file names. A cut the draw returns ends the run ahead of the fills.
+/// The order of a run. The bench's one draw stands directly behind the zeroing that ran to its end, where the cell's store-backed draw asks to be called, since behind a refusal it may remove the session store. It asks for the sessions of every open of the run: one open for row `fill`, and for row `hit` and for a row `fill` that reads its fills back the cold open and the warm open behind the clean stop, whose session stands above the one the owner file names. A cut the draw returns ends the run ahead of the fills. A run that reads its fills back asks the bench for the queue of its blanking at the zeroing's driver alone.
 fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench: &mut B,
     run: &mut Runner<'_, C>,
 ) -> Result<(), Cut> {
     run.dir = bench.admits(&run.dir)?;
     run.held = bench.held();
-    let row = run.batch.row;
-    bench.over(run, Stretch::Zero)?;
-    bench.draw(match row {
-        Row::Fill => 1,
-        Row::Hit => 2,
-    })?;
+    let batch = run.batch;
+    if batch.reads_back() {
+        let start = batch.shape.prefix().map_err(Cut::new)?;
+        let end = batch.taken().and_then(|taken| start.checked_add(taken));
+        run.places = Some(start..end.ok_or_else(|| Cut::new("records"))?);
+    }
+    let queue = (run.places.as_ref()).map(|_| bench.queue(BLANKING));
+    let zeroed = bench.over(run, Stretch::Zero);
+    queue.map(|queue| bench.queue(queue));
+    zeroed?;
+    bench.draw(if batch.reopens() { 2 } else { 1 })?;
     bench.over(run, Stretch::Fill)?;
-    match row {
-        Row::Fill => Ok(()),
-        Row::Hit => bench.over(run, Stretch::Hit),
+    match batch.reopens() {
+        false => Ok(()),
+        true => bench.over(run, Stretch::Hit),
     }
 }
 
-/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the pattern holds 0 keys, which are the batch's fills, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The batch holds its count of fills once, as the pattern's keys, and the check holds that count to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and takes each hit's key below a count of fills of 1 or more.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the pattern holds 0 keys, which are the batch's fills, or where the row counts 0 requests, and `guard` where the run opens warm behind its fills and the shape has no warm guard or its guard cannot be computed. The pattern gives each request its class and the shape that class's lengths. The batch holds its count of fills once, as the pattern's keys, and the check holds that count to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and takes each hit's key below a count of fills of 1 or more.
 fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
     let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
@@ -334,7 +391,7 @@ fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
         return Err(Cut::new("counts"));
     }
     let guarded = || batch.shape.guard().is_ok_and(|guard| guard.is_some());
-    if batch.row == Row::Hit && !guarded() {
+    if batch.reopens() && !guarded() {
         return Err(Cut::new("guard"));
     }
     Ok(slots)
@@ -366,7 +423,9 @@ pub(super) fn sent<'a, B: Bench<'a>>(
         clock: timed::forward(clock),
         out,
         opens: Vec::new(),
-        lines: Vec::with_capacity(2),
+        lines: Vec::with_capacity(3),
+        places: None,
+        sent: String::new(),
     };
     let cut = ordered(bench, &mut runner).err();
     Ran {

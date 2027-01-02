@@ -5,12 +5,14 @@
 use std::cell::Cell;
 
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::{Cut, Shape};
+use super::super::cell::owner::{CHUNK_LEN, Cut, Shape};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::timed;
 use super::sums::Slot;
-use crate::storage::Crc32c;
+use crate::storage::layout::ObjectGeometry;
+use crate::storage::record::RecordConfig;
 use crate::storage::seeded::SplitMix64;
+use crate::storage::{Crc32c, IO_UNIT};
 
 /// The row a run measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,14 +34,19 @@ impl Row {
             .into_iter()
             .find(|row| row.word() == word)
     }
+
+    /// Whether a run of the row opens warm behind its fills: row `hit` for its counted gets, and row `fill` with the word `each` to read its fills back.
+    pub(super) fn reopens(self, hits: Hits) -> bool {
+        self == Self::Hit || hits == Hits::Each
+    }
 }
 
-/// What a run of row `hit` reads, as the hits' variable states it. A batch holds its hits as this one value, so the word `each` stands beside no count: its count is the count of the fills.
+/// What a run reads, as the hits' variable states it. A batch holds its hits as this one value, so the word `each` stands beside no count: its count is the count of the fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hits {
-    /// That many gets, each of a key that `SplitMix64` on the seed draws below the count of fills.
+    /// That many gets, each of a key that `SplitMix64` on the seed draws below the count of fills. Row `fill` sends none of them.
     Drawn(u64),
-    /// One get of each filled key, in key order from 0 up.
+    /// One get of each filled key, in key order from 0 up: the counted gets of row `hit`, and the gets by which row `fill` reads its fills back.
     Each,
 }
 
@@ -80,6 +87,28 @@ impl Batch {
             Row::Fill => self.pattern.keys,
             Row::Hit => self.hits(),
         }
+    }
+
+    /// Whether the run reads back what its counted fills stored: row `fill` with the word `each`.
+    pub(super) fn reads_back(&self) -> bool {
+        self.row == Row::Fill && self.reopens()
+    }
+
+    pub(super) fn reopens(&self) -> bool {
+        self.row.reopens(self.hits)
+    }
+
+    /// The bytes that the records of the batch's fills take on the volume: the units that the record format gives the record of each key's class. `None` where the format lays out no record of a class.
+    pub(super) fn taken(&self) -> Option<u64> {
+        let format = RecordConfig {
+            chunk_len: CHUNK_LEN,
+        };
+        let format = format.validate().ok()?;
+        let units = (0..self.pattern.keys).map(|key| {
+            let class = &self.shape.classes[self.pattern.class(key)];
+            Some(ObjectGeometry::new(class.staged() as u64, &format)?.total_units())
+        });
+        Some(units.sum::<Option<u64>>()? * IO_UNIT as u64)
     }
 }
 

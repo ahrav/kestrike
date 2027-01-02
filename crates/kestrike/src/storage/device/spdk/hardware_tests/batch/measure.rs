@@ -88,6 +88,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.stopped()?;
         self.sessions.draw(opens)
     }
+
+    fn queue(&mut self, commands: u16) -> u16 {
+        std::mem::replace(&mut self.depth, commands)
+    }
 }
 
 thread_local! {
