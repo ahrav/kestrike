@@ -9,10 +9,18 @@
 //! shard's free stack; a bucket that still holds a pending pair stays
 //! linked. A cancel that frees an overflow bucket's last held pair leaves
 //! the bucket linked and empty, and publications into the chain fill its
-//! free pairs as they fill any linked bucket's. Every other pair, bucket
-//! and chain keeps its contents and position. Removal restores the entry
-//! credit only: `V` falls by one and the object's payload, record and slot
-//! charges stay until the return path discharges them.
+//! free pairs as they fill any linked bucket's. A later removal from the
+//! chain that empties no bucket itself unlinks and pushes that one in the
+//! same way. Every other pair, bucket and chain keeps its contents and
+//! position. Removal restores the entry credit only: `V` falls by one and
+//! the object's payload, record and slot charges stay until the return path
+//! discharges them.
+//!
+//! A reader whose scan stands in an overflow bucket when a removal unlinks
+//! it reads the bucket's cleared link and can miss the mapped pairs behind
+//! it. The unlink's stores lie inside the removal's bracket, so that
+//! reader's second sequence load rejects the copy, as the sequence module
+//! argues for every field store.
 //!
 //! In a terminal shard the stores happen without a sequence bracket, behind
 //! a release fence of their own, and a shard whose next commit would exhaust
@@ -696,6 +704,7 @@ impl<P: Platform> Storage<P> {
                             step.at().or_else(|| self.platform.now_ticks())
                         }),
                         tables,
+                        route.bucket(),
                         found,
                         step,
                         joint,
@@ -843,13 +852,14 @@ fn settle<P: Platform>(guard: GateGuard<'_>, ended: &Result<Ended<'_, P>, Ending
 fn clear_member(
     (pool, now): (&Pool, impl FnOnce() -> Option<u64>),
     tables: Tables<'_>,
+    chain: usize,
     found: Option<Found>,
     step: Step<'_>,
     joint: Option<Joint<'_>>,
     budget: &mut WorkBudget,
 ) -> Result<Cleared, Ending> {
     let Some(id) = found.as_ref().map(|f| f.id) else {
-        return clear(tables, found, step, joint, budget, || Ok(()));
+        return clear(tables, chain, found, step, joint, budget, || Ok(()));
     };
     let slot = id.slot_index();
     let mut capture = pool.capture_membership_guard().map_err(Refusal::from)?;
@@ -878,7 +888,7 @@ fn clear_member(
     let recorded = removal.is_some() || pending;
     // From the commit on, a panic under the capture guard interrupts a membership change: after the suffix append the record names a removal whose mapping may still stand, and after the commit the member's step word may still be set. The walk guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. Every path below returns through `returned`.
     let walk = PoisonOnUnwind(&mut capture);
-    let cleared = clear(tables, found, step, joint, budget, || {
+    let cleared = clear(tables, chain, found, step, joint, budget, || {
         let Some(removal) = removal else {
             return Ok(());
         };
@@ -928,44 +938,74 @@ fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> 
     Some(serial)
 }
 
-/// Whether the chain behind emptied overflow bucket `overflow`, from its
-/// link `carried`, may pass to the predecessor. The walk reached `overflow`
-/// after `followed` links and stopped at the found pair, so this is the only
-/// check of the rest: it must end within the `hold.depth - followed` links
-/// the depth bound leaves, each below the overflow count and none naming
-/// `overflow`. The unlink shortens the chain by one link, so a chain one
-/// link past the bound would become one every reader accepts; a chain that
-/// returned to the emptied bucket would link it from the predecessor once it
-/// is on the free stack.
-/// Each bucket read debits one visit from `budget` first.
+/// The overflow bucket that `found`'s removal returns to the free stack: its
+/// predecessor in the chain of base bucket `chain`, its overflow index and
+/// its link. The found pair's own bucket comes first, when that pair is its
+/// last held one; then the first along the chain that a cancel left with no
+/// held pair. A removal returns one bucket, so a second empty one waits for
+/// another removal. `None` when every linked bucket stays held.
+///
+/// The walk reached the found pair after `found.followed` links and stopped
+/// there, so this is the only check of the rest: the chain must end within
+/// the `hold.depth` links of the depth bound, each below the overflow count.
+/// The unlink shortens the chain by one link, so a chain one link past the
+/// bound would become one every reader accepts; a chain that returned to the
+/// unlinked bucket, which has no end, would link it from the predecessor
+/// once it is on the free stack.
+///
+/// Each bucket behind the found pair's debits one visit from `budget` before
+/// it is read, and the walk paid for the others. A removal therefore pays
+/// for at most the `1 + D` buckets of a whole chain, and one from a chain
+/// with no link pays nothing here.
+///
+/// # Errors
+///
+/// `Corrupt` on a link out of range or a chain past the depth bound, whether
+/// or not a bucket is empty; `BudgetExhausted` when a visit cannot be paid.
 #[inline(always)]
-fn carried_chain_holds(
+fn emptied(
     shard: &ShardImage,
     hold: &Hold<'_>,
-    (overflow, followed): (usize, usize),
-    carried: usize,
+    chain: usize,
+    found: &Found,
     budget: &mut WorkBudget,
-) -> Result<bool, Refusal> {
-    let mut link = carried;
-    for _ in 0..hold.depth.saturating_sub(followed) {
-        match OverflowLink::decode(link) {
-            None => return Ok(true),
-            Some(next) if next < shard.geometry.overflow && next != overflow => {
-                budget.debit(WorkKind::Visit)?;
-                match hold.buckets.get(shard.geometry.base + next) {
-                    Some(record) => link = record.next(),
-                    None => return Ok(false),
-                }
-            }
-            Some(_) => return Ok(false),
+) -> Result<Option<(usize, usize, usize)>, Refusal> {
+    let mut recycle = match found.place {
+        Place {
+            bucket,
+            pair,
+            control: word,
+            prev: Some(prev),
+        } if held_pairs(control_without(word, pair)) == 0 => {
+            let overflow = bucket - shard.geometry.base;
+            Some((prev, overflow, hold.buckets[bucket].next()))
         }
+        _ => None,
+    };
+    let mut prev = chain;
+    let mut followed = 0;
+    while let Some(overflow) = OverflowLink::decode(hold.buckets[prev].next()) {
+        if overflow >= shard.geometry.overflow || followed >= hold.depth {
+            return Err(Refusal::Corrupt);
+        }
+        if followed >= found.followed {
+            budget.debit(WorkKind::Visit)?;
+        }
+        let bucket = shard.geometry.base + overflow;
+        let record = hold.buckets.get(bucket).ok_or(Refusal::Corrupt)?;
+        if recycle.is_none() && held_pairs(record.control()) == 0 {
+            recycle = Some((prev, overflow, record.next()));
+        }
+        prev = bucket;
+        followed += 1;
     }
-    Ok(OverflowLink::decode(link).is_none())
+    Ok(recycle)
 }
 
 /// The commit of one ended mapping, or of an empty step: clears the found
-/// pair, unlinks and recycles its overflow bucket when it emptied, lowers
-/// `V`, revokes the attempt `joint` names, and moves the sequence. In a
+/// pair, unlinks and recycles the overflow bucket that [`emptied`] names in
+/// the chain of base bucket `chain`, lowers `V`, revokes the attempt `joint`
+/// names, and moves the sequence. In a
 /// terminal shard the stores happen without a bracket. Without a found pair
 /// and with `Step::OnlyIfFound` nothing changes; `Step::Required` never
 /// arrives without one. Every check precedes the bracket except two late
@@ -987,6 +1027,7 @@ fn carried_chain_holds(
 #[inline(always)]
 fn clear(
     tables: Tables<'_>,
+    chain: usize,
     found: Option<Found>,
     step: Step<'_>,
     joint: Option<Joint<'_>>,
@@ -1005,37 +1046,16 @@ fn clear(
         Err(Unstable::Terminal) => None,
         Ok(stable) => Some(stable),
     };
-    // What the found pair's removal does to its bucket and the counters,
+    // What the found pair's removal does to its chain and the counters,
     // decided and checked before the sequence moves.
     let top = control.free_top.load(Ordering::Relaxed);
     let (after, recycle) = match found {
         Some(found) => {
             let after = visible.checked_sub(1).ok_or(Refusal::Corrupt)?;
-            let recycle = match found.place {
-                Place {
-                    bucket,
-                    pair,
-                    control: word,
-                    prev: Some(prev),
-                } if held_pairs(control_without(word, pair)) == 0 => {
-                    // The chain the predecessor takes over was not followed
-                    // by the walk, so it is checked here.
-                    let overflow = bucket - shard.geometry.base;
-                    let carried = hold.buckets[bucket].next();
-                    if !carried_chain_holds(
-                        shard,
-                        &hold,
-                        (overflow, found.followed),
-                        carried,
-                        budget,
-                    )? || top >= hold.stack.len()
-                    {
-                        return Err(Refusal::Corrupt.into());
-                    }
-                    Some((prev, overflow, carried))
-                }
-                _ => None,
-            };
+            let recycle = emptied(shard, &hold, chain, &found, budget)?;
+            if recycle.is_some() && top >= hold.stack.len() {
+                return Err(Refusal::Corrupt.into());
+            }
             (after, recycle)
         }
         None => (visible, None),
@@ -1123,6 +1143,7 @@ fn clear(
         if let Some((prev, overflow, carried)) = recycle {
             // The emptied overflow bucket: the predecessor takes its link, it
             // forgets its own, and it returns to the stack.
+            let record = &hold.buckets[shard.geometry.base + overflow];
             hold.buckets[prev].link(OverflowLink::from_raw(carried));
             record.link(OverflowLink::NONE);
             hold.stack[top] = overflow;

@@ -27,7 +27,8 @@
 //! record refunds whatever place word remains. A refunded pair in an
 //! overflow bucket can leave that bucket linked and empty; it stays one of
 //! the chain's at most `D` links and stays available as a free pair for the
-//! chain's later inserts.
+//! chain's later inserts until a removal from the chain returns it to the
+//! stack.
 
 use std::sync::atomic::Ordering;
 

@@ -1034,8 +1034,9 @@ fn an_invalidation_at_terminal_minus_four_commits_and_leaves_the_shard_serving()
 
 /// A malformed table refuses removal `Corrupt` and poisons the gate: a
 /// reserved control bit found by the walk, a found pair with `V` already
-/// zero, and an emptied bucket whose stack top is past the stack or whose
-/// outgoing link is out of range or names the bucket itself.
+/// zero, an emptied bucket whose stack top is past the stack or whose
+/// outgoing link is out of range or names the bucket itself, and a link out
+/// of range behind the found pair's own bucket.
 #[test]
 fn malformed_tables_refuse_removal_and_poison_the_gate() {
     let plant =
@@ -1154,6 +1155,19 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
         |storage, ids| {
             storage
                 .remove(&key(15), ids[14], TRIES, &mut budget())
+                .unwrap_err()
+        },
+    );
+    // The same link, found behind a pair of the base bucket that links there.
+    plant(
+        &|storage, _| {
+            let shard = &storage.index.as_ref().unwrap().geometry.shards()[0];
+            let tail = bucket(storage, shard.base);
+            tail.corrupt(tail.control(), overflow_link(storage));
+        },
+        |storage, ids| {
+            storage
+                .remove(&key(1), ids[0], TRIES, &mut budget())
                 .unwrap_err()
         },
     );
