@@ -1065,3 +1065,33 @@ fn a_turn_under_a_false_word_leaves_the_three_counts_in_its_report_and_in_the_dr
         "the turn read behind, the three counts in the hosted snapshot and the three in the driver's whole snapshot"
     );
 }
+
+/// A PUT'S WAIT FOR A SOURCE SLOT REACHES THE SNAPSHOT THROUGH THE POLLING THREAD'S TURN, over the simulated link with an owner that answers. The arena holds one `ReadResponse` buffer, so the one client has one source slot, and a put of three fragments is published through it: the step that copies a fragment into the slot offers the engine the next fragment in the same call, and the engine refuses that one for want of a slot. The driver counts the put once, its word reads true, and the turn hands its report the three. Ahead of the put the snapshot holds the waits at zero, and behind the put's completion it holds one.
+///
+/// The case rejects a polling turn that hands its report the wait as zero, and one that hands its report none of the three: each reads zero behind the put.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_s_wait_for_a_source_slot_reaches_the_snapshot_through_the_polling_thread_s_turn() {
+    let gate: Arc<Gate> = Arc::default();
+    let mut config = link_config();
+    use crate::storage::{PoolKind, PoolSpec};
+    let response = |pool: &&mut PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = config.dataplane.pools.iter_mut().find(response);
+    pool.expect("a read-response pool").count = 1;
+    let runtime = super::link_up_over(config, None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let before = handle.counters().put_source_waits;
+    let object = vec![0xB7; 3 * FRAGMENT_LEN as usize];
+    let published = put(&handle, [0x51; 32], 1, &object, 0);
+    assert_eq!(published.outcome(), Outcome::Published);
+    drop(published);
+    assert_eq!(
+        (before, handle.counters().put_source_waits),
+        (Some(0), Some(1)),
+        "the puts' waits for a source slot ahead of a put of three fragments through one source slot, and behind it"
+    );
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}

@@ -227,10 +227,28 @@ struct TurnedDown {
 }
 
 /// The four counts of [`TurnedDown`] as the driver of `scene` gives them: the gets as its counters hold them, and the puts, the invalidates and the waits through [`Driver::turned_down`], the accessor that the hosted runtime's polling turn reads behind a true word. A case holds what this returns against the counts its own script works out, so an accessor that loses a count on the way to the polling turn fails each case that counted one.
+///
+/// THE TWO READS AGREE: the three that the accessor gives are held equal to the three of the driver's whole snapshot, [`Driver::counters`], and the gets of that snapshot to those of [`Driver::common`], at each call. So a whole snapshot that loses or changes a count which the accessor holds fails the case that read it here, whatever that case expects.
 fn turned_down(scene: &Scene<'_, '_>) -> TurnedDown {
     let (puts, invalidates, source_waits) = scene.driver.turned_down();
+    let whole = scene.driver.counters();
+    assert_eq!(
+        (
+            whole.put_refusals,
+            whole.invalidate_refusals,
+            whole.put_source_waits,
+            whole.refusals
+        ),
+        (
+            puts,
+            invalidates,
+            source_waits,
+            scene.driver.common().refusals
+        ),
+        "the driver's whole snapshot beside the read of the polling turn: the puts, the invalidates, the waits and the gets"
+    );
     TurnedDown {
-        gets: scene.driver.counters().refusals,
+        gets: whole.refusals,
         puts,
         invalidates,
         source_waits,
