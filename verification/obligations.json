@@ -7322,14 +7322,17 @@
     },
     {
       "id": "binder-unlink-only-after-restores-model",
-      "property": "binder-release-record-disposition; UnlinkOnlyAfterRestores",
+      "property": "binder-release-record-disposition; UnlinkOnlyAfterRestores; ReleaseWritesNothingWhereADeviceLeft",
       "transition": "the release of a record in the binder model, for two binders over an NVMe controller and an ENI, one step at a time: each group guard, the four driver writes that restore each device, the four network commands and the record's removal, a kill of either binder between any two steps, a reboot of the host, a function that leaves its address inside a boot, the release that passes it, and the clear of an earlier record",
       "invariant": "in every reachable state of the instance of two binders and two addresses, a controller's and an ENI's, at each of which one of two devices stands, with each binder consulting the other's record and holding its device locks from before the consultation to its return: a release of a record of this boot is at its record's removal only with the device that stands at each address its raw record names on its kernel driver with the override as found and, when the record names the ENI's address, the four network values restored: the device the release restored, or the device that stands in the place of a function that left, which the release passes with no write; the clear of an earlier record restores nothing and is no state the property reads; the search is exhaustive at 2,292,013 distinct states and depth 61; two witnesses reach the state the property reads: a release at its record's removal holding both group guards, and a release of a record of both devices at its record's removal holding no guard; a release whose bind write leaves the device driverless, a release whose last driver write leaves the override, and a release that goes from its last driver write to its record's removal, each violate UnlinkOnlyAfterRestores; the check holds for the model alone, and the Rust tests of binder-release-record-disposition check the binder; a kill is a SIGKILL with the kernel up, so completed record, sysfs and network writes stay and every lock and guard closes; a reboot keeps each completed record write and removal and puts every device on its kernel driver; a function that leaves its address takes its driver state with it, a premise the model takes from the kernel's removal of the function, which no run shows; a function leaves only while no call names its address, and once under one record of this boot; power loss, a third owner, a second ENI, a third device at one address, a device that stands at another address behind a reboot, a record of an older format or of another instance and the fixture kernel's handling of each write are outside the model",
       "job": "quint",
       "tests": [
         "binder-unlink-only-after-restores",
         "binder-reach-guarded-unlink",
-        "binder-reach-unlink-with-nothing-to-unbind"
+        "binder-reach-unlink-with-nothing-to-unbind",
+        "binder-release-writes-nothing-where-a-device-left",
+        "binder-reach-unlink-past-a-left-device",
+        "binder-reach-unlink-with-both-functions-gone"
       ],
       "controls": [
         {
@@ -7343,9 +7346,17 @@
         {
           "test": "binder-mutant-release-skips-rebind",
           "violation": "violation UnlinkOnlyAfterRestores"
+        },
+        {
+          "test": "binder-mutant-release-walks-where-a-device-left",
+          "violation": "violation ReleaseWritesNothingWhereADeviceLeft"
+        },
+        {
+          "test": "binder-mutant-release-runs-network-where-the-eni-left",
+          "violation": "violation ReleaseWritesNothingWhereADeviceLeft"
         }
       ],
-      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; crates/kestrike-tools/src/quint_check/binder.rs defines the property and the two witnesses in the instance text of their cases and holds the three text replacements of the model's copy; quint/README.md states the finite instance and the failure model"
+      "reference": "quint/binder.qnt at the constants crates/kestrike-tools/src/quint_check/binder.rs states; crates/kestrike-tools/src/quint_check/binder.rs defines the two properties and the four witnesses in the instance texts of their cases and holds the five text replacements of the model's copy; quint/README.md states the finite instance and the failure model"
     },
     {
       "id": "binding-end-model",

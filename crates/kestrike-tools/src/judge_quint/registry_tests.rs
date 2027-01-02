@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 438] = [
+static CITED: [(&str, &str, &str); 440] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2650,6 +2650,16 @@ static CITED: [(&str, &str, &str); 438] = [
         "binder-two-owner-record-authority-model",
         "binder-mutant-release-passes-standing-device",
         "violation RecordBeforeDriverExit",
+    ),
+    (
+        "binder-unlink-only-after-restores-model",
+        "binder-mutant-release-walks-where-a-device-left",
+        "violation ReleaseWritesNothingWhereADeviceLeft",
+    ),
+    (
+        "binder-unlink-only-after-restores-model",
+        "binder-mutant-release-runs-network-where-the-eni-left",
+        "violation ReleaseWritesNothingWhereADeviceLeft",
     ),
     (
         "loss-unfenced-generation-model",

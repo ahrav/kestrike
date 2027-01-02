@@ -38,7 +38,11 @@ fn each_invariant_stated_beside_the_model_has_a_mutant_that_must_violate_it() {
         .collect();
     assert_eq!(
         held.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-        ["RollbackOnlyMoved", "UnlinkOnlyAfterRestores"]
+        [
+            "RollbackOnlyMoved",
+            "UnlinkOnlyAfterRestores",
+            "ReleaseWritesNothingWhereADeviceLeft"
+        ]
     );
     for (invariant, extra) in held {
         let broken = stated.iter().filter(|f| {
@@ -207,7 +211,7 @@ fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_mode
         edited += usize::from(!f.mutations.is_empty());
         argv(&case, (f.command == Command::Tlc).then_some(7));
     }
-    assert_eq!(edited, 15);
+    assert_eq!(edited, 17);
 }
 
 #[test]

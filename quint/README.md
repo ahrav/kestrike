@@ -7996,7 +7996,7 @@ unrestored, and the property holds behind it on the premise below: the
 function that left took its driver state with it, and the device that
 stands at the address is on its kernel driver.
 
-[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 81 cases. `binder-safety` checks
+[The binder family](../crates/kestrike-tools/src/quint_check/binder.rs) declares 86 cases. `binder-safety` checks
 `safety`, the conjunction of the five properties, under the free
 scheduler: every action of either binder and of the host over every input,
 with no bound on the number of steps. The search is exhaustive for this
@@ -8045,6 +8045,25 @@ values restored. Two witnesses show that state is reached:
 devices that took no guard, as after a killed release or a bind killed before
 its first driver write.
 
+`binder-release-writes-nothing-where-a-device-left` checks
+`ReleaseWritesNothingWhereADeviceLeft` over the same instance under the free
+scheduler: a release of a record of this boot writes nothing at an address
+whose function left. No driver write and no override write of the release
+names such an address, and the release is not at its network commands where
+the function left the ENI's address. `UnlinkOnlyAfterRestores` reads the
+state at the record's removal, where the device that stands in the place of
+a function that left is on its kernel driver with its override and its
+network as found, so it does not tell a release that passed the address from
+one that wrote those values there; this property reads the release's writes.
+A function leaves no address that a call names, so none leaves behind a
+release's own write at its address. Two witnesses show that such releases
+are reached: `binder-reach-unlink-past-a-left-device`, a release at its
+record's removal that passed the address of a function that left and wrote
+the device at the other address, and
+`binder-reach-unlink-with-both-functions-gone`, a release at its record's
+removal with the function gone from each of the two addresses its record
+names.
+
 | Mutant | Breaks |
 |---|---|
 | `lock-gap` | `OneLiveRecordPerVfioDevice`: with `LOCK_GAP` set, both binders consult before either writes its record, and both records name the controller when it reaches `vfio-pci`. |
@@ -8064,6 +8083,8 @@ its first driver write.
 | `bind-over-keeps-earlier-mark` | `RecordBeforeDriverExit`: a bind over an earlier record whose record write keeps the earlier mark takes its device off the kernel driver under a record of an earlier boot. |
 | `rollback-removes-earlier-record` | `RollbackKeepsEarlierRecord`: a rollback that removes its record whatever the bind ran over returns with the earlier record gone. |
 | `release-passes-standing-device` | `RecordBeforeDriverExit`: a release that passes every recorded device removes its record with a device that stands at its address off its kernel driver. |
+| `release-walks-where-a-device-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release that walks to every address its record names writes the override as found over the device that stands in the place of a function that left. |
+| `release-runs-network-where-the-eni-left` | `ReleaseWritesNothingWhereADeviceLeft`: a release whose network commands follow the names of its raw record runs them over the device that stands in the place of the ENI's function that left. |
 
 `crates/kestrike/src/bind/replay_fixtures` holds two traces, each with its
 recipe and the model's SHA-256: `campaign`, and `lock_gap_prefix`, the seven

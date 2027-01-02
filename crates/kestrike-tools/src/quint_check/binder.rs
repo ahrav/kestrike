@@ -258,6 +258,27 @@ const UNLINK: &str = concat!(
     "    not(st.pc.nth(a) == 35 and st.releasedNames.nth(a) == Set(0, 1) and st.guards == [-1, -1]))\n",
 );
 
+/// The property of a release at an address whose function left, and its two witnesses. The text stands apart
+/// from [`UNLINK`], whose cases hold their texts as recorded.
+const LEFT: &str = concat!(
+    "  /// A release of a record of this boot writes nothing at an address whose function left. `releaseWrites` holds\n",
+    "  /// each driver and override write of a release, so no pair of the binder there names such an address, and the\n",
+    "  /// binder is not at its network commands where the function left the ENI's address. A function leaves no\n",
+    "  /// address that a call names, so none leaves behind a release's own write at its address.\n",
+    "  val ReleaseWritesNothingWhereADeviceLeft = ACTORS.forall(a => not(st.earlier.nth(a)) implies and {\n",
+    "    DEVICES.forall(d => left(a, d) implies not(st.releaseWrites.contains((a, d)))),\n",
+    "    left(a, 1) implies st.pc.nth(a) != 34,\n",
+    "  })\n",
+    "  /// Witness: a release reaches its record's removal having passed the address of a function that left and\n",
+    "  /// written the device at the other address.\n",
+    "  val neverUnlinksPastALeftDevice = ACTORS.forall(a => DEVICES.forall(d =>\n",
+    "    not(st.pc.nth(a) == 35 and left(a, d) and st.releaseWrites.contains((a, 1 - d)))))\n",
+    "  /// Witness: a release of a record of this boot reaches its record's removal with the function gone from each\n",
+    "  /// of the two addresses: a function left once at each address that the record names.\n",
+    "  val neverUnlinksWithBothFunctionsGone = ACTORS.forall(a =>\n",
+    "    not(st.pc.nth(a) == 35 and not(st.earlier.nth(a)) and left(a, 0) and left(a, 1)))\n",
+);
+
 const CONTROLLER: u32 = 0;
 const ENI: u32 = 1;
 
@@ -392,6 +413,53 @@ const STATED: [Stated; 14] = [
         &[(
             "29 + 4 * d), driver: st.driver.replaceAt(d, 0), releaseWrites",
             "29 + 4 * d), releaseWrites",
+        )],
+    ),
+];
+
+/// The cases of [`LEFT`], in the form of [`STATED`]: the property, its two witnesses and two mutants. One release
+/// walks to each address its record names, and the other runs its network commands by the names of its raw
+/// record; each writes, at an address whose function left, what stands there.
+const LEFT_STATED: [Stated; 5] = [
+    (
+        "release-writes-nothing-where-a-device-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Ok,
+        LEFT,
+        &[],
+    ),
+    (
+        "reach-unlink-past-a-left-device",
+        "neverUnlinksPastALeftDevice",
+        Expected::Violation,
+        LEFT,
+        &[],
+    ),
+    (
+        "reach-unlink-with-both-functions-gone",
+        "neverUnlinksWithBothFunctionsGone",
+        Expected::Violation,
+        LEFT,
+        &[],
+    ),
+    (
+        "mutant-release-walks-where-a-device-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        LEFT,
+        &[(
+            "val stood = read.requests.nth(a).filter(d => st.earlier.nth(a) or not(left(a, d)))",
+            "val stood = read.requests.nth(a)",
+        )],
+    ),
+    (
+        "mutant-release-runs-network-where-the-eni-left",
+        "ReleaseWritesNothingWhereADeviceLeft",
+        Expected::Violation,
+        LEFT,
+        &[(
+            "else if (st.requests.nth(a).contains(1)) 34 else 35",
+            "else if (st.releasedNames.nth(a).contains(1)) 34 else 35",
         )],
     ),
 ];
@@ -646,11 +714,12 @@ fn cases() -> Result<Vec<Case>, Refusal> {
         f
     };
     fields.extend(BROKEN.map(broken));
-    for (name, invariant, expected, extra, mutations) in STATED {
+    let stated = |(name, invariant, expected, extra, mutations): Stated| {
         let mut f = checked(name.into(), invariant, expected, extra);
         edits(&mut f, mutations);
-        fields.push(f);
-    }
+        f
+    };
+    fields.extend(STATED.map(stated));
     fields.extend(BOOT_ACTIONS.iter().map(|a| unreached("last.act", a)));
     fields.extend(BOOT_OUTCOMES.iter().map(|o| unreached("st.outcome", o)));
     fields.extend(BOOT_BROKEN.map(broken));
@@ -661,6 +730,7 @@ fn cases() -> Result<Vec<Case>, Refusal> {
         let reach = format!("reach-{name}");
         fields.push(checked(reach, invariant, Expected::Violation, &extra));
     }
+    fields.extend(LEFT_STATED.map(stated));
     let mut cases = vec![forms::typecheck("binder")?, forms::safety("binder")?];
     for f in fields {
         cases.push(Case::try_from(f)?);
