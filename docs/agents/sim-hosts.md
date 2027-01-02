@@ -203,7 +203,8 @@ directory.
 
 3. Install the native SPDK, which the worker of each archive links:
    `campaign sim archive` builds it, while `sim-host` and `campaign` build
-   without it, so its absence shows first as a refused head. Build it as
+   without it, so its absence shows first as a failed `archive` step and, at
+   the third, as a refused head. Build it as
    `sim` from a second checkout, clean and in a directory of its own, at the
    commit that `verified` names:
    `crates/spdk-sys/native/install.sh build PREFIX`, as the
@@ -436,7 +437,12 @@ writes no `target/release/campaign`, a `campaign sim archive` that exits
 with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
-binary past 4 GiB publish nothing. The publisher skips that head on
+binary past 4 GiB publish nothing. A full disk, a failed download and a
+compiler that the kernel ended give the two build steps the same exits as a
+head that does not build. So the publisher counts such an exit of either step
+for the head: the first two end their pass as `failed`, with the reason, and
+the next pass tries the head again. The third, and each other cause at once,
+ends its pass as `refused`, and the publisher skips that head on
 later passes, for as long as the same process goes on seeing it. Of a build
 step that failed, the `reason` holds the first
 three lines in which Cargo or a build script names an error or its cause,

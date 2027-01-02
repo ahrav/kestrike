@@ -2,7 +2,8 @@
 //! once and stores it. A head's objects are written create-once in the
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
-//! is refused for its content is skipped while `origin/verified` names it.
+//! is refused is skipped while `origin/verified` names it. Its content
+//! refuses it at once, and a build step that fails at the third failure.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,10 @@ use crate::{file, host, signal};
 const GIT_WAIT: Duration = Duration::from_secs(600);
 const BUILD_WAIT: Duration = Duration::from_secs(4 * 3600);
 const OUTPUT: u64 = 16 << 20;
+/// The failures of a head's two build steps at which it is refused. A
+/// compiler that the kernel ended, a full disk and a failed download end a
+/// step with the same exit as a head that does not build.
+const BUILD_FAILURES: u32 = 3;
 const HOST_FAULT: i32 = 4;
 const INTERRUPTED: i32 = 5;
 
@@ -234,7 +239,7 @@ pub fn publish(options: &Publish) -> u8 {
         }
     };
     let bucket = Bucket::new(&options.bucket);
-    let mut skipped = None;
+    let mut tried = Tried::default();
     while !signal::stopping() {
         let progress = Progress::new();
         let running = |step: &'static str, head: Option<&str>| {
@@ -248,10 +253,10 @@ pub fn publish(options: &Publish) -> u8 {
         let ended = accompanied(
             &progress,
             || beat(options.interval, &progress, running),
-            || once(&paths, &bucket, &mut skipped, &progress),
+            || once(&paths, &bucket, &mut tried, &progress),
         );
         let head = progress.head();
-        let kept = || skipped.as_ref().map(|(_, reason)| reason.clone());
+        let kept = || tried.refused.clone();
         let (outcome, reason) = match ended {
             Ok((outcome, report)) => {
                 // The publisher records the pass's `outcome` even when writing `report` to stdout fails.
@@ -283,6 +288,16 @@ pub fn publish(options: &Publish) -> u8 {
         signal::wait(options.interval);
     }
     0
+}
+
+/// What this process remembers of the head that it saw last.
+#[derive(Default)]
+struct Tried {
+    head: String,
+    /// The failures of its two build steps.
+    failures: u32,
+    /// Why it publishes nothing, once it is refused.
+    refused: Option<String>,
 }
 
 enum Failure {
@@ -497,7 +512,7 @@ fn clean_record(record: &[u8], head: &str) -> Result<(), String> {
 fn once(
     paths: &Paths,
     bucket: &Bucket,
-    skipped: &mut Option<(String, String)>,
+    tried: &mut Tried,
     progress: &Progress,
 ) -> Result<(Outcome, Value), Failure> {
     let checkout = &paths.checkout;
@@ -533,9 +548,12 @@ fn once(
         return Err(format!("origin/verified names {head:?}, which is no commit id").into());
     }
     progress.update(|pass| pass.head = Some(head.clone()));
-    // A refused head is skipped only while `origin/verified` still names it.
-    if skipped.as_ref().is_some_and(|(named, _)| *named != head) {
-        *skipped = None;
+    // A head's failures and its refusal count only while `origin/verified` still names it.
+    if tried.head != head {
+        *tried = Tried {
+            head: head.clone(),
+            ..Tried::default()
+        };
     }
     let commit_key = format!("commits/{head}.json");
     match read_record(bucket, &commit_key, &scratch) {
@@ -548,18 +566,25 @@ fn once(
         Err(Error::Missing) => {}
         Err(error) => return Err(format!("{commit_key}: {error}").into()),
     }
-    if skipped.is_some() {
+    if tried.refused.is_some() {
         return Ok((Outcome::Skipped, json!({"head": head, "skipped": true})));
     }
-    let refused = |skipped: &mut Option<(String, String)>, reason: String| {
+    let refused = |tried: &mut Tried, reason: String| {
         let error = format!("{head} publishes nothing: {reason}");
-        *skipped = Some((head.clone(), reason));
+        tried.refused = Some(reason);
         Err(Failure::Refused(error))
+    };
+    let failed = |tried: &mut Tried, reason: String| {
+        tried.failures += 1;
+        if tried.failures < BUILD_FAILURES {
+            return Err(Failure::Retry(reason));
+        }
+        refused(tried, reason)
     };
     let dirty = git(checkout, &["status", "--porcelain"])?;
     if !dirty.trim().is_empty() {
         return refused(
-            skipped,
+            tried,
             format!(
                 "the checkout is dirty: {}",
                 dirty.lines().next().unwrap_or("")
@@ -585,14 +610,14 @@ fn once(
     );
     match built {
         Ok(_) => {}
-        Err(Failure::Refused(reason)) => return refused(skipped, reason),
+        Err(Failure::Refused(reason)) => return failed(tried, reason),
         Err(retry) => return Err(retry),
     }
     match file::exists(&program) {
         Ok(true) => {}
         Ok(false) => {
             let reason = format!("cargo build wrote no {}", program.display());
-            return refused(skipped, reason);
+            return refused(tried, reason);
         }
         Err(error) => return Err(format!("{}: {error}", program.display()).into()),
     }
@@ -607,14 +632,14 @@ fn once(
     );
     match archived {
         Ok(_) => {}
-        Err(Failure::Refused(reason)) => return refused(skipped, reason),
+        Err(Failure::Refused(reason)) => return failed(tried, reason),
         Err(retry) => return Err(retry),
     }
     let record = file::read(&archive.join("build"), 1 << 20)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "the archive holds no build record".to_owned())?;
     if let Err(reason) = clean_record(&record, &head) {
-        return refused(skipped, reason);
+        return refused(tried, reason);
     }
     let build = file::sha256(&record);
     let tarball = work.join("archive.tar");
@@ -627,7 +652,7 @@ fn once(
             Ok(true) => {}
             Ok(false) => {
                 let reason = format!("{} is longer than {bound} bytes", path.display());
-                return refused(skipped, reason);
+                return refused(tried, reason);
             }
             Err(error) => return Err(error.into()),
         }

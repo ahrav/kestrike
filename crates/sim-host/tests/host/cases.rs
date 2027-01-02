@@ -290,6 +290,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head,
     ),
     (
+        "a_build_that_fails_twice_is_tried_again_for_the_same_head_and_the_third_failure_refuses_it",
+        a_build_that_fails_twice_is_tried_again_for_the_same_head_and_the_third_failure_refuses_it,
+    ),
+    (
         "an_unbuilt_binary_or_an_unclean_archive_publishes_nothing",
         an_unbuilt_binary_or_an_unclean_archive_publishes_nothing,
     ),
@@ -4183,7 +4187,7 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
         "R  a.rs -> reader@mirror.example:harmless-mark\n",
     )
     .expect("a dirty checkout");
-    case.script("cargo.codes", "1 0");
+    case.script("cargo.codes", "1 1 1 0");
     let release = case.dir.join("checkout/target/release");
     fs::create_dir_all(&release).expect("an earlier build");
     std::os::unix::fs::symlink(
@@ -4217,15 +4221,14 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
         "a skipped head is not tried again"
     );
     fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
-    case.wait_for("the failed build", |case| !calls(case, "cargo").is_empty());
     case.wait_for("two passes that skip the head whose build failed", |case| {
         skips_of(case, &heads[1]) >= 2
     });
     assert!(case.object("current.json").is_none());
     assert_eq!(
         calls(&case, "cargo").len(),
-        1,
-        "a failed build is not tried again"
+        3,
+        "a build that failed three times is not tried again"
     );
     assert!(
         case.events("campaign", "archive").is_empty(),
@@ -4306,6 +4309,60 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
             "head": heads[0], "outcome": "refused", "reason": dirty, "stale": false,
             "written": ended[0]["written"],
         }}])
+    );
+}
+
+/// A failure of a head's build can be the host's own. The first two failures of its two build steps are each
+/// tried again for the same head, and the head is published where the third pass builds it. The next head
+/// begins its count anew and is refused at its third failure, whichever of the two steps gives it.
+fn a_build_that_fails_twice_is_tried_again_for_the_same_head_and_the_third_failure_refuses_it() {
+    let case = Case::new("publish-again");
+    let heads = ["8".repeat(40), "9".repeat(40)];
+    case.script("cargo.codes", "101 0 0 101 0 101 0");
+    case.script("archive.codes", "3 0 3 0");
+    let outcomes = |case: &Case, head: &str| -> Vec<String> {
+        publisher_records(case)
+            .into_iter()
+            .map(|(_, record)| record)
+            .filter(|record| record["head"] == head && record["outcome"] != "running")
+            .map(|record| record["outcome"].as_str().expect("an outcome").to_owned())
+            .take(4)
+            .collect()
+    };
+    fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
+    let publisher = publish(&case);
+    case.wait_for("four passes over the first head", |case| {
+        outcomes(case, &heads[0]).len() == 4
+    });
+    assert_eq!(
+        outcomes(&case, &heads[0]),
+        ["failed", "failed", "published", "current"]
+    );
+    assert!(published(&case, &heads[0]));
+    fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
+    case.wait_for("four passes over the next head", |case| {
+        outcomes(case, &heads[1]).len() == 4
+    });
+    stop(publisher);
+    assert_eq!(
+        outcomes(&case, &heads[1]),
+        ["failed", "failed", "refused", "skipped"]
+    );
+    assert_eq!(calls(&case, "cargo").len(), 6, "three builds of each head");
+    let failed: Vec<Value> = publisher_records(&case)
+        .into_iter()
+        .map(|(_, record)| record["reason"].clone())
+        .filter(|reason| {
+            reason
+                .as_str()
+                .is_some_and(|reason| reason.contains(" exited "))
+        })
+        .collect();
+    assert!(
+        failed[0].as_str().is_some_and(
+            |reason| reason.starts_with("cargo build ") && reason.contains("exited 101")
+        ),
+        "the first failure's record gives its reason: {failed:#?}"
     );
 }
 
@@ -4399,8 +4456,8 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
                   metadata\n";
     fs::write(case.dir.join("cargo.stderr"), fetch).expect("what the build says");
     fs::write(case.dir.join("archive.stderr"), script).expect("what the archive says");
-    case.script("cargo.codes", "101 0");
-    case.script("archive.codes", "3");
+    case.script("cargo.codes", "101 101 101 0 0 0");
+    case.script("archive.codes", "3 3 3");
     let publisher = publish(&case);
     let causes = [
         "the download of https://crates.example/... was reset by the peer",
