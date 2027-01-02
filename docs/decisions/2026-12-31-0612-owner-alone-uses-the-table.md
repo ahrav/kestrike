@@ -56,37 +56,52 @@ emptying clears a directory that an earlier build or the soak wrote.
 The least time of a store call that the key `store_call_us` states, which
 held the file store to a table's pace, is given to the session's client
 as it is to the ranges' store, so a file that states it keeps what it
-states. The session admits a mapping of a single reach where the build's
-device acceptance serves its kind, as the file store's client did.
+states. The session turns away a mapping of every reach but `Shared`,
+ahead of its log and of the store, and asks no device acceptance: an
+owner over the table fences by reservations. The owner program's one
+open of the table takes the mapping that its word read beside the
+configuration and looks at the mapping's reach first (`opened` in
+`table.rs` of the owner program), so a mapping of a single reach sends
+the table no request, and no word opens the table without handing in its
+mapping.
 
 `retire` and `abandon` open the table and no other store. Neither word
 reaches the file store of several owners, and a word that retires or
 abandons a range's volume there is not part of this change.
 
-This narrows four entries of [Decisions](../DECISIONS.md) and replaces
-none.
+This narrows two entries of [Decisions](../DECISIONS.md) and replaces
+none, and the session keeps the words of two further entries, which
+stand as they are.
 
 - The entry of 2026-12-26 that opens "The device table accepts the kind
   `nvme` in every build, and no shipped build serves it" says that
   `soak::policy::admitted` refuses a mapping whose reach is not `Shared`
   "in the bound soak and in the lab owner's store client (`lab_client`)".
-  The lab owner has no such client. Its store session refuses a mapping
-  of a single reach that the build's device acceptance does not serve
-  (MAPPING-BEFORE-STORE in `crates/kestrike/src/host/owner_store.rs`).
-  The entry's words on the bound soak stand.
+  The entry stands. The lab owner has no such client, and its store
+  session keeps the entry's words: it refuses a mapping whose reach is
+  not `Shared`, by the reach alone, also on a thread that selected a
+  single-reach kind (MAPPING-BEFORE-STORE in
+  `crates/kestrike/src/host/owner_store.rs`).
 - The entry of 2026-12-26 that opens "`kestrike-soak` opens an instance's
   NVMe disk in every build, by a rule of the soak's own" says "The lab
   owner's store client (`lab_client`) refuses every reach but `Shared` in
-  words of its own, since a lab owner fences by reservations." That
-  client is gone, and the session's rule is the one named above.
+  words of its own, since a lab owner fences by reservations." The entry
+  stands. That client is gone, and the session refuses every reach but
+  `Shared` in words of its own, for the entry's reason. The soak's own
+  exceptions stay the soak's.
 - The entry of 2026-12-29 that opens "A lab build of `kestrike-owner`
   answers `retire` and `abandon`" says "The words open the file store as
   `run` does, so the records and the client's log stand in the one state
-  directory that the configuration names". The words open the table, as
-  the run of one owner does: the records stand in the table and the
-  client's watermark log in the state directory. That directory's owner
-  lock holds two such commands, or a command and an owner, apart on one
-  host, as the entry says. The words now read the host's instance, as
+  directory that the configuration names, and that directory's owner lock
+  holds two such commands, or a command and an owner, apart". 2027-01-02:
+  the entry keeps its words. Not kept for one owner, whose records stand
+  in the table: "that directory's owner lock holds two such commands, or
+  a command and an owner, apart". The words open the table, as the run of
+  one owner does: the records stand in the table and the client's
+  watermark log in the state directory, so a `retire` can commit a change
+  that a second host reads without this host's lock. The lock holds two
+  such commands, or a command and an owner, apart on one host alone. The
+  words now read the host's instance, as
   `run` reads it, and hold the locked mappings to it ahead of the
   table's open, so a state directory copied from another host opens no
   session on the table; they hold the mappings to no boot, since they
@@ -95,9 +110,12 @@ none.
 - The entry of 2026-12-29 that opens "The key `clock` of an owner's
   configuration names the clock that a lab owner reads, `segment` or
   `fixture`" says of a change of that word over a kept volume "the wipe
-  of the volume and the `reset` are the rule for it". For one owner the
-  rule is a whole new cycle: the volume wiped, a table's name in the
-  configuration that no cycle used, and the seed behind the reset. A
+  of the volume and the `reset` are the rule for it". 2027-01-02: the
+  entry keeps its words, and a change of the clock always takes the wipe
+  and the `reset`. Not kept for an owner over the table, as the whole of
+  the rule: "the wipe of the volume and the `reset` are the rule for
+  it". There the reset of the cycle is complete only on a table that no
+  cycle used, with the seed behind the local `reset`: a
   `reset` removes no record of the table, so behind a wipe and a `reset`
   alone a shard that has served is refused at its next start. For several
   owners of one drive the two acts stand, since the `reset` empties their

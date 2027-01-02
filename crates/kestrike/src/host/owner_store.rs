@@ -20,10 +20,13 @@
 //!   none, since those owners keep the file store and open no session. No open records one: [`opened`] and
 //!   [`seeded`] over a state directory with no
 //!   watermark log are refused as an open over a lost log, whatever the store holds.
-//! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of a single reach that this build's
-//!   device acceptance does not serve, one the driver does not attach, and one that differs from the
+//! - MAPPING-BEFORE-STORE: [`opened`] and [`seeded`] refuse a mapping of a single reach, one the driver
+//!   does not attach, and one that differs from the
 //!   binding the locked directory's mappings record, in that order, ahead of the log's first read and of
-//!   the store's first request. A seed's shard record states the mapping's reach.
+//!   the store's first request. The first asks the mapping's reach alone and no device acceptance: an
+//!   owner over the store that two hosts read fences by reservations, so the session takes the reach
+//!   `Shared` and no other, on a thread that selected a single-reach kind as well. A seed's shard record
+//!   states the mapping's reach, which is `Shared`.
 //! - RULE-BEFORE-LOG: [`opened`], [`seeded`] and [`first_log`] reach the log through one function, which
 //!   asks the owner lock's directory check first (`OwnerLock::check_authority_directory`, the check the
 //!   soak store's client asks ahead of its own log). A session reads, sweeps and records no log in a state
@@ -44,10 +47,8 @@ use crate::failover::records::{
     Ancestry, CoveragePage, ERA, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId,
     VolumeRecord,
 };
-use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::soak::store::{Paced, attachable, reach};
-use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
 use crate::storage::store::{
     Client, FileLog, Key, Resends, Store, StoreError, Tallied, Tracked, Version, WatermarkLog,
@@ -80,13 +81,14 @@ fn shard() -> Shard {
 }
 
 /// The volume of `nvme` and the mappings record of the locked directory, behind the three refusals of
-/// MAPPING-BEFORE-STORE, each as the text its caller prints.
+/// MAPPING-BEFORE-STORE, each as the text its caller prints. The first compares the mapping's reach with
+/// `Shared` and asks nothing else.
 fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), String> {
     let single = reach(nvme);
-    if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
-        let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
+    if single != Reach::Shared {
         return Err(format!(
-            "the mappings record kind {} on reach {single:?}, which this build's device acceptance does not serve: {check}",
+            "the mappings record kind {} on reach {single:?}, and the owner's store session takes the reach \
+             Shared alone, since an owner over the table fences by reservations",
             nvme.kind
         ));
     }

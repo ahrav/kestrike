@@ -237,9 +237,9 @@ impl World {
                 false => Err(io::Error::other("no thread starts")),
             };
             let opens = std::cell::Cell::new(0);
-            let counted = |config: &Config| {
+            let counted = |config: &Config, nvme: &NvmeBinding| {
                 opens.set(opens.get() + 1);
-                opened(config)
+                opened(config, nvme)
             };
             let start = Start {
                 host: &self.host,

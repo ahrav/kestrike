@@ -41,7 +41,6 @@ use kestrike::failover::records::{
     CreationSource, Host as OwnerHost, Layout, Lineage, Namespace, Reach, Record, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
 };
-use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
@@ -54,7 +53,7 @@ use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
 use kestrike::storage::store::{
     FileLog, Item, Key, Outcome, Store, StoreError, Version, Watermark, Write as StoreWrite,
 };
-use kestrike::storage::{CpuSet, OpenReason, ReservationLimits};
+use kestrike::storage::{CpuSet, ReservationLimits};
 
 use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
 use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
@@ -416,11 +415,11 @@ fn fixture_rules() {
     );
 }
 
-/// The refusal of a single-reach mapping, which the store session's case expects.
+/// The refusal of a single-reach mapping, which the store session's case expects: the session's words,
+/// which a word says as well where it turns the mapping away ahead of the table's open (`table::shared`).
 fn single(kind: &str, reach: Reach) -> String {
-    let code = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
     format!(
-        "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, and the owner's store session takes the reach Shared alone, since an owner over the table fences by reservations"
     )
 }
 
@@ -529,8 +528,9 @@ pub(crate) const SHUT: &str = "the table kestrike-lab in us-east-1: the double's
 
 /// The open of the store the cases give a word in the place of the table's: the store over the table of
 /// the configuration's state directory ([`tabled`]), with no request sent, or [`SHUT`] for a table whose
-/// open is refused. The table counts each call.
-pub(crate) fn opened(config: &Config) -> Result<Dynamo<Tabled>, String> {
+/// open is refused. The table counts each call. It takes the mapping as the table's open does and looks
+/// at nothing of it.
+pub(crate) fn opened(config: &Config, _: &NvmeBinding) -> Result<Dynamo<Tabled>, String> {
     let table = tabled(&config.state);
     let shut = {
         let mut rows = table.rows();
@@ -1025,11 +1025,31 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
         assert_eq!(module.matches(built).count(), 1, "{built}");
     }
     assert_eq!(module.matches("Client::new(").count(), 1, "one client");
+    // The open's first act is the look at the mapping's reach: the module's text holds it once, ahead of
+    // the settings and so of the client's making, and an open over a mapping of a single reach ends on
+    // the session's line under a request that the settings refuse. An open that looked behind its
+    // settings would end on the settings' line, and no open of this case makes a client.
+    let look = module.find("    shared(mapped)?;\n");
+    let built =
+        module.find("    let ((aws, table), region) = (settings(config)?, &config.region);\n");
+    assert!(
+        look.zip(built).is_some_and(|(look, built)| look < built),
+        "the look at the reach stands ahead of the settings: {look:?}, {built:?}"
+    );
+    assert_eq!(module.matches("shared(mapped)?;").count(), 1, "one look");
+    let shared = mapping(DeviceKind::Ebs, 0x8061);
+    for (kind, device, turned) in [
+        (DeviceKind::Nvme, 0xcd01, single("nvme", Reach::Instance)),
+        (DeviceKind::Hdd, 0x8061, single("hdd", Reach::Attached)),
+    ] {
+        let opened = crate::table::opened(&asking(4_000), &mapping(kind, device));
+        assert_eq!(opened.map(drop), Err(turned), "{kind}");
+    }
     let unformed = Config {
         region: "US_EAST_1".to_owned(),
         ..asking(400_000)
     };
-    let refused = |config: &Config| crate::table::opened(config).map(drop);
+    let refused = |config: &Config| crate::table::opened(config, &shared).map(drop);
     let region = "the table kestrike-lab: the store client takes no Region US_EAST_1";
     assert_eq!(refused(&unformed), Err(region.to_owned()));
     for request in [0, 4_000, 250_000] {
@@ -1413,10 +1433,10 @@ fn invoked_with(
 }
 
 /// As [`invoked`], with `store` in the place of the cases' open of the table's double.
-fn invoked_over(
+fn invoked_over<S: Store + Send>(
     words: &[&str],
     instance: &str,
-    store: &dyn Fn(&Config) -> Result<Dynamo<Tabled>, String>,
+    store: &dyn Fn(&Config, &NvmeBinding) -> Result<S, String>,
 ) -> (Option<u8>, String, String) {
     let identity = Some((instance, BOOT));
     let (host, trees) = identity_host(identity);
@@ -1426,12 +1446,12 @@ fn invoked_over(
 }
 
 /// As [`invoked_with`], with `store` as the word's open of its store.
-fn invoked_by(
+fn invoked_by<S: Store + Send>(
     words: &[&str],
     host: &Host,
     identity: Option<(&str, &str)>,
     metadata: &dyn Metadata,
-    store: &dyn Fn(&Config) -> Result<Dynamo<Tabled>, String>,
+    store: &dyn Fn(&Config, &NvmeBinding) -> Result<S, String>,
 ) -> (Option<u8>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
@@ -2385,10 +2405,10 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
         ..shared.clone()
     };
     let stood = std::cell::RefCell::new(None);
-    let rebound = |config: &Config| {
+    let rebound = |config: &Config, nvme: &NvmeBinding| {
         record(&config.state, Some(&moved));
         *stood.borrow_mut() = Some(snapshot([&files, &state]));
-        opened(config)
+        opened(config, nvme)
     };
     let words = ["reset", "--config", config, "fresh"];
     let another = "owner store: the mappings of the locked state directory record another binding";
@@ -2400,7 +2420,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     // run its reset over them and print the entries it removed.
     for (instance, boot, other) in [(INSTANCE, later, "Boot"), (OTHER, BOOT, "Instance")] {
         record(&state, Some(&shared));
-        let replaced = |config: &Config| {
+        let replaced = |config: &Config, nvme: &NvmeBinding| {
             let read = Mappings::ruled_at(&config.state).expect("the mappings");
             let (instance, boot) = (instance.into(), boot.into());
             let other = Mappings {
@@ -2411,7 +2431,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
             let written = other.write(&kestrike::bind::mappings_path(&config.state));
             written.expect("the replaced mappings");
             *stood.borrow_mut() = Some(snapshot([&files, &state]));
-            opened(config)
+            opened(config, nvme)
         };
         let unheld = format!("the mappings are not this host's from this boot: {other}");
         let ended = invoked_over(&words, INSTANCE, &replaced);
@@ -2424,6 +2444,26 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(fresh(), failed(&single("nvme", Reach::Instance)));
     let reach = "a mapping of a single reach: nothing is removed";
     assert_eq!(snapshot([&files, &state]), before, "{reach}");
+    // The binary's own open of its table in the double's place: it looks at the mapping's reach first, so
+    // the word ends on the session's line ahead of the lock, with nothing removed. The fixture's file
+    // states a request of 4,000 us, which the open's settings refuse with a line of their own, so an open
+    // that looked at the reach behind its settings would end the word on that line, and no open of this
+    // case makes a client or sends a request.
+    let really = || {
+        let words = ["reset", "--config", config, "fresh"];
+        invoked_over(&words, INSTANCE, &crate::table::opened)
+    };
+    for (kind, device, turned) in [
+        (DeviceKind::Nvme, 0xcd01, single("nvme", Reach::Instance)),
+        (DeviceKind::Hdd, 0x8061, single("hdd", Reach::Attached)),
+    ] {
+        record(&state, Some(&mapping(kind, device)));
+        let before = snapshot([&files, &state]);
+        assert_eq!(really(), failed(&turned), "{kind}: the table's own open");
+        assert_eq!(snapshot([&files, &state]), before, "{kind}: {reach}");
+    }
+    record(&state, Some(&mapping(DeviceKind::Nvme, 0xcd01)));
+    let before = snapshot([&files, &state]);
     // Several owners over that drive, whose kind takes them: the seed's plan is one owner's over the whole
     // device, so the word ends at its plan, ahead of the table's open and of the lock. A seed word whose
     // plan took the count of owners would open the table and end on the mapping's reach.

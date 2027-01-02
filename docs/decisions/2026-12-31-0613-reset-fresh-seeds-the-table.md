@@ -16,9 +16,11 @@ seed that created nothing it holds the standing volume's record to its
 shard and layout, to the host's one attach as its whole history where the
 shard's record reads `E = 0`, and the host's live attach in it to its instance.
 
-The seed's shard record states the mapping's reach, and a mapping of a
-single reach is seeded only where the build's device acceptance serves
-its kind. No word of the program removes a record of the table: a
+The seed's shard record states the mapping's reach, which is `Shared`:
+a mapping of a single reach is seeded by no build, since the session
+turns it away, and the table's open, which the seed word calls with the
+mapping it read, turns it away ahead of every request. No word of the
+program removes a record of the table: a
 reset sends the table nothing, a seed cut between its two creates is
 completed by no later seed, and the next cycle takes a table's name that
 no cycle used.

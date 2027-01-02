@@ -10,7 +10,9 @@
 //! and the volume the mappings map, so a state directory that carries another host's assignment, or one
 //! whose mappings a later bind wrote for another volume, builds no standby's gate and opens no session.
 //! That check asks no boot and no answer of the metadata service, for the same reason: a word that an
-//! operator runs over a volume in trouble does not wait for a bind. The table's open runs under that
+//! operator runs over a volume in trouble does not wait for a bind. The table is opened for the mapping
+//! that check returned, and its open ends at a mapping of a single reach ahead of every request
+//! (SHARED-BEFORE-TABLE of `table`). The table's open runs under that
 //! lock and can take two of the store's request deadlines (`table`), and the lines of the log's staging
 //! entries that the session's sweep removed follow the lock's own. A configuration of several owners is refused by the key `owners`
 //! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
@@ -109,7 +111,7 @@ fn held(
 fn acted<S: Store + Send>(
     lock: &mut OwnerLock,
     words: &Words<'_>,
-    store: impl FnOnce() -> Result<S, String>,
+    store: impl FnOnce(&NvmeBinding) -> Result<S, String>,
     call_us: u64,
     built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
     host: &str,
@@ -124,7 +126,7 @@ fn acted<S: Store + Send>(
         return Err("the mappings were written on another instance than this host's".to_owned());
     }
     let nvme = held(&assignment, host, mappings.nvme)?;
-    let (_, client, (_, kept)) = lab_store(lock, &nvme, store()?, call_us)?;
+    let (_, client, (_, kept)) = lab_store(lock, &nvme, store(&nvme)?, call_us)?;
     swept.extend(kept);
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
@@ -214,7 +216,7 @@ impl<S: Store + Send> Lab<'_, S> {
         let act = acted(
             &mut lock,
             words,
-            || (self.store)(&config),
+            |nvme: &NvmeBinding| (self.store)(&config, nvme),
             config.store_call_us,
             built,
             &shown,

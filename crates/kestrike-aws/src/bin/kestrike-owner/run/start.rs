@@ -246,8 +246,8 @@ pub(crate) struct Start<'a, S> {
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
     /// `mapped` reads the NVMe binding from the mappings file under `config.state`.
     pub(crate) mapped: &'a dyn Fn(&Config) -> Result<NvmeBinding, String>,
-    /// `store` opens the store `config` names, once a run, ahead of the plan.
-    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
+    /// `store` opens the store `config` names for the mapping the run read, once a run, ahead of the plan.
+    pub(crate) store: &'a dyn Fn(&Config, &NvmeBinding) -> Result<S, String>,
     /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
@@ -333,7 +333,7 @@ pub(crate) fn on<S: Store + Send>(
     words: &[OsString],
     err: &mut dyn Write,
     lines: &dyn Fn(usize) -> io::Result<Lines>,
-    store: &dyn Fn(&Config) -> Result<S, String>,
+    store: &dyn Fn(&Config, &NvmeBinding) -> Result<S, String>,
 ) -> u8 {
     let entry = OnceCell::new();
     let start = Start {
@@ -642,8 +642,11 @@ impl<S: Store + Send> Start<'_, S> {
     }
 
     /// Returns the mapped NVMe binding, the plan built for that binding and the store the plan's layout
-    /// was read from: the store is opened here, once a run, and sent one read of the volume's record
-    /// (`lab_layout`). A store that does not open or answer ends the run with one line and the status of a
+    /// was read from: the store is opened here, once a run, for the mapping the run read, and sent one
+    /// read of the volume's record (`lab_layout`). The table's open looks at the mapping's reach first
+    /// (`table::opened`), so a mapping of a single reach ends the run there, with the session's line and
+    /// the status of a start that ended short, and the table is sent no request. A store that does not
+    /// open or answer ends the run with one line and the status of a
     /// start that ended short, behind which a supervisor starts the next, and so does a value under the
     /// volume's key that does not decode as a volume's record or that names another volume. A store that holds no record of
     /// the volume ends it with one line and the status of a refusal: the layout is a value the start is
@@ -657,7 +660,7 @@ impl<S: Store + Send> Start<'_, S> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        let mut store = match (self.store)(config) {
+        let mut store = match (self.store)(config, &mapped) {
             Ok(store) => store,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };

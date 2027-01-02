@@ -23,7 +23,8 @@
 //!    configuration, of the key file, of the plan or of the caps ends the run with status 2 and the refusal,
 //!    and so does a table that holds no record of the volume, with one line that names the word that seeds
 //!    one: the layout is a value the start is planned from. A sample of the thread's CPUs that fails, ahead
-//!    of the plan, a table that does not open or answer, a value under the volume's key that is no record
+//!    of the plan, a mapping of a single reach, at which the table's open ends ahead of every request
+//!    (SHARED-BEFORE-TABLE of `table`), a table that does not open or answer, a value under the volume's key that is no record
 //!    of that volume, and a storage the host does not initialize end it
 //!    with status 1 and one line. Each stands ahead of the owner lock, of
 //!    the first device or port and of the store's first write.

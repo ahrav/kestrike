@@ -1219,9 +1219,9 @@ fn several_run_over(
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = |_: usize| patient(out.clone(), err.clone());
         let opens = Cell::new(0);
-        let counted = |config: &Config| {
+        let counted = |config: &Config, nvme: &NvmeBinding| {
             opens.set(opens.get() + 1);
-            opened(config)
+            opened(config, nvme)
         };
         let start = Start {
             host: &host,
@@ -1508,6 +1508,53 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
     assert!(
         nvme.1 > 16,
         "{nvme:?}: the table of an nvme drive holds more commands than the sixteen of ebs"
+    );
+    // The binary's own open of its table in the double's place: its first act is the look at the
+    // mapping's reach, so the planning read of a run over a mapping of a single reach ends with status 1
+    // and the session's line, ahead of the store client's making. The case's file states a request of
+    // 4,000 us, which the open's settings refuse with a line of their own, so an open that looked at the
+    // reach behind its settings would end the plan on that line, and no open here sends a request.
+    let really = |kind: DeviceKind, device: u16| {
+        record(&state, Some(&mapping(kind, device)));
+        let mut direct = Vec::new();
+        let planned = {
+            let mut start = Start {
+                host: &host,
+                built: &simulated,
+                identity: &|| None,
+                metadata: &Unread,
+                cpus: &plan::recovery_cpus,
+                mapped: &|config| mapped(&config.state),
+                store: &crate::table::opened,
+                memory: &|| Ok(BUDGETS),
+                entered: &|_, _, _, sample| seated(sample),
+                posture: &|| UNCONTAINED,
+                locks: Path::new(kestrike::bind::DEVICE_LOCKS),
+                err: &mut direct,
+                lines: &|_| Err(io::Error::other("no handoff")),
+                rings: &|| Ok(()),
+                gate: &|_| Ok(()),
+            };
+            start.plan(&loaded, recovery).map(drop)
+        };
+        (planned, String::from_utf8_lossy(&direct).into_owned())
+    };
+    let turned = |kind: &str, reach: &str| {
+        let line = format!(
+            "kestrike-owner: run: the mappings record kind {kind} on reach {reach}, and the owner's store \
+             session takes the reach Shared alone, since an owner over the table fences by reservations\n"
+        );
+        (Err::<(), u8>(1), line)
+    };
+    assert_eq!(
+        really(DeviceKind::Nvme, 0xcd01),
+        turned("nvme", "Instance"),
+        "an instance's own drive ends the plan at the table's own open"
+    );
+    assert_eq!(
+        really(DeviceKind::Hdd, 0x8061),
+        turned("hdd", "Attached"),
+        "an attached disk of one host ends the plan at the table's own open"
     );
     removed([files, state]);
 }

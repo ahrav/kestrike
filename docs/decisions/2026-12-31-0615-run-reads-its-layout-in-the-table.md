@@ -38,10 +38,14 @@ This narrows one entry of [Decisions](../DECISIONS.md) and replaces none.
 The entry of 2026-12-28 that opens "The owner that the start plan builds
 composes its own next start, the same plan again" says "A file that
 loads and plans lets the roll go on, also where it differs from the
-running one", and names `plan::judged` as the judgment. In the owner
-program such a file is refused where it names another table, Region, host, instance,
-state directory or clock source than the serving owner's or a request deadline that
-the store client does not take. The reader loads the file once and hands
+running one", and names `plan::judged` as the judgment. 2027-01-02: the
+entry keeps its words for a file whose table, Region, host, own
+instance, state directory and clock source are the serving owner's and
+whose request deadline the store client takes: such a file lets the roll
+go on where it loads and plans, also where its sizing differs. Not kept
+where one of these differs: "also where it differs from the running
+one". There the roll is held: in the owner program such a file is
+refused ahead of the plan. The reader loads the file once and hands
 the loaded configuration to `plan::judged`, which took a path and loaded
 the file itself and takes a loaded configuration with this change. The
 entry's reason for comparing the file with no volume stands, and so do

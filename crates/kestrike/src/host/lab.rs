@@ -4,8 +4,8 @@
 //!
 //! - [`lab_store`], [`lab_seed`], [`lab_layout`], [`lab_mapped`] and [`lab_paged`]: the owner's store session over the store its caller built
 //!   and hands in, the one two owner hosts read. `lab_store` opens the session's client under the watermark
-//!   log of the locked state directory. It refuses a mapping of a single reach that this build's device
-//!   acceptance does not serve, and one that is not the one
+//!   log of the locked state directory. It refuses a mapping of a single reach, whatever this build's device
+//!   acceptance serves, and one that is not the one
 //!   its locked directory records, takes the owner lock exclusively for the client's life and returns the
 //!   shared view of it, so a lock has one client at a time; it records no watermark, and over a state
 //!   directory with no log it is refused. The lock keeps another process of this host off the log only

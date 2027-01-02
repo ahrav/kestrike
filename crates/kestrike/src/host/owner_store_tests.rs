@@ -811,13 +811,13 @@ fn a_seed_cut_behind_the_volume_s_record_leaves_a_table_that_a_later_seed_refuse
     );
 }
 
-/// A session opens, and a seed writes, over a mapping of a single reach only where this build's device
-/// acceptance serves the mapping's kind: with no kind selected, and with the other kind selected, the open
-/// and the seed are each refused by the acceptance's own check, and the store took no request. Behind an
-/// acceptance that serves the kind the seed creates its records, and the shard's record states the
-/// mapping's reach, which a seed that named every volume `Shared` would not.
+/// A session opens over no mapping of a single reach, and a seed writes over none, whatever this build's
+/// device acceptance serves: with no kind selected, with the other kind selected and with the mapping's own
+/// kind selected, the open and the seed are each refused in the session's own words, and the store took no
+/// request. A session that asked the acceptance would open, and its seed would create a shard's record of
+/// a single reach, on the thread that selected the mapping's kind.
 #[test]
-fn a_session_opens_over_a_single_reach_mapping_where_the_acceptance_serves_its_kind_alone() {
+fn a_session_turns_away_a_single_reach_mapping_whatever_the_acceptance_serves() {
     use crate::storage::device::assume_supplies;
     let serial = crate::bind::serial_of("vol-0a").unwrap();
     let rows = [
@@ -850,21 +850,23 @@ fn a_session_opens_over_a_single_reach_mapping_where_the_acceptance_serves_its_k
         let store = Shared::new();
         let mut lock = reset(&state);
         let refused = Err(format!(
-            "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: SingleReachCheck::Unsupplied"
+            "the mappings record kind {kind} on reach {reach:?}, and the owner's store session takes the reach Shared alone, since an owner over the table fences by reservations"
         ));
         let open = |lock: &mut OwnerLock| opened(lock, &nvme, store.clone()).map(drop);
+        let sown = |lock: &mut OwnerLock| seeded(lock, &nvme, store.clone(), &seed(7)).map(drop);
         assert_eq!(open(&mut lock), refused, "{kind}");
-        let beside = assume_supplies(other);
-        assert_eq!(open(&mut lock), refused, "{kind} beside {other}");
-        let seed_refused = seeded(&mut lock, &nvme, store.clone(), &seed(7)).map(drop);
-        assert_eq!(seed_refused, refused, "{kind}: a seed beside {other}");
-        drop(beside);
+        assert_eq!(sown(&mut lock), refused, "{kind}: a seed");
+        assert_eq!(
+            store.0.borrow().asked(),
+            0,
+            "{kind}: no request ahead of a selection"
+        );
+        for selected in [other, kind] {
+            let _assumed = assume_supplies(selected);
+            assert_eq!(open(&mut lock), refused, "{kind} beside {selected}");
+            assert_eq!(sown(&mut lock), refused, "{kind}: a seed beside {selected}");
+        }
         assert_eq!(store.0.borrow().asked(), 0, "{kind}: no request");
-        let _assumed = assume_supplies(kind);
-        let seeded = seeded(&mut lock, &nvme, store.clone(), &seed(7));
-        assert!(seeded.is_ok(), "{kind}: {seeded:?}");
-        let (_, read) = read_back(&mut lock, &nvme, &store);
-        assert_eq!(read.unwrap().value().reach, reach, "{kind}");
     }
 }
 
@@ -904,8 +906,8 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
         pci: (0x1d0f, 0xcd01),
         ..nvme
     };
-    let single = "the mappings record kind nvme on reach Instance, which this build's device acceptance does \
-                  not serve: ";
+    let single = "the mappings record kind nvme on reach Instance, and the owner's store session takes the \
+                  reach Shared alone, since an owner over the table fences by reservations";
     let rows = [
         (&moved, another),
         (&local, single),

@@ -49,7 +49,8 @@
 //!   host's instance and boot as `init` does, reads the mapped volume from mappings it holds to that pair,
 //!   plans the configuration for it as a start does for a volume with no record, holds the instance of the
 //!   configuration's own host to the host's, and opens
-//!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
+//!   the configuration's table for that mapping, whose open ends at a mapping of a single reach ahead of
+//!   every request (SHARED-BEFORE-TABLE of `table`), and asks whether the configuration's keys have coverage pages that the
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
 //!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, one the locked
@@ -145,7 +146,7 @@ impl Metadata for Service {
 
 /// What a subcommand reads and writes beside its files: the host, whose mount table the admission of the
 /// configuration's places reads, the read of the host's instance and boot, the host's metadata, which names
-/// its zone, the open of the store a configuration names, and the two streams it prints to. The process's
+/// its zone, the open of the store a configuration names for the mapping a word read, and the two streams it prints to. The process's
 /// own invocation gives the open of the configuration's table (`table::opened`) as the store's, and the
 /// reader the binder stamps by (`Host::shown_instance_and_boot`) as the read of the pair, which `init`
 /// reads nowhere else. That
@@ -157,7 +158,7 @@ pub(crate) struct Lab<'a, S> {
     pub(crate) built: &'a dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
-    pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
+    pub(crate) store: &'a dyn Fn(&Config, &NvmeBinding) -> Result<S, String>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -319,7 +320,8 @@ impl<S: Store + Send> Lab<'_, S> {
     /// waits holds no owner out: the volume of the state directory's mappings, the layout a start plans from
     /// `config` for that volume, which is the layout the seed's record holds and a later `run` reads, the
     /// configuration's own host with its instance, and the opened store, whose limits hold pages for the
-    /// configuration's keys.
+    /// configuration's keys. The store is opened for the mapping read here, and its open ends at a mapping
+    /// of a single reach ahead of every request (SHARED-BEFORE-TABLE of `table`).
     ///
     /// The host's instance and boot are read first, by the read `init` takes them from. The mappings are
     /// held to that pair, and the instance of the configuration's own host to that instance: the seed binds
@@ -351,7 +353,7 @@ impl<S: Store + Send> Lab<'_, S> {
             );
             return Err(self.ended(REFUSED, line));
         }
-        let store = (self.store)(config)
+        let store = (self.store)(config, &nvme)
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         lab_paged(&store, config.keys_max)
             .map_err(|refused| self.ended(REFUSED, format!("reset: {refused}")))?;
