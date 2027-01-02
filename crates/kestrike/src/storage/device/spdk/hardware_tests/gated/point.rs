@@ -6,8 +6,9 @@
 //! - HOLD-OF-THE-START: [`met`] returns `Ok` only where the writes record and the trip record are the
 //!   interrupted start's, state the armed point, and the writes record counts a publication ahead of the
 //!   held write.
-//! - FAILURE-FIRST: [`ruled`] keeps a verdict that fails with `check:1` or `check:2`, and a verdict that is
-//!   already `Err`.
+//! - FAILURE-FIRST: [`ruled`] keeps a verdict that fails with `check:1` or `check:2`, a verdict beside a miss
+//!   that the crash's rules counted as one that fails, unless the held block shows that the ledger lacks an act,
+//!   and a verdict that is already `Err`.
 //! - CREDIT-BY-HIT: [`ruled`] requires a warm open and an exact `reuse` hit before the judged session's
 //!   first refill.
 
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
-use super::crash::Reused;
+use super::crash::{Reused, refused_too};
 use super::hold::{Removed, TRIP, Trip, WRITES};
 use super::instant::Instant;
 use super::reading::{self, Start};
@@ -127,8 +128,14 @@ pub(super) fn met(
 ///
 /// `ruled` preserves `Err`, `check:1`, and `check:2` verdicts. For other verdicts, `ruled` sets `result`
 /// to null, records the reason in `no_result`, and returns `Err` for the first matching condition: `met`
-/// is `Err`; the open is cold or refused; `reused` is `None`; `refills` differs from `reused.exact`;
+/// is `Err`; the held block removes a version that no invalidation which the ledger shows sent asked for; the
+/// open is cold or refused; `reused` is `None`; `refills` differs from `reused.exact`;
 /// `reused.exact` is 0.
+///
+/// A verdict beside a miss that the crash's rules counted as one that fails, as `report` states it under
+/// `missed_failing`, stays, and `report` names the condition under `refused`. One condition keeps its `Err` there:
+/// a removal that the ledger does not show sent. The miss was counted from the ledger's rows, and such a block
+/// shows that they lack an act, which can have removed the very key that missed.
 pub(super) fn ruled(
     (interrupted, point, met): (u64, Instant, Result<Met, String>),
     opening: &Opening,
@@ -170,15 +177,24 @@ pub(super) fn ruled(
     if failed(&result) {
         return (report, Ok(result));
     }
+    let counted = report["missed_failing"].as_u64().unwrap_or(0);
+    let unasked = |removed: &&Invalidated| !removed.sent;
+    let unasked = || invalidated.iter().flatten().find(unasked);
     let unmet = || -> Option<String> {
         if let Err(why) = &met {
             return Some(why.clone());
         }
-        let unasked = |removed: &&Invalidated| !removed.sent;
-        if let Some(removed) = invalidated.iter().flatten().find(unasked) {
+        if let Some(removed) = unasked() {
+            let uncounted = match counted {
+                0 => String::new(),
+                lost => format!(
+                    ": the ledger lacks an act, which can have removed a key of the {lost} that the rules \
+                     counted as lost"
+                ),
+            };
             return Some(format!(
                 "the held block removes version {} of the key {}, which no invalidation that the \
-                 ledger shows sent asked for",
+                 ledger shows sent asked for{uncounted}",
                 removed.version, removed.named
             ));
         }
@@ -209,6 +225,10 @@ pub(super) fn ruled(
     };
     match unmet() {
         None => (report, Ok(result)),
+        Some(why) if counted > 0 && unasked().is_none() => {
+            refused_too(&mut report, &why);
+            (report, Ok(result))
+        }
         Some(why) => {
             (report["result"], report["no_result"]) = (Value::Null, why.clone().into());
             (report, Err(why))

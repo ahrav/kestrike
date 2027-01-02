@@ -1808,7 +1808,7 @@ fn a_key_lost_above_the_right_count_of_a_start_that_streamed_on_gives_no_verdict
         (0, KEYS / 2, sent + 3, sent + 4),
         "premise: the answer stands behind half of the first fills, and each act was owed at the kill"
     );
-    let (_, key) = filling_row(&ledger, (answer.owed as usize, sent as usize), None);
+    let (_, key) = filling_row(&ledger, (answer.acked as usize, sent as usize), None);
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let (second, (lost, served, owed), _) =
@@ -11377,7 +11377,7 @@ fn opens_of(interrupted: &[Interrupted], ledger: &Ledger) -> Vec<(u64, u64)> {
 
 #[test]
 fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_no_binding_row() {
-    let (fill, gone, later) = (Op::Fill, Op::Invalidate, SESSION + 1);
+    let (fill, gone, later) = (Op::Fill, Op::Invalidate, SESSION + 2);
     let missed = BTreeSet::from([0, 1, 2]);
     let judge = |acts: &[(Op, u64, u64, u64)], owed| {
         misses(&rows_of(acts), &[(SESSION, owed)], &missed, None)
@@ -11633,7 +11633,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     let (payload, suffix) = ("payload-write-outstanding", "suffix-write-outstanding");
     let stream = [(Op::Fill, 0, 1, SESSION); 16];
     // Each reuse record of the case is of start 2, whose open stands under a session of its own.
-    let recovery = SESSION + 1;
+    let recovery = SESSION + 2;
     let judge = |word: &str,
                  record: Option<Record>,
                  reused: Option<Reused>,
@@ -11742,7 +11742,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         settled: None,
     };
     let mut mixed = stream[..15].to_vec();
-    mixed.push((Op::Fill, 0, 1, SESSION + 1));
+    mixed.push((Op::Fill, 0, 1, SESSION + 2));
     assert_eq!(
         unreached(
             &streamed,
@@ -13211,9 +13211,16 @@ fn counting((ordinal, session): (u64, u64), word: &str, owed: u64) -> Interrupte
         ordinal,
         session: Some(session),
         armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
-        record: Some(record),
+        record: Some(stated_at(&record, ordinal)),
         settled: None,
     }
+}
+
+/// `record` as the owner of start `ordinal` states it.
+fn stated_at<T: serde::Serialize + serde::de::DeserializeOwned>(record: &T, ordinal: u64) -> T {
+    let mut record = serde_json::to_value(record).unwrap();
+    record["ordinal"] = ordinal.into();
+    serde_json::from_value(record).unwrap()
 }
 
 /// `judged_under` judges a cycle whose start 1 filled the keys 0 to 3 in that order, ended as `end` of
@@ -13236,7 +13243,7 @@ fn judged_under(
     let (report, verdict) = ruled(
         (
             &[counting((1, SESSION), word, owed)],
-            &[(1, SESSION), (2, SESSION + 1)],
+            &[(1, SESSION), (2, SESSION + 2)],
         ),
         None,
         (&rows, stream, None),
@@ -13319,7 +13326,7 @@ fn a_low_count_of_a_start_held_at_the_journal_s_write_passes_the_miss_above_it()
 /// counts one act, and key 3 missed: the rule passes start 1 over and reads the low count of start 2.
 #[test]
 fn a_start_with_no_miss_above_its_low_count_is_passed_over_and_the_next_one_is_read() {
-    let later = SESSION + 1;
+    let later = SESSION + 2;
     let starts = [(1, SESSION), (2, later)].map(|of| {
         let mut start = counting(of, "", 1);
         start.record.as_mut().unwrap().acked = 2;
@@ -13335,7 +13342,7 @@ fn a_start_with_no_miss_above_its_low_count_is_passed_over_and_the_next_one_is_r
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
     let (_, verdict) = ruled(
-        (&starts, &[(1, SESSION), (2, later), (3, later + 1)]),
+        (&starts, &[(1, SESSION), (2, later), (3, later + 2)]),
         None,
         (&rows, stream, None),
         &BTreeSet::from([3]),
@@ -13355,7 +13362,7 @@ fn a_start_with_no_miss_above_its_low_count_is_passed_over_and_the_next_one_is_r
 /// that the pass read stays a miss above the count: the cycle has no verdict.
 #[test]
 fn a_recorded_miss_above_a_low_count_gives_no_verdict_though_a_later_round_invalidated_the_key() {
-    let later = SESSION + 1;
+    let later = SESSION + 2;
     let fill = |session: u64| move |key: u64| (Op::Fill, key, 1, session);
     let mut rows = [0, 1, 2, 3].map(fill(SESSION)).to_vec();
     rows.extend([0, 1, 2].map(fill(later)));
@@ -13377,7 +13384,7 @@ fn a_recorded_miss_above_a_low_count_gives_no_verdict_though_a_later_round_inval
         ),
         Some(&record),
         (&rows_of(&rows), stream, None),
-        &BTreeSet::new(),
+        &BTreeSet::from([3]),
         (result, report),
     );
     let refusal = verdict.expect_err("a recorded miss above the low count of start 1");
@@ -13388,8 +13395,287 @@ fn a_recorded_miss_above_a_low_count_gives_no_verdict_though_a_later_round_inval
     assert_eq!(
         (&report["missed_failing"], &report["missed_passing"]),
         (&json!(0), &json!(1)),
+        "the scan missed the invalidated key as well, which is no missed fill of its own: {report}"
+    );
+}
+
+/// The same key filled, invalidated and filled again. A miss is above a low count only where the count is what
+/// excuses it: the fill that the read could have met decides, and not another fill of the key. In the first row
+/// the pass of `reuse` ran ahead of the second fill, and the fill that it missed stands inside the count. In the
+/// second the first version is dead behind its invalidation, and a later start owes the second one. In the third
+/// the judged start wrote that second fill itself, which no recovery owes.
+#[test]
+fn a_miss_of_a_key_that_was_filled_twice_is_judged_by_the_fill_that_its_read_could_have_met() {
+    let (later, judged) = (SESSION + 2, SESSION + 4);
+    let twice = |second: u64| {
+        let gone = (Op::Invalidate, 0, 1, SESSION);
+        rows_of(&[(Op::Fill, 0, 1, SESSION), gone, (Op::Fill, 0, 2, second)])
+    };
+    let rule = |starts: &[Interrupted], rows: &Ledger, pass: Option<u64>, missed: &[u64]| {
+        let opens = [(1, SESSION), (2, later), (3, judged)];
+        let stream = Stream {
+            acts: 4,
+            refilled: 1,
+            written: 3,
+        };
+        let record = pass.map(|began| {
+            let mut record = reuse_record(0, 0);
+            record.earlier = starts.last().map(|start| start.ordinal);
+            (record.missed, record.exact, record.pass) = (vec![0], 0, [began; 2]);
+            record
+        });
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": missed.len(), "result": result});
+        let missed = missed.iter().copied().collect();
+        let rows = (rows, stream, None);
+        let (report, verdict) = ruled(
+            (starts, &opens),
+            record.as_ref(),
+            rows,
+            &missed,
+            (result, report),
+        );
+        let verdict = verdict.map(|result| result["reason_code"].as_str().unwrap().to_owned());
+        (verdict, report.get("refused").cloned())
+    };
+    let start = |of: (u64, u64), (acked, owed): (u64, u64)| {
+        let mut start = counting(of, "", owed);
+        start.record.as_mut().unwrap().acked = acked;
+        start
+    };
+    let first = |counts| start((1, SESSION), counts);
+    let failed = (Ok("check:missed-fill".to_owned()), None);
+    assert_eq!(
+        rule(&[first((3, 1))], &twice(SESSION), Some(1), &[]),
+        failed,
+        "the pass missed the fill inside the count, and the one above it came behind the pass"
+    );
+    assert_eq!(
+        rule(
+            &[first((2, 0)), start((2, later), (1, 1))],
+            &twice(later),
+            None,
+            &[0]
+        ),
+        failed,
+        "start 2 owes the second version, and the count of start 1 leaves out the dead one"
+    );
+    assert_eq!(
+        rule(&[first((2, 0))], &twice(judged), None, &[0]),
+        (Ok("opened warm".to_owned()), None),
+        "the full count of start 1 owes no fill either"
+    );
+}
+
+/// A failure of the standing check stands beside a miss above a low count, whatever rule failed and whatever
+/// ended the fill: the number is named beside it and withholds no verdict.
+#[test]
+fn a_standing_failure_stands_beside_a_miss_above_a_low_count_whatever_ended_the_fill() {
+    for standing in [
+        "check:1",
+        "check:2",
+        "check:3",
+        "check:4",
+        "check:5",
+        "check:open",
+    ] {
+        let judged = FILL_ENDS.map(|end| {
+            let (verdict, counts, refused) = judged_under(end, 2, (&[3], standing));
+            let low = refused.contains("counts 2 owed acts, and its session holds 4 rows");
+            (verdict, counts, low && refused.contains("missed, {3} were"))
+        });
+        let failed = (Ok(standing.to_owned()), [0, 1], true);
+        assert_eq!(judged, std::array::from_fn(|_| failed.clone()));
+    }
+}
+
+/// An owner that no device stands behind. Under `session` it serves each filled key of `rows` with the bytes of
+/// its last fill, and misses the keys of `lost`.
+struct Scripted<'l> {
+    acts: Acts,
+    rows: Ledger,
+    session: u64,
+    lost: &'l [u64],
+}
+
+impl Call for Scripted<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        assert_eq!(request.op, Op::Get, "{request:?}");
+        let last = self.rows.last(request.key);
+        let held = last.filter(|line| line.op == Op::Fill && !self.lost.contains(&line.key));
+        let hit = |line: &Line| Replied::Hit {
+            version: line.version,
+            bytes: self.acts.content(line.key, line.version),
+            at_us: None,
+            judged_error: false,
+        };
+        Ok(Reply {
+            session: self.session,
+            replied: held.map_or(Replied::Miss, hit),
+        })
+    }
+}
+
+/// `written_cycle` is a cycle whose history its case writes. Start 1 opened over a simulated device and took no
+/// act; its owner left no end record, so it reads as an interrupted start. The ledger holds `rows`, and the
+/// pattern record stands.
+fn written_cycle(rows: &[(Op, u64, u64, u64)]) -> Cycle {
+    let (cycle, given) = (Cycle::new(), Given::default());
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    tenure(&cycle, (&mut rig, &mut Doubled::new()), (1, &given), |_| ());
+    restated(dir, ("open", 1), &[("session", SESSION.into())]);
+    let (pattern, _) = commands::patterned(exercise, WORKLOAD).unwrap();
+    state::publish(dir, commands::PATTERN, pattern.as_bytes()).unwrap();
+    let mut book = Book::created(dir, &exercise.header()).unwrap();
+    for &(op, key, version, session) in rows {
+        book.append(op, key, version, session).unwrap();
+    }
+    cycle
+}
+
+/// `written_start` adds start `ordinal` to a [`written_cycle`], which opened warm or cold under `session`, the
+/// cold one beside a checkpoint that its store named.
+fn written_start(cycle: &Cycle, (ordinal, session): (u64, u64), open: Opened) {
+    let (word, code, peak) = match open {
+        Opened::Warm => ("warm", "opened warm", json!(1)),
+        _ => ("cold", "opened cold", Value::Null),
+    };
+    opening_from(&cycle.exercise, 1, (ordinal, session), false);
+    let members = [
+        ("open", word.into()),
+        ("reason_code", code.into()),
+        ("warm_reads_peak", peak),
+        ("generation", (session >> 32).into()),
+    ];
+    restated(cycle.dir(), ("open", ordinal), &members);
+    let named = [("checkpoint_named", true.into())];
+    restated(cycle.dir(), ("gated", ordinal), &named);
+}
+
+/// `written_count` leaves the record of start `ordinal`, an answer that counts `owed` of `acked` acts as owed.
+fn written_count(cycle: &Cycle, (ordinal, session): (u64, u64), (acked, owed): (u64, u64)) {
+    let mut record = held_record("asked", (0, 0), &[]);
+    (record.ask, record.session) = (Some(1), session);
+    (record.acked, record.owed) = (acked, owed);
+    let record = stated_at(&record, ordinal);
+    let name = record_name("instant", ordinal);
+    state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
+}
+
+/// `check_written` runs the `check` of start `ordinal`, whose [`Scripted`] owner lost `lost`.
+fn check_written(
+    (cycle, exercise): (&Cycle, &Exercise),
+    (ordinal, session): (u64, u64),
+    lost: &[u64],
+) -> (i32, Value, Value) {
+    let rows = cycle.ledger();
+    let connect = |_: &Exercise, acts: &Acts, _: &Opening| {
+        Ok(Scripted {
+            acts: acts.clone(),
+            rows,
+            session,
+            lost,
+        })
+    };
+    check_over(exercise, connect, ordinal)
+}
+
+/// A miss above a low count that the `reuse` of an earlier recovery recorded is no evidence against a later
+/// failure. Start 1 was cut behind one fill, which its record leaves out of its debt, and the `reuse` of start 2
+/// missed the key. Start 3 serves it again: its check gives no verdict where the standing one holds, and where
+/// start 3 opened cold beside a named checkpoint it reads `check:3`, with the low count named beside it.
+#[test]
+fn a_recorded_miss_above_a_low_count_stands_beside_the_failure_of_a_later_start() {
+    let of = |start: u64| (start, SESSION + 2 * (start - 1));
+    let judged = |open: Opened| {
+        let cycle = written_cycle(&[(Op::Fill, 0, 1, SESSION)]);
+        written_count(&cycle, of(1), (1, 0));
+        written_start(&cycle, of(2), Opened::Warm);
+        let mut pass = reuse_record(0, 0);
+        (pass.missed, pass.exact, pass.pass) = (vec![0], 0, [1; 2]);
+        let name = record_name("reuse", 2);
+        state::publish(cycle.dir(), &name, line(&pass).as_bytes()).unwrap();
+        cycle.ended(2);
+        written_start(&cycle, of(3), open);
+        check_written((&cycle, &cycle.exercise), of(3), &[])
+    };
+    let low = "start 1 is an answer that counts 0 owed acts";
+    let (exit, result, report) = judged(Opened::Warm);
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!((exit, result), (1, Value::Null), "{report}");
+    assert!(told.contains(low), "{told}");
+    let (exit, result, report) = judged(Opened::Cold);
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result["reason_code"]),
+        (0, &json!("check:3")),
         "{report}"
     );
+    assert!(named.contains(low), "{named}");
+}
+
+/// What `check` withholds a pass for leaves a standing failure as it reads. Start 2 opens cold beside a
+/// checkpoint that its store named, which fails rule 3. In the first row start 1 was cut behind one fill, which
+/// its record counts as acknowledged and not owed, and the key missed. In the others every key is served beside
+/// evidence that proves no failure and would withhold a pass: a pass of `reuse` that left no record, and a
+/// record that states no `pass`, behind the interruption of start 1 and behind its clean stop, where the rules
+/// behind an interruption ask nothing.
+#[test]
+fn a_standing_failure_stands_beside_each_doubt_that_withholds_a_pass_alone() {
+    let later = SESSION + 2;
+    let judge = |clean: bool, lost: &[u64], plant: &dyn Fn(&Cycle)| {
+        let cycle = written_cycle(&[(Op::Fill, 0, 1, SESSION)]);
+        if clean {
+            cycle.ended(1);
+        }
+        written_count(&cycle, (1, SESSION), (1, 0));
+        written_start(&cycle, (2, later), Opened::Cold);
+        plant(&cycle);
+        let (exit, result, report) = check_written((&cycle, &cycle.exercise), (2, later), lost);
+        let named = report["refused"].as_str().unwrap_or_default().to_owned();
+        (exit, result["reason_code"].clone(), named)
+    };
+    let reserved = |cycle: &Cycle| {
+        let name = record_name("reuse-attempt", 2);
+        state::publish(cycle.dir(), &name, b"{}\n").unwrap();
+    };
+    let unpassed = |cycle: &Cycle| {
+        let mut record = serde_json::to_value(reuse_record(0, 0)).unwrap();
+        record.as_object_mut().unwrap().remove("pass");
+        let name = record_name("reuse", 2);
+        state::publish(cycle.dir(), &name, format!("{record}\n").as_bytes()).unwrap();
+    };
+    type Plant<'p> = &'p dyn Fn(&Cycle);
+    let rows: [(bool, &[u64], Plant<'_>, &str); 5] = [
+        (
+            false,
+            &[0],
+            &|_| (),
+            "start 1 is an answer that counts 0 owed acts",
+        ),
+        (
+            false,
+            &[],
+            &reserved,
+            "start 2 holds the reservation of a reuse",
+        ),
+        (false, &[], &unpassed, "states no member `pass`"),
+        (
+            true,
+            &[],
+            &reserved,
+            "start 2 holds the reservation of a reuse",
+        ),
+        (true, &[], &unpassed, "states no member `pass`"),
+    ];
+    let judged = rows.map(|(clean, lost, plant, words)| {
+        let (exit, code, named) = judge(clean, lost, plant);
+        (exit, code, named.contains(words))
+    });
+    let failed = (0, json!("check:3"), true);
+    assert_eq!(judged, std::array::from_fn(|_| failed.clone()));
 }
 
 #[test]

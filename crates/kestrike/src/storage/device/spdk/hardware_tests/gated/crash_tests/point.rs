@@ -555,6 +555,67 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
     assert_eq!(reasons.len(), expected.len());
 }
 
+/// `indebted` leaves the record of start 1 as an answer that counts `owed` of the acts that its session has in the
+/// ledger, a record that a hand writes at a point, and returns the key of the first fill among them but `but`.
+fn indebted(exercise: &Exercise, but: Option<u64>, owed: impl FnOnce(u64) -> u64) -> u64 {
+    let ledger = cycle_ledger(exercise);
+    let session = ledger.lines[0].session;
+    let rows = (ledger
+        .lines
+        .iter()
+        .take_while(|line| line.session == session))
+    .count();
+    let mut record = held_record("asked", (0, 0), &[]);
+    (record.ask, record.session) = (Some(1), session);
+    (record.acked, record.owed) = (rows as u64, owed(rows as u64));
+    let name = record_name("instant", 1);
+    state::publish(&exercise.base.state, &name, line(&record).as_bytes()).unwrap();
+    filling_row(&ledger, (0, rows), but).1
+}
+
+/// A miss that the crash's rules counted as one that fails stands beside the point's own refusal. The record of
+/// start 1 counts each of its acts as owed, the first key is lost, and no trip record shows the hold: the cycle
+/// reads `check:missed-fill`, and the report names the refusal. Under a record that counts none of the acts the
+/// same miss is above the count, and the cycle has no verdict though the point's rules hold.
+#[test]
+fn a_miss_that_fails_stands_beside_a_point_s_refusal_and_one_above_a_low_count_gives_no_verdict() {
+    let point = State::SegmentWrite;
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let first = killed::<Doubled>(&cycle, &mut rig, point);
+    assert_eq!((first.fill.0, first.parks), (0, 1));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (mut doubled, exercise) = (first.doubled, &cycle.exercise);
+    let dir = exercise.base.state.as_path();
+    let (second, (low, inside)) = recovered(&cycle, &mut rig, (&mut doubled, point), || {
+        assert_eq!(reuse(exercise), 0);
+        passed(exercise);
+        let low = check_losing(exercise, &[indebted(exercise, None, |_| 0)]);
+        std::fs::rename(dir.join(TRIP), dir.join("aside")).unwrap();
+        (
+            low,
+            check_losing(exercise, &[indebted(exercise, None, |rows| rows)]),
+        )
+    });
+    assert_eq!(second.open, Opened::Warm);
+    let (exit, result, _, told) = unjudged_miss(&low);
+    assert_eq!((exit, result), (1, &Value::Null), "{}", low.2);
+    assert!(
+        told.contains("start 1 is an answer that counts 0 owed acts"),
+        "{told}"
+    );
+    let named = inside.2["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (inside.0, &inside.1["reason_code"]),
+        (0, &json!("check:missed-fill")),
+        "{}",
+        inside.2
+    );
+    assert!(named.contains("no cell-trip stands"), "{named}");
+}
+
 fn failed_with(exercise: &Exercise, plant: impl FnMut(Request, Replied) -> Replied) -> String {
     let (exit, out) = check_with(exercise, plant);
     let result = tagged(&out, "RESULT").expect("a RESULT line");
@@ -1087,13 +1148,26 @@ fn an_invalidation_s_point_is_no_result_where_no_invalidation_the_ledger_shows_s
                 removal(later.key, later.version),
             ],
         ];
-        plants.map(|removed| {
+        let whys = plants.map(|removed| {
             let mut other = stated.clone();
             other.removed = removed;
             let why = planted(dir, TRIP, &other.line(), exercise);
             (why, report_in(dir)["point"]["invalidated"].clone())
-        })
+        });
+        // The ledger lacks the act that such a block shows, so a miss counted from its rows is no proven loss.
+        let key = indebted(exercise, Some(gone.key), |rows| rows);
+        let mut other = stated.clone();
+        other.removed = vec![removal(u64::MAX, gone.version)];
+        std::fs::write(dir.join(TRIP), other.line()).unwrap();
+        (whys, check_losing(exercise, &[key]))
     });
+    let (reasons, lost) = reasons;
+    let (exit, result, _, told) = unjudged_miss(&lost);
+    assert_eq!((exit, result), (1, &Value::Null), "{}", lost.2);
+    assert!(
+        told.contains("asked for") && told.contains("can have removed a key of the 1"),
+        "{told}"
+    );
     assert_eq!(second.open, Opened::Warm);
     let described = [
         json!([{ "key": null, "version": gone.version, "acknowledged": false, "answer": null }]),

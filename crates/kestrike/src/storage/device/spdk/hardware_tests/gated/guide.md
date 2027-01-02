@@ -2387,10 +2387,21 @@ What a verdict of `check` rests on, beside the rules above:
   fewer owed acts than its session's rows beside a key that missed above that count, and beside a miss that an
   earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
-  ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before. The
+  ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before. At a named
+  point of the kill the counted miss stands beside the point's own refusal as well, with one exception: where
+  the held block removes a version that no invalidation in the ledger asked for, the ledger lacks an act, which
+  can have removed the very key that missed, and the cycle stays no result under words that say so. The
   words of a refusal state what the check read and no history that it only suggests: a settle record that
   does not read is named by its own refusal and not as a settle record that was never stated, and a
   reservation beside no reuse record as a missing record and not as a cut.
+- **What withholds a pass and no failure.** Some evidence proves no failure and leaves one open: a miss above a
+  low number outside the hold at a journal write, a reuse record that names a hit or a miss and is refused or
+  states no `pass`, a miss behind clean
+  stops alone that no record proves, and a reservation beside no reuse record. Where nothing fails, each of
+  them gives the cycle no result. Where a rule of the cell fails, `check:3`, `check:4`, `check:open` or another,
+  or a counted miss does, that failure stands, and the report names the evidence under `refused`. A reuse
+  record that does not read, and the refusal of one that carries the miss of an earlier recovery, still stand
+  ahead of every failure of the cell but `check:1` and `check:2`.
 - **A check that refilled a key leaves no later pass of its start.** Behind some opens the cell's check
   refills a filled key that missed, and a later read of the key then hits. So ahead of its first refill, under
   the ledger's lock, it writes `cell-missed.<ordinal>`: the run, the cycle, the judged start's ordinal, the
@@ -2414,8 +2425,7 @@ What a verdict of `check` rests on, beside the rules above:
   and so does a cycle that is refused ahead of the rules on a miss. Such a cycle is not silent: the words of
   its refusal count the filled keys that missed at the check's first read and say that no rule could
   attribute them, and the report lists the keys under `missed_unattributed`, so a reader sees that a loss is
-  not excluded. At a point of the crash exercise's kill the point's own rules still withhold a result ahead
-  of a counted miss.
+  not excluded.
 - **Failures that stand beside what does not read.** A reuse record that names a hit with other bytes
   and a miss is judged by its hit first, by the bytes of the ledger that the standing check holds, also
   where the ledger has left its name. A hit with
@@ -2472,36 +2482,46 @@ What a verdict of `check` rests on, beside the rules above:
   accepted open of the cycle alone names. The tenure's own owner acknowledged that fill, so the miss fails
   the cycle with `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and
   at each later one, whatever a later recovery serves; the pattern's first act with no row, where it is an
-  invalidation, excuses its key. *No result:* those rows show the key as filled by an earlier session, or
+  invalidation, excuses its key. *No result where nothing fails:* those rows show the key as filled by an earlier session, or
   under a session that two accepted opens name. That is no failure: a later open may rightly load less than
   a clean stop settled, as a cold open does and a warm one under an untrusted reading of the segment clock,
   and the crash check holds no record of that load that it can hold to the ledger, while the rows of two
   opens under one session cannot be told apart. And it is no pass, since the key may have been owed. The
   words name the start, the first such key and the session of its fill. Behind an older
   interruption the misses of such a record are judged by no rule. A record of such a start that names a
-  miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
-  cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
+  miss and that the check refuses is unread evidence, at the judged start as at a start below it: where
+  nothing fails, its cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
   it stands behind fails: the lookup then shows no interrupted start whose rules would judge the miss, and
   its error is the record's.
 - **A record that counts fewer owed acts than its session's rows.** The record of an interrupted start, a
   hold's or an answer, counts the acknowledged acts that the start owes. Where that number is strictly below
-  the count of the pattern's acts that the start's session has in the ledger, refills left out, and a filled
-  key missed whose fill stands above the number, `check` counts the miss, exits 1 and prints no `RESULT`, and
-  the report holds a null `result`. The words name the number, the session's rows and each such key. The rule
-  covers a start held at a payload write or at a named point, one that streamed on behind its answer and one
-  whose session was cut ahead of the pattern's end, whether or not its session holds the whole pattern.
+  the count of the pattern's acts that the start's session has in the ledger, refills left out, `check` counts
+  the debt of the cycle twice: once by the number, and once as if each of those acts were owed. A miss that
+  fails under the full count and passes under the number is a miss above the number. The ledger's rows are
+  read as the read that missed could have met them, so a fill of the key that an invalidation made void, and
+  one that came behind the pass, decide nothing. Where there is a miss above the number and nothing else
+  fails, `check` counts it, exits 1 and prints no `RESULT`, and the report that it publishes holds a null `result`. Its words
+  name the number, the session's rows and each such key. Where a rule of the cell or another miss fails, that
+  failure stands, and the same words stand under `refused`. A miss whose fill stands inside the number fails
+  the cycle with `check:missed-fill`. A low number with no miss above it changes no verdict and is not named.
+  The rule covers a start held at a payload write, one at a named point whose owner left a record, one that
+  streamed on behind its answer, one that waited for each act, and one whose session was cut ahead of the
+  pattern's end.
+  The number can be right and still hide a loss: an owner that serves on behind its answer writes the journal
+  record of a later fill, and a recovery that loses that key reads as one that never owed it. An honest cycle
+  pays for the rule: where the act above the number was acknowledged and not yet owed at the kill, the cache
+  was free to lose it. The check cannot tell that from a loss, and the cycle has to be run again.
   One form is left out, the hold at `suffix-write-outstanding`. The act that is held there is the journal's
   own block, so the number is low by the very thing that the hold does, and `check` has no second witness of
   the journal. There a miss above the number passes and is counted, and one inside it fails. That lets by a
   journal record that was finished beside an owner's number that was wrong. So no result of a start held at a
-  journal write supports a claim until a witness apart from the owner's own number is built. A miss whose fill stands inside the number fails the cycle with `check:missed-fill`, also
-  beside one above it. A low number with no miss above it changes no verdict. The number can be right and still
-  hide a loss: an owner that serves on behind its answer writes the journal record of a later fill, and a
-  recovery that loses that key reads as one that never owed it. An honest cycle pays for the rule: where the
-  act above the number was acknowledged and not yet owed at the kill, the cache was free to lose it. The check
-  cannot tell that from a loss, and the cycle has to be run again. A start that left no record states no
-  number, and this rule says nothing of it. Nor does it name the miss of a fill that left no row: where the kill cost the ledger the row of the
-  pattern's next act, a fill, a number that leaves that fill out charges its miss to nobody.
+  journal write supports a claim until a witness apart from the owner's own number is built.
+  A start that left no record states no number, and this rule says nothing of it. Two misses are charged by
+  nobody under a low number, and the rule names neither. The first is the miss of a fill that left no row,
+  where the kill cost the ledger the row of the pattern's next act. The second is the miss of a key that a
+  later start refilled: start 1 filled the keys a and b, owes one act and may have sent the invalidation of a;
+  start 2 hit and refilled a, answered that it owes nothing, served until the refill was durable and died. A
+  refill is no act of the pattern, so the low number of start 2 leaves no act out.
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.

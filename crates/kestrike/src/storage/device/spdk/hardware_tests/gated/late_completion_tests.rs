@@ -2763,7 +2763,7 @@ fn owed_rows(first: u64) -> super::super::cell::ledger::Ledger {
 }
 
 /// The ledger of [`owed_rows`] behind a `reuse` of the judged start: one fill more of each key of `refilled`
-/// under that start's session, which [`ruled_behind`] opens as `SESSION + 1`. Each is the row that `reuse`
+/// under that start's session, which [`ruled_behind`] opens as `SESSION + 2`. Each is the row that `reuse`
 /// appends behind a refill that the owner acknowledged.
 fn refilled_rows(first: u64, refilled: &[u64]) -> super::super::cell::ledger::Ledger {
     let mut ledger = owed_rows(first);
@@ -2774,7 +2774,7 @@ fn refilled_rows(first: u64, refilled: &[u64]) -> super::super::cell::ledger::Le
             op: Op::Fill,
             key,
             version: 1,
-            session: SESSION + 1,
+            session: SESSION + 2,
         });
     }
     ledger
@@ -2789,8 +2789,33 @@ fn ruled_behind(
     missed: &std::collections::BTreeSet<u64>,
     standing: (Value, Value),
 ) -> (Value, Result<Value, String>) {
-    let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 1)];
-    let rows = (ledger, STREAM, None);
+    ruled_over(cycle, reused, (ledger, STREAM, None), missed, standing)
+}
+
+/// What the ledger of a rule-level case lacks where the interrupted session wrote a fifth fill, of key 4: the
+/// stream's shape over five acts, and the invalidation of that key as the pattern's next act, which may have been
+/// in flight at the kill. It excuses a miss of the key under every count of owed acts.
+const FIFTH: (Stream, Option<super::crash::Lacking>) = (
+    Stream {
+        written: 5,
+        ..STREAM
+    },
+    Some(super::crash::Lacking::Flight(5, 4)),
+);
+
+/// [`ruled_behind`] over `rows`: a ledger, the stream's shape in it and what the act that it lacks binds.
+fn ruled_over(
+    cycle: &Interrupted,
+    reused: Option<&Reused>,
+    rows: (
+        &super::super::cell::ledger::Ledger,
+        Stream,
+        Option<super::crash::Lacking>,
+    ),
+    missed: &std::collections::BTreeSet<u64>,
+    standing: (Value, Value),
+) -> (Value, Result<Value, String>) {
+    let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 2)];
     ruled(
         (std::slice::from_ref(cycle), &opens),
         reused,
@@ -3607,7 +3632,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
     let judged = |cycle: &Interrupted, lost: bool| {
         let passing = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": u64::from(lost), "result": passing});
-        let opens = [(1, SESSION), (2, SESSION + 1)];
+        let opens = [(1, SESSION), (2, SESSION + 2)];
         let none = std::collections::BTreeSet::new();
         let (report, verdict) = ruled(
             (std::slice::from_ref(cycle), &opens),
@@ -4007,7 +4032,8 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         );
     }
     // A key that the pass read as a miss ahead of two of its exact hits. The interrupted session filled key 4
-    // behind the four acts that its record owes, so the miss fails no judgment, and the standing check
+    // behind its first four acts, and the pattern's next act, the invalidation of that key, may have been in flight
+    // at the kill, so the miss fails no judgment. The standing check
     // refilled the key under the judged start's session: that row supports no refill of the pass.
     let mut missing = equal.clone();
     missing.keys.insert(1, 4);
@@ -4021,7 +4047,7 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
             session,
             ..ledger.lines[0]
         };
-        let (owed, refill) = (fill(SESSION), fill(SESSION + 1));
+        let (owed, refill) = (fill(SESSION), fill(SESSION + 2));
         ledger.lines.insert(4, owed);
         ledger.lines.push(refill);
         for (seq, line) in (0..).zip(&mut ledger.lines) {
@@ -4029,13 +4055,19 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
         }
         ledger
     };
-    let missed = judged(&missing, &unowed(&[]), passing());
+    let unowing = |ledger: Rows| {
+        let report = json!({"missed_fills": 0, "result": passing()});
+        let rows = (&ledger, FIFTH.0, FIFTH.1);
+        let standing = (passing(), report);
+        verdict_of(ruled_over(&cycle, Some(&missing), rows, &none, standing).1)
+    };
+    let missed = unowing(unowed(&[]));
     assert!(
         uncredited(&missed, (1, 0)),
         "a fill of a key that the pass read as a miss: {missed:?}"
     );
     assert_eq!(
-        judged(&missing, &unowed(&[2]), passing()),
+        unowing(unowed(&[2])),
         passes,
         "premise: the same record passes over the row of its credited key"
     );
@@ -4079,12 +4111,40 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     );
 }
 
+/// Behind `late`, a miss above a low count gives no verdict in a cycle that reached its event, and it hides no
+/// standing failure. The record of start 1 owes three of the four fills of its session, and the standing check
+/// missed the key of the fourth. Beside a standing verdict that fails the cycle fails with it, and the report
+/// names the low count.
+#[test]
+fn behind_late_a_miss_above_a_low_count_gives_no_verdict_and_hides_no_standing_failure() {
+    let mut low = asked_record(Some(2), 0, Some(counted_late(1, 1, false)));
+    low.owed = 3;
+    let cycle = interrupted(Some(low), Some((Form::Settled, 2)));
+    let (round, ledger) = (reuse_record(0..3, &[]), refilled_rows(0, &[0, 1, 2]));
+    let missed = std::collections::BTreeSet::from([3]);
+    let judged = |code: &str| {
+        let result = json!({"ok": code == "opened warm", "reason_code": code});
+        let report = json!({"missed_fills": 1, "result": result});
+        let (report, verdict) =
+            ruled_behind(&cycle, Some(&round), &ledger, &missed, (result, report));
+        let low = |why: &Value| {
+            let why = why.as_str().unwrap_or_default();
+            why.contains("counts 3 owed acts") && why.contains("{3} were")
+        };
+        let verdict = verdict.map(|result| result["reason_code"].clone()).ok();
+        (verdict, low(&report["no_result"]), low(&report["refused"]))
+    };
+    assert_eq!(judged("opened warm"), (None, true, false));
+    assert_eq!(judged("check:3"), (Some(json!("check:3")), false, true));
+}
+
 #[test]
 fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and_counts_once() {
     let reached = Some(asked_record(Some(2), 0, Some(counted_late(1, 1, false))));
     let cycle = interrupted(reached, Some((Form::Settled, 2)));
-    // Five fills of the interrupted session, of the keys 0 to 4, of which its record owes the first four, and
-    // behind them the row of the one refill that the judged start's `reuse` had acknowledged, of `refilled`.
+    // Five fills of the interrupted session, of the keys 0 to 4, and behind them the row of the one refill that the
+    // judged start's `reuse` had acknowledged, of `refilled`. Its record owes the first four, and the invalidation
+    // of key 4, the pattern's next act, may have been in flight at the kill.
     let rows = |refilled: u64| {
         let mut ledger = refilled_rows(0, &[refilled]);
         let fifth = super::super::cell::ledger::Line {
@@ -4117,7 +4177,8 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         let report = json!({"missed_fills": missed.len(), "result": result});
         let (record, ledger) = (crediting(credited), rows(refilled));
         let standing = (result, report);
-        let (report, verdict) = ruled_behind(&cycle, Some(&record), &ledger, &missed, standing);
+        let rows = (&ledger, FIFTH.0, FIFTH.1);
+        let (report, verdict) = ruled_over(&cycle, Some(&record), rows, &missed, standing);
         let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
         let counts = ["missed_noted", "missed_failing", "missed_passing"];
         let counts = counts.map(|member| report[member].clone());

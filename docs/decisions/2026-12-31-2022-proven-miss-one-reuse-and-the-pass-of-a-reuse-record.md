@@ -165,23 +165,34 @@ such start, and the cycle passed by a miss that no rule had read.
 
 A record that counts fewer owed acts than its session has rows of the
 pattern lowers no debt, and one rule holds that for every interrupted
-start but one form. Where the number of owed acts in the start's record, a hold's or
-an answer, is strictly below the count of the pattern's acts that its
-session has in the ledger, refills left out, and a filled key missed
-whose fill stands above that number, the miss is counted and the cycle
-is no result, with exit 1 and a null `RESULT`. The rule does not ask
-whether the session holds the whole pattern. A miss whose fill stands inside the number fails as
-`check:missed-fill`, also beside one above it, and a low number with no
-miss above it changes no verdict. This turns the clause of the entry of
-2026-12-15 on these cases in `docs/DECISIONS.md` by which a miss of a
-key with no binding row passes and is counted: above such a number it is
-counted and passes no cycle. Reason: a wrong number hides a loss, and a
+start but one form. Where the number of owed acts in the start's record,
+a hold's or an answer, is strictly below the count of the pattern's acts
+that its session has in the ledger, refills left out, the check counts
+the debt twice: once by the number, and once as if each of those acts
+were owed. A miss that fails under the full count and passes under the
+number is a miss above the number. Where there is one and nothing else
+fails, the miss is counted and the cycle is no result, with exit 1 and a
+null `RESULT`. Where anything else fails, a rule of the cell's check or
+another miss, that failure stands, and the report names the low number
+under `refused`. A miss whose fill stands inside the number fails as
+`check:missed-fill`, and a low number with no miss above it changes no
+verdict and is not named. Reason: a wrong number hides a loss, and a
 right one can hide one too. An owner that streams on behind its answer
 writes the journal record of a later fill, and a cycle whose recovery
-lost that key passed. An honest cycle pays for it: where the act above
-the number was acknowledged and not yet owed at the kill, the cache was
-free to lose it. The check cannot tell the two, and the cycle has to be
-run again.
+lost that key passed. The number withholds a verdict only where the
+number is what excuses the miss: the two counts go through one set of
+rules over the rows that each read could have met, so a fill of the key
+that an invalidation made void, or that came behind the pass, withholds
+nothing. An honest cycle pays for the rule: where the act above the
+number was acknowledged and not yet owed at the kill, the cache was free
+to lose it. The check cannot tell the two, and the cycle has to be run
+again.
+
+This narrows the entry of 2026-12-15 in `docs/DECISIONS.md` that opens
+"Four ignored cases of `gated::crash` run one cycle of a crash with
+device writes outstanding": a miss whose last binding row is an
+invalidation, or that has no binding row, passes there, and above such a
+number it passes no cycle.
 
 The form that is left out is the start held at a journal write,
 `suffix-write-outstanding`, and that one alone. There a miss above the
@@ -192,6 +203,33 @@ witness of what the journal held. It lets by a journal record that was
 finished, beside an owner's number that was wrong. So no result of a
 start held at a journal write supports a claim until a witness apart
 from the owner's own number is built.
+
+**What withholds a pass alone.** A low number, a reuse record that names
+a hit or a miss and is refused or states no `pass`, a miss behind clean
+stops alone that no record proves, and a reservation beside no reuse
+record each leave a failure open and prove
+none. They withhold a pass, and a failure of the cell's check, whatever
+its rule, or a counted miss stands beside them with their words under
+`refused`. Reason: that failure was read by the cell's own reads and
+needs none of them, and a cycle that fails a rule and holds such a record
+as well read as no result. The refusals that stood ahead of such a
+failure before this decision, as a reuse record that does not read, still
+do.
+
+At a named point of the kill a counted miss stands beside the point's
+own refusal. One refusal keeps the older answer: the held block removes
+a version that no invalidation in the ledger asked for. Reason: that
+block shows that the ledger lacks an act, and the act can have removed
+the very key whose miss was counted from the ledger's rows.
+
+One case that a credited statement cites asks for less:
+`a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss`.
+With the number set to zero, its planted miss at start 2 asked exit 0, a
+`RESULT` with `ok` true and the counts of the miss, and asks exit 1, a
+null `RESULT` and the same counts. The miss that the `reuse` of start 2
+recorded asked at start 3 exit 0, `ok` true and two interruptions in the
+report, and asks exit 1 and a null `RESULT`; the count of interruptions
+is not asked there.
 
 **What a refusal's words say.** The words of a refusal state what the
 check read and no history that it only suggests. A record that lowers
@@ -261,14 +299,17 @@ do not read are a record that stands.
   each missed key. A cycle of the cell holds at most 16,777,216 keys, the
   most that `KESTRIKE_CELL_KEYS` takes; it holds 2,048 where the word is
   unset, and 32 in the pattern of the crash exercise.
-- At a point of the crash exercise's kill, the point's own rules still
-  withhold a result ahead of a counted miss.
 - Behind an older interruption, the misses that a record at a start
   behind a clean stop names are judged by no rule.
-- The rule on a low number reads the filled keys of the ledger. Where the
-  kill cost the ledger the row of the pattern's next act, a fill, a
-  number that leaves that fill out charges its miss to nobody, and the
-  rule does not name it. A start that left no record states no number.
+- Two misses under a low number are charged to nobody, and the rule names
+  neither. The first is the miss of a fill whose row the kill cost the
+  ledger, the pattern's next act, where the number leaves that fill out.
+  The second is the miss of a key that a later start refilled: start 1
+  filled the keys a and b, owes one act and may have sent the
+  invalidation of a; start 2 hit and refilled a, answered that it owes
+  nothing, served until the refill was durable and died. A refill is no
+  act of the pattern, so the number of start 2 leaves no act out. A start
+  that left no record states no number.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
   `pass`, so this check would read each of their cycles as no result,
