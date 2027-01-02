@@ -197,9 +197,9 @@ pub(super) enum Plant {
     Late(ReleaseStage),
     /// The worker of the teardown watchdog cannot start: the start's reservation of it, ahead of its first stage, is refused.
     NoWatchdog,
-    /// The scripted clock passes the teardown watchdog's deadline right behind the stamp by which the release begins it, and the worker, which that begin wakes, publishes the expiry: it stands published by the burst's hand-back, where the release makes one. The release holds a watchdog that is due from its first stage on.
+    /// The scripted clock passes the teardown watchdog's deadline right behind the stamp by which the release begins it, and the worker, which that begin wakes, publishes the expiry: the scripted hand-back waits for that publication, so it stands published by the burst's hand-back, where the release makes one. Where the release makes none, its first gate stands directly behind the begin, with no call of the script between the two, and the expiry is latched by the worker or by that gate's own read of the clock, whichever reaches the watchdog's lock first. The release holds a watchdog that is due from its first stage on.
     DueAtArm,
-    /// The scripted clock reaches the teardown watchdog's deadline right behind the stamp by which the release begins it, with the worker left in its wait, so no expiry is published: the release holds a watchdog that only a read of the clock finds due.
+    /// The scripted clock reaches the teardown watchdog's deadline right behind the stamp by which the release begins it, with the worker left in its wait, so no expiry is published: the release holds a watchdog that only a read of the clock finds due. The worker stands in its idle wait by the begin, since its reservation returns behind that wait's entry, so the clock's hold takes it there at every start.
     CrossAtArm,
     /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
     NoRecoveryWorker,
@@ -4559,7 +4559,11 @@ fn a_failed_stop_of_a_start_with_no_registration_is_contained_behind_its_deadlin
 /// The case rejects a start that asks for its watchdog only where its
 /// release begins: the environment is then probed and the port attached
 /// ahead of the refusal, and the thread, its name and its shared state are
-/// allocated while the device may write.
+/// allocated while the device may write. Its second start holds its own
+/// lock, under which a start lays the mark of the boot: no mark stands
+/// behind the refusal, and a control of the same process, whose worker is
+/// reserved and whose release holds, leaves one. That rejects a start that
+/// lays its mark ahead of the reservation, which no release would lift.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4580,6 +4584,21 @@ fn a_refused_reservation_of_the_watchdog_refuses_the_start_ahead_of_the_probe() 
     assert_eq!(process.supervisor.requests(), 0, "nothing is asked");
     assert_eq!(process.mapped(), 0, "the arena maps nothing");
     assert!(!process.latched(), "the reservation is given back");
+
+    // A start whose own lock would lay the mark of the boot: the refused reservation stands ahead of the lay, and no release would lift a mark that a start laid ahead of that refusal.
+    let _live = crate::bind::fixture::Live::enter();
+    let state = boot_mark::State::new();
+    let mut process = state.process();
+    let (ended, log) = process.served(None, Some(Plant::NoWatchdog));
+    assert_eq!((ups(&log), downs(&log)), (vec![], vec![]), "no stage");
+    let refused = StartError::Watchdog(std::io::ErrorKind::WouldBlock);
+    assert_eq!(ended.body.err(), Some(refused), "the watchdog's refusal");
+    assert_eq!(state.mark(), None, "no mark is laid");
+    assert!(!process.latched(), "the reservation is given back");
+    // The control: a start of the same process whose worker is reserved lays the mark, and a release that holds at its arena leaves it standing.
+    let (ended, _) = process.served(None, Some(Plant::Unmappable));
+    assert!(ended.release.is_err(), "the control's release holds");
+    assert_eq!(state.mark(), boot_mark::laid(), "the control laid its mark");
 }
 
 /// A failed start whose release is refused returns both: the stage's error

@@ -113,9 +113,9 @@ struct Script {
 
 /// What a scripted clock does at its first reading, behind the value that reading returns. A worker that was reserved reads no clock while it idles, so the first reading is the stamp of [`Reserved::begin`], which the owner takes with the state lock held: the clock changes between the deadline's start and the owner's next look at it, with no call of the owner between the two.
 pub(crate) enum AtBegin {
-    /// The clock reaches this reading with the worker held in its wait, as under [`Scripted::cross`]: no expiry is published, and only a read of the clock finds the deadline.
+    /// The clock reaches this reading with the worker held in its wait, as under [`Scripted::cross`]: no expiry is published, and only a read of the clock finds the deadline. The worker stands in its idle wait by the begin, since its reservation returns behind that wait's entry ([`Watchdog::reserve_with`]), so the hold takes it there.
     Crosses(Duration),
-    /// The clock takes this reading, and the worker, which the begin wakes, reads it.
+    /// The clock takes this reading, and the worker, which the begin wakes, reads it. The begin and the owner's next look at the clock stand with no call between them, so the expiry is latched by whichever of the two reaches the watchdog's lock first, the worker or that look: a case that holds a published expiry waits for the publication behind the begin ([`Scripted::pass`]), as the scripted hand-back does.
     Passes(Duration),
     /// A case's act, which takes no lock of the watchdog that begins.
     Runs(Box<dyn FnOnce() + Send>),

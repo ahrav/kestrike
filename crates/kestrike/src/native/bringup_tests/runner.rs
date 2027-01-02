@@ -413,7 +413,7 @@ const TURNED_AWAY: &str = concat!(
     "a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach",
 );
 
-/// A port's stop that the teardown's deadline turned away leaves the function in reach, whatever a clear of its bus mastering would show. The start claims its function, attaches its port and is refused at the registration's verify, so the port is configured and holds no receive pool. The caller's stop is admitted and gives its proof late: the scripted clock passes the deadline inside it, with the expiry published under the first plant and with the worker left in its wait under the second. The release does not admit the port's stop and is held there as expired with the caller's stop alone as ran: the script is called for no stage behind the caller's stop, the card takes no stop of its driver and no reset, nothing is undone, the arena makes no unmap call and stays mapped, and the function's bus mastering reads as the probe left it. The reading of that start answers in reach and asks the function's stop no question: the stop would clear bus mastering and read the clear back, which resets nothing, and the card's event queue writes until its own reset. The runner then holds its thread on the same start under the hardware cases' own supervisor, which panics on the watchdog's thread: the park is told with the notice of a function in reach, behind no ask and over the register as the probe left it, and no return and no unwind of the runner's call is told behind it.
+/// A port's stop that the teardown's deadline turned away leaves the function in reach, whatever a clear of its bus mastering would show. The start claims its function, attaches its port and is refused at the registration's verify, so the port is configured and holds no receive pool. In the first two rows the caller's stop is admitted and gives its proof late: the scripted clock passes the deadline inside it, with the expiry published under the first plant and with the worker left in its wait under the second. The release does not admit the port's stop and is held there as expired with the caller's stop alone as ran. In the four rows behind them the deadline has passed at the release's first gate, the caller's: under a clock that passes right behind the begin's stamp, and under one that reaches the deadline there with the worker left in its wait, for the start refused at its verify and for one refused at its port's attach, which attached no port. The release admits no stop, the caller's among them, and is held at the caller's stop as expired with nothing as ran. In every row the script is called for no stage behind the stages that ran, the card takes no stop of its driver and no reset, nothing is undone, the arena makes no unmap call and stays mapped, and the function's bus mastering reads as the probe left it, over a register that would take a clear and read it back. The reading of that start answers in reach and asks the function's stop no question: the stop would clear bus mastering and read the clear back, which resets nothing, and the card's event queue writes until its own reset. The runner then holds its thread on such starts under the hardware cases' own supervisor, which panics on the watchdog's thread, under an IOMMU and on a host with no IOMMU that the start's words allow: behind the gate of the port's stop the park is told with the notice of a function in reach, and behind the caller's gate, where the caller's device took no stop either, with both sentences, the device's and then the function's; each behind no ask and over the register as the probe left it, and no return and no unwind of the runner's call is told behind it.
 ///
 /// The case rejects a reading that asks the function's stop behind a port's stop that was not admitted and takes its answer: the coordinator's rows then read one ask and a function out of reach, and the runner's call leaves its thread with the start's error, so a failed case unwinds and exits while the card can still write. The rows of the caller's gate reject a reading that holds the rule for the gate of the port's stop alone: it asks behind the caller's gate, the clear reads back, and the start is let go.
 #[cfg_attr(
@@ -425,22 +425,32 @@ fn a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach() {
     use crate::native::in_reach;
     run_in_scratch(TURNED_AWAY, CHILD, || {
         let (caller, stop) = (ReleaseStage::CallerStop, ReleaseStage::PortStop);
-        for plant in [Plant::Expire(stop), Plant::Cross(stop)] {
+        // The stage that refuses, the clock's plant, the stage the release is held at, and the stages that ran.
+        let rows = [
+            (Stage::Verify, Plant::Expire(stop), stop, vec![caller]),
+            (Stage::Verify, Plant::Cross(stop), stop, vec![caller]),
+            (Stage::Verify, Plant::DueAtArm, caller, vec![]),
+            (Stage::Verify, Plant::CrossAtArm, caller, vec![]),
+            (Stage::PortAttach, Plant::DueAtArm, caller, vec![]),
+            (Stage::PortAttach, Plant::CrossAtArm, caller, vec![]),
+        ];
+        for (refuses, plant, at, ran) in rows {
+            let plant = (refuses, plant);
             let mut process = Process::new();
             Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
                 .expect("the scripted function is claimed");
-            let (ended, log) = process.served(Some(Stage::Verify), Some(plant));
+            let (ended, log) = process.served(Some(plant.0), Some(plant.1));
             let held = Held {
-                stage: stop,
+                stage: at,
                 cause: Cause::Expired,
-                ran: vec![caller],
+                ran: ran.clone(),
             };
             assert_eq!(ended.release, Err(held), "{plant:?}: the hold of the start");
-            assert_eq!(downs(&log), [caller], "{plant:?}: no stage behind the stop");
+            assert_eq!(downs(&log), ran, "{plant:?}: no stage behind the hold");
             let acts = process.script.card.acts();
+            let released: Vec<Act> = ran.iter().map(|stage| Act::Release(*stage)).collect();
             assert_eq!(
-                acts,
-                [Act::Release(caller)],
+                acts, released,
                 "{plant:?}: a port with no receive pool takes no stop and no reset at its drop"
             );
             let asked = Cell::new(false);
@@ -476,19 +486,81 @@ fn a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach() {
                 "{plant:?}: the watchdog asked"
             );
         }
-        let hardware = Scene {
-            hardware: true,
-            ..Scene::default()
-        };
-        let ending = (Some(Stage::Verify), Some(Plant::Expire(stop)), false);
-        let seen = told(hardware, ending);
-        let read = (seen.recv_timeout(PROMPT), seen.recv_timeout(UNRETURNED));
-        let parked = Told::Parked(HELD_IN_REACH.to_owned(), 0, Some(LIVE));
-        assert_eq!(
-            read,
-            (Ok(parked), Err(mpsc::RecvTimeoutError::Timeout)),
-            "the runner parks behind no ask, and its call tells no end behind the park"
-        );
+        for physical in [false, true] {
+            let on = posture(physical);
+            let hardware = Scene {
+                hardware: true,
+                physical,
+                ..Scene::default()
+            };
+            let ending = (Some(Stage::Verify), Some(Plant::Expire(stop)), false);
+            let seen = told(hardware, ending);
+            let read = (seen.recv_timeout(PROMPT), seen.recv_timeout(UNRETURNED));
+            let parked = Told::Parked(HELD_IN_REACH.to_owned(), 0, Some(LIVE));
+            assert_eq!(
+                read,
+                (Ok(parked), Err(mpsc::RecvTimeoutError::Timeout)),
+                "{on}: behind the gate of the port's stop the runner parks behind no ask, and its call tells no end behind the park"
+            );
+            // The caller's gate, behind a port's attach that refused: neither the caller's device nor the function took a stop, and the park names both.
+            let ending = (Some(Stage::PortAttach), Some(Plant::CrossAtArm), false);
+            let seen = told(hardware, ending);
+            let read = (seen.recv_timeout(PROMPT), seen.recv_timeout(UNRETURNED));
+            let both = format!("{}\nkestrike: {HELD_IN_REACH}", stage::HELD_UNSTOPPED);
+            let parked = Told::Parked(both, 0, Some(LIVE));
+            assert_eq!(
+                read,
+                (Ok(parked), Err(mpsc::RecvTimeoutError::Timeout)),
+                "{on}: behind the caller's gate the runner parks behind no ask, and its call tells no end behind the park"
+            );
+        }
+    });
+}
+
+const CARD_NAMED: &str = concat!(
+    "native::bringup_tests::runner::",
+    "the_runner_names_the_card_behind_a_release_held_at_the_caller_s_stop",
+);
+
+/// A PORT THE RELEASE DID NOT STOP SHOWS NO RESET, at the runner: a served start whose release returns held at the caller's stop parks its thread behind both sentences, the device's and then the network function's, whatever held the release there. In the first row the caller's stop refuses; in the second it gives a proof of another registration's lease, which the registration refuses; in the third it gives none and keeps its lease, which the release counts. Each release ran the burst's hand-back alone and dropped the started port it still held. The runner asks the function's stop once, its clear reads back, and the park names the card all the same, over a register that reads bus mastering off: that clear shows no reset, and the port's stop stage never ran. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, and no return and no unwind of the runner's call is told behind a park.
+///
+/// The case rejects a runner that reads such a release by the clear's answer: its park then holds the device's sentence alone, and an operator who reads it takes the card for stopped. It rejects as well a reading that holds the rule for the caller's own refusal and not for a refused proof or a kept lease.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_runner_names_the_card_behind_a_release_held_at_the_caller_s_stop() {
+    run_in_scratch(CARD_NAMED, CHILD, || {
+        let rows = [
+            (
+                "the caller's own refusal",
+                Plant::Refuse(ReleaseStage::CallerStop),
+            ),
+            ("a proof that the registration refuses", Plant::ForeignProof),
+            ("a lease that no proof retired", Plant::NoProof),
+        ];
+        let both = format!("{}\nkestrike: {HELD_IN_REACH}", stage::HELD_UNSTOPPED);
+        for physical in [false, true] {
+            let on = posture(physical);
+            let host = Scene {
+                physical,
+                ..Scene::default()
+            };
+            let read = rows.map(|(row, plant)| {
+                let seen = told(host, (None, Some(plant), false));
+                let first = seen.recv_timeout(PROMPT);
+                (row, first, seen.recv_timeout(UNRETURNED))
+            });
+            let parked = rows.map(|(row, _)| {
+                let parked = Told::Parked(both.clone(), 1, Some(QUIET));
+                (row, Ok(parked), Err(mpsc::RecvTimeoutError::Timeout))
+            });
+            assert_eq!(
+                read, parked,
+                "{on}: each row's thread parks behind both sentences and one ask, and the runner's call tells no end behind the park"
+            );
+        }
     });
 }
 
