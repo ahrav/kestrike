@@ -104,7 +104,8 @@ fn a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act() {
 /// the claim and whose function's reset cannot be shown. The release is
 /// held at the port's stop as unproven, behind the caller's stop alone on
 /// the arm whose caller attached and behind its one ask of the claim's
-/// stop, which is shown: the function's bus mastering reads off. Nothing
+/// stop, which is shown where a port holds the function and fails where
+/// none does: the function's bus mastering reads off on each. Nothing
 /// was given back: the card records no stage that gives memory back while
 /// it can write, which is every release stage but the burst's hand-back,
 /// the caller's stop and the port's stop; the script was called for

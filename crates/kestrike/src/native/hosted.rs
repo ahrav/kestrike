@@ -2592,8 +2592,8 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
 /// port's stop is proven, and one whose function was shown stopped: its
-/// bus mastering off, by a clear that read back or by a read where the
-/// start wrote nothing, and no request of its own pending behind that. A
+/// bus mastering off, by a clear that read back, and no request of its
+/// own pending behind that. A
 /// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, may hold the polling thread for
 /// good; the runtime tells the containment first, so the start or the

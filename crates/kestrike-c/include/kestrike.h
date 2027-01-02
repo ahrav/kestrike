@@ -175,25 +175,29 @@ extern "C" {
  * KESTRIKE_START_STAGE_THREAD and KESTRIKE_START_STAGE_ARENA: this call did
  * not enter the environment's native initialization, whose probe maps,
  * enables and resets the function, and touched no function.
- * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
- * initialization, or the function's bus mastering read off with no
- * request of its own pending: by the library's own clear read back where
- * that initialization returned and the start then refused its
- * environment, with the function's reset read back as well where that
- * refusal is a page hold that left the environment live and not ready,
- * and otherwise by reads where the library made no write.
+ * KESTRIKE_START_STAGE_ENVIRONMENT: the library read nothing of the
+ * function for this number, or read its reset back. The refusal came
+ * ahead of that initialization's call; or that initialization failed
+ * and the log it wrote is not empty and holds no line of the bus's call
+ * of a driver for the function; or the refusal is a page hold that left
+ * the environment live and not ready, and the library cleared the
+ * function's bus mastering and read its reset back through a port of
+ * this start's environment. No other refusal of the environment's stage
+ * returns this number: the function may have been probed, no reset is
+ * read back, and the start returns KESTRIKE_START_CONTAINED.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
- * of the port, by the library's own clear read back, or by a read where
- * the library made no write. A start that its registration or its port's
+ * of the port or by the library's own clear read back. A start that its
+ * registration or its port's
  * attach refused returns its number only behind the function's reset as
  * well, read back through a port of this start's environment, ahead of
  * everything its release gave back: a clear alone returns no such start,
  * and neither does a read of a function that no port holds. The
  * library clears a function's bus mastering only where a port of this
  * start's environment holds the function; where none does, it writes
- * nothing and reads the function's command register once. So behind each
+ * nothing and reads nothing of the function, and the start returns no
+ * stage's number. So behind each
  * returned stage's number the process may end, as the table at the calls
  * states, each row by its own ground. Where a number's ground cannot be
  * shown, kestrike_start returns no stage's number: it returns
@@ -978,18 +982,20 @@ uint32_t kestrike_version(void);
  *                               may end: this call did not enter the
  *                               environment's native initialization
  *     KESTRIKE_START_STAGE_ENVIRONMENT
- *                               may end: this call did not enter that
- *                               initialization, or the network function's
- *                               bus mastering read off with no request of
- *                               its own pending: by the library's own
- *                               clear read back where that initialization
- *                               returned and the start then refused its
- *                               environment, with the function's reset
- *                               read back as well where that refusal is
- *                               a page hold that left the environment
- *                               live and not ready, and otherwise by
- *                               reads where the library made no write.
- *                               Where neither
+ *                               may end: the library read nothing of the
+ *                               network function, or read its reset
+ *                               back. The refusal came ahead of that
+ *                               initialization's call; or that
+ *                               initialization failed and the log it
+ *                               wrote is not empty and holds no line of
+ *                               the bus's call of a driver for the
+ *                               function; or the refusal is a page hold
+ *                               that left the environment live and not
+ *                               ready, and the library cleared the
+ *                               function's bus mastering and read its
+ *                               reset back through a port of this
+ *                               start's environment.
+ *                               Where none
  *                               holds, the call returns
  *                               KESTRIKE_START_CONTAINED
  *     KESTRIKE_START_STAGE_REGISTRATION through
@@ -997,9 +1003,8 @@ uint32_t kestrike_version(void);
  *                               may end: the network function's bus
  *                               mastering read off with no request of its
  *                               own pending, by a proven stop of the
- *                               port, by the library's own clear read
- *                               back, or by a read where the library made
- *                               no write. A start that its registration
+ *                               port or by the library's own clear read
+ *                               back. A start that its registration
  *                               or its port's attach refused returns its
  *                               number only behind the function's reset
  *                               as well, read back through a port of
@@ -1074,9 +1079,10 @@ uint32_t kestrike_version(void);
  * behind that, no request of its own pending. Where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
- * clear back; where none does, it writes nothing and reads that register
- * once. Behind either it reads the function's Transactions Pending bit
- * until it reads clear, at most 100 times, 10 ms apart. Inside the
+ * clear back, and behind it reads the function's Transactions Pending bit
+ * until it reads clear, at most 100 times, 10 ms apart; where none does,
+ * it writes nothing and reads nothing of the function, which is then not
+ * shown stopped. Inside the
  * release of a start that its registration or its port's attach refuses,
  * or whose environment a refused page hold left live and not ready,
  * it then resets the function through that port and reads the reset
