@@ -48,7 +48,7 @@ use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::reader::Exposed;
 use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::{INSTALLED, REPORT_NAME};
-use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
+use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, TURN, TURNS, Turn, reading, taken};
 use super::{
     EndLabel, Exited, Failed, IMAGE_WAIT, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program,
     RECORD_NAME, Stopped, Supervision, Unkilled, Waited, newest, recorded, supervise, word,
@@ -128,9 +128,18 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
-/// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
-/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
-/// the case stops opens with `t`, so the stop finds the trap.
+/// signal ends the child, `s` ends the child by a `SIGKILL` of its own, and `k` starts a process that keeps
+/// the status pipe's write end, and neither of
+/// the child's output streams, for 90 s and writes its process ID to the file `keeper`; `h` starts such a
+/// process that ends by itself once the file `released` stands, and after 90 s at the latest. A list whose
+/// child the case stops opens with `t`, so the stop finds the trap. The act `parked` prints a parked
+/// request's line, writes the start line and waits for the file [`ENDS`], behind which it ends itself as
+/// `s` does.
+///
+/// A case ends a child by a signal through the child's own step: it gives the child a word of its own, a
+/// file the child waits for (`w=<name>`, [`ENDS`]), and the child takes `s` behind it. No case opens a
+/// process by a number that it read from a stage's files and signals it: a child that ended by itself was
+/// reaped by the shell, and its number can name another process by the time a script looks.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
@@ -155,7 +164,9 @@ case $act in
     echo "registrant volume=vol-0a key=7"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     serve 'exit 0' ;;
-  parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
+  parked)
+    echo "retirement volume=vol-0a request=flip target=3.7.2"
+    trap 'exit 0' TERM; began; await ends; kill -KILL $$ ;;
   held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
   exit-*) began; exit "${act#exit-}" ;;
   *,*)
@@ -169,11 +180,17 @@ case $act in
         x=*) exit "${step#x=}" ;;
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
+        h) sh -c 'echo $$ > "$1"; n=0; while [ ! -e "$2" ] && [ "$n" -lt 9000 ]; do sleep 0.01; n=$((n + 1)); done' \
+             keeper "$dir/keeper" "$dir/released" > /dev/null 2>&1 & ;;
         s) kill -KILL $$ ;;
       esac
     done ;;
 esac
 "#;
+
+/// The name of the file by which a script tells a stub child to end itself by `SIGKILL`: the word of a child
+/// whose act waits for it and takes the stub's step `s` behind it ([`STUB`]).
+const ENDS: &str = "ends";
 
 /// One case's directory: the stub's files, and the state directory below it.
 pub(super) struct Stage {
@@ -606,6 +623,28 @@ fn ran(
 /// as it does once the child was reaped. A child that still runs, or that has ended and stands unreaped, is
 /// told.
 fn reaped(process: &OwnedFd) -> Result<(), String> {
+    match waitable(process) {
+        Ok(Waitable::NoChild) => Ok(()),
+        Ok(Waitable::Ended) => Err("the earlier child stood unreaped at the next start".to_owned()),
+        Ok(Waitable::Runs) => Err("the earlier child still ran at the next start".to_owned()),
+        Err(refused) => Err(format!("the wait that consumes nothing: {refused}")),
+    }
+}
+
+/// What a wait that consumes nothing reads of a process descriptor's process ([`waitable`]).
+#[derive(Debug, PartialEq, Eq)]
+enum Waitable {
+    /// No child of this process: another process, or a child that was reaped.
+    NoChild,
+    /// A child of this process that has ended and stands unreaped.
+    Ended,
+    /// A child of this process that still runs.
+    Runs,
+}
+
+/// What a wait through `process` that consumes nothing reads of its process, and the wait's error where it
+/// is another than `ECHILD`.
+fn waitable(process: &OwnedFd) -> io::Result<Waitable> {
     // SAFETY: all-zero bytes are a value of `siginfo_t`.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let id = libc::id_t::try_from(process.as_raw_fd()).expect("a descriptor's number");
@@ -616,10 +655,10 @@ fn reaped(process: &OwnedFd) -> Result<(), String> {
     // SAFETY: a `waitid` for `WEXITED` that returned 0 wrote the record's child fields.
     let reported = waited == 0 && unsafe { info.si_pid() } != 0;
     match waited {
-        -1 if refused.raw_os_error() == Some(libc::ECHILD) => Ok(()),
-        0 if reported => Err("the earlier child stood unreaped at the next start".to_owned()),
-        0 => Err("the earlier child still ran at the next start".to_owned()),
-        _ => Err(format!("the wait that consumes nothing: {refused}")),
+        -1 if refused.raw_os_error() == Some(libc::ECHILD) => Ok(Waitable::NoChild),
+        0 if reported => Ok(Waitable::Ended),
+        0 => Ok(Waitable::Runs),
+        _ => Err(refused),
     }
 }
 
@@ -661,7 +700,11 @@ fn no_child_stands(stage: &Stage) -> Result<(), String> {
 /// The history of a kill: the first child serves, the script kills it with `SIGKILL` through a descriptor of
 /// its own and waits for the second start, and the supervision stops. The third value is the judge of the
 /// reap ([`reaped`]) over that descriptor, taken on the shell's thread when the shell asks for the second
-/// start's words, ahead of that start's launch.
+/// start's words, ahead of that start's launch. The script opens the descriptor by the number the first
+/// child wrote and holds it, ahead of the signal, to a child of this process that still runs
+/// ([`waitable`]): where that child had ended by itself and its number named another process, the wait
+/// would read no child and the case would fail with nobody signalled. No second child of the shell runs
+/// ahead of that open, since the shell's question for the second start's words finds the descriptor.
 fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String, Result<(), String>) {
     let first = Mutex::new(None);
     let judged = Mutex::new(Err("no second start asked for its words".to_owned()));
@@ -676,6 +719,8 @@ fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String, Result<(), String>
         let began = until("the first start", || stage.starts().first().cloned());
         let mut held = first.lock().unwrap();
         let process = held.insert(kept_threads::descriptor::of_process(began.pid).unwrap());
+        let read = waitable(process).ok();
+        assert_eq!(read, Some(Waitable::Runs), "the first child's descriptor");
         descriptor::signal(process, libc::SIGKILL).unwrap();
         drop(held);
         until("the second start", || stage.starts().get(1).cloned());
@@ -1417,9 +1462,9 @@ fn the_start_behind_a_signal_takes_fault_and_one_behind_an_exit_with_no_label_ta
         CHILD_DEADLINE,
         || {
             let stage = Stage::new("supervise-signal-label");
-            let (ended, said) = supervised(&stage, &["serve", "exit-7", "serve"], |stage| {
-                let began = until("the first start", || stage.starts().first().cloned());
-                kill(began.pid);
+            let (ended, said) = supervised(&stage, &["b,w=ends,s", "exit-7", "serve"], |stage| {
+                until("the first start", || stage.starts().first().cloned());
+                stage.make(ENDS);
                 until("the third start", || stage.starts().get(2).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
@@ -3024,7 +3069,7 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 frames
             };
             let kept = status(Incarnation::new(1).unwrap(), Phase::Standby, None);
-            let first = "w=hold,f=starting,f=serving,f=final,b,w=go,x=0";
+            let first = "w=hold,f=starting,f=serving,f=final,b,w=ends,s";
             let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
                 let other_side = cell.hold();
                 stage.make("hold");
@@ -3032,8 +3077,8 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 assert_eq!(*other_side, None, "the held cell refused each frame");
                 drop(other_side);
                 until("the cell's own status", || cell.publish(kept).then_some(()));
-                let began = until("the first start", || stage.starts().first().cloned());
-                kill(began.pid);
+                until("the first start", || stage.starts().first().cloned());
+                stage.make(ENDS);
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
@@ -3096,12 +3141,6 @@ fn a_hand_over_the_cell_refuses_on_each_try_is_abandoned_and_the_next_child_star
             assert_eq!(labels, ["none", "held"]);
         },
     );
-}
-
-/// Ends the process `pid` with `SIGKILL`, through a process descriptor of the case's own.
-fn kill(pid: u32) {
-    let process = kept_threads::descriptor::of_process(pid).unwrap();
-    descriptor::signal(&process, libc::SIGKILL).unwrap();
 }
 
 /// While a supervisor's child serves, a second supervisor of the same state directory is refused ahead of
@@ -3200,7 +3239,7 @@ fn a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_l
                     incarnation = first.incarnation,
                 );
                 assert_eq!(newest(&stage.state).unwrap().to_string(), printed);
-                kill(first.pid);
+                stage.make(ENDS);
                 let second = until("the second start", || stage.starts().get(1).cloned());
                 let later = until("the second start's line", || {
                     let reading = newest(&stage.state).unwrap();
@@ -3456,9 +3495,12 @@ fn a_child_takes_the_write_end_of_its_status_pipe_and_no_other_descriptor_of_its
 
 /// A process that outlives a child with the write end of its status pipe holds no start: at the child's end
 /// the shell takes what the pipe holds and waits for no end of the pipe. The first child starts a process
-/// that keeps the write end for 90 s, writes a starting and a held status and exits, and the second start
+/// that keeps the write end until the script's word, the file `released`, and for 90 s at the most, writes
+/// a starting and a held status and exits, and the second start
 /// stands while that process still holds a pipe under the status descriptor's number. A shell that read the
 /// pipe to its end would start no child before that process ended, past the 30 s a case waits for a state.
+/// The script gives the word at its end, and the process ends by itself: it is no child of the case, so the
+/// case sends it no signal.
 #[test]
 fn a_process_that_keeps_the_status_pipe_s_write_end_behind_its_child_holds_no_start() {
     exact_child::run(
@@ -3473,7 +3515,7 @@ fn a_process_that_keeps_the_status_pipe_s_write_end_behind_its_child_holds_no_st
                 vec![("starting", starting), ("final", held)]
             };
             let kept = std::sync::OnceLock::new();
-            let first = "k,f=starting,f=final,b,x=4";
+            let first = "h,f=starting,f=final,b,x=4";
             let (ended, said) = staged(&stage, &[first, "serve"], &cell, &laid, |stage| {
                 until("the second start", || stage.starts().get(1).cloned());
                 let keeper = until("the keeping process", || {
@@ -3483,7 +3525,7 @@ fn a_process_that_keeps_the_status_pipe_s_write_end_behind_its_child_holds_no_st
                 let named = start.rsplit(' ').next().expect("a last word");
                 let status: RawFd = named.parse().expect("the status descriptor's number");
                 kept.set(linked(&keeper.to_string(), status)).unwrap();
-                kill(keeper);
+                stage.make("released");
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
@@ -4192,17 +4234,42 @@ fn slow_policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
-/// The agent has its turns while the shell rests with no child: under a backoff of three and a half report
-/// periods, the report that stands when the shell asks for the successor's words is at least two sequences
-/// above the report that stood at the first child's end. Both are read on the shell's thread: the one at
+/// The count of the seals that a writer of the report period makes over turns of its agent at `readings` of
+/// the boot clock, in their order: one in the first turn, and one in each turn that reads a report period
+/// or more behind the reading of the last seal (REPORT-PER-PERIOD of `host::agent`).
+fn seals_due(readings: impl IntoIterator<Item = u64>) -> u64 {
+    let (mut seals, mut due_us) = (0, 0);
+    for read_us in readings {
+        if read_us >= due_us {
+            seals += 1;
+            due_us = read_us + STATUS_US;
+        }
+    }
+    seals
+}
+
+/// The readings of the agent's turns among `turns` ([`TURNS`]).
+fn agent_turns(turns: &[Turn]) -> impl Iterator<Item = u64> + '_ {
+    turns.iter().filter_map(|turn| match turn {
+        Turn::Agent(read_us) => Some(*read_us),
+        Turn::Rested => None,
+    })
+}
+
+/// The agent has its turns while the shell rests with no child, and each turn of the rest at which a seal
+/// is due makes it: under a backoff of three and a half report periods the case reads, in a test build,
+/// what the shell did of its agent's turns ([`TURNS`]): each wake of the rest's sleep and the reading of
+/// the boot clock at each turn it gave its agent. The report at the first child's end and the report that
+/// stands when the shell asks for the successor's words are both read on the shell's thread: the one at
 /// the end in the exit table, behind the turn that reaped the child and ahead of the backoff, and the one
-/// at the start behind the turn of the tick that starts it. So no turn of the running child adds a sequence
-/// between the two, that tick's turn makes one seal at the most, and the other was made in the backoff. Three
-/// seals fall due in that backoff and the case asks for one of them, so a shell whose thread stands still
-/// for a period and a half of it still passes; the backoff's length is a lower bound on the time that
-/// passed and no reading of how many turns the shell had. A shell
-/// that gave its agent no turn in its rest would seal nothing for a backoff's length, and the report at the
-/// start would stand one sequence above the one at the end.
+/// at the start behind the turn of the tick that starts it. Each of the two stands at the sequence that a
+/// writer of the report period reaches over the turns the shell had given by then ([`seals_due`]): no turn
+/// that ran left a due seal unmade, and none made a seal that was not due. Each wake of the rest is
+/// followed by a turn of the agent, and among the rest's turns ahead of the start's tick one was due. So
+/// the case judges by the turns that were due and ran, and by no count of the turns that a sleep's length
+/// leaves room for: a thread that stood still gave fewer turns, and the case holds the shell to those. A
+/// shell that gave its agent no turn in its rest has a wake with no turn behind it, and a writer that
+/// seals at each third period alone stands below the count at the start.
 #[test]
 fn the_agent_seals_through_a_backoff_with_no_child() {
     exact_child::run(
@@ -4213,13 +4280,13 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
             let (at_end, at_start) = (Cell::new(None), Cell::new(None));
             let table = |code: i32, carried: Option<Ended>| {
                 if code == 6 {
-                    at_end.set(sealed(&stage));
+                    at_end.set(Some((sealed(&stage), TURNS.with_borrow(Vec::len))));
                 }
                 exited(code, carried)
             };
             let ahead = |starts: usize| {
                 if starts == 1 {
-                    at_start.set(sealed(&stage));
+                    at_start.set(Some((sealed(&stage), TURNS.with_borrow(Vec::len))));
                 }
             };
             let staging = Staging {
@@ -4231,18 +4298,34 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
                 ranges: &[],
                 said: &|_| (),
             };
+            TURNS.take();
             let (ended, said) = ran(&stage, &["b,x=6", "serve"], &staging, |stage| {
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let at_end = at_end.take().expect("a report at the first child's end");
-            let at_start = at_start.take().expect("a report at the successor's start");
+            let turns = TURNS.take();
+            let (at_end, ended_at) = at_end.take().expect("the first child's end");
+            let (at_start, started_at) = at_start.take().expect("the successor's start");
+            let at_end = at_end.expect("a report at the first child's end");
+            let at_start = at_start.expect("a report at the successor's start");
+            let due = |up_to: usize| seals_due(agent_turns(&turns[..up_to]));
+            assert_eq!(
+                (at_end.sequence, at_start.sequence),
+                (due(ended_at), due(started_at)),
+                "the sequences at the end and at the start, and the seals due at the turns up to each"
+            );
+            let rest = &turns[ended_at..started_at];
+            let unturned = |pair: &[Turn]| pair[0] == Turn::Rested && pair[1] == Turn::Rested;
             assert!(
-                at_start.sequence >= at_end.sequence + 2,
-                "sequence {} at the start behind sequence {} at the end",
-                at_start.sequence,
-                at_end.sequence
+                !rest.windows(2).any(unturned) && rest.last() != Some(&Turn::Rested),
+                "a wake of the rest with no turn of the agent behind it: {rest:?}"
+            );
+            let tick = rest.iter().rposition(|turn| *turn == Turn::Rested);
+            let ahead_of_the_tick = tick.map_or(0, |at| ended_at + at + 2);
+            assert!(
+                due(ahead_of_the_tick) > at_end.sequence,
+                "no turn of the rest ahead of the start's tick was due: {rest:?}"
             );
             let told = [
                 "start 1",
@@ -4255,6 +4338,50 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
             assert_eq!(stage.told(), told);
         },
     );
+}
+
+/// A rest of two and a half report periods with no child holds two seals: the report that stands at its
+/// end is at least two sequences above the report that stood at its beginning, whatever the time of the
+/// last seal ahead of it. The case steps the turns itself, at times it sets: a sealer is given a turn each
+/// [`TURN`] of the shell, with nothing in its cell, from its first turn, which seals, to a turn that stands
+/// a part of a report period behind that seal, where the rest begins, and then through two and a half
+/// report periods. The rest begins at the seal itself, a quarter, a half, three quarters and nineteen
+/// twentieths of a period behind it. Two seals fall due in such a rest and the case asks for both, so a
+/// writer that makes one of them a period late fails, and one that seals at each third period alone makes
+/// none. The shell's own loop, which reads a clock that no case sets, is held to its turns by
+/// [`the_agent_seals_through_a_backoff_with_no_child`].
+#[test]
+fn a_rest_of_two_and_a_half_report_periods_holds_two_seals_whatever_its_phase() {
+    let turn_us = u64::try_from(TURN.as_micros()).unwrap();
+    let rest_us = 2 * STATUS_US + STATUS_US / 2;
+    for twentieths in [0, 5, 10, 15, 19] {
+        let stage = Stage::keyed("supervise-stepped-rest");
+        let (mut sealer, mut record, cell) = sealer_over(&stage);
+        let mut turn = |at_us: u64| {
+            let turned = sealer.turn(&[(stage.volume(), &cell)], &mut record, at_us);
+            assert!(turned.sealed.is_ok(), "{twentieths}: {turned:?}");
+            sealed(&stage).expect("a report behind the first turn")
+        };
+        let first_us = STATUS_US;
+        let begins_us = first_us + twentieths * STATUS_US / 20;
+        let mut at_us = first_us;
+        let mut at_end = turn(at_us);
+        while at_us < begins_us {
+            at_us += turn_us;
+            at_end = turn(at_us);
+        }
+        let mut at_start = at_end.clone();
+        while at_us < begins_us + rest_us {
+            at_us += turn_us;
+            at_start = turn(at_us);
+        }
+        assert!(
+            at_start.sequence >= at_end.sequence + 2,
+            "sequence {} at the start behind sequence {} at the end",
+            at_start.sequence,
+            at_end.sequence
+        );
+    }
 }
 
 /// A report that does not replace the report file is said once, where the failure begins, and changes no
@@ -5080,6 +5207,141 @@ fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_ent
     );
 }
 
+/// A readable `Starting` status labelled `held` behind a refused frame takes the restart grace over from the
+/// notice's count, on the path from the children's frames to the report file. The first child writes the
+/// final status of a restart that held and exits as a hold. The second writes one frame of another link
+/// version, which the shell refuses and tells its agent of, waits for the script and exits as a hold, with
+/// no status of its own. The third writes its `Starting` status, which carries the label `held`, and idles.
+/// The case gives the agent a restart grace of ten report periods. The script gives the second child its
+/// word once it has read the fourth report behind the first that counts the refused frame, so the third
+/// child's status reaches the agent behind that fourth report. The reports read:
+///
+/// - The report that stands eleven sequences or more behind the first that counts the frame carries the
+///   first child's entry. A report is sealed a period or more behind the one before it, and the first that
+///   counts the frame was sealed in the notice's turn or behind it, so this one was sealed more than the
+///   grace behind the notice, where the notice's own count would have ended the entry.
+/// - The first report whose stamp stands more than the grace behind the stamp of a report that the script
+///   read behind the status's line in the record carries no entry, and neither does the one behind it:
+///   the grace counted from the status and was started once.
+///
+/// Two readings of the reports' stamps hold the history to the order it wants, and the case fails on a
+/// supervision that missed one, with the stamps: the third child's status stood in the record inside one
+/// grace of the report read ahead of the first child's end, so the latch stood when the agent took it; and
+/// the report that is read past the notice's grace was sealed inside one grace of the fourth report, so
+/// inside one grace of the status. A shell that lost or mislabelled the third child's status, and an agent
+/// that counted the grace from the notice whatever followed, would seal no entry in that report.
+#[test]
+fn a_readable_start_labelled_held_behind_a_refused_frame_takes_the_grace_over_from_the_notice_s_count()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_readable_start_labelled_held_behind_a_refused_frame_takes_the_grace_over_from_the_notice_s_count",
+        CHILD_DEADLINE,
+        || {
+            let periods = 10;
+            let grace_us = periods * STATUS_US;
+            super::agent::GRACE_US.set(Some(grace_us));
+            let stage = Stage::keyed("supervise-grace-handed-over");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![
+                    ("final", held_restart(&stage, incarnation, 1)),
+                    ("starting", starting(&stage, incarnation, ended)),
+                ]
+            };
+            let read = OnceLock::new();
+            let acts = [
+                "f=final,b,w=go,x=4",
+                "t,f=later,b,w=more,x=4",
+                "t,f=starting,b,i",
+            ];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let says = |count: u64, entries: usize| {
+                    move |report: &HostReport| {
+                        report.host.other_version_statuses == Some(count)
+                            && report.entries.len() == entries
+                    }
+                };
+                let from = |sequence: u64| move |report: &HostReport| report.sequence >= sequence;
+                let held = until("a report with the first child's entry", || {
+                    sealed(stage).filter(says(0, 1))
+                });
+                stage.make("go");
+                let noticed = until("a report that counts the refused frame", || {
+                    sealed(stage).filter(says(1, 1))
+                });
+                let fourth = until("the fourth report behind it", || {
+                    sealed(stage).filter(from(noticed.sequence + 4))
+                });
+                stage.make("more");
+                stage.recorded("status ", " phase=Starting");
+                let standing = sealed(stage).expect("a report").sequence;
+                let behind = until("a report behind the status's line", || {
+                    sealed(stage).filter(from(standing + 1))
+                });
+                let past = until("a report past the notice's grace", || {
+                    sealed(stage).filter(from(noticed.sequence + periods + 1))
+                });
+                let ended_us = behind.sealed_at_us + grace_us;
+                let left = until("a report past the status's grace", || {
+                    sealed(stage).filter(|report| {
+                        report.sequence > past.sequence && report.sealed_at_us > ended_us
+                    })
+                });
+                let later = until("a seal behind that report", || {
+                    sealed(stage).filter(from(left.sequence + 1))
+                });
+                read.set([held, noticed, fourth, behind, past, left, later])
+                    .unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let [held, noticed, fourth, behind, past, left, later] =
+                read.into_inner().expect("the reports the script read");
+            let stamps = [&held, &noticed, &fourth, &behind, &past, &left, &later]
+                .map(|report| (report.sequence, report.sealed_at_us));
+            assert!(
+                behind.sealed_at_us - held.sealed_at_us <= grace_us,
+                "the third child's status came more than the grace behind the first child's end: {stamps:?}"
+            );
+            assert!(
+                past.sealed_at_us - fourth.sealed_at_us <= grace_us,
+                "the report past the notice's grace was sealed more than the grace behind the fourth: \
+                 {stamps:?}"
+            );
+            let first = run_of(&stage.starts()[0]);
+            let entry = carried(&held_restart(&stage, first, 1));
+            assert_eq!(held.entries, [entry]);
+            assert_eq!(noticed.entries, [entry]);
+            assert_eq!(past.entries, [entry], "{stamps:?}");
+            assert!(
+                left.entries.is_empty() && later.entries.is_empty(),
+                "{stamps:?}"
+            );
+            assert_eq!(later.host.other_version_statuses, Some(1));
+            let read = [held, noticed, fourth, behind, past, left, later];
+            assert!(read.windows(2).all(|two| two[0].writer == two[1].writer));
+            assert!(read.is_sorted_by(|one, next| one.sequence <= next.sequence));
+            let labels: Vec<String> = (stage.starts().iter())
+                .map(|began| began.label.clone())
+                .collect();
+            assert_eq!(labels, ["none", "held", "held"]);
+            let told = [
+                "start 1",
+                "status 1 phase=Held",
+                "counts 1 reports_late=none",
+                "end 1 exit=4 label=held",
+                "start 2",
+                "counts 2 reports_late=none",
+                "end 2 exit=4 label=held",
+                "start 3",
+                "status 3 phase=Starting",
+                "counts 3 reports_late=none",
+                "end 3 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
 /// The restart grace of a held entry runs from the first readable `Starting` status labelled `held` of a
 /// later child and is started once, and the first refused frame of a later child starts a count of its own.
 /// A sealer is given the final status of a held restart of run 1 in its first turn, and one turn a
@@ -5807,7 +6069,8 @@ fn refusal_count(report: &HostReport) -> Option<u32> {
 /// Whether the script of a refusal at every start stops ahead of its two reports behind the third end: a
 /// report that carries no entry stands among `reports` behind the first report that carries a refusal's
 /// entry. A report behind that one whose entry is no refusal, or that carries several entries, does not
-/// stop the script: it reads on, and the case's judgments fail on such a run.
+/// stop the script: it reads on, and the supervision that read such a report fails the case at once,
+/// ahead of every reason to run it again ([`refusals_alone`], [`decided`]).
 fn bare_behind_a_refusal(reports: &[HostReport]) -> bool {
     let refused = |report: &&HostReport| report.entries.iter().any(refusal);
     let mut behind = reports.iter().skip_while(|report| !refused(report));
@@ -5976,31 +6239,88 @@ fn no_premise(_: &Sealed) -> Option<String> {
     None
 }
 
+/// Why a report that the script of `sealed` read fails its case whatever the supervision's readings say, and
+/// `Ok` where each report the script read carries no entry, or one entry alone that `own` holds for. A
+/// status line that came late and a script that stood still change which reports carry a case's entry, and
+/// neither gives a report another entry than the one the case's builder made, or a second one. So
+/// [`decided`] asks each case's judgment of this kind ahead of every reason to run a supervision again: a
+/// supervision whose script read such a report fails its case there, whether or not its readings decided
+/// anything, and no later supervision is made.
+fn carries_alone(sealed: &Sealed, own: impl Fn(&VolumeEntry) -> bool) -> Result<(), String> {
+    let wrong = |report: &&HostReport| match &*report.entries {
+        [] => false,
+        [entry] => !own(entry),
+        _ => true,
+    };
+    match sealed.reports.iter().find(wrong) {
+        None => Ok(()),
+        Some(report) => Err(format!(
+            "the script read the report {} with an entry that is not the case's own, or with several: {}",
+            report.sequence,
+            shown(&sealed.reports)
+        )),
+    }
+}
+
+/// The judgment of a supervision whose reports carry no entry ([`carries_alone`]).
+fn no_entry(sealed: &Sealed) -> Result<(), String> {
+    carries_alone(sealed, |_| false)
+}
+
+/// The judgment of a supervision of refusals at every start ([`carries_alone`]): each report the script read
+/// carries no entry, or one entry alone, the refusal that the builder made for the stage's first run but for
+/// its count of attempts, and that entry says a count. The agent lays the boot's count into each entry it
+/// seals that says one (ATTEMPTS-SINCE-BOOT of `agent`), and the builder's refusal says one, so a sealed
+/// refusal with no count is no entry of a right writer, ahead of the first counted one as behind it. Whether
+/// a report behind the first refusal carries an entry at all, and the order of the counts, rest on the
+/// supervision's premise ([`lapsed`]) and are asked behind it, by the case.
+fn refusals_alone(sealed: &Sealed) -> Result<(), String> {
+    let first = run_of(&sealed.stage.starts()[0]);
+    let built = carried(&fresh_refusal(&sealed.stage, first));
+    carries_alone(sealed, |entry| {
+        let mut counted = *entry;
+        counted.recovery.attempts = built.recovery.attempts;
+        entry.recovery.attempts.is_some() && counted == built
+    })
+}
+
+/// The judgment of a supervision over a setup fault's end ([`carries_alone`]): the one entry a report
+/// carries is the one the fault's builder made for the stage's first run.
+fn faults_alone(sealed: &Sealed) -> Result<(), String> {
+    let first = run_of(&sealed.stage.starts()[0]);
+    let built = carried(&setup_fault(&sealed.stage, first));
+    carries_alone(sealed, |entry| *entry == built)
+}
+
 /// The supervision that `run` makes under the tag it is given, run again while it decided nothing, three
 /// times at the most, as [`handed_over_early`] runs its history again. A supervision decided nothing
 /// where its script may have missed a report ([`skipped`]), which every case reads, since each holds its
 /// reports to a run with no gap, or where `undecided` reads that the supervision missed the case's own
 /// premise: [`stalled`] for a supervision that reads an ended child's entry leave the reports, [`lapsed`]
 /// for one of refusals at every start, [`no_premise`] for every other. Each supervision is first held to
-/// what its writer installed ([`written`]), one that decided nothing among them, so no supervision is run
-/// again for a sequence number that its writer left out.
+/// what its writer installed ([`written`]) and to what its reports may carry, which `own` judges
+/// ([`carries_alone`]), one that decided nothing among them: no supervision is run again for a sequence
+/// number that its writer left out, and none whose script read a report with an entry that is not the
+/// case's own. Both are asked ahead of [`skipped`] and of `undecided`.
 ///
 /// # Panics
 ///
 /// Where a supervision's writer left a sequence number out or installed no report that its script read, at
-/// that supervision and with the writer's list. Where the third supervision decided nothing either, with
-/// the readings of all three. The readings do not
+/// that supervision and with the writer's list. Where the script of a supervision read a report that `own`
+/// fails, at that supervision and with the reports read. Where the third supervision decided nothing
+/// either, with the readings of all three. The readings do not
 /// say whether the host or the shell was late, and the panic names neither.
 fn decided(
     tag: &str,
+    own: impl Fn(&Sealed) -> Result<(), String>,
     undecided: fn(&Sealed) -> Option<String>,
     mut run: impl FnMut(&str) -> Sealed,
 ) -> Sealed {
     let mut readings = Vec::new();
     for supervision in 1..=3 {
         let sealed = run(&format!("{tag}-{supervision}"));
-        if let Err(left_out) = written(&sealed) {
-            panic!("supervision {supervision}: {left_out}");
+        if let Err(wrong) = written(&sealed).and_then(|()| own(&sealed)) {
+            panic!("supervision {supervision}: {wrong}");
         }
         match skipped(&sealed).or_else(|| undecided(&sealed)) {
             None => return sealed,
@@ -6109,7 +6429,7 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
                     ("final", setup_fault(stage, incarnation)),
                 ]
             };
-            let sealed = decided("supervise-row-fault", stalled, |tag| {
+            let sealed = decided("supervise-row-fault", faults_alone, stalled, |tag| {
                 let stop = word_at_the_entry(two_reports_behind(successor));
                 sealed_run(tag, &ended_early(6), &faulted, stop)
             });
@@ -6128,7 +6448,8 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
             );
             assert_eq!(sealed.told, told_of("end 1 exit=6 label=fault"));
 
-            let planted = decided("supervise-row-fault-withheld", no_premise, |tag| {
+            let withheld = "supervise-row-fault-withheld";
+            let planted = decided(withheld, no_entry, no_premise, |tag| {
                 sealed_run(tag, &ended_bare(6), &faulted, two_reports_behind(successor))
             });
             assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
@@ -6144,8 +6465,11 @@ fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervise
 /// The twin of a setup fault's end: a child that a signal ends hands over no final status, and its end reads
 /// no label in the record. The shell shows the next start a fault's end all the same, which the case holds
 /// as the label that the second start's frames were laid out with, so the successor's `Starting` status
-/// carries the label `fault`. A stub child writes its `Starting` status and idles, the
-/// script ends it with `SIGKILL` once the record holds that status, and the next child writes its `Starting`
+/// carries the label `fault`. A stub child writes its `Starting` status and waits for the script's word
+/// ([`ENDS`]), which the script gives once the record holds that status; behind the word the child ends
+/// itself with `SIGKILL`, so the script opens no process by a number, and a first child that ended by
+/// itself ahead of the word fails the case on the record's lines with nobody signalled. The next child
+/// writes its `Starting`
 /// status and idles: this successor stays in `Starting` and publishes no entry. So the reports the script
 /// read, from the supervision's first to two behind the successor's first status, one boot's with no gap in
 /// their sequence, carry no entry, `owner-ended-fault` fires on none, and under the positive case's judge
@@ -6163,8 +6487,8 @@ fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_f
                 labels.lock().unwrap().push(ended);
                 vec![("starting", starting(stage, incarnation, ended))]
             };
-            let acts = ["f=starting,b,i", "t,f=starting,b,i"].map(str::to_owned);
-            let sealed = decided("supervise-row-fault-twin", no_premise, |tag| {
+            let acts = ["f=starting,b,w=ends,s", "t,f=starting,b,i"].map(str::to_owned);
+            let sealed = decided("supervise-row-fault-twin", no_entry, no_premise, |tag| {
                 labels.lock().unwrap().clear();
                 let (mut behind, mut signalled) = (two_reports_behind(successor), false);
                 let killed = move |stage: &Stage, reports: &[HostReport]| {
@@ -6173,7 +6497,7 @@ fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_f
                     let running =
                         (stage.told().iter()).any(|told| told == "status 1 phase=Starting");
                     if !signalled && running {
-                        kill(stage.starts()[0].pid);
+                        stage.make(ENDS);
                         signalled = true;
                     }
                     behind(stage, reports)
@@ -6222,7 +6546,10 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// its bytes that a look finds, on past the row's firing, until it has read two reports behind the third
 /// end in the record ([`two_reports_behind`]), whatever those reports carry, so no count the case asserts
 /// ends the supervision. It stops sooner at a report behind the first refusal that carries no entry
-/// ([`bare_behind_a_refusal`]), and the judgments fail on such a run. The reports are one boot's from
+/// ([`bare_behind_a_refusal`]), and the judgments fail on such a run. A report that the script read and
+/// that carries several entries, an entry that is not the builder's refusal but for its count, or a
+/// refusal that says no count fails the case in the supervision that read it, ahead of each reason to run
+/// that supervision again ([`refusals_alone`]). The reports are one boot's from
 /// its first seal with no gap in their sequence, and from the first
 /// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
 /// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
@@ -6261,9 +6588,11 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         CHILD_DEADLINE,
         || {
             // The stop: two reports behind the third end in the record, whatever those reports carry; or
-            // a report behind the first refusal that carries none, on which the judgments below fail.
+            // a report behind the first refusal that carries none, on which the judgments below fail. A
+            // report read with another entry than one counted refusal fails in `decided`, in each
+            // supervision.
             let acts = [REFUSES_AT_ONCE.to_owned()];
-            let sealed = decided("supervise-row-fresh", lapsed, |tag| {
+            let sealed = decided("supervise-row-fresh", refusals_alone, lapsed, |tag| {
                 let mut behind = two_reports_behind(three_ends);
                 let stop = move |stage: &Stage, reports: &[HostReport]| {
                     behind(stage, reports) || bare_behind_a_refusal(reports)
@@ -6301,7 +6630,8 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
             assert!(three_reruns(&sealed.told), "{:?}", sealed.told);
 
             let acts = ["f=starting,b,x=3".to_owned()];
-            let planted = decided("supervise-row-fresh-withheld", no_premise, |tag| {
+            let withheld = "supervise-row-fresh-withheld";
+            let planted = decided(withheld, no_entry, no_premise, |tag| {
                 sealed_run(tag, &acts, &refusal_frames, two_reports_behind(three_ends))
             });
             assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
@@ -6332,7 +6662,8 @@ fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_report
         CHILD_DEADLINE,
         || {
             let acts = [REFUSES_AT_ONCE, AWAITS].map(str::to_owned);
-            let sealed = decided("supervise-row-fresh-twin", stalled, |tag| {
+            let refusals = |sealed: &Sealed| carries_alone(sealed, refusal);
+            let sealed = decided("supervise-row-fresh-twin", refusals, stalled, |tag| {
                 let stop = word_at_the_entry(two_reports_behind(successor));
                 sealed_run(tag, &acts, &refusal_frames, stop)
             });
@@ -6393,17 +6724,24 @@ fn the_script_of_a_refusal_at_every_start_reads_on_behind_a_report_whose_entry_i
     assert!(bare_behind_a_refusal(&reports), "{}", shown(&reports));
 }
 
-/// A supervision is held to what its writer installed, whether or not it is run again, and is run again
-/// only for a report that its script alone missed. Each row gives [`decided`] up to three supervisions made
+/// A supervision is held to what its writer installed, whether or not it is run again, and a gap in the
+/// sequence of its reports runs it again only where its script alone missed the report. Each row gives
+/// [`decided`] up to three supervisions made
 /// by hand from five reports of one sealer: the sequence numbers the script read, those the writer
-/// installed, and whether two readings of the script stood further apart than a third of a status period.
+/// installed, whether two readings of the script stood further apart than a third of a status period, and
+/// whether the case's own premise failed, which here is [`stalled`]'s over a third report read too late.
 /// A writer that left 3 out beside a script that stood still fails the case at that supervision, and no
 /// second one is made. A script that alone missed 3 while it stood still is run again, and the whole
 /// second supervision is the one returned. A script that missed 3 beside close readings is returned as it
 /// is, for its case to fail on the gap. A writer that left 3 out beside close readings fails the case at
 /// once. Three supervisions whose scripts each missed a report are the most: the case fails behind the
-/// third. A judgment that read the script's reports alone would throw the first row's supervision away and
-/// return the whole one behind it.
+/// third. The premise is a reason of its own beside the gap: a whole supervision whose premise failed is
+/// run again, and so is one whose script missed 3 beside close readings and whose premise failed, since a
+/// supervision that missed its premise decided nothing, of the gap as of the rest; a writer that left 3 out
+/// fails the case at that supervision also where the premise failed. A judgment that read the script's
+/// reports alone would throw the first row's supervision away and
+/// return the whole one behind it, and one that ran no supervision again but for a missed report would
+/// return the two whose premise failed.
 #[test]
 fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_what_its_script_missed()
  {
@@ -6413,7 +6751,7 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
         .map(|nth| sealed_report(&mut over, &stage, nth, &[]))
         .collect();
     let laid = RefCell::new(Vec::new());
-    let supervision = |tag: &str, (read, installed, still): (&[u64], &[u64], bool)| {
+    let supervision = |tag: &str, (read, installed, still, aged): Made<'_>| {
         let of = |sequence: &u64| sealed[usize::try_from(*sequence).unwrap() - 1].clone();
         let reports: Vec<HostReport> = read.iter().map(of).collect();
         let stage = Stage::keyed(tag);
@@ -6423,7 +6761,7 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
             behind_us: vec![0; reports.len()],
             reports,
             told: Vec::new(),
-            aged_us: None,
+            aged_us: aged.then_some(crate::host::agent::STALE_US + 1),
             ended_us: None,
             followed_us: None,
             idle_us: if still { STATUS_US } else { 0 },
@@ -6431,16 +6769,18 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
             installed: installed.iter().map(of).collect(),
         }
     };
-    type Made<'m> = (&'m [u64], &'m [u64], bool);
-    let whole: Made<'_> = (&[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], false);
-    let missed: Made<'_> = (&[1, 2, 4, 5], &[1, 2, 3, 4, 5], true);
+    // A supervision made by hand: the sequence numbers the script read, those the writer installed, whether
+    // the script stood still, and whether the premise failed.
+    type Made<'m> = (&'m [u64], &'m [u64], bool, bool);
+    let whole: Made<'_> = (&[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], false, false);
+    let missed: Made<'_> = (&[1, 2, 4, 5], &[1, 2, 3, 4, 5], true, false);
     // Each row: the supervisions it has to give, how many of them are made, and the sequence numbers of
     // the supervision returned or a part of the failure's words.
     type Row<'r> = (&'r str, &'r [Made<'r>], usize, Result<&'r [u64], &'r str>);
-    let rows: [Row<'_>; 5] = [
+    let rows: [Row<'_>; 8] = [
         (
             "the writer left 3 out and the script stood still",
-            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], true), whole],
+            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], true, false), whole],
             1,
             Err("the writer installed [1, 2, 4, 5]"),
         ),
@@ -6452,13 +6792,13 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
         ),
         (
             "the script missed 3 beside close readings",
-            &[(&[1, 2, 4, 5], &[1, 2, 3, 4, 5], false), whole],
+            &[(&[1, 2, 4, 5], &[1, 2, 3, 4, 5], false, false), whole],
             1,
             Ok(&[1, 2, 4, 5]),
         ),
         (
             "the writer left 3 out beside close readings",
-            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], false), whole],
+            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], false, false), whole],
             1,
             Err("the writer installed [1, 2, 4, 5]"),
         ),
@@ -6468,39 +6808,280 @@ fn a_supervision_is_held_to_what_its_writer_installed_and_run_again_only_for_wha
             3,
             Err("three supervisions decided nothing"),
         ),
+        (
+            "a whole supervision whose premise failed",
+            &[(&[1, 2, 3, 4, 5], &[1, 2, 3, 4, 5], false, true), whole],
+            2,
+            Ok(&[1, 2, 3, 4, 5]),
+        ),
+        (
+            "the script missed 3 beside close readings and the premise failed",
+            &[(&[1, 2, 4, 5], &[1, 2, 3, 4, 5], false, true), whole],
+            2,
+            Ok(&[1, 2, 3, 4, 5]),
+        ),
+        (
+            "the writer left 3 out and the premise failed",
+            &[(&[1, 2, 4, 5], &[1, 2, 4, 5], false, true), whole],
+            1,
+            Err("the writer installed [1, 2, 4, 5]"),
+        ),
     ];
     for (name, gives, makes, wants) in rows {
         let mut made = 0;
-        let ruled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            decided("supervise-decided", no_premise, |tag| {
-                made += 1;
-                supervision(tag, gives[made - 1])
-            })
-        }));
-        let read = |sealed: Sealed| -> Vec<u64> {
-            sealed
-                .reports
-                .iter()
-                .map(|report| report.sequence)
-                .collect()
-        };
-        let words = |panic: Box<dyn std::any::Any + Send>| {
-            let words = panic.downcast_ref::<String>();
-            words.cloned().unwrap_or_default()
-        };
-        let ruled = ruled.map(read).map_err(words);
+        let ruled = ruling(|| {
+            decided(
+                "supervise-decided",
+                |_| Ok(()),
+                stalled,
+                |tag| {
+                    made += 1;
+                    supervision(tag, gives[made - 1])
+                },
+            )
+        });
         match (&ruled, wants) {
             (Ok(read), Ok(wanted)) => assert_eq!(read, wanted, "{name}"),
             (Err(words), Err(part)) => assert!(words.contains(part), "{name}: {words}"),
             _ => panic!("{name}: {ruled:?}"),
         }
         assert_eq!(made, makes, "{name}: {ruled:?}");
-        // A stage that was dropped under a failure's unwinding left its directory.
-        for dir in laid.take() {
-            if dir.exists() {
-                fs::remove_dir_all(&dir).unwrap();
-            }
+        swept(laid.take());
+    }
+}
+
+/// What `decide` ruled of supervisions made by hand: the sequence numbers of the reports that the script of
+/// the supervision it returned read, or the words of its failure.
+fn ruling(decide: impl FnOnce() -> Sealed) -> Result<Vec<u64>, String> {
+    let ruled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decide));
+    let read = |sealed: Sealed| -> Vec<u64> {
+        (sealed.reports.iter())
+            .map(|report| report.sequence)
+            .collect()
+    };
+    let words = |panic: Box<dyn std::any::Any + Send>| {
+        let words = panic.downcast_ref::<String>();
+        words.cloned().unwrap_or_default()
+    };
+    ruled.map(read).map_err(words)
+}
+
+/// Removes the directories of stages made by hand that still stand: a stage that was dropped under a
+/// failure's unwinding left its directory.
+fn swept(laid: Vec<PathBuf>) {
+    for dir in laid {
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
         }
+    }
+}
+
+/// A report that a supervision's script read and that carries an entry which is not its case's own fails
+/// the case at that supervision, ahead of every reason to run the supervision again. Each row gives
+/// [`decided`], under the judgment and the premise of the positive case of refusals at every start
+/// ([`refusals_alone`], [`lapsed`]), one supervision made by hand and a whole one behind it. A sealer is
+/// given nothing in its first turn and a fresh refusal of the runs 7, 8 and 9 in its next three, a report
+/// period apart, so its five reports carry no entry and then the refusal with the counts 1, 2, 3 and 3. A
+/// row puts other entries into the second or the third report, or leaves the five as they are, and gives
+/// its supervision a reason to be run again, or none: a third status line more than three status periods
+/// behind the second, a last look more than that behind the third line, or a fourth report that the script
+/// missed while it stood still. The other entries are a setup fault's entry with a count, the refusal with
+/// no count, the refusal twice, which a hand alone makes since a reader accepts no report with two entries
+/// of one volume, and the refusal under another shard. Each supervision that read one of them fails at
+/// once with the report's sequence number, whatever its reason, and the whole supervision behind it is not
+/// made. The five reports as they are, beside a reason, are run again, and with none they are returned. A
+/// judgment that asked the reasons first would throw each such supervision away and return the whole one
+/// behind it.
+#[test]
+fn a_wrong_report_that_a_supervision_read_fails_its_case_ahead_of_every_reason_to_run_it_again() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let stage = Stage::keyed("supervise-decided-shape");
+    let mut over = sealer_over(&stage);
+    let refused = [7, 8, 9].map(|incarnation| fresh_refusal(&stage, run(incarnation)));
+    let sealed = [
+        sealed_report(&mut over, &stage, 1, &[]),
+        sealed_report(&mut over, &stage, 2, &refused[..1]),
+        sealed_report(&mut over, &stage, 3, &refused[1..2]),
+        sealed_report(&mut over, &stage, 4, &refused[2..]),
+        sealed_report(&mut over, &stage, 5, &[]),
+    ];
+    let counts: Vec<_> = sealed.iter().map(refusal_count).collect();
+    assert_eq!(counts, [None, Some(1), Some(2), Some(3), Some(3)]);
+    let refusal = sealed[2].entries[0];
+    let mut fault = carried(&attempted(&stage, run(8)));
+    fault.recovery.attempts = Some(2);
+    let (mut uncounted, mut elsewhere) = (refusal, refusal);
+    uncounted.recovery.attempts = None;
+    elsewhere.shard = Shard::new(2).unwrap();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Reason {
+        None,
+        LateLine,
+        LateLook,
+        Missed,
+    }
+    let stale_us = crate::host::agent::STALE_US;
+    let laid = RefCell::new(Vec::new());
+    // A supervision made by hand: the report that takes other entries, with those entries, and the reason.
+    let supervision = |tag: &str, wrong: Option<(u64, &[VolumeEntry])>, reason: Reason| {
+        let mut installed = sealed.to_vec();
+        if let Some((sequence, entries)) = wrong {
+            installed[usize::try_from(sequence).unwrap() - 1].entries = entries.to_vec();
+        }
+        let mut reports = installed.clone();
+        if reason == Reason::Missed {
+            reports.remove(3);
+        }
+        let third_us = match reason {
+            Reason::LateLine => 1_200_000 + stale_us + 300_000,
+            _ => 2_300_000,
+        };
+        let stopped_us = match reason {
+            Reason::LateLook => third_us + stale_us + 500_000,
+            _ => third_us + 500_000,
+        };
+        let stage = Stage::keyed(tag);
+        laid.borrow_mut().push(stage.dir.clone());
+        fs::write(stage.dir.join("starts"), "7 none 1\n").unwrap();
+        let lines: Vec<String> = [100_000, 1_200_000, third_us]
+            .iter()
+            .map(|at_us| format!("status at_us={at_us}\n"))
+            .collect();
+        fs::write(stage.state.join(RECORD_NAME), lines.concat()).unwrap();
+        Sealed {
+            stage,
+            behind_us: vec![0; reports.len()],
+            reports,
+            told: Vec::new(),
+            aged_us: None,
+            ended_us: None,
+            followed_us: None,
+            idle_us: if reason == Reason::Missed {
+                STATUS_US
+            } else {
+                0
+            },
+            stopped_us,
+            installed,
+        }
+    };
+    use Reason::{LateLine, LateLook, Missed};
+    // Each row: the other entries and the report that takes them, the reason, how many supervisions are
+    // made, and the sequence number in the failure's words, where the row fails.
+    type Row<'r> = (
+        &'r str,
+        Option<(u64, &'r [VolumeEntry])>,
+        Reason,
+        usize,
+        Option<u64>,
+    );
+    let rows: [Row<'_>; 12] = [
+        (
+            "a fault's entry and a late third line",
+            Some((3, &[fault])),
+            LateLine,
+            1,
+            Some(3),
+        ),
+        (
+            "a fault's entry and a late last look",
+            Some((3, &[fault])),
+            LateLook,
+            1,
+            Some(3),
+        ),
+        (
+            "a fault's entry and a missed report behind it",
+            Some((3, &[fault])),
+            Missed,
+            1,
+            Some(3),
+        ),
+        (
+            "a refusal with no count and a late third line",
+            Some((3, &[uncounted])),
+            LateLine,
+            1,
+            Some(3),
+        ),
+        (
+            "two entries and a late third line",
+            Some((3, &[refusal, refusal])),
+            LateLine,
+            1,
+            Some(3),
+        ),
+        (
+            "another shard's refusal and a missed report",
+            Some((3, &[elsewhere])),
+            Missed,
+            1,
+            Some(3),
+        ),
+        (
+            "a fault's entry ahead of the first refusal",
+            Some((2, &[fault])),
+            LateLine,
+            1,
+            Some(2),
+        ),
+        (
+            "a first refusal with no count",
+            Some((2, &[uncounted])),
+            LateLook,
+            1,
+            Some(2),
+        ),
+        (
+            "a fault's entry and no reason",
+            Some((3, &[fault])),
+            Reason::None,
+            1,
+            Some(3),
+        ),
+        (
+            "the reports as they are and a late third line",
+            None,
+            LateLine,
+            2,
+            None,
+        ),
+        (
+            "the reports as they are and a missed report",
+            None,
+            Missed,
+            2,
+            None,
+        ),
+        (
+            "the reports as they are and no reason",
+            None,
+            Reason::None,
+            1,
+            None,
+        ),
+    ];
+    for (name, wrong, reason, makes, fails) in rows {
+        let mut made = 0;
+        let ruled = ruling(|| {
+            decided("supervise-decided-shape", refusals_alone, lapsed, |tag| {
+                made += 1;
+                match made {
+                    1 => supervision(tag, wrong, reason),
+                    _ => supervision(tag, None, Reason::None),
+                }
+            })
+        });
+        match (&ruled, fails) {
+            (Err(words), Some(sequence)) => {
+                let part = format!("supervision 1: the script read the report {sequence} ");
+                assert!(words.starts_with(&part), "{name}: {words}");
+            }
+            (Ok(read), None) => assert_eq!(read, &[1, 2, 3, 4, 5], "{name}"),
+            _ => panic!("{name}: {ruled:?}"),
+        }
+        assert_eq!(made, makes, "{name}: {ruled:?}");
+        swept(laid.take());
     }
 }
 
@@ -6537,7 +7118,13 @@ fn short_rise_run(
         true => stalled,
         false => no_premise,
     };
-    let sealed = decided(tag, reading, run);
+    let own = |sealed: &Sealed| {
+        let first = run_of(&sealed.stage.starts()[0]);
+        let built = short_rise(&sealed.stage, first, risen);
+        let built = built.as_ref().map(carried);
+        carries_alone(sealed, |entry| Some(*entry) == built)
+    };
+    let sealed = decided(tag, own, reading, run);
     let first = run_of(&sealed.stage.starts()[0]);
     let entry = short_rise(&sealed.stage, first, risen)
         .as_ref()

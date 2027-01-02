@@ -213,7 +213,7 @@ pub const POLICY: Policy = {
 
 /// The timeout of one `poll` of the loop. A turn reads the stop flag once, so the flag is read again behind
 /// a turn's `poll` and what the turn then reads and writes: this bounds the sleep, and no write of a turn.
-const TURN: Duration = Duration::from_millis(50);
+pub(super) const TURN: Duration = Duration::from_millis(50);
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
 /// The bound on a start's wait for the digest of its child's image: 1 s on the monotonic clock from the
@@ -380,6 +380,21 @@ thread_local! {
     /// order: `Ok` for a read it took, and the kind of its refusal.
     pub(super) static OFFERS: std::cell::RefCell<Vec<Result<(), io::ErrorKind>>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// What the shells of the calling thread did of their agents' turns, in the order they did it
+    /// ([`Turn`]): a case reads from it which turns ran, at which readings of the clock.
+    pub(super) static TURNS: std::cell::RefCell<Vec<Turn>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One entry of [`TURNS`].
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// The shell woke from the sleep of a rest with no child, behind which it owes its agent a turn
+    /// (AGENT-TURN).
+    Rested,
+    /// The shell gave its agent a turn at this reading of the boot clock.
+    Agent(u64),
 }
 
 /// Runs the supervision of one volume to its end: a stop request carried out, or the volume's last end
@@ -602,6 +617,8 @@ impl Shell<'_> {
             return;
         }
         let now_us = self.now_us();
+        #[cfg(test)]
+        TURNS.with_borrow_mut(|turns| turns.push(Turn::Agent(now_us)));
         let (cells, record) = (self.volumes.cells(), &mut self.record);
         let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, record, now_us));
         let Some(Turned { emptied, sealed }) = turned else {
@@ -764,6 +781,8 @@ impl Shell<'_> {
             Duration::from_micros(at_us.saturating_sub(now_us)).min(TURN)
         });
         descriptor::poll::<0>([], left).map_err(Failed::Poll)?;
+        #[cfg(test)]
+        TURNS.with_borrow_mut(|turns| turns.push(Turn::Rested));
         self.turn();
         Ok(None)
     }
