@@ -19,7 +19,9 @@ use super::super::io2::measure::AdmittedDir;
 use super::super::io2::tenure_tests::Dir;
 use super::conversion::{Table, table_admitted, under_targets};
 use super::driver::{characterized, reported};
+use super::end::Stated;
 use super::left::adopting;
+use super::raw::Raw;
 use super::stand_in::{LINES, OUTPUT, Ran, StandIn, tagged_lines};
 use super::sums::Sums;
 
@@ -303,6 +305,35 @@ fn a_run_whose_mark_could_not_be_removed_is_refused_ahead_of_its_mark() {
     });
     let Err((why, left)) = ran else {
         panic!("a run over {aside}");
+    };
+    let rule =
+        "it stands in the state directory, and the removal of the run's mark takes that name";
+    assert_eq!(why, format!("KESTRIKE_CELL_STATE: {aside}: {rule}"));
+    assert_eq!(left, ["bind.lock", &aside]);
+}
+
+/// Bytes that are no boot's id at the name that the mark's removal takes refuse the run at its read of the mark, by the cell's line for an entry at that name, which names the entry by its path, and the entry stays. So a run does not bring such an entry to the guard of that name. Asked by itself over the same bytes, the guard refuses them as it refuses every entry there, by the state's variable, and the entry stays.
+#[test]
+fn bytes_that_are_no_boot_s_id_at_the_removal_name_refuse_the_run_at_its_read_of_the_mark() {
+    let aside = format!("cell-unstopped.{}.aside", std::process::id());
+    let entry = std::cell::OnceCell::new();
+    let ran = StandIn::WHOLE.entered(TABLE, |state| {
+        std::fs::write(state.join(&aside), "another's").unwrap();
+        let held = std::fs::canonicalize(state).unwrap();
+        entry.set(held.join(&aside)).unwrap();
+    });
+    let Err((why, left)) = ran else {
+        panic!("a run over {aside}");
+    };
+    let entry = entry.get().unwrap().display();
+    let unformed = "holds no boot's id; reboot the host before the next start and remove the file";
+    assert_eq!(why, format!("KESTRIKE_CELL_DEVICE: {entry} {unformed}"));
+    assert_eq!(left, ["bind.lock", &aside]);
+    let guard = |raw: &Raw<'_>, _: &Stated<'_>| raw.aside_free().map(|()| (whole_end(), true));
+    let planted =
+        |state: &std::path::Path| std::fs::write(state.join(&aside), "another's").unwrap();
+    let Err((why, left)) = StandIn::WHOLE.entered_by(TABLE, planted, guard) else {
+        panic!("the guard over {aside}");
     };
     let rule =
         "it stands in the state directory, and the removal of the run's mark takes that name";

@@ -4645,7 +4645,7 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
     assert_eq!(read, expected);
     assert_eq!(entries(&dir), [aside_of_another()]);
     assert_eq!(
-        std::fs::read(dir.join(aside_of_another())).unwrap(),
+        kept_at(&dir.join(aside_of_another())).1.unwrap(),
         LATER.as_bytes()
     );
 }
@@ -4672,12 +4672,72 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
     assert_eq!(read, expected);
     assert_eq!(entries(&dir), ["cell-unstopped", aside_of_another()]);
     let held =
-        ["cell-unstopped", aside_of_another()].map(|name| std::fs::read(dir.join(name)).unwrap());
+        ["cell-unstopped", aside_of_another()].map(|name| kept_at(&dir.join(name)).1.unwrap());
     assert_eq!(held, [EARLIER.as_bytes(), LATER.as_bytes()]);
 }
 
 /// The cases of the directory that the owner lock holds, which the head form alone compiles.
 mod locked;
+
+/// A state path whose last name links nothing names no directory to read, so the check fails by the open's
+/// error in both forms: a directory that was not read shows no name free of a mark. The check and a start's
+/// read are refused by the same line, nothing is carried, and neither read makes an entry at the path. The
+/// case rests on no premise of the host, where the case of a locked directory whose path stops resolving
+/// needs a thread's own descriptor table.
+#[test]
+fn a_state_path_whose_last_name_links_nothing_fails_the_check() {
+    let scratch = Scratch::new();
+    let unmade = scratch.path().join("unmade");
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    let failed = format!("cell-unstopped: the state directory: {absent}");
+    let read = (marked(&unmade, LATER), carried(&unmade, LATER));
+    assert_eq!(read, (Err(failed.clone()), Err(failed)));
+    let made = std::fs::symlink_metadata(&unmade).map(drop);
+    assert_eq!(
+        made.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+}
+
+/// The check's own read of the mark's own name stays first in both forms: an entry there that holds no
+/// boot's id, and one that is no regular file, refuses ahead of every listing, by the own name's line. So
+/// beside such an entry a mark of this boot at a name aside is not the answer, and a start's read carries
+/// nothing: a check that asked for the names aside first would carry that mark to the owner's read in the
+/// head form. Both entries stay as they stood.
+#[test]
+fn the_check_s_own_read_refuses_an_entry_that_holds_no_boot_s_id_ahead_of_every_name_aside() {
+    type Row = (fn(&Path), &'static str);
+    let rows: [Row; 2] = [
+        (
+            |own| std::fs::write(own, "no boot's id").unwrap(),
+            "cell-unstopped holds no boot's id: reboot the host before the next bind and remove the file",
+        ),
+        (
+            |own| std::fs::create_dir(own).unwrap(),
+            "cell-unstopped: cell-unstopped is no regular file",
+        ),
+    ];
+    for (planted, refused) in rows {
+        let scratch = Scratch::new();
+        let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, LATER).unwrap());
+        let own = dir.join("cell-unstopped");
+        planted(&own);
+        let stood = [kept_at(&own), kept_at(&entry)];
+        let read = (marked(&dir, LATER), carried(&dir, LATER));
+        let refused = refused.to_owned();
+        assert_eq!(read, (Err(refused.clone()), Err(refused)));
+        assert_eq!([kept_at(&own), kept_at(&entry)], stood);
+    }
+}
+
+/// What stands at `entry`, read by its name with no link followed: its type, with the bytes of a regular file
+/// and the target of a symbolic link.
+fn kept_at(entry: &Path) -> (std::fs::FileType, Option<Vec<u8>>, Option<PathBuf>) {
+    let kind = std::fs::symlink_metadata(entry).unwrap().file_type();
+    let bytes = kind.is_file().then(|| std::fs::read(entry).unwrap());
+    let target = (kind.is_symlink()).then(|| std::fs::read_link(entry).unwrap());
+    (kind, bytes, target)
+}
 
 /// A mark of an earlier boot at a name aside is stale as it is at the mark's own name: each read passes. The
 /// entry stays where it stands, with its bytes, behind a tenure that begins with no mark and behind an early
@@ -4693,7 +4753,7 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
     if start_form() {
         turned_down(dir, &unjudged(&entry), true);
         assert_eq!(
-            std::fs::read(dir.join(aside_of_another())).unwrap(),
+            kept_at(&dir.join(aside_of_another())).1.unwrap(),
             EARLIER.as_bytes()
         );
         return;
@@ -4708,7 +4768,7 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
     assert_eq!(custody_ended(dir, LATER, true, clean()), clean());
     assert_eq!(entries(dir), [aside_of_another()]);
     assert_eq!(
-        std::fs::read(dir.join(aside_of_another())).unwrap(),
+        kept_at(&dir.join(aside_of_another())).1.unwrap(),
         EARLIER.as_bytes()
     );
 }
@@ -4726,7 +4786,7 @@ fn bytes_that_are_no_boot_s_id_at_a_name_aside_are_turned_down_and_stay() {
             entry.display()
         );
         turned_down(&dir, &read_aside(&entry, head, false).0, true);
-        assert_eq!(std::fs::read(dir.join(aside_of_another())).unwrap(), held);
+        assert_eq!(kept_at(&dir.join(aside_of_another())).1.unwrap(), held);
     }
 }
 
@@ -4747,10 +4807,11 @@ fn an_entry_at_a_name_aside_that_is_no_regular_file_is_turned_down_and_stays() {
     for planted in planted {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, planted);
+        let stood = kept_at(&entry);
+        assert!(!stood.0.is_file(), "{stood:?}");
         let head = format!("{}: read: ", entry.display());
         turned_down(&dir, &read_aside(&entry, head, false).0, start_form());
-        let standing = std::fs::symlink_metadata(dir.join(aside_of_another())).unwrap();
-        assert!(!standing.is_file(), "{standing:?}");
+        assert_eq!(kept_at(&entry), stood);
     }
 }
 
@@ -4792,7 +4853,7 @@ fn a_mark_of_this_boot_at_the_mark_s_own_name_stands_behind_each_entry_at_a_name
         let standing = standing(&scratch);
         let (dir, entry) = set_aside(&scratch, planted);
         std::fs::write(dir.join("cell-unstopped"), LATER).unwrap();
-        let kind = std::fs::symlink_metadata(&entry).unwrap().file_type();
+        let stood = kept_at(&entry);
         let (line, started) = if start_form() {
             let line = unjudged(&entry);
             assert_eq!(marked(&dir, EARLIER), Err(line.clone()), "in another boot");
@@ -4819,11 +4880,10 @@ fn a_mark_of_this_boot_at_the_mark_s_own_name_stands_behind_each_entry_at_a_name
         assert_eq!(read, (Err(line), started, [refused.clone(), refused]));
         assert_eq!(entries(&dir), ["cell-unstopped", aside_of_another()]);
         assert_eq!(
-            std::fs::read(dir.join("cell-unstopped")).unwrap(),
+            kept_at(&dir.join("cell-unstopped")).1.unwrap(),
             LATER.as_bytes()
         );
-        let kept = std::fs::symlink_metadata(&entry).unwrap().file_type();
-        assert_eq!(kept, kind);
+        assert_eq!(kept_at(&entry), stood);
     }
 }
 
@@ -4876,6 +4936,7 @@ fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_i
                     standing.sort();
                 }
                 let entry = std::fs::canonicalize(&dir).unwrap().join(name);
+                let stood = kept_at(&entry);
                 let refused = Err(Refusal {
                     current: false,
                     place: Place::Aside,
@@ -4902,6 +4963,7 @@ fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_i
                     assert!(!said.contains(told), "{said}");
                 }
                 assert_eq!(entries(&dir), standing);
+                assert_eq!(kept_at(&entry), stood, "{name}, {beside}");
             }
         }
     }

@@ -15075,6 +15075,64 @@ fn kill_takes_a_release_as_refused_under_the_boot_s_own_mark_by_the_mark_s_own_r
     );
 }
 
+/// Beside a mark of this boot at a name that a removal set the stop mark aside to, a kill over this boot's own
+/// mark is a cut. The cell's check answers the entry aside ahead of the mark at its own name, so the release's
+/// refusal and the kill's own read of the mark hold the entry's path ahead of the mark's text: neither is the
+/// own mark's refusal alone. The kill prints no `CUSTODY` line and exits 1 with the device not released, and
+/// both entries stay. The same kill with no entry aside exits 0 and prints `CUSTODY` with the device not
+/// released. Where the entry aside stands at the kill's first read of the mark and is gone at its second,
+/// the kill prints `CUSTODY` and exits 1 all the same: the line does not show that the kill passed.
+#[test]
+fn kill_beside_a_mark_of_this_boot_at_a_name_aside_is_a_cut_and_prints_no_custody_line() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(dir, 1, FIRST_BOOT, true).unwrap();
+    let marked = |dir: &Path| super::super::cell::measure::marked(dir, FIRST_BOOT);
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let run = |mark: String| {
+        let units = Signalled(vec![unit.clone()], true, launched.clone());
+        let mut out = Vec::new();
+        let answer = Err(format!("release: {mark}"));
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| released_in(dir, answer);
+        let custody = (Some(FIRST_BOOT), true);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        let told = tagged(&String::from_utf8(out).unwrap(), "CUSTODY");
+        (exit, told.map(|told| told["released"].clone()))
+    };
+    let own = marked(dir).expect_err("the mark at its own name");
+    assert_eq!(own, UNPROVEN_STOP);
+    assert_eq!(run(own), (0, Some(json!(false))), "over the own mark alone");
+    let aside = match std::process::id() {
+        41 => "cell-unstopped.42.aside",
+        _ => "cell-unstopped.41.aside",
+    };
+    std::fs::write(dir.join(aside), FIRST_BOOT).unwrap();
+    let entry = std::fs::canonicalize(dir).unwrap().join(aside);
+    let named = format!("{}: {UNPROVEN_STOP}", entry.display());
+    let beside = marked(dir).expect_err("the entry aside");
+    assert_eq!(beside, named);
+    assert_eq!(run(beside.clone()), (1, None), "beside the entry aside");
+    let left = ["cell-unstopped", aside].map(|name| std::fs::read(dir.join(name)).unwrap());
+    assert_eq!(left, [FIRST_BOOT.as_bytes(), FIRST_BOOT.as_bytes()]);
+    // The entry aside goes between the kill's two reads of the mark. The second read finds the mark at its own
+    // name alone, so `CUSTODY` is printed; the first read's refusal and the release's, which name the entry,
+    // stay cuts, so the status above the line is 1.
+    let gone = dir.join(aside);
+    let going = move || std::fs::remove_file(&gone).unwrap();
+    MARKED.with(|hook| *hook.borrow_mut() = Some(Box::new(going)));
+    let late = run(beside);
+    MARKED.with(|hook| hook.borrow_mut().take());
+    assert_eq!(
+        (late, marked(dir)),
+        ((1, Some(json!(false))), Err(UNPROVEN_STOP.to_owned())),
+        "an entry aside at the kill's first read alone"
+    );
+}
+
 /// `kill` reads the stop mark twice through the cell's typed read, with the thread's hook between the two
 /// reads. Beside a release that answered that the device is released, no mark at either read is no cut, and a
 /// mark that arrives between the reads and does not read at the second is a cut: that read failed, and the

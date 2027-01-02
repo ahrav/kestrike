@@ -1680,7 +1680,12 @@ fn several_owners_start_in_no_boot_whose_mark_of_an_unproven_stop_stands() {
         Ok(()),
         "a state path that names no entry"
     );
-    assert!(!unmade.exists(), "the read made an entry at the state path");
+    let made = std::fs::symlink_metadata(&unmade).map(drop);
+    assert_eq!(
+        made.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound),
+        "the read made an entry at the state path"
+    );
     let mark = |boot: &str| std::fs::write(scratch.path().join("cell-unstopped"), boot).unwrap();
     assert_eq!(start(&TWO), Ok(()), "no mark stands");
     mark(EARLIER);

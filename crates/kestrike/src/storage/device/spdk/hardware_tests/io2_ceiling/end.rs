@@ -105,7 +105,7 @@ impl Raw<'_> {
     }
 
     /// Refuses an entry at the name that the cell's removal of the mark renames it to, which replaces none: a run over one would write the volume and then keep its mark and print no line. The entry stays, since it can be a mark that another process took aside.
-    fn aside_free(&self) -> Result<(), String> {
+    pub(super) fn aside_free(&self) -> Result<(), String> {
         let aside = format!("{MARK}.{}.aside", std::process::id());
         let stands = match std::fs::symlink_metadata(self.held().join(&aside)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

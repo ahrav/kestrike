@@ -407,13 +407,13 @@ pub(crate) struct Refusal {
 }
 
 impl Refusal {
-    /// Whether the refusal is of a mark of the running boot at the mark's own name, in a boot whose id `boot` is well formed: the one refusal that the owner's proof of a quiet controller answers ([`binding::quiet`]). The check judges each entry at a name aside ahead of the mark's own name, so where this reads true the pass turned down no entry aside.
+    /// Whether the refusal is of a mark of the running boot at the mark's own name, in a boot whose id `boot` is well formed: the one refusal that the owner's proof of a quiet controller answers ([`binding::quiet`]). The check judges each entry at a name aside ahead of the mark's own name, so where this reads true the pass turned down no entry aside. In the head form both reads of that name then found the mark: the check hands its own read of the name to the admission's judgment, and a pass whose two reads disagree, in either direction, is refused as a disagreement, which reads false here.
     pub(crate) fn own_mark(&self, boot: &str) -> bool {
         self.current && self.place == Place::Own && well_formed(boot.as_bytes())
     }
 }
 
-/// `judged_mark` is the custody check: `Ok` says whether a stale mark stands at the mark's own name, where no entry refuses at that name or at a name that a removal set the mark aside to. The cell's own read judges the entry at the mark's own name first. It refuses at once an entry there that does not read, one whose bytes are neither `boot` nor a boot's id, and one that holds another boot's id where `boot` is no boot's id. An entry that equals `boot` byte for byte is a mark of the running boot also where `boot` is malformed, and it is not refused at once. Behind that reading and every other of that name, an owner's admission is asked for its judgment of the directory ([`binding::unmarked_boot`]): each entry at a name aside, and then the entry at the mark's own name once more, by the admission's one rule. So an entry at a name aside that the judgment turns down refuses ahead of a mark of the running boot at the mark's own name, which refuses by the standing words where the judgment turned nothing down. A stale mark at a name aside is not turned down and stays where it stands. The start form of the binding file holds no admission to ask: its `unmarked_boot` lists the directory and refuses each entry at a name aside, a stale mark among them, with the entry unread (`aside_unjudged`).
+/// `judged_mark` is the custody check: `Ok` says whether a stale mark stands at the mark's own name, where no entry refuses at that name or at a name that a removal set the mark aside to. The cell's own read judges the entry at the mark's own name first. It refuses at once an entry there that does not read, one whose bytes are neither `boot` nor a boot's id, and one that holds another boot's id where `boot` is no boot's id. An entry that equals `boot` byte for byte is a mark of the running boot also where `boot` is malformed, and it is not refused at once. Behind that reading and every other of that name, an owner's admission is asked for its judgment of the directory ([`binding::unmarked_boot`]): each entry at a name aside, and then the entry at the mark's own name once more, by the admission's one rule. So an entry at a name aside that the judgment turns down refuses ahead of a mark of the running boot at the mark's own name, which refuses by the standing words where the judgment turned nothing down ahead of it. The judgment is handed whether this function's own read found a mark of the running boot at the mark's own name. In the head form both reads of that name must agree on such a mark: where both found it, the pass refuses it by the standing words as a mark of the running boot at its own name, the one refusal that entitles to the owner's proof; where the own read found it and the admission turns nothing down, since the entry went or another took its place between the two reads, and where the own read found none and the admission finds one, the pass is refused as a disagreement of the two reads, as no mark of the running boot. So this function's closing words, the standing refusal on its own read alone, are reached in the start form alone. The stale mark that `Ok` reports is the own read's in both forms. A stale mark at a name aside is not turned down and stays where it stands. The start form of the binding file holds no admission to ask: its `unmarked_boot` lists the directory and refuses each entry at a name aside, a stale mark among them, with the entry unread (`aside_unjudged`), and it judges no entry at the mark's own name, for which this function's own read decides.
 ///
 /// # Errors
 ///
@@ -442,7 +442,7 @@ pub(crate) fn judged_mark(state: &Path, boot: &str) -> Result<bool, Refusal> {
         }
         Some(_) => Some(true),
     };
-    binding::unmarked_boot(state, boot)?;
+    binding::unmarked_boot(state, boot, stale.is_none())?;
     stale.ok_or_else(|| own(true, UNPROVEN.to_owned()))
 }
 
@@ -458,7 +458,7 @@ const UNJUDGED: &str = "this build did not read it; this line is no clearance to
 ///
 /// # Errors
 ///
-/// The refusal, which reads no mark of the running boot, since the entry's bytes are not read, and its line: at the entry, its path, under the directory's resolved path where `state` resolves, with [`UNJUDGED`] behind it. A directory that does not open or does not list is refused by the system's error behind [`UNSTOPPED`]: a listing that was not made shows no name free of an entry.
+/// The refusal, which reads no mark of the running boot, since the entry's bytes are not read, and its line: at the entry, its path, with [`UNJUDGED`] behind it. That path is the name as the listing gave it, behind the path that `state` resolved to ahead of the listing, or behind `state` as given where it did not resolve. The resolution is a walk of its own, apart from the one that the listing opens the directory by, so the path can name another directory than the one that was listed, where `state` came to lead elsewhere between the two. A directory that does not open or does not list is refused by the system's error behind [`UNSTOPPED`]: a listing that was not made shows no name free of an entry.
 #[cfg(test)]
 pub(crate) fn aside_unjudged(state: &Path) -> Result<(), Refusal> {
     use std::os::unix::ffi::OsStrExt;
@@ -471,10 +471,10 @@ pub(crate) fn aside_unjudged(state: &Path) -> Result<(), Refusal> {
         let line = format!("{UNSTOPPED}: the state directory: {error}");
         refused(Place::Own, line)
     };
+    let held = fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
     for entry in fs::read_dir(state).map_err(unlisted)? {
         let name = entry.map_err(unlisted)?.file_name();
         if state::set_aside(name.as_bytes(), UNSTOPPED) {
-            let held = fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
             let entry = held.join(name);
             let line = format!("{}: {UNJUDGED}", entry.display());
             return Err(refused(Place::Aside, line));
@@ -483,7 +483,7 @@ pub(crate) fn aside_unjudged(state: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `marked` preserves the stop mark. When a mark exists, at the mark's own name or at a name that a removal set it aside to, `marked` returns an error if the stored ID matches `boot` or either ID is malformed, and for an entry at a name aside that an owner's admission turns down for another cause ([`judged_mark`]). It returns an error as well where the state directory does not open or does not list, and in the start form for each entry at a name aside.
+/// `marked` preserves the stop mark. When a mark exists, at the mark's own name or at a name that a removal set it aside to, `marked` returns an error if the stored ID matches `boot` or either ID is malformed, and for an entry at a name aside that an owner's admission turns down for another cause ([`judged_mark`]). It returns an error as well where the state directory does not open or does not list, in the head form where the check's two reads of the mark's own name disagree, and in the start form for each entry at a name aside.
 pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     stale_mark(state, boot).map(drop)
 }

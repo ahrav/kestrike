@@ -1,3 +1,5 @@
+//! The cases of the custody check over the directory that the owner lock holds: the check judges the locked directory whatever takes its path, and fails where the path of the lock's own descriptor stops resolving. The head form alone compiles them: the file's whole body stands inside the macro that the binding file defines for the head form alone, which its start form expands to nothing.
+
 super::super::binding::head_form! {
 use super::*;
 
@@ -52,7 +54,9 @@ fn read_where_the_lock_s_path_stops_resolving() -> bool {
     let lock = OwnerLock::acquire(&state).unwrap();
     std::fs::write(state.join(aside_of_another()), LATER).unwrap();
     let held = super::super::binding::held_state(&lock);
-    assert!(marked(&held, LATER).is_err(), "the mark aside, read where the path resolves");
+    let entry = std::fs::canonicalize(&state).unwrap().join(aside_of_another());
+    let aside = Err(format!("{}: {}", entry.display(), standing(&scratch)));
+    assert_eq!(marked(&held, LATER), aside, "the mark aside, read where the path resolves");
     let number = held.file_name().and_then(|number| number.to_str());
     let descriptor: i32 = number.and_then(|number| number.parse().ok()).unwrap();
     let apart = || {
@@ -74,7 +78,7 @@ fn read_where_the_lock_s_path_stops_resolving() -> bool {
     let absent = io::Error::from_raw_os_error(libc::ENOENT);
     let failed = format!("cell-unstopped: the state directory: {absent}");
     assert_eq!(read, (Err(failed.clone()), Err(failed)));
-    assert!(marked(&held, LATER).is_err(), "the lock's descriptor in the first thread's table");
+    assert_eq!(marked(&held, LATER), aside, "the lock's descriptor in the first thread's table");
     let kept = std::fs::read(state.join(aside_of_another())).unwrap();
     assert_eq!(kept, LATER.as_bytes());
     true

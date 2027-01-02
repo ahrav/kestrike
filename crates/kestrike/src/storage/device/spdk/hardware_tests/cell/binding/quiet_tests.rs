@@ -1,10 +1,11 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold eleven obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold twelve obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - ASIDE-REFUSES: a start beside a mark of this boot at a name that a removal set the mark aside to, with a mark of this boot at the mark's own name or with none there, is refused ahead of the proof by the standing words behind the aside entry's path: the controller is not called, each entry stands with its bytes, and no environment starts.
 //! - ONE-PASS: a start whose one pass of the custody check failed at a read of an entry aside is refused by that failure's own line, with no call of the controller, no entry changed and no environment started, also where a second pass would pass the entry or would refuse by a mark of this boot at the mark's own name.
+//! - TWO-READS: the proof is made only where both reads of the mark's own name found a mark of this boot, the check's own and the admission's. A start whose two reads of that name disagree, in either direction, is refused by the line that says so, with no call of the controller and no environment started.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
@@ -21,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::device::{initialized, pooled, unmarked};
-use super::super::measure::{UNSTOPPED, Untenured, marked};
+use super::super::measure::{UNSTOPPED, Untenured, carried, judged_mark, marked};
 use super::super::measure_steps_tests::{aside_of_another, freed, made_host};
 use super::super::owner::{Refused, cpus_of};
 use super::super::owner_tests::Scratch;
@@ -113,7 +114,7 @@ impl Place {
     }
 
     fn marked(&self) -> bool {
-        fs::read(self.marker()).is_ok_and(|held| held == self.boot.as_bytes())
+        left_at(&self.marker()).as_deref() == Some(self.boot.as_str())
     }
 
     /// The lock of the controller's address, as a bind and the driver's attach take it.
@@ -256,7 +257,7 @@ fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_tha
     let (began, starts, ahead) = place.begin_by(&double, true, locked);
     let (log, writes) = (double.log(), double.writes());
     let address = freed(|| place.address()).map(drop);
-    let marker = place.marker().exists();
+    let marker = left_at(&place.marker()).is_some();
     drop((double, place));
     assert_eq!(began, Ok(()));
     assert_eq!(
@@ -283,6 +284,18 @@ type Left = (
     u32,
 );
 
+/// What stands at `entry`, read by its name with no link followed: `None` where the name links nothing, and the bytes of a regular file. An entry of another type fails the case, and so does a read that fails for another cause than a name that links nothing.
+fn left_at(entry: &Path) -> Option<String> {
+    match fs::symlink_metadata(entry) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        read => {
+            let kind = read.unwrap().file_type();
+            assert!(kind.is_file(), "{}: {kind:?}", entry.display());
+            Some(fs::read_to_string(entry).unwrap())
+        }
+    }
+}
+
 /// A start in a place whose state directory holds a mark of this boot at a name that a removal of another process set the mark aside to, and a mark of this boot at the mark's own name where `own` is set. It returns what the start left and what ASIDE-REFUSES holds that to: the refusal by the standing words behind the aside entry's path, under the directory's resolved path; no call of the controller; each entry with the bytes it held; and no environment.
 fn beside_a_mark_aside(own: bool) -> [Left; 2] {
     let place = Place::new();
@@ -293,7 +306,7 @@ fn beside_a_mark_aside(own: bool) -> [Left; 2] {
     }
     let double = Double::over(Scene::killed());
     let (began, starts, _) = place.begin(&double, true);
-    let held = [place.marker(), place.state.join(name)].map(|entry| fs::read_to_string(entry).ok());
+    let held = [place.marker(), place.state.join(name)].map(|entry| left_at(&entry));
     let entry = fs::canonicalize(&place.state).unwrap().join(name);
     let refused = format!(
         "{}: a driver's stop was unproven in this boot: reboot the host before the next bind",
@@ -340,7 +353,7 @@ fn a_mark_of_this_boot_at_a_name_aside_alone_refuses_the_start_with_no_call_of_t
     assert_eq!(began, refused);
 }
 
-/// ONE-FORM: each name of the table stands alone in a directory, over bytes that are no boot's id, which an admission turns down wherever it judges them. The admission's judgment turns the entry down as one at a name aside, in the name's listed spelling, for the names that the table marks and for no other; at every other name it judges no entry but the one at the mark's own name. The cell's `set_aside` over the stop mark's name answers as the table does. The table holds the name of a process of this number, the largest number a process can have, both ASCII cases, and the names that differ from the form by a number no process has, by its spelling, by a byte more or less, or by another record's name.
+/// ONE-FORM: each name of the table stands alone in a directory, over bytes that are no boot's id, which an admission turns down wherever it judges them. The admission's judgment turns the entry down as one at a name aside, in the name's listed spelling, for the names that the table marks and for no other; at the mark's own name it turns the entry down as that name's, inside no name aside; and at every other name it judges no entry and turns nothing down. The cell's `set_aside` over the stop mark's name answers as the table does. The table holds the name of a process of this number, the largest number a process can have, both ASCII cases, and the names that differ from the form by a number no process has, by its spelling, by a byte more or less, or by another record's name.
 #[test]
 fn the_cell_s_form_of_a_removal_name_of_the_stop_mark_is_the_admission_s() {
     let own = state::aside_name(UNSTOPPED);
@@ -372,11 +385,15 @@ fn the_cell_s_form_of_a_removal_name_of_the_stop_mark_is_the_admission_s() {
         fs::write(dir.join(name), "no boot's id").unwrap();
         let held = bind::HeldDirectory::open(&dir).unwrap();
         let judged = bind::judged_marks(&held, Some(OTHER)).map(drop);
-        let listed = matches!(
-            &judged,
-            Err(bind::BootMarkRefusal::Aside(listed, _)) if listed.as_os_str() == name
-        );
-        assert_eq!(listed, aside, "the admission at {name}: {judged:?}");
+        let answered = match (&judged, aside, name == UNSTOPPED) {
+            (Err(bind::BootMarkRefusal::Aside(listed, refusal)), true, _) => {
+                let unformed = matches!(**refusal, bind::BootMarkRefusal::Malformed);
+                listed.as_os_str() == name && unformed
+            }
+            (Err(bind::BootMarkRefusal::Malformed), false, true) | (Ok(()), false, false) => true,
+            _ => false,
+        };
+        assert!(answered, "the admission at {name}: {judged:?}");
         let read = state::set_aside(name.as_bytes(), UNSTOPPED);
         assert_eq!(read, aside, "the cell's form at {name}");
     }
@@ -408,7 +425,7 @@ fn beside_a_read_that_fails_once(own: bool) -> [Left; 2] {
     }
     let double = Double::over(Scene::killed());
     let (began, starts, _) = place.begin_by(&double, true, unread_once);
-    let held = [place.marker(), place.state.join(name)].map(|entry| fs::read_to_string(entry).ok());
+    let held = [place.marker(), place.state.join(name)].map(|entry| left_at(&entry));
     let entry = fs::canonicalize(&place.state).unwrap().join(name);
     let unread = std::io::Error::from_raw_os_error(libc::EIO);
     let refused = format!(
@@ -501,13 +518,174 @@ fn a_start_takes_the_one_pass_s_answer_for_each_entry_at_a_name_aside_and_makes_
             (refused, began) => panic!("the start ended {began:?} where {refused:?} stands"),
         };
         assert_eq!((double.log(), starts), (Vec::new(), environments));
-        let standing = fs::read_to_string(place.marker()).ok();
-        assert_eq!(standing.as_deref(), own, "the mark's own name");
+        assert_eq!(
+            left_at(&place.marker()).as_deref(),
+            own,
+            "the mark's own name"
+        );
         match aside {
-            Aside::ThisBoot => assert_eq!(fs::read_to_string(&entry).unwrap(), place.boot),
-            Aside::Bytes(held) => assert_eq!(fs::read_to_string(&entry).unwrap(), held),
-            Aside::Directory => assert!(entry.is_dir()),
+            Aside::ThisBoot => assert_eq!(left_at(&entry), Some(place.boot.clone())),
+            Aside::Bytes(held) => assert_eq!(left_at(&entry).as_deref(), Some(held)),
+            Aside::Directory => {
+                let kind = fs::symlink_metadata(&entry).unwrap().file_type();
+                assert!(kind.is_dir(), "{kind:?}");
+            }
         }
+    }
+}
+
+/// The start's read with the entry at the mark's own name changed between the check's two reads of that name: `left` is what the name holds from then on, and `None` unlinks it. The check's own read comes first. The admission then judges each entry at a name aside ahead of the mark's own name, and its pin of the first of them is the next pin on this thread: the change runs behind that pin, ahead of the admission's read of the mark's own name. A case plants a mark of an earlier boot at a name aside for it, which the admission passes.
+fn between_the_reads(
+    left: Option<String>,
+    (host, double, at): (&Host, &Double, At<'_>),
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    changing(state, left);
+    let read = proof(host, double, at, state, boot);
+    match bind::PINNED.take() {
+        None => read,
+        Some(_) => Err("no pin took the scripted change".to_owned()),
+    }
+}
+
+/// Stores the change of [`between_the_reads`] for the next pin on this thread.
+fn changing(state: &Path, left: Option<String>) {
+    let mark = state.join(UNSTOPPED);
+    let change = move || match left {
+        None => fs::remove_file(mark).unwrap(),
+        Some(held) => fs::write(mark, held).unwrap(),
+    };
+    bind::PINNED.set(Some(Box::new(change)));
+}
+
+/// The start's read over an entry at the mark's own name that is unlinked between the check's two reads.
+fn gone_between(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    between_the_reads(None, (host, double, at), state, boot)
+}
+
+/// The start's read over an entry at the mark's own name that holds an earlier boot's id from between the check's two reads on.
+fn stale_between(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    between_the_reads(Some(OTHER.to_owned()), (host, double, at), state, boot)
+}
+
+/// The start's read over an entry at the mark's own name that holds no boot's id from between the check's two reads on.
+fn unformed_between(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    let unformed = Some("no boot's id".to_owned());
+    between_the_reads(unformed, (host, double, at), state, boot)
+}
+
+/// The start's read over a mark's own name that holds this boot's id from between the check's two reads on.
+fn current_between(
+    host: &Host,
+    double: &Double,
+    at: At<'_>,
+    state: &Path,
+    boot: &str,
+) -> Result<(), String> {
+    between_the_reads(Some(boot.to_owned()), (host, double, at), state, boot)
+}
+
+/// The refusal of a pass whose own read found a mark of this boot at the mark's own name and whose admission then turned nothing down.
+const WENT: &str = "cell-unstopped: this check read a mark of this boot at the name, and the admission's read of the name behind it turned nothing down: the two reads disagree, so the pass judged no one state of the entry and entitles to no proof of a quiet controller";
+
+/// The refusal of a pass whose own read found no mark of this boot at the mark's own name and whose admission then found one.
+const CAME: &str = "cell-unstopped: this check read no mark of this boot at the name, and the admission's read of the name behind it found one: the two reads disagree, so the pass judged no one state of the entry and entitles to no proof of a quiet controller";
+
+/// TWO-READS: the proof is made only where both reads of the mark's own name found a mark of this boot. Each row changes the entry at that name between the check's own read and the admission's. A mark of this boot that is gone by then, or holds an earlier boot's id by then, is turned down by no refusal of the admission; a name that held nothing, or an earlier boot's mark, and holds this boot's id by then is turned down by the admission alone. Each of the four is refused by the line that says which way the two reads disagree, the controller is not called and no environment starts. Where a mark of this boot holds no boot's id by then, the admission's own refusal of it is the start's answer, again with no call. A start's read ahead of its owner, over a disagreement of either direction, carries nothing to the owner's read: it is refused by the same line. Each place holds a mark of an earlier boot at a name aside, which the admission passes and which stays: the admission's pin of that entry is where the change runs.
+#[test]
+fn a_start_whose_two_reads_of_the_mark_s_own_name_disagree_makes_no_proof() {
+    let _quiet = spawn_quiet();
+    let unformed = "cell-unstopped holds no boot's id; reboot the host before the next start and remove the file";
+    type Row = (
+        Option<&'static str>,
+        Read,
+        Option<&'static str>,
+        &'static str,
+    );
+    const THIS: &str = "this boot";
+    let rows: [Row; 5] = [
+        (Some(THIS), gone_between, None, WENT),
+        (Some(THIS), stale_between, Some(OTHER), WENT),
+        (Some(THIS), unformed_between, Some("no boot's id"), unformed),
+        (None, current_between, Some(THIS), CAME),
+        (Some(OTHER), current_between, Some(THIS), CAME),
+    ];
+    let mut seen = Vec::new();
+    let mut wanted = Vec::new();
+    for (first, read, left, refused) in rows {
+        let place = Place::new();
+        let held = |held: &'static str| match held {
+            THIS => place.boot.clone(),
+            other => other.to_owned(),
+        };
+        if let Some(first) = first {
+            fs::write(place.marker(), held(first)).unwrap();
+        }
+        let aside = place.state.join(aside_of_another());
+        fs::write(&aside, OTHER).unwrap();
+        let double = Double::over(Scene::killed());
+        let (began, starts, _) = place.begin_by(&double, true, read);
+        let stand = [left_at(&place.marker()), left_at(&aside)];
+        seen.push((double.log(), starts, began, stand));
+        let refused = Err(Untenured::marked(refused.to_owned()));
+        let kept = [left.map(held), Some(OTHER.to_owned())];
+        wanted.push((Vec::new(), 0, refused, kept));
+    }
+    assert_eq!(
+        seen, wanted,
+        "each row's calls of the controller, environments started, refusal and entries"
+    );
+    for (first, left, refused) in [(true, None, WENT), (false, Some(THIS), CAME)] {
+        let place = Place::new();
+        if first {
+            place.killed();
+        }
+        let aside = place.state.join(aside_of_another());
+        fs::write(&aside, OTHER).unwrap();
+        let left = left.map(|_| place.boot.clone());
+        changing(&place.state, left.clone());
+        let started = carried(&place.state, &place.boot);
+        assert!(bind::PINNED.take().is_none(), "no pin took the change");
+        assert_eq!(started, Err(refused.to_owned()));
+        assert_eq!(left_at(&place.marker()), left);
+        assert_eq!(left_at(&aside).as_deref(), Some(OTHER));
+    }
+}
+
+/// The stale mark that a pass reports is its own read's, the first of the two, as it was before the check asked the admission: a name that held nothing at that read and holds an earlier boot's mark at the admission's is reported as no stale mark, and a name that held an earlier boot's mark and holds nothing by then as a stale one. Neither is a disagreement on a mark of this boot, so neither refuses. What a pass reports stale is removed only by a removal that reads the entry again.
+#[test]
+fn the_stale_mark_that_a_pass_reports_is_its_own_read_s() {
+    for (first, left, stale) in [(None, Some(OTHER), false), (Some(OTHER), None, true)] {
+        let place = Place::new();
+        if let Some(first) = first {
+            fs::write(place.marker(), first).unwrap();
+        }
+        let aside = place.state.join(aside_of_another());
+        fs::write(&aside, OTHER).unwrap();
+        changing(&place.state, left.map(str::to_owned));
+        let read = judged_mark(&place.state, &place.boot);
+        assert!(bind::PINNED.take().is_none(), "no pin took the change");
+        assert_eq!(read, Ok(stale));
+        assert_eq!(left_at(&place.marker()).as_deref(), left);
     }
 }
 
@@ -551,7 +729,10 @@ fn a_mark_that_holds_other_bytes_at_the_proof_s_end_stands_and_refuses_the_start
     place.killed();
     let double = Double::over(Scene::killed());
     let (began, starts, _) = place.begin_by(&double, true, restamped);
-    let (calls, held) = (double.log().len(), fs::read(place.marker()).ok());
+    let (calls, held) = (
+        double.log().len(),
+        left_at(&place.marker()).map(String::into_bytes),
+    );
     drop((double, place));
     let why = "step 9 (the mark's removal): cell-unstopped no longer holds this boot's id";
     assert_eq!(began, Err(Untenured::marked(line(why))));
@@ -592,7 +773,7 @@ fn a_second_incarnation_and_a_bind_each_keep_the_proof_from_the_controller() {
     let (calls, marked) = (double.log().len(), place.marked());
     drop(bind);
     let (behind, started, _) = place.begin(&double, true);
-    let lifted = !place.marker().exists();
+    let lifted = !left_at(&place.marker()).is_some();
     drop((double, place));
     assert_eq!(second.map(drop), Err(Untenured::refused("lock".to_owned())));
     let why = "the lock of the controller's address: WouldBlock";
@@ -649,7 +830,7 @@ fn another_instance_of_the_recorded_model_at_the_address_is_refused_by_name_befo
     let left = (double.log().len(), double.writes().len(), place.marked());
     fs::write(&shown, BOUND).unwrap();
     let same = place.begin(&double, true);
-    let lifted = !place.marker().exists();
+    let lifted = !left_at(&place.marker()).is_some();
     drop((double, place));
     let refused = Err(Untenured::refused(OTHER_INSTANCE.to_owned()));
     assert_eq!(unmarked, (refused, 0, None), "with no mark of this boot");
@@ -737,7 +918,7 @@ fn a_hugepage_count_above_0_refuses_the_environment_on_a_host_with_no_iommu_and_
         fs::write(count, text).unwrap();
         let double = Double::over(Scene::killed());
         let early = place.begin(&double, true);
-        let clear = !place.marker().exists();
+        let clear = !left_at(&place.marker()).is_some();
         let late = place.begin(&double, false);
         place.killed();
         let proof = place.begin(&double, true);
@@ -806,7 +987,7 @@ fn a_start_with_no_iommu_is_refused_ahead_of_its_environment_where_the_kernel_ca
         set(area, switch);
         let early = place.begin(&double, true);
         let late = place.begin(&double, false);
-        seen.push((why, early, late, !place.marker().exists()));
+        seen.push((why, early, late, !left_at(&place.marker()).is_some()));
     }
     fs::create_dir_all(&unit).unwrap();
     fs::write(&mode, "N\n").unwrap();
@@ -841,16 +1022,16 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
         let at = place.at();
         proved(&place.host, &double, at, pause, &place.state, &place.boot)
     };
-    let none = (read(), place.marker().exists());
+    let none = (read(), left_at(&place.marker()).is_some());
     fs::write(place.marker(), OTHER).unwrap();
-    let stale = (read(), fs::read(place.marker()).ok());
+    let stale = (read(), left_at(&place.marker()).map(String::into_bytes));
     let unformed = "a mark of no boot";
     fs::write(place.marker(), unformed).unwrap();
-    let malformed = (read(), fs::read(place.marker()).ok());
+    let malformed = (read(), left_at(&place.marker()).map(String::into_bytes));
     let pause = |interval| double.paused(interval);
     let at = place.at();
     let same = proved(&place.host, &double, at, pause, &place.state, unformed);
-    let same = (same, fs::read(place.marker()).ok());
+    let same = (same, left_at(&place.marker()).map(String::into_bytes));
     let calls = double.log().len();
     place.killed();
     let own = quiet(&place.host, &place.held, &place.state, &place.boot);

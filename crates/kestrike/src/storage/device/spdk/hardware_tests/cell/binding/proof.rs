@@ -8,9 +8,9 @@
 //! - UNDER-BOTH-LOCKS: The caller holds the state directory's owner lock throughout the proof. [`proved`] holds the controller's address lock through its `DeviceClaim` and releases it before the driver acquires its claim.
 //! - RECORDED-FUNCTION: [`proved`] acquires the driver's `DeviceClaim` before the proof's first call; [`claimed`] acquires it before environment setup. Under the address lock, `DeviceClaim::acquire_marked` checks the live PCI pair against the record and, when present, checks the recorded instance mark. An unreadable PCI pair or a failed match leaves the function untouched.
 //! - MARKED-RECORD: Under a mark from this boot, both [`proved`] and the owner's start require a recorded instance mark. Format 4 records lack that mark.
-//! - MARK-KEPT: every refusal ahead of the removal leaves the mark with its bytes, and its line ends with the words on the reboot.
+//! - MARK-KEPT: every refusal ahead of the removal leaves each entry as it stood. The refusals of a mark of this boot end with the words on the reboot: the standing refusal of such a mark, at the mark's own name and behind the path of an entry at a name aside, and each refusal of the proof ([`REBOOT`]). The pass's other refusals end in their own words: those of an entry that does not read, of bytes that are no boot's id, of a directory that does not open or does not list, and of two reads of the mark's own name that disagree. A refusal of the removal itself stands outside this rule: where the proof's last step unlinked the mark and the directory's sync behind the unlink failed, the start is refused and the mark may be gone.
 //! - STANDING-READS: with no mark of this boot the read is the standing one, and the controller is not called.
-//! - OWN-NAME-ALONE: [`proved`] makes the proof, and [`lifted`] removes the mark at its own name, only where the admission's judgment of the directory turns down the mark at its own name as one of the running boot. The admission judges that name behind every entry at a name aside, so it then turned none of those down. Beside an entry at a name aside that it turns down, a mark of the running boot among them and with or without a mark of the running boot at the mark's own name, the read is the standing one: it refuses by the line that names that entry, the controller is not called and no mark is removed.
+//! - OWN-NAME-ALONE: [`proved`] makes the proof, and [`lifted`] removes the mark at its own name, only where both reads of the mark's own name found a mark of the running boot there: the custody check's own read, and the admission's judgment of the directory behind it, which turns that mark down. The check hands what its own read found to [`unmarked_boot`]. Where the two reads disagree, the pass is refused as a disagreement and makes no proof, in either direction: the check read a mark of the running boot and the admission then turns nothing down, as where the entry went or another took its place between the two, or the check read no such mark and the admission finds one. The admission judges that name behind every entry at a name aside, so it then turned none of those down. Beside an entry at a name aside that it turns down, a mark of the running boot among them and with or without a mark of the running boot at the mark's own name, the read is the standing one: it refuses by the line that names that entry, the controller is not called and no mark is removed.
 //! - ONE-JUDGMENT: [`unmarked_boot`] and [`proved`] hold no rule of their own for a name that a removal sets the stop mark aside to or for an entry at one: each asks the admission's one function, through [`judged`]. `unmarked_boot` words its answer, and `proved` reads from it whether the entry turned down is the mark at its own name.
 //! - ONE-PASS: [`proved`] decides from one pass of the custody check, `judged_mark` of `cell/measure.rs`, whose refusal carries whether the entry holds the running boot's id and where it stands. It makes the proof where that pass refuses a mark of the running boot at the mark's own name, returns `Ok` where the pass refuses nothing, and gives every other refusal on by its own line. It asks the marks no second time for what that pass answered, so a pass that failed at a read, a listing or an open refuses the start by that failure, whatever a later pass would read.
 //! - LOCKED-DIRECTORY: under the owner lock the directory that [`judged`] judges is the locked one where the caller hands the path of the lock's own descriptor (`held_state`), as the probe of a command of no launch, the release and the tenure do; a caller that hands another spelling of its state directory, as a launch's probe hands its base's, judges the directory at that spelling. A directory that does not open fails the check at either spelling, a path that names no entry among them: the path of a lock's descriptor names the locked directory only on a thread that holds that descriptor at that number, so where it stops resolving the lock still holds a directory that was not read, and a directory that was not read shows no name free of a mark.
@@ -28,10 +28,16 @@ use super::super::measure::{
 use super::super::owner::Refused;
 use super::{Host, Recorded, SysfsKernel, bind};
 
-/// The words every refusal of a start under a mark of this boot ends with.
+/// The words that each refusal of the proof ends with, as the standing refusal of a mark of this boot does ([`UNPROVEN`]).
 const REBOOT: &str = "reboot the host before the next bind";
 
 const UNMARKED: &str = "the mapped device entry carries no mark of the instance its bind bound";
+
+/// The refusal, behind the mark's own name, of a pass whose two reads of that name disagree in that the check's own read found a mark of the running boot there and the admission's read of the name, made behind it, turned nothing down.
+const WENT: &str = "this check read a mark of this boot at the name, and the admission's read of the name behind it turned nothing down: the two reads disagree, so the pass judged no one state of the entry and entitles to no proof of a quiet controller";
+
+/// The refusal, behind the mark's own name, of a pass whose two reads of that name disagree in that the check's own read found no mark of the running boot there and the admission's read of the name, made behind it, found one.
+const CAME: &str = "this check read no mark of this boot at the name, and the admission's read of the name behind it found one: the two reads disagree, so the pass judged no one state of the entry and entitles to no proof of a quiet controller";
 
 /// `judged` asks an owner's admission for its judgment of the stop marks of the directory at `state` in the boot `boot`, and changes no entry: [`bind::judged_marks`], the function behind `OwnerLock::unmarked_boot`, lists the directory for each name that a removal sets the mark aside to, judges each entry there and then the entry at the mark's own name by the admission's one rule, and holds each entry it judges to the directory's mount. It takes no lock. A caller under the owner lock hands the path of the lock's descriptor, so the judged directory is the locked one (LOCKED-DIRECTORY). A directory that does not open is a failure, and a path that names no entry is one: `judged` holds no exception for an absent directory. One caller of the custody check may be handed a path that names no directory, `unmarked` of `cell/counted.rs`, which reads by the run's configured path ahead of the step that makes the state directory, and it looks that path up itself.
 ///
@@ -43,18 +49,21 @@ fn judged(state: &Path, boot: &str) -> io::Result<Result<(), bind::BootMarkRefus
     Ok(bind::judged_marks(&directory, Some(boot)).map(drop))
 }
 
-/// `unmarked_boot` is the admission's judgment of the stop marks of the directory at `state` in the boot `boot` ([`judged`]), in the custody check's words.
+/// `unmarked_boot` is the admission's judgment of the stop marks of the directory at `state` in the boot `boot` ([`judged`]), in the custody check's words. `own` says whether the check's own read of the mark's own name, made ahead of this call, found a mark of the running boot there.
 ///
 /// # Errors
 ///
-/// The refusal, which says whether the entry that the admission turned down holds the running boot's id and whether it stands at a name aside, and its line. A stale mark is not turned down, at either kind of name. For an entry at a name aside the line names the entry's path, under the directory's resolved path where `state` resolves: [`UNPROVEN`] behind the path for a mark of the running boot, and the admission's own words for every other entry. For the entry at the mark's own name the line is [`UNPROVEN`] for a mark of the running boot and the admission's own words for every other entry. A directory that does not open or does not list is refused as no mark of the running boot, in words that open with the mark's own name.
-pub(crate) fn unmarked_boot(state: &Path, boot: &str) -> Result<(), Refusal> {
+/// The refusal, which says whether the entry that the admission turned down holds the running boot's id and whether it stands at a name aside, and its line. A stale mark is not turned down, at either kind of name. For an entry at a name aside the line names the entry's path: [`UNPROVEN`] behind the path for a mark of the running boot, and the admission's own words for every other entry. That path is the name as the admission's listing gave it, behind the path that `state` resolved to ahead of the admission's open and listing, or behind `state` as given where it did not resolve. The resolution is a walk of its own, apart from the open that the listing reads through, so the line names the directory that `state` led to ahead of the listing, and the listed directory is another one where the path changed between the two. For the entry at the mark's own name the line is [`UNPROVEN`] for a mark of the running boot that both reads found, and the admission's own words for every other entry that it turns down. A directory that does not open or does not list is refused as no mark of the running boot, in words that open with the mark's own name. So is a pass whose two reads of the mark's own name disagree: by [`WENT`] where `own` is set and the admission turned nothing down, and by [`CAME`] where `own` is clear and the admission turns down a mark of the running boot at that name. The one refusal that reads a mark of the running boot at the mark's own name is therefore one that both reads gave, and it alone entitles to the proof ([`Refusal::own_mark`]).
+pub(crate) fn unmarked_boot(state: &Path, boot: &str, own: bool) -> Result<(), Refusal> {
     let refused = |current: bool, place: Place, line: String| Refusal {
         current,
         place,
         line,
     };
+    let held = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
+    let disagreed = |words: &str| refused(false, Place::Own, format!("{UNSTOPPED}: {words}"));
     let refusal = match judged(state, boot) {
+        Ok(Ok(())) if own => return Err(disagreed(WENT)),
         Ok(Ok(())) => return Ok(()),
         Ok(Err(refusal)) => refusal,
         Err(error) => {
@@ -64,7 +73,6 @@ pub(crate) fn unmarked_boot(state: &Path, boot: &str) -> Result<(), Refusal> {
     };
     Err(match refusal {
         bind::BootMarkRefusal::Aside(name, refusal) => {
-            let held = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
             let entry = held.join(name);
             match *refusal {
                 bind::BootMarkRefusal::Current => {
@@ -77,7 +85,8 @@ pub(crate) fn unmarked_boot(state: &Path, boot: &str) -> Result<(), Refusal> {
                 }
             }
         }
-        bind::BootMarkRefusal::Current => refused(true, Place::Own, UNPROVEN.to_owned()),
+        bind::BootMarkRefusal::Current if own => refused(true, Place::Own, UNPROVEN.to_owned()),
+        bind::BootMarkRefusal::Current => disagreed(CAME),
         refusal => refused(false, Place::Own, refusal.to_string()),
     })
 }
@@ -125,7 +134,7 @@ fn unclaimed(error: &SpdkAttachError, recorded: (u16, u16)) -> String {
 ///
 /// # Errors
 ///
-/// `proved` returns the pass's own line for a malformed mark, for an entry at a name aside that the admission turns down, which that line names by its path, and for a directory or an entry that the pass could not read. For a current-boot mark at the mark's own name alone, the error names the missing instance mark, failed claim, failed hugepage check, or failed proof step and ends with [`REBOOT`]. Failures before unlink leave the entry intact, including when its contents have changed. An error after unlink reports the mark-removal failure.
+/// `proved` returns the pass's own line for a malformed mark, for an entry at a name aside that the admission turns down, which that line names by its path, for a directory or an entry that the pass could not read, and for two reads of the mark's own name that disagree. For a current-boot mark at the mark's own name alone, the error names the missing instance mark, failed claim, failed hugepage check, or failed proof step and ends with [`REBOOT`]. Failures before unlink leave the entry intact, including when its contents have changed. An error after unlink reports the mark-removal failure.
 pub(crate) fn proved<C: Controller>(
     host: &Host,
     controller: &C,

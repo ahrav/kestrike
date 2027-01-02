@@ -830,6 +830,27 @@ fn a_stop_mark_that_is_no_regular_file_is_refused_unopened() {
     assert!(!opened, "an open for data of the mark");
 }
 
+/// Bytes that are no boot's id at the name that the mark's removal takes refuse the run at the probe's read of the mark, with the device unread: the cell's check turns the entry down by the line that names it by its path, and the entry stays with its bytes. With no entry there the run reaches the probe.
+#[test]
+fn bytes_that_are_no_boot_s_id_at_the_removal_name_refuse_the_probe_with_the_device_unread() {
+    let _live = crate::bind::fixture::Live::enter();
+    let (root, state) = (Dir::new(), Dir::new());
+    let host = Host::rooted(root.path(), INSTANCE, BOOT);
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    let probe = |_: &OwnerLock| Err("the probe".to_owned());
+    let read = || unmarked(&host, probe)(&lock).map(drop);
+    assert_eq!(read(), Err("the probe".to_owned()));
+    let aside = format!("cell-unstopped.{}.aside", std::process::id());
+    let entry = state.path().join(&aside);
+    std::fs::write(&entry, "another's").unwrap();
+    let named = std::fs::canonicalize(state.path()).unwrap().join(&aside);
+    let unformed = "holds no boot's id; reboot the host before the next start and remove the file";
+    assert_eq!(read(), Err(format!("{} {unformed}", named.display())));
+    let kept = std::fs::symlink_metadata(&entry).unwrap();
+    assert!(kept.is_file(), "{kept:?}");
+    assert_eq!(std::fs::read(&entry).unwrap(), b"another's");
+}
+
 /// An owner lock that another descriptor holds refuses the run by the state's variable, and the same directory gives the guard and the lock once it is free. A refusal of the check made ahead of the acquisition makes no lock file in the empty directory.
 #[test]
 fn a_held_owner_lock_refuses_the_run_by_the_state_s_variable() {

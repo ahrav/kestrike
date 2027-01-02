@@ -53,8 +53,16 @@ the cache's own owner.
   check fails where the state directory does not open or does not list. An
   entry at either kind of name that holds no
   boot's id, or that does not read as a regular file, refuses the command. A mark of this boot, at either
-  kind of name, refuses every command but a `start` that takes up a standing binding: that `start` carries
-  the mark to its owner, whose read makes the proof of a quiet controller for a mark that stands at the
+  kind of name, refuses a command at each call that asks the check ahead of an act: `marked` ahead of a
+  release, the one inside a `stop` and inside a `kill` among them, ahead of the steps of a replace and of
+  a returned owner, and ahead of a start of several owners; `custody_begun` ahead of a tenure; and the
+  probe of a `start` and of a `damage`, `carried`, for every step but the reuse of a standing binding. A
+  `wipe` and the planned handoff's look at a returned device ask the admission itself, and refuse by its
+  words behind `a custody mark stands: `. Three commands go on under such a mark. A `kill` asks the check
+  behind its signal, to state the custody it leaves, and "The crash exercise's cases" gives its ends. A
+  `start` of one owner that takes up a standing binding, and a `damage` behind a kill, which reuses the
+  standing binding as well, carry
+  the mark to the owner, whose read makes the proof of a quiet controller for a mark that stands at the
   mark's own name alone, and lifts it there. The line of a refusal names an entry at an
   aside name by its path, also where the mark's own name holds a mark of this boot beside it. So a later
   `start` refuses beside the aside entry ahead of its bind, and a `start`
@@ -2397,7 +2405,14 @@ another fill wrote meanwhile. The second `fill` of a returned host alone is sent
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
-the next bind waits for the host's next boot.
+the next bind waits for the host's next boot. That end holds where the release was refused by the mark at
+its own name alone. Beside an entry at an aside name that the cell's check turns down, a mark of this boot
+there among them, the release's refusal names that entry ahead of the mark, so it is not the own mark's
+refusal: `kill` prints no `CUSTODY` line and exits 1, with the device not released and the custody mark
+named as its cuts. `CUSTODY` is printed by the kill's second read of the mark, where that read gives the
+own mark's refusal alone, and it does not show that the kill passed: where an entry aside stood at the
+kill's first read and is gone at its second, the line is printed and the kill exits 1. A status other
+than 0 stands above the line.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` counts a range of
 that record as covered only where the ledger holds, under the session of that `reuse`'s own start, the
@@ -2433,7 +2448,8 @@ calls the crash exercise's reader by itself, so it refuses a word of the nine wi
 "The two words" states for such a command.
 
 On a host with no IOMMU a `kill` leaves the stop mark of its boot and the device bound, and prints `CUSTODY`
-with both; the word `next_bind` of that line, the host's next boot, holds until a start has made the proof
+with both where its second read of the mark gives the refusal of the mark at its own name alone; the word
+`next_bind` of that line, the host's next boot, holds until a start has made the proof
 below. The next `start` of that boot is admitted: it carries the mark, untouched, through its admission, its
 bind step and its read ahead of its launch, reuses the standing binding, and launches its owner. Under the
 mark a `start` takes no other step: one that would bind is refused by the mark's standing line, and a
@@ -2452,9 +2468,12 @@ register with bus mastering still clear, and behind it the function's Transactio
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 
-A refused step leaves the mark, nothing mapped and no environment. The owner's line names the step and ends
+A step that is refused ahead of the mark's removal leaves the mark, nothing mapped and no environment. The
+owner's line names the step and ends
 `reboot the host before the next bind`: the cell then reboots the host, by a platform reset and no kexec,
-behind which the mark reads stale and is removed. A function with a function-level reset is refused, and so
+behind which the mark reads stale and is removed. The removal itself can be refused behind its unlink, as
+where the directory's sync fails: the start is refused then as well, with no environment, and the mark may
+be gone. A function with a function-level reset is refused, and so
 is a host whose hugepage overcommit setting, or whose overcommit or surplus count of a size, reads above 0 or
 as no count; such a host is refused at every start with no IOMMU, a mark or none: by a reason that starts
 with `hugepages` where no mark stands, and under a mark by the mark's line with that reason inside it. A
@@ -3010,8 +3029,10 @@ signal to a unit, to a group or by a bare process ID. It then prints, in order:
   itself as the signal went out. A cycle that counts a kill takes the status 9;
 - `KILL`, as the crash exercise's `kill` prints it, behind a status of 9 alone;
 - `RELEASE`, as the same `kill` prints it, behind every status, once the device's release has run;
-- `CUSTODY` as its last line where the device stays bound under this boot's stop mark, with
-  `"next_bind":"the host's next boot"`.
+- `CUSTODY` as its last line where the device stays bound under this boot's stop mark and the kill's
+  second read of the mark gives the refusal of the mark at its own name alone, with
+  `"next_bind":"the host's next boot"`. The line does not show the command's status: a status other than
+  0, the kill's own or one that this command puts in its place, stands above it.
 
 It exits 2, with no signal sent, for a record that is missing, of another form, run,
 cycle, ordinal or boot, with other members or other text than its one line, for a unit whose `MainPID`

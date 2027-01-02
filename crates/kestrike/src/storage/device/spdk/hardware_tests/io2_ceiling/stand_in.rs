@@ -6,6 +6,7 @@ use std::path::Path;
 use super::super::cell::binding::{self, BOOT, OwnerLock};
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::clock_us;
+use super::super::cell::record::Ended;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Pinned, Tools, children_awaited, sha256_of};
 use super::super::io2::tenure_tests::{Dir, names};
@@ -156,6 +157,17 @@ esac
         table: Table,
         ahead: impl FnOnce(&Path),
     ) -> Result<Ran, (String, Vec<String>)> {
+        let run = |raw: &Raw<'_>, stated: &Stated<'_>| raw.run(stated, &mut clock_us, &|| None);
+        self.entered_by(table, ahead, run)
+    }
+
+    /// [`entered`](Self::entered) with `run` asked of the run's values in the place of the driver's own run, so a case asks one step of the run by itself.
+    pub(super) fn entered_by(
+        self,
+        table: Table,
+        ahead: impl FnOnce(&Path),
+        run: impl FnOnce(&Raw<'_>, &Stated<'_>) -> Result<(Ended, bool), String>,
+    ) -> Result<Ran, (String, Vec<String>)> {
         let dir = Dir::new();
         let (inputs, tools) = self.written(dir.path());
         let workload = std::fs::read(&inputs.workload).unwrap();
@@ -185,7 +197,7 @@ esac
             rate: 1200,
             load_start: None,
         };
-        let ran = raw.run(&stated, &mut clock_us, &|| None);
+        let ran = run(&raw, &stated);
         let (ended, proven) = ran.map_err(|refused| (refused, names(&inputs.state)))?;
         let mut out = Vec::new();
         lines_written(&ended, &mut out).expect("a print");

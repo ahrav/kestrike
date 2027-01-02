@@ -147,10 +147,20 @@ run in the head tree's test build.
 
 The owner's read of the mark ahead of an environment is `proved` of
 `cell/binding/proof.rs`. It makes the proof of a quiet controller, and
-the proof's last step lifts the mark at its own name, only where a mark
-of the running boot stands and the admission's judgment turns down the
-mark at its own name. The admission judges that name last, so it then
-turned down no entry at an aside name.
+the proof's last step lifts the mark at its own name, only where both
+reads of that name found a mark of the running boot there: the check's
+own read, which comes first, and the admission's judgment, which turns
+the mark down. The admission judges that name last, so it then
+turned down no entry at an aside name. The check hands the admission's
+judgment what its own read found. Where the two reads disagree, the read
+refuses in words that say so, as no mark of the running boot, and makes
+no proof, in either direction: the check read such a mark and the
+admission turns nothing down, since the entry went or another took its
+place between the two, or the check read none and the admission finds
+one. Before the check asked the admission, the owner's read refused the
+second of those without a proof, and it does so again. The start form
+holds no admission and no proof, and there the check's own read of that
+name decides.
 
 Beside an aside entry that the judgment turns down, the read refuses by
 the line that names that entry by its path. This holds with a mark of
@@ -172,7 +182,11 @@ Reason: the proof's last step removes the mark at its own name alone.
 Before this change the cell read the mark's own name and no other. With
 a mark of the running boot at both kinds of name, the proof lifted the
 mark at its own name and the environment started beside the aside entry,
-and no read behind that start refused. With the aside entry alone, the
+and no read behind that start refused. That history did not happen where
+the aside entry carried the starting process's own number: the proof's
+last step takes the mark aside to that very name and replaces no entry,
+so the removal was refused beside the entry, the mark stayed and no
+environment started. With the aside entry alone, the
 read made no proof and refused nothing, and the environment started
 beside it. A check that looked at the aside names and still made the
 proof on the mark's own name would keep the first history. One that made
