@@ -39,7 +39,7 @@ use super::super::cell::units::{Live, Stopped as UnitStopped, Units};
 use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
 use super::commands::counted;
 use super::commands_tests::{Raised, SPAN, rebooted};
-use super::crash_tests::{Cycle, WORKLOAD, tagged, tenure_over, untouched};
+use super::crash_tests::{Cycle, Hosting, WORKLOAD, tagged, tenure_as, tenure_over, untouched};
 use super::damage::{self, Damaged, Found, Stepping, Stored, Struck, Target, Unstruck, Word};
 use super::instant_tests::heard;
 use super::instants::{Given, line};
@@ -53,6 +53,7 @@ use crate::failover::records::{
 use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::soak::store::reconciler_client;
 use crate::storage::device::BlockWrite;
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::{BufferArena, Disk, IO_UNIT, PoolKind};
@@ -3197,6 +3198,10 @@ fn a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2() {
 /// Behind a kill the step writes over the medium as the killed owner left it, and the cycle is judged as one behind a
 /// stop. The rig that the step runs on holds the killed one's bytes and none of its commands, so the case shows nothing
 /// of a write that a killed owner left open.
+///
+/// The step damages a block below the certified end, which the owner raises by a store request of its own behind the
+/// blocks. So the kill waits until the shard record states an end above its suffix's start, and the step reads a
+/// record that the killed owner wrote.
 #[test]
 fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     let given = Given {
@@ -3208,13 +3213,34 @@ fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut killed = Sim::new(&arena, shape().bytes);
     let mut doubled = Doubled::new();
-    let rigs = (&mut killed, &mut doubled);
-    let (first, exit, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+    let [filled, certified] = [const { AtomicBool::new(false) }; 2];
+    // The owner lock stays on the owner's thread, so its turns read the record. They read as the reconciler does: an
+    // owner's client syncs its log at each open, and that time would slow the turns that raise the end.
+    let turn = || {
+        if filled.load(Ordering::Acquire) && !certified.load(Ordering::Acquire) {
+            let (mut client, shard) = reconciler_client(&cycle.setup.lock).unwrap();
+            let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+            let last = read.value().ancestry.as_slice().last();
+            let raised = last.is_some_and(|last| last.certified > last.start);
+            certified.store(raised, Ordering::Release);
+        }
+    };
+    let hosting = Hosting {
+        turn: &turn,
+        ..Hosting::OWN
+    };
+    let client = |kill: &AtomicBool| {
         let fill = || commands::filled_to(&exercise, commands::remote, &mut Vec::new());
         let exit = opened(&exercise, 1, fill);
+        filled.store(true, Ordering::Release);
+        awaited("the first certified end", || {
+            certified.load(Ordering::Acquire)
+        });
         kill.store(true, Ordering::Release);
         exit
-    });
+    };
+    let rigs = (&mut killed, &mut doubled);
+    let (first, exit, _) = tenure_as(&cycle, rigs, (1, &given), untouched(), &hosting, client);
     assert_eq!((first.open, exit), (Opened::Cold, 0), "{first:?}");
 
     let fresh = shape().arena(TestPlatform::heap(4096));
