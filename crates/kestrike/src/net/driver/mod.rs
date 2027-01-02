@@ -50,6 +50,8 @@ use super::client::{
 };
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
+#[cfg(test)]
+use super::upload::SupplyRefused;
 
 mod asking;
 mod config;
@@ -117,6 +119,8 @@ thread_local! {
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
     /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
     static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
+    /// The supplies of a put's fragment that an engine refused on this thread, each as the fragment's index and the engine's answer, in the order refused, once a case has asked for them.
+    static REFUSED: RefCell<Option<Vec<(u32, SupplyRefused)>>> = const { RefCell::new(None) };
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -218,6 +222,22 @@ fn note_read(at: u32) {
 #[cfg(test)]
 pub(super) fn take_read() -> Vec<u32> {
     READ.replace(Some(Vec::new())).unwrap_or_default()
+}
+
+/// Notes for a case that an engine refused the supply of a put's fragment `index` with `refused`, where a case on this thread asked for the record; the record's own growth stays out of the thread's count of allocations.
+#[cfg(test)]
+fn note_refused(index: u32, refused: SupplyRefused) {
+    REFUSED.with_borrow_mut(|record| {
+        if let Some(record) = record {
+            crate::instrument::unmeasured(|| record.push((index, refused)));
+        }
+    });
+}
+
+/// Starts a case's record of the supplies an engine refused on this thread, and returns what the record held.
+#[cfg(test)]
+pub(super) fn take_refused() -> Vec<(u32, SupplyRefused)> {
+    REFUSED.replace(Some(Vec::new())).unwrap_or_default()
 }
 
 /// One owned snapshot of the driver's counters.
@@ -1065,6 +1085,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     pub fn turned_down(&self) -> (PutRefusals, InvalidateRefusals, u64) {
         let counted = &self.turned_down;
         (counted.puts, counted.invalidates, counted.source_waits)
+    }
+
+    /// Sets the count of the puts an engine refused for request pressure to `count`, for a case that holds the count at its largest value.
+    #[cfg(test)]
+    pub(super) fn seed_put_pressure(&mut self, count: u64) {
+        self.turned_down.puts.request_pressure = count;
     }
 
     /// The records the turns' deferral tests read so far.

@@ -226,14 +226,14 @@ struct TurnedDown {
     source_waits: u64,
 }
 
-/// The four counts of [`TurnedDown`] as the driver's counters of `scene` give them.
+/// The four counts of [`TurnedDown`] as the driver of `scene` gives them: the gets as its counters hold them, and the puts, the invalidates and the waits through [`Driver::turned_down`], the accessor that the hosted runtime's polling turn reads behind a true word. A case holds what this returns against the counts its own script works out, so an accessor that loses a count on the way to the polling turn fails each case that counted one.
 fn turned_down(scene: &Scene<'_, '_>) -> TurnedDown {
-    let counters = scene.driver.counters();
+    let (puts, invalidates, source_waits) = scene.driver.turned_down();
     TurnedDown {
-        gets: counters.refusals,
-        puts: counters.put_refusals,
-        invalidates: counters.invalidate_refusals,
-        source_waits: counters.put_source_waits,
+        gets: scene.driver.counters().refusals,
+        puts,
+        invalidates,
+        source_waits,
     }
 }
 

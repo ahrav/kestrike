@@ -368,3 +368,185 @@ fn a_put_of_one_fragment_that_finds_no_source_slot_at_its_admission_counts_its_w
         assert_eq!(scene.end(second, 4_000).outcome, Outcome::Published);
     });
 }
+
+/// A scene of [`beside`] in which device references hold each of the client's four source slots: the link withholds the device's reference to each delivered PUT DATA, and a put of four fragments publishes. The owner then takes no turn. `body` runs behind the premise; it has the link return the references and lets the owner take its turns again.
+fn with_every_source_slot_held(body: impl FnOnce(&mut Scene<'_, '_>)) {
+    beside(sharing(4), |scene| {
+        scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
+        let (asked, bytes) = put_of(4 * FRAGMENT_LEN as usize, 7);
+        let first = scene.submit(key(2), asked, &bytes, WAIT_US);
+        assert_eq!(scene.end(first, 4_000).outcome, Outcome::Published);
+        scene.silent = true;
+        scene.round();
+        assert_eq!(
+            (sources(scene), scene.net.borrow().withheld()),
+            ((4, 0), 4),
+            "premise: device references hold each of the four source slots"
+        );
+        body(scene);
+    });
+}
+
+/// THE WAIT'S MARK IS NO CAUSE'S MARK: a put that an engine refused for request pressure and that then finds no source slot counts once under each. Device references hold every source slot, and four gets in flight hold the engine's four request slots. A put of one fragment is offered and refused for a request slot: the driver counts it for request pressure. The owner then takes its turns, the gets end and leave their request slots, and the engine admits the put while the device references still hold every source slot: the supply at its admission finds none, and the driver counts the put's wait.
+///
+/// The case rejects a driver that keeps the wait's mark on the bit of a cause: its put holds the mark of request pressure at its first wait and counts no wait.
+#[test]
+fn a_put_refused_for_request_pressure_that_then_finds_no_source_slot_counts_once_under_each() {
+    with_every_source_slot_held(|scene| {
+        let held: Vec<_> = (0..3).map(|_| get(scene)).collect();
+        scene.round();
+        scene.round();
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (
+                admitted(scene, &held),
+                scene.driver.client().live_uploads(),
+                census.active + census.draining
+            ),
+            (3, 1, 4),
+            "premise: three gets and the published put, whose upload stays live while the device holds its fragments, hold the four request slots"
+        );
+        let before = turned_down(scene);
+        let (asked, bytes) = put_of(300, 8);
+        let put = scene.submit(key(3), asked, &bytes, WAIT_US);
+        scene.round();
+        let refused = TurnedDown {
+            puts: PutRefusals {
+                request_pressure: 1,
+                ..before.puts
+            },
+            ..before
+        };
+        assert_eq!(
+            (turned_down(scene), scene.driver.admitted_us(put)),
+            (refused, None),
+            "the engine refused the put a request slot, and the driver counted it for request pressure"
+        );
+        scene.silent = false;
+        for _ in 0..400 {
+            if scene.driver.admitted_us(put).is_some() {
+                break;
+            }
+            scene.round();
+        }
+        assert!(
+            scene.driver.admitted_us(put).is_some() && sources(scene) == (4, 0),
+            "premise: the engine admitted the put while device references hold every source slot"
+        );
+        let both = TurnedDown {
+            source_waits: 1,
+            ..refused
+        };
+        assert_eq!(
+            turned_down(scene),
+            both,
+            "the put counts once for request pressure and once for its wait"
+        );
+        scene.net.borrow_mut().release_tx();
+        (scene.net.borrow_mut()).set_tx_release(TxRelease::AtDelivery);
+        assert_eq!(scene.end(put, 4_000).outcome, Outcome::Published);
+        for id in held {
+            let _ = scene.end(id, 4_000);
+        }
+        assert_eq!(
+            turned_down(scene),
+            both,
+            "the put's later supplies and its ending add nothing"
+        );
+    });
+}
+
+/// EACH PUT COUNTS ITS OWN WAIT: two puts that each find no source slot count two. Device references hold every source slot. Two puts of one fragment are submitted and admitted in one turn, and the supply at each admission finds no slot.
+///
+/// The case rejects a driver that keeps one mark of a wait for all its puts, which counts one.
+#[test]
+fn two_puts_that_each_find_no_source_slot_count_two_waits() {
+    with_every_source_slot_held(|scene| {
+        let before = turned_down(scene);
+        let puts: Vec<_> = (0..2u8)
+            .map(|at| {
+                let (asked, bytes) = put_of(300, 8 + u64::from(at));
+                scene.submit(key(3 + at), asked, &bytes, WAIT_US)
+            })
+            .collect();
+        scene.round();
+        assert_eq!(
+            (admitted(scene, &puts), sources(scene)),
+            (2, (4, 0)),
+            "premise: the engine admitted both puts and took no fragment of either"
+        );
+        let twice = TurnedDown {
+            source_waits: 2,
+            ..before
+        };
+        assert_eq!(turned_down(scene), twice, "one wait for each put");
+        scene.round();
+        assert_eq!(
+            turned_down(scene),
+            twice,
+            "a second turn in which both wait adds nothing"
+        );
+        scene.net.borrow_mut().release_tx();
+        (scene.net.borrow_mut()).set_tx_release(TxRelease::AtDelivery);
+        scene.silent = false;
+        all_published(scene, &puts);
+    });
+}
+
+/// THE SECOND ARM OF THE SHARE'S GATE COUNTS AS THE FIRST: a put that the engine refuses to keep the one request slot left for a get counts once for request pressure, with room under both caps. Under a share of three uploads over four request slots, two puts and a get are admitted beside an owner that takes no turn: two live uploads stand below the share, and three of the four request slots are held. A third put is then refused in each of two turns: one slot is left, a get holds a slot, and the uploads hold half of the slots. The driver counts the third put once, and no other member moves.
+///
+/// The case rejects a driver that counts a put's request pressure only where the uploads hold their stated share or no request slot is free, which counts nothing here.
+#[test]
+fn a_put_refused_to_keep_the_last_request_slot_for_a_get_counts_once_with_room_under_both_caps() {
+    beside(sharing(4), |scene| {
+        scene.silent = true;
+        let mut ids = puts(scene, 2);
+        let get = get(scene);
+        scene.round();
+        scene.round();
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (
+                admitted(scene, &ids),
+                admitted(scene, &[get]),
+                scene.driver.client().live_uploads(),
+                census.active,
+                census.draining
+            ),
+            (2, 1, 2, 3, 0),
+            "premise: two live uploads stand below the share of three, and they and the get hold three of the four request slots"
+        );
+        let before = turned_down(scene);
+        let (asked, bytes) = put_of(300, 9);
+        let third = scene.submit(key(9), asked, &bytes, WAIT_US);
+        scene.round();
+        scene.round();
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (
+                scene.driver.admitted_us(third),
+                scene.driver.client().live_uploads(),
+                census.active,
+                census.draining
+            ),
+            (None, 2, 3, 0),
+            "premise: the engine admitted the third put in neither turn, with a request slot free and the uploads below their share"
+        );
+        let once = TurnedDown {
+            puts: PutRefusals {
+                request_pressure: 1,
+                ..before.puts
+            },
+            ..before
+        };
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "the third put, once behind two turns that each refused it"
+        );
+        scene.silent = false;
+        assert_eq!(scene.end(get, 4_000).outcome, Outcome::Complete);
+        ids.push(third);
+        all_published(scene, &ids);
+    });
+}

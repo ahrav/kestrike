@@ -162,8 +162,9 @@ impl Done for Completion {
 
 /// The handle's counters as the seam's snapshot. The port's six counts and the instant of
 /// their read stand as the handle gives them, a count the port did not give absent. Every
-/// other count stands under its field path, with an array's places numbered from zero, and a
-/// member that is absent gives no name: a counter the handle does not have is never a zero.
+/// other count but the three named below as having no name stands under its field path, with
+/// an array's places numbered from zero, and a member that is absent gives no name: a counter
+/// the handle does not have is never a zero.
 /// `last_failure` is an error number, `link` a state and `key_epoch` a key's epoch, and none of
 /// them is a count, so none has a name. The request driver's counts of the puts and the
 /// invalidates that an engine refused at admission and of the puts' waits for a source slot

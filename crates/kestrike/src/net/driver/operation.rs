@@ -910,6 +910,8 @@ impl Operation {
                     let range = FragmentGeometry::cut_fragment(first, *supplied, total);
                     let bytes = &buffer[range.start as usize..range.end as usize];
                     if let Err(refused) = client.supply(*id, *supplied, bytes) {
+                        #[cfg(test)]
+                        super::note_refused(*supplied, refused);
                         *starved =
                             matches!(refused, SupplyRefused::Slots | SupplyRefused::Prefix(_));
                         break;

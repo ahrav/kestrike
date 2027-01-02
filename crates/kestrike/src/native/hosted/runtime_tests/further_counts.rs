@@ -23,9 +23,9 @@ use super::{
 use crate::native::bringup::{ReleaseReport, ReleaseStage};
 use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryWatch};
-use crate::net::FRAGMENT_LEN;
 use crate::net::driver::table::Table;
-use crate::net::driver::{InvalidateRefusals, Outcome};
+use crate::net::driver::{InvalidateRefusals, Outcome, PutRefusals};
+use crate::net::{AdmissionRefusals, FRAGMENT_LEN, FetchReport};
 
 /// The four members behind the port's seven, in the contract's order: the failed polls, the last failure, the port's recoveries begun and the ones that left its link up.
 type Four = (Option<u64>, Option<Option<i32>>, Option<u64>, Option<u64>);
@@ -819,5 +819,133 @@ fn a_refused_invalidate_that_no_call_read_in_its_turn_stands_at_the_first_read_f
         refused_invalidate_read_behind(&[6]),
         [(6, Some(once), 6)],
         "the turn read behind, the invalidates an engine refused and the count of turns"
+    );
+}
+
+/// A PUT THAT AN ENGINE REFUSED REACHES THE SNAPSHOT THROUGH THE POLLING TURN, over the mock port with no owner. A put is submitted through a loan behind the first turn, so the snapshot behind that turn holds the three counts at zero. The second turn starts the put and offers it to an engine with no session, the engine refuses it, the driver counts it for no session and its word reads true: the turn reads the three through the driver's accessor and hands them to its report. The snapshots behind the second turn and the third hold the puts at one for no session and the invalidates and the waits at zero.
+///
+/// The case rejects a driver whose accessor for the polling turn gives the puts as none counted, which reads zero behind the second turn though the driver's own snapshot holds the put.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_put_reaches_the_snapshot_through_the_polling_turn_that_counted_it() {
+    let mut read = Vec::new();
+    over_mock_port(
+        SIX,
+        |_| {},
+        |_, handle, turn| {
+            if turn == 1 {
+                let mut lent = handle.lend().expect("an entry is free");
+                assert!(lent.write(&[0xB7; 300]), "the object fits the caps");
+                let deadline_us = handle.now_us() + 60_000_000;
+                let submitted = lent.put(KEY, 1, 5, 295, 60_000, 0, deadline_us);
+                // The ticket is let go: the case reads no terminal.
+                let _ = submitted.expect("the table takes the put");
+            }
+            let counters = handle.counters();
+            read.push((
+                turn,
+                counters.put_refusals,
+                counters.invalidate_refusals,
+                counters.put_source_waits,
+            ));
+            turn < 3
+        },
+    );
+    let (none, quiet) = (PutRefusals::default(), InvalidateRefusals::default());
+    let once = PutRefusals {
+        no_session: 1,
+        ..none
+    };
+    assert_eq!(
+        read,
+        [
+            (1, Some(none), Some(quiet), Some(0)),
+            (2, Some(once), Some(quiet), Some(0)),
+            (3, Some(once), Some(quiet), Some(0))
+        ],
+        "the turn read behind, the puts and the invalidates an engine refused and the puts' waits for a source slot"
+    );
+}
+
+/// THE CARRY FOLLOWS THE DRIVER'S WORD, WHICH A REFUSED GET SETS AS WELL: a turn in which an engine refused a get, and no put and no invalidate, hands its report the three counts of the puts and the invalidates. Over the mock port with no owner, the case writes a report of its own behind the first turn that holds seven under each of the three, which no turn of the driver gave. The second turn offers no request, reads a false word and hands its report none of the three: the snapshot behind it holds the sevens. A get is then submitted. The third turn offers it to an engine with no session, the engine refuses it, the driver counts the get and sets its word: the turn reads the three, which stand at zero in the driver, and its report replaces the sevens. The snapshot behind the third turn holds the get counted once for no session and each of the three at zero.
+///
+/// The case rejects a word that a refused get leaves unset, under which the third turn hands its report none of the three and the snapshot keeps the sevens.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_that_refused_a_get_alone_hands_its_report_the_three_counts_of_puts_and_invalidates() {
+    let shell: OnceCell<Arc<Shell>> = OnceCell::new();
+    let sevens = (
+        PutRefusals {
+            no_session: 7,
+            request_pressure: 7,
+            unrouted: 7,
+        },
+        InvalidateRefusals {
+            no_session: 7,
+            request_pressure: 7,
+            unrouted: 7,
+            request_numbers_spent: 7,
+        },
+        7,
+    );
+    let mut read = Vec::new();
+    over_endpoints(
+        false,
+        SIX,
+        |_| {},
+        mock::watch(),
+        |_, built| {
+            let _ = shell.set(Arc::clone(built));
+        },
+        |_| {},
+        |_, handle, turn| {
+            if turn == 1 {
+                let written = crate::net::driver::Counters {
+                    fetch: FetchReport::default(),
+                    refusals: AdmissionRefusals::default(),
+                    entries_in_use: 0,
+                    late_results: 0,
+                    failed_polls: 0,
+                    last_failure: None,
+                    strangers: 0,
+                    received: 0,
+                    stale: 0,
+                    put_refusals: sevens.0,
+                    invalidate_refusals: sevens.1,
+                    put_source_waits: sevens.2,
+                };
+                let shell = shell.get().expect("the fixture handed the shell");
+                shell.report(written, Some(sevens), None, 0);
+            }
+            if turn == 2 {
+                let _ = get(handle, KEY);
+            }
+            if turn > 1 {
+                let counters = handle.counters();
+                read.push((
+                    turn,
+                    counters.refusals.map(|gets| gets.no_session),
+                    counters.put_refusals,
+                    counters.invalidate_refusals,
+                    counters.put_source_waits,
+                ));
+            }
+            turn < 3
+        },
+    );
+    let (none, quiet) = (PutRefusals::default(), InvalidateRefusals::default());
+    assert_eq!(
+        read,
+        [
+            (2, Some(0), Some(sevens.0), Some(sevens.1), Some(sevens.2)),
+            (3, Some(1), Some(none), Some(quiet), Some(0))
+        ],
+        "the turn read behind, the gets refused for no session and the three counts of puts and invalidates"
     );
 }

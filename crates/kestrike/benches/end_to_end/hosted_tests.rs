@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use kestrike::failover::identity::Exhid;
 use kestrike::native::Link;
 use kestrike::native::hosted::{Counters, PeerRow};
+use kestrike::net::driver::{InvalidateRefusals, PutRefusals};
 use kestrike::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
 use kestrike::net::{
     ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState,
@@ -24,7 +25,9 @@ use super::hosted::{mapped, shown};
 /// stand as the handle gives them, a zero that a read gave among them, and under no name. The
 /// last failure's error number, the link's state and the key epoch have no name, and the count
 /// of the polling thread's turns and its longest turn stand as the snapshot's own two and under
-/// no name. Each count
+/// no name. The driver's counts of the puts and the invalidates that an engine refused and of
+/// the puts' waits for a source slot stand above zero in the second snapshot and give no name
+/// there either: the count of the names is the count without them. Each count
 /// below is another number, so two members named in each other's place show.
 #[test]
 fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_no_name() {
@@ -120,6 +123,18 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         link: Link::Lost,
         poll_turns: 54,
         poll_longest_us: Some(55),
+        put_refusals: Some(PutRefusals {
+            no_session: 70,
+            request_pressure: 71,
+            unrouted: 72,
+        }),
+        invalidate_refusals: Some(InvalidateRefusals {
+            no_session: 80,
+            request_pressure: 81,
+            unrouted: 82,
+            request_numbers_spent: 83,
+        }),
+        put_source_waits: Some(90),
         ..table
     });
     let port = Port {
@@ -136,7 +151,8 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
     );
     // Three counts of the table, the three of the driver's receive, seven and one of the fetch report
     // with its eight outcomes, eight places of one array and 24 of the other, four refusals,
-    // the three further counts of the runtime's life, and the count of decided rekeys.
+    // the three further counts of the runtime's life, and the count of decided rekeys; the
+    // driver's three counts of refused puts and invalidates, present above zero, add no name.
     let names = read.counters;
     assert_eq!(names.len(), 3 + 3 + 7 + 1 + 8 + 8 + 24 + 4 + 3 + 1);
     for (name, count) in [
