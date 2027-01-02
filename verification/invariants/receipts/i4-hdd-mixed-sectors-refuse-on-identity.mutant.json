@@ -27,16 +27,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "mismatch",
     "detail": "storage::recovery::sector_tests::a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row FAILED: the root block's reader reads the mixed landing as Ok("
   },
   "run": {
-    "started": "2026-12-31T16:31:29Z",
-    "seconds": 338.817,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:53:54Z",
+    "seconds": 336.406,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
   }
 }
