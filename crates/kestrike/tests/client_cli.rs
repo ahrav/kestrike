@@ -921,7 +921,9 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
 /// no byte and at the process's file size limit. The word `build` names no step: status 2, the refusal of
 /// the first word and no set, where a client that answered it with its set would print one. The runs start
 /// while no other case of the target forks a child, as each start of the program here does, so no child of
-/// theirs inherits a sibling case's lock descriptor.
+/// theirs inherits a sibling case's lock descriptor. The copy's proof needs a user that cannot open a file
+/// it may only execute, which root can, and runs last: where that premise fails it ends no other check of
+/// the case.
 #[test]
 fn format_set_prints_the_client_s_set_and_addresses_no_client() {
     alone(|| {
@@ -931,7 +933,6 @@ fn format_set_prints_the_client_s_set_and_addresses_no_client() {
             env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
             &set,
         );
-        format_set_word::an_unread_executable_prints_no_set(client, "kestrike-client");
         format_set_refusal::ends_2_where_standard_error_takes_no_byte(client);
         let unknown = self::client(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -942,6 +943,7 @@ fn format_set_prints_the_client_s_set_and_addresses_no_client() {
             ),
             "{unknown:?}"
         );
+        format_set_word::an_unread_executable_prints_no_set(client, "kestrike-client");
     });
 }
 

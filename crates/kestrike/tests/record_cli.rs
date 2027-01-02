@@ -701,7 +701,9 @@ mod format_set {
     /// `--version` and `-V`, which answer the version, is a usage fault: status 2, no set, the line that
     /// says so and the usage, and status 2 also where that line cannot be written, on a device that takes
     /// no byte and at the process's file size limit. The word `build` is neither a word nor a key: status
-    /// 2, the usage and no set, where a decoder that answered it with its set would print one.
+    /// 2, the usage and no set, where a decoder that answered it with its set would print one. The copy's
+    /// proof needs a user that cannot open a file it may only execute, which root can, and runs last: where
+    /// that premise fails it ends no other check of the case.
     #[test]
     fn format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it() {
         let record: &Path = env!("CARGO_BIN_EXE_kestrike-record").as_ref();
@@ -710,7 +712,6 @@ mod format_set {
             env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
             &set,
         );
-        format_set_word::an_unread_executable_prints_no_set(record, "kestrike-record");
         format_set_refusal::ends_2_where_standard_error_takes_no_byte(record);
         let behind = command(&["format-set", "shard#7"])
             .stdin(Stdio::null())
@@ -724,6 +725,7 @@ mod format_set {
         );
         let unknown = command(&["build"]).stdin(Stdio::null()).output().unwrap();
         assert_usage("the word build", &unknown);
+        format_set_word::an_unread_executable_prints_no_set(record, "kestrike-record");
     }
 }
 

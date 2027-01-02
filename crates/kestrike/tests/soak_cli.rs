@@ -123,13 +123,13 @@ fn formats() -> [String; 9] {
 /// one executable's digest by a hash made outside the program and outside the helper. `build` ends 2 with an
 /// empty standard output and, on standard error, the line that quotes it. The help tells a line of the word
 /// on standard error that its stream took in part, whose first bytes stay as the shared helper reads them,
-/// from a line of no byte.
+/// from a line of no byte. The copy's proof needs a user that cannot open a file it may only execute, which
+/// root can, and runs last: where that premise fails it ends no other check of the case.
 #[test]
 fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let soak: &Path = env!("CARGO_BIN_EXE_kestrike-soak").as_ref();
     let set = format_set_word::printed_set(soak, "kestrike-soak");
     format_set_word::read_by_format_compare(env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(), &set);
-    format_set_word::an_unread_executable_prints_no_set(soak, "kestrike-soak");
     format_set_refusal::ends_2_where_standard_error_takes_no_byte(soak);
     let refused = Command::new(soak)
         .env_clear()
@@ -187,6 +187,7 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
         "build is refused by the line that quotes it; a selector that takes it as a second spelling of \
          format-set prints the set"
     );
+    format_set_word::an_unread_executable_prints_no_set(soak, "kestrike-soak");
 }
 
 #[test]

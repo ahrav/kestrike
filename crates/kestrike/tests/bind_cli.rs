@@ -965,8 +965,8 @@ mod format_set {
 
     /// `kestrike-bind format-set` prints the set the binder's build declares, under the SHA-256 of the binder's
     /// own file, and exits 0 ahead of the privilege check, so a user other than root reads it, and the
-    /// inspector's `format-compare` reads the set. A copy that may not read its own file prints no set and ends
-    /// 2. A word behind `format-set` other than `--version` and `-V`, which answer the version, is a usage
+    /// inspector's `format-compare` reads the set. A word behind `format-set` other than `--version` and `-V`,
+    /// which answer the version, is a usage
     /// refusal: status 2, no set and the usage line, whose text stands written out here, also where that line
     /// cannot be written, on a device that takes no byte and at the process's file size limit.
     /// `format-set` behind `--release` is an unknown argument. The two refused command lines that name a release
@@ -979,9 +979,12 @@ mod format_set {
     /// reads them, from a line of no byte. A state directory named
     /// `format-set` is a value behind `--state-dir` and no word: `--state-dir format-set --move-kept`
     /// reaches the move, which ends 0 with its own line and no set.
-    /// One proof needs an effective user that is not root, since root passes the privilege check: that the
-    /// word is answered ahead of that check. As root the case holds every other end above and does not run
-    /// that proof: it says so, and it fails where `KESTRIKE_REQUIRE_BODY` is set.
+    /// Two proofs need an effective user that is not root. One is that a copy of the binder which may not
+    /// read its own file prints no set and ends 2: root opens a file it may only execute, so the copy reads
+    /// itself. The other is that the word is answered ahead of the privilege check, which root passes. Every
+    /// end above holds for root as well and runs first, so neither premise ends the case ahead of it. As
+    /// root the case does not run those two proofs: it says so for each, and it fails where
+    /// `KESTRIKE_REQUIRE_BODY` is set.
     #[test]
     fn format_set_prints_the_binder_s_set_with_no_privilege_and_refuses_a_word_behind_it() {
         let binder: &Path = env!("CARGO_BIN_EXE_kestrike-bind").as_ref();
@@ -990,7 +993,6 @@ mod format_set {
             env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(),
             &set,
         );
-        format_set_word::an_unread_executable_prints_no_set(binder, "kestrike-bind");
         format_set_refusal::ends_2_where_standard_error_takes_no_byte(binder);
         let dir = scratch("format-set-refused");
         let state = dir.join("state");
@@ -1074,6 +1076,7 @@ mod format_set {
              prints a set or refuses the line"
         );
         let _ = fs::remove_dir_all(&named);
+        format_set_word::an_unread_executable_prints_no_set(binder, "kestrike-bind");
         // SAFETY: `geteuid` has no caller-side safety preconditions.
         if unsafe { libc::geteuid() } == 0 {
             format_set_word::not_run(
