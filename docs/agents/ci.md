@@ -6206,18 +6206,6 @@ hosted admission step runs `admit` with a base and no
 `--ledger` on every pull request of this repository and every push to
 `main`, so it reads the listed ledgers.
 
-A lane-backed property takes no verdict of the `formal` binary. The grader's
-credit job alone writes its held status, in a change that writes the
-property's `status`, `bounds` and `check` and its record file and nothing
-else, from a receipt that the lane's own judge credited at one full commit.
-No other change raises such a status, and `formal promote` is never run on
-such a property. `formal/ledger.json` holds one such property,
-`e-unlink-only-after-restores`, which links the record
-`binder-unlink-only-after-restores-model`;
-[the decision of 2027-01-02](../decisions/2027-01-02-0326-binder-restore-property-held-by-its-lane.md)
-states the waiver of the binary's rule, what such a status says and where
-the waiver ends.
-
 The refusals join the report behind the contract comparison's. Each is one
 line on standard error, `verify-receipts: <code>: <reason>`, and one object
 of the report's `refusals`, under these codes: `ledger-link`, a link whose
