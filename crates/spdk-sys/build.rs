@@ -483,6 +483,16 @@ fn main() {
             .unwrap_or_else(|reason| fail(&reason));
     }
     println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={patches}");
+    // The link name of the copy of the plan's archive `name`: the copy's file name between `lib`
+    // and `.a`, which carries the SHA-256 of the copy's bytes. An archive that the plan does not
+    // hold has no copy, and a check of it reads a file that does not stand.
+    let checked = |name: &str| {
+        let file = format!("lib{name}.a");
+        let copy = copies.iter().find(|(_, installed)| *installed == file);
+        let stem = copy.and_then(|(copy, _)| copy.file_stem()?.to_str()?.strip_prefix("lib"));
+        stem.unwrap_or_default().to_owned()
+    };
+    let copy_file = |name: &str| format!("lib{}.a", checked(name));
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
@@ -539,15 +549,17 @@ fn main() {
         println!("cargo::rerun-if-changed={}", copy.display());
         file
     };
+    // The plan's line of an archive holds the copy's link name ahead of the archive's installed
+    // path, so a reader of the plan links the copy by the name that the link line names.
     for archive in &plan.archives {
-        let name = metadata::checked_name(archive);
+        let name = checked(archive);
         println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={name}");
-        let _ = writeln!(recorded, "archive {}", tracked(archive).display());
+        let _ = writeln!(recorded, "archive {name} {}", tracked(archive).display());
     }
     for archive in &plan.bundled {
-        let name = metadata::checked_name(archive);
+        let name = checked(archive);
         println!("cargo::rustc-link-lib=static:-bundle={name}");
-        let _ = writeln!(recorded, "static {}", tracked(archive).display());
+        let _ = writeln!(recorded, "static {name} {}", tracked(archive).display());
     }
     // Under a digest the line of a bare name whose archive was staged names the copy's link name,
     // which carries the SHA-256 of the copy's bytes, and the plan's line of that library holds the
@@ -627,10 +639,6 @@ fn lane_rows(measured: Option<&std::ffi::OsStr>) -> Result<Option<String>, Strin
             stated.unwrap_or("none")
         )),
     }
-}
-
-fn copy_file(archive: &str) -> String {
-    format!("lib{}.a", metadata::checked_name(archive))
 }
 
 /// The digest of the patch set the build reads, by the rule of the word `patches` of the tool
@@ -721,8 +729,11 @@ fn bare_archives(
 /// prefix, and the copy is taken from that open file: an archive's name turned elsewhere behind
 /// the check stages the checked file. An archive that the check opened no file for, for which no
 /// digest is handed on, is opened by its name, and the build fails where that name leads to no
-/// regular file. Returns the staging directory and each copy with its archive's installed file
-/// name.
+/// regular file. A copy is made under a name of its own in the staging directory, held to the
+/// magic of an archive that holds its members, read once for its SHA-256 and then renamed there
+/// to the name that carries the digest, so the name states the bytes of the file that every
+/// later check reads and that the link takes. Returns the staging directory and each copy with
+/// its archive's installed file name.
 fn staged_archives(
     libdir: &Path,
     plan: &metadata::LinkPlan,
@@ -745,17 +756,27 @@ fn staged_archives(
             continue;
         }
         let installed = libdir.join(&file);
-        let copy = staged.join(copy_file(archive));
+        let created = staged.join(format!("{file}.created"));
         let named = || {
             let opened = select::regular(&installed)?;
             opened.ok_or_else(|| io::Error::other("the entry is no regular file"))
         };
         let opening = source
             .map_or_else(named, Ok)
-            .and_then(|source| copied(source, &copy))
+            .and_then(|source| copied(source, &created))
             .unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
         metadata::check_archive_members(&installed, &opening)
             .unwrap_or_else(|reason| fail(&reason));
+        let digest = fs::read(&created).map(|archive| sha256::hex(&archive));
+        let copy = digest.and_then(|digest| {
+            let name = metadata::copy_name(metadata::CopyKind::Planned, archive, &digest);
+            let copy = staged.join(format!("lib{name}.a"));
+            fs::rename(&created, &copy).map(|()| copy)
+        });
+        let copy = copy.unwrap_or_else(|e| {
+            let installed = installed.display();
+            fail(&format!("naming the copy of {installed} by its bytes: {e}"))
+        });
         copies.push((copy, file));
     }
     (staged, copies)
@@ -766,7 +787,7 @@ fn staged_archives(
 /// of the copy's bytes. A file of another build under that name holds the same bytes, and no
 /// archive's checked name is that name, since each of those opens with another prefix.
 fn bare_name(name: &str, digest: &str) -> String {
-    format!("spdk_sys_bare_{name}_{digest}")
+    metadata::copy_name(metadata::CopyKind::Bare, name, digest)
 }
 
 /// The file name of that copy in the copies' directory.
@@ -806,7 +827,7 @@ fn staged_bare(
     }
     let mut batch = Vec::new();
     for (name, source) in bare {
-        let digest = bare_copy(attempt, &name, source)?;
+        let digest = bare_copy(attempt, planned, &name, source)?;
         batch.push((name, digest));
     }
     Some(batch)
@@ -818,16 +839,19 @@ fn staged_bare(
 /// carries the digest, so the name states the bytes of the file that stands under it. Only a
 /// file of that name and of the same bytes, made by this call, can stand at that name ahead of
 /// the rename: the directory is new, and no copy of the plan takes a name of that prefix. `None`
-/// where an entry stands in `attempt` at the library's checked name, as the plan's copy of an
-/// archive that the metadata names by its path and bare, or where that lookup fails other than
-/// as not found: such a library gives no digest.
-fn bare_copy(attempt: &Path, name: &str, source: fs::File) -> Option<String> {
+/// where `planned`, the plan's copies, holds a copy of the library's archive, which the metadata
+/// then names by its path and bare: such a library gives no digest.
+fn bare_copy(
+    attempt: &Path,
+    planned: &[(PathBuf, String)],
+    name: &str,
+    source: fs::File,
+) -> Option<String> {
     let file = format!("lib{name}.a");
-    let planned = fs::symlink_metadata(attempt.join(copy_file(name)));
-    if !planned.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+    if planned.iter().any(|(_, archive)| *archive == file) {
         return None;
     }
-    let created = attempt.join(format!("{}.created", copy_file(name)));
+    let created = attempt.join(format!("{file}.created"));
     let opening = copied(source, &created).ok()?;
     metadata::check_archive_members(Path::new(&file), &opening).ok()?;
     let digest = sha256::hex(&fs::read(&created).ok()?);

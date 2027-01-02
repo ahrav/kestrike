@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, ENA_PROBE_MARK, ENA_START_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION,
+    Answers, CopyKind, ENA_PROBE_MARK, ENA_START_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION,
     absent_patches, answers, check_archive_members, check_doorbell_request,
     check_ena_metrics_result, check_ena_queue_release, check_env_init_log, check_kept_controllers,
-    check_reap_completions, check_sigbus_chain, check_spdk_version, ena_marked, lacking, link_plan,
-    modules_link_from,
+    check_reap_completions, check_sigbus_chain, check_spdk_version, copy_name, ena_marked, lacking,
+    link_plan, modules_link_from,
 };
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
@@ -1305,6 +1305,35 @@ fn an_archive_that_opens_with_another_magic_than_ar_s_is_refused_by_its_path() {
             String::from_utf8_lossy(opening)
         );
         assert!(refused.starts_with(&named), "{refused}");
+    }
+}
+
+/// The link name of a copy is its kind's prefix, the library's name, an underscore and the
+/// SHA-256 of the copy's bytes, for a plan's archive and for a bare name's alike, and one name
+/// states one kind, one library and one digest. Over libraries whose names spell either kind's
+/// word and over two digests: each name of either kind differs from every other. A rule that
+/// gave both kinds one prefix, or that left the digest out of the name, gives one name twice.
+#[test]
+fn a_copy_s_link_name_is_its_kind_s_prefix_its_library_and_the_sha256_of_its_bytes() {
+    let digest = "0123456789abcdef".repeat(4);
+    assert_eq!(
+        copy_name(CopyKind::Planned, "spdk_nvme", &digest),
+        "spdk_sys_checked_spdk_nvme_\
+         0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(
+        copy_name(CopyKind::Bare, "uuid", &digest),
+        "spdk_sys_bare_uuid_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    );
+    let other = "f".repeat(64);
+    let mut names = std::collections::BTreeSet::new();
+    for kind in [CopyKind::Planned, CopyKind::Bare] {
+        for library in ["a", "bare_a", "checked_a"] {
+            for digest in [&digest, &other] {
+                let name = copy_name(kind, library, digest);
+                assert!(names.insert(name.clone()), "{name} stands for two copies");
+            }
+        }
     }
 }
 

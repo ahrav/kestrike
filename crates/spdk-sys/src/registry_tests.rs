@@ -194,25 +194,41 @@ pub(crate) fn link(
                 .map(|symbol| format!("-Clink-arg=-Wl,--wrap={symbol}")),
         );
     let plan = fs::read_to_string(out.join("link-plan.txt")).unwrap();
+    let searched = env!("SPDK_SYS_INSTALL_PATCHES").is_empty();
+    let (words, plain_archives) = planned(&plan, plain, searched);
+    rustc.args(words);
+    assert_eq!(
+        plain_archives,
+        usize::from(plain.is_some()),
+        "the plain archive is not in the plan"
+    );
+    let linked = rustc.arg("-lstatic=spdk_sys_shim").status().unwrap();
+    assert!(linked.success(), "linking {object} failed");
+}
+
+/// The link words that the probe takes from `plan`, the text of `link-plan.txt`, in the plan's
+/// order, and how many of the plan's whole archives link without `+whole-archive` because their
+/// installed file name is `plain`. `searched` is set where the build handed on no digest of the
+/// install: the probe then names each archive's own directory, as the build names it.
+fn planned(plan: &str, plain: Option<&str>, searched: bool) -> (Vec<String>, usize) {
+    let mut words = Vec::new();
     let mut plain_archives = 0;
     for line in plan.lines() {
         let (kind, value) = line.split_once(' ').unwrap();
         if kind == "system" {
-            rustc.arg(format!("-ldylib={value}"));
+            words.push(format!("-ldylib={value}"));
             continue;
         }
         // A system library's copy links by the link name that the plan holds for it.
         if kind == "copy" {
-            rustc.arg(format!("-lstatic={value}"));
+            words.push(format!("-lstatic={value}"));
             continue;
         }
-        let path = Path::new(value);
+        // An archive of the plan links by the link name that its line holds ahead of the
+        // archive's installed path, and the probe makes no name from the path.
+        let (name, path) = value.split_once(' ').unwrap();
+        let path = Path::new(path);
         let file = path.file_name().unwrap().to_str().unwrap();
-        let name = file
-            .strip_prefix("lib")
-            .unwrap()
-            .strip_suffix(".a")
-            .unwrap();
         let modifier = match kind {
             "archive" if plain == Some(file) => {
                 plain_archives += 1;
@@ -224,21 +240,12 @@ pub(crate) fn link(
         };
         // The probe names the directories that the build names: an archive's own directory only
         // where the build handed on no digest of the install. Their order is the probe's own.
-        if env!("SPDK_SYS_INSTALL_PATCHES").is_empty() {
-            rustc.arg(format!("-Lnative={}", path.parent().unwrap().display()));
+        if searched {
+            words.push(format!("-Lnative={}", path.parent().unwrap().display()));
         }
-        rustc.arg(format!(
-            "-l{modifier}={}",
-            crate::metadata::checked_name(name)
-        ));
+        words.push(format!("-l{modifier}={name}"));
     }
-    assert_eq!(
-        plain_archives,
-        usize::from(plain.is_some()),
-        "the plain archive is not in the plan"
-    );
-    let linked = rustc.arg("-lstatic=spdk_sys_shim").status().unwrap();
-    assert!(linked.success(), "linking {object} failed");
+    (words, plain_archives)
 }
 
 /// The probe compiler inherits only `PATH`, `HOME`, and `TMPDIR` when set, isolating header
@@ -285,4 +292,42 @@ fn an_ena_archive_linked_without_whole_archive_fails_the_registry_query() {
         "the whole-archive probe must find every component"
     );
     assert_eq!(plain, "1101", "a plain ENA archive must drop the PMD");
+}
+
+/// The probe links each copy by the link name that the plan holds, and makes no name from a path.
+/// Over a plan of one whole archive, one plain archive, one system library's copy and one system
+/// library, whose two archive lines hold link names that their installed paths do not spell: the
+/// probe's link words name each archive by its line's name, in the plan's order. With the whole
+/// archive's file named as the plain one and no digest handed on, that archive links without
+/// `+whole-archive`, still by its line's name, and each archive's own directory is searched. A
+/// probe that made an archive's link name from its installed file name names a library that the
+/// plan does not hold.
+#[test]
+fn the_probe_links_each_copy_by_the_name_that_the_plan_holds() {
+    let plan = "archive whole_name /install/lib/librte_first.a\n\
+        static plain_name /install/lib/libsecond.a\ncopy copied_name\nsystem uuid\n";
+    let (words, plain) = planned(plan, None, false);
+    assert_eq!(
+        words,
+        [
+            "-lstatic:+whole-archive=whole_name",
+            "-lstatic=plain_name",
+            "-lstatic=copied_name",
+            "-ldylib=uuid"
+        ]
+    );
+    assert_eq!(plain, 0);
+    let (words, plain) = planned(plan, Some("librte_first.a"), true);
+    assert_eq!(
+        words,
+        [
+            "-Lnative=/install/lib",
+            "-lstatic=whole_name",
+            "-Lnative=/install/lib",
+            "-lstatic=plain_name",
+            "-lstatic=copied_name",
+            "-ldylib=uuid"
+        ]
+    );
+    assert_eq!(plain, 1);
 }

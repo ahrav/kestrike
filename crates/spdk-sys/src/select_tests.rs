@@ -5804,16 +5804,23 @@ struct Script {
 #[cfg(not(spdk_sys_asan))]
 impl Script {
     /// `planned` pairs each archive of `link-plan.txt` with the file its link line names in the copies'
-    /// directory.
+    /// directory. A line of one of the plan's archives holds its kind, the link name of the
+    /// archive's copy and the archive's installed path, and the names are the link lines', in
+    /// their order.
     fn planned(&self) -> Vec<(PathBuf, PathBuf)> {
         let plan = std::fs::read_to_string(self.out.join("link-plan.txt")).unwrap();
-        let planned: Vec<PathBuf> = plan
+        let planned: Vec<(&str, PathBuf)> = plan
             .lines()
             .filter_map(|line| {
                 let whole = line.strip_prefix("archive ");
                 whole.or_else(|| line.strip_prefix("static "))
             })
-            .map(PathBuf::from)
+            .map(|line| {
+                let (name, archive) = line
+                    .split_once(' ')
+                    .unwrap_or_else(|| std::panic!("the plan's line of {line} holds no link name"));
+                (name, PathBuf::from(archive))
+            })
             .collect();
         let copies: Vec<&str> = plan
             .lines()
@@ -5828,10 +5835,15 @@ impl Script {
             .filter(|name| !copies.contains(name) && *name != "spdk_sys_cpu")
             .collect();
         assert!(!planned.is_empty(), "{plan}");
-        assert_eq!(planned.len(), named.len(), "{plan}{named:?}");
+        let names: Vec<&str> = planned.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names, named,
+            "the plan's names are not the link lines':\n{plan}"
+        );
         let copies = self.out.join("archives");
         let copy = |name: &&str| copies.join(std::format!("lib{name}.a"));
-        planned.into_iter().zip(named.iter().map(copy)).collect()
+        let archives = planned.into_iter().map(|(_, archive)| archive);
+        archives.zip(named.iter().map(copy)).collect()
     }
 
     fn copy(&self, file: &str) -> PathBuf {
@@ -7180,11 +7192,47 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
     let [planned, bare] = own.as_slice() else {
         std::panic!("{own:?}")
     };
+    // The plan's line names the plan's copy, whose link name ends in the library's name, an
+    // underscore and the SHA-256 of the archive, by `sha256sum`.
+    let summed = std::format!("kestrike_both_row_{}", sha256(&archive));
     assert!(
-        planned.starts_with("static:-bundle=") && planned.ends_with("kestrike_both_row"),
+        planned.starts_with("static:-bundle=") && planned.ends_with(&summed),
         "{planned}"
     );
     assert_eq!(bare, "dylib=kestrike_both_row");
+}
+
+/// A library that the plan holds as an archive and bare, whose archive the build refuses, ends
+/// the build at that refusal. Over a copy of the host's install whose record states one patch
+/// set and holds no row, with no measure stated, and whose metadata names a library of the
+/// case's own by its archive's path and bare as well: under the library's archive name stands a
+/// thin archive, whose member lies outside the copy. The build fails and names the archive by
+/// its installed path and the magic it opens with, as it does for a thin archive that the
+/// metadata names by its path alone. A build script that passed over an archive whose copy it
+/// refused, and took the library for one that the plan does not hold, goes on to the bare name
+/// and builds.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_library_named_by_its_path_and_bare_whose_archive_is_refused_fails_the_build_at_the_archive() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("path-and-bare-thin");
+    let archive = warm.lib.join("libkestrike_thin_row.a");
+    archive_of(&warm.tree.0, &archive, "kestrike_thin_row", "rcsT");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    warm.links("-lkestrike_thin_row");
+    warm.links(archive.to_str().unwrap());
+    let refused = warm.cargo(&["build"], None::<&str>, None);
+    let named = std::format!(
+        "{} opens with \"!<thin>\\n\", not the `!<arch>` magic",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&named),
+        "{}",
+        refused.stderr
+    );
 }
 
 /// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under
@@ -7259,6 +7307,222 @@ fn linked<'p>(
     }
     let linked = rustc.args(libs.iter().flat_map(|lib| ["-l", lib.as_str()]));
     linked.output().unwrap()
+}
+
+/// Whether Cargo linked the crate's test program in the run `ran` of `cargo test --lib --no-run`:
+/// the one `compiler-artifact` message of the run that names an executable states `"fresh":false`
+/// for a program that the run built and `"fresh":true` for one that it left as it stood.
+#[cfg(not(spdk_sys_asan))]
+fn linked_anew(ran: &Ran) -> bool {
+    let program = |line: &&str| {
+        line.contains(r#""reason":"compiler-artifact""#) && !line.contains(r#""executable":null"#)
+    };
+    let programs: Vec<&str> = ran.stdout.lines().filter(program).collect();
+    let [program] = programs.as_slice() else {
+        std::panic!("{programs:?}")
+    };
+    let (stood, built) = (r#""fresh":true"#, r#""fresh":false"#);
+    assert_ne!(
+        program.contains(stood),
+        program.contains(built),
+        "{program}"
+    );
+    program.contains(built)
+}
+
+/// A second build's copy of one of the plan's archives, in a directory ahead of this build's in
+/// a link's search order, supplies nothing to the link. Two copies of the host's install, each
+/// built in a target directory of its own, hold two archives of the case's own under one pair of
+/// names: one that the metadata names as an SPDK library, which links whole, and one that it
+/// names by its path, which links plainly. The second install's two archives define other
+/// symbols than the first's. The first build runs under a record of one patch set and no row,
+/// with no measure stated, so it hands the record's digest on and publishes the directory of
+/// that run's own; the second runs under no record. A program that needs the first install's two
+/// symbols then links, by `rustc` with no Cargo started, by the first build's link lines of the
+/// two archives under the first build's search paths, with the second build's copies' directory
+/// ahead of them: the link takes the first build's copies. Each of the two lines names its copy
+/// by the prefix of the plan's copies, the archive's name, an underscore and the SHA-256 of the
+/// first install's archive, by `sha256sum`; the file of that name stands in the first build's
+/// copies' directory with the archive's bytes, and the second build's directory holds no file of
+/// that name. A build script that gave a copy of an archive one name in every build has the link
+/// take the second build's copies, which define neither symbol, and the link fails.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_second_build_s_copy_of_a_plan_s_archive_in_a_directory_ahead_supplies_nothing_to_the_link() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PROGRAM: &str = "#![no_main]\nextern \"C\" {\n    static kestrike_whole_row: i32;\n    \
+        static kestrike_plain_row: i32;\n}\n#[no_mangle]\npub extern \"C\" fn main() -> i32 {\n    \
+        unsafe { kestrike_whole_row + kestrike_plain_row }\n}\n";
+    let (warm, second) = (Warm::new("copies-ahead"), Warm::new("copies-ahead-second"));
+    // The two archives of an install's copy, under one pair of names in both, which define the
+    // symbols `whole` and `plain`, and the metadata's words that name them.
+    let archives = |build: &Warm, whole: &str, plain: &str| {
+        let named = build.lib.join("libspdk_kestrike_whole_row.a");
+        let by_path = build.lib.join("libkestrike_plain_row.a");
+        archive_of(&build.tree.0, &named, whole, "rcs");
+        archive_of(&build.tree.0, &by_path, plain, "rcs");
+        build.links(&std::format!(
+            "-lspdk_kestrike_whole_row {}",
+            by_path.display()
+        ));
+        (named, by_path)
+    };
+    let (whole, plain) = archives(&warm, "kestrike_whole_row", "kestrike_plain_row");
+    archives(&second, "kestrike_whole_other", "kestrike_plain_other");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let built = warm.cargo(&["build"], None::<&str>, None);
+    assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+    let script = built.script.expect("the script runs");
+    let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+    let handed = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={APPLIED}");
+    assert!(lines.lines().any(|line| line == handed), "{lines}");
+    let ahead = second.built().out.join("archives");
+    let own = |lib: &&String| lib.contains("kestrike_");
+    let own: Vec<String> = script.libs.iter().filter(own).cloned().collect();
+    let program = warm.tree.0.join("program.rs");
+    std::fs::write(&program, PROGRAM).unwrap();
+    let first = std::format!("native={}", ahead.display());
+    let linked = linked(&program, [&first].into_iter().chain(&script.paths), &own);
+    assert!(
+        linked.status.success(),
+        "the link took a copy of the second build, which this build's script did not read:\n{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    let named = |modifiers: &str, archive: &Path| {
+        let file = archive.file_name().unwrap().to_str().unwrap();
+        let name = file.strip_prefix("lib").unwrap().strip_suffix(".a");
+        let name = std::format!("spdk_sys_checked_{}_{}", name.unwrap(), sha256(archive));
+        (std::format!("static:{modifiers}={name}"), name)
+    };
+    let expected = [
+        named("+whole-archive,-bundle", &whole),
+        named("-bundle", &plain),
+    ];
+    let lines = expected.each_ref().map(|(line, _)| line.as_str());
+    assert_eq!(own, lines, "{:?}", script.libs);
+    for ((_, name), archive) in expected.iter().zip([&whole, &plain]) {
+        let file = std::format!("lib{name}.a");
+        let copy = script.out.join("archives").join(&file);
+        assert_eq!(std::fs::read(&copy).ok(), std::fs::read(archive).ok());
+        assert!(
+            !ahead.join(&file).exists(),
+            "the second build holds a copy of other bytes under the name {name}"
+        );
+    }
+}
+
+/// An archive of the plan whose bytes change links under another name, and no copy stays under
+/// the older one. Over a copy of the host's install whose metadata names one archive of the
+/// case's own by its path: the crate's test program links, and the archive's link line names its
+/// copy. The archive is then exchanged for one of another symbol, and the test program is built
+/// again: the script runs, and its line of the archive names another link name. The older name is
+/// the prefix of the plan's copies, the archive's name, an underscore and the SHA-256 of the
+/// archive as it first stood, by `sha256sum`, and the newer one ends in the SHA-256 of the
+/// archive as it then stands; the copies' directory holds the copy of the newer name, with the
+/// changed archive's bytes, and no file of the older name; and Cargo links the test program anew.
+/// A build script that gave the copy one name for every state of the archive's bytes names the
+/// older name again.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn an_archive_of_changed_bytes_links_under_another_name_and_no_copy_stays_under_the_older_one() {
+    let warm = Warm::new("changed-bytes");
+    let root = &warm.tree.0;
+    let archive = warm.lib.join("libkestrike_changed_row.a");
+    archive_of(root, &archive, "kestrike_changed_row", "rcs");
+    warm.links(archive.to_str().unwrap());
+    // A build of the crate's test program: the link name of the archive's one line, the copy's
+    // file of that name, and whether Cargo linked the program in that build.
+    let tested = || {
+        let ran = warm.cargo(&["test", "--lib", "--no-run"], "measured", None);
+        assert!(ran.passed, "the test program links:\n{}", ran.stderr);
+        let script = ran.script.as_ref().expect("the script runs");
+        let own = |lib: &&String| lib.contains("kestrike_changed_row");
+        let own: Vec<&String> = script.libs.iter().filter(own).collect();
+        let [line] = own.as_slice() else {
+            std::panic!("{:?}", script.libs)
+        };
+        let name = line.strip_prefix("static:-bundle=").expect("a copy's line");
+        let copy = script.out.join(std::format!("archives/lib{name}.a"));
+        (name.to_string(), copy, linked_anew(&ran))
+    };
+    let (older, stood, _) = tested();
+    let first = sha256(&archive);
+    assert_eq!(std::fs::read(&stood).ok(), std::fs::read(&archive).ok());
+    let exchanged = root.join("exchanged.a");
+    archive_of(root, &exchanged, "kestrike_exchanged_row", "rcs");
+    std::fs::rename(&exchanged, &archive).unwrap();
+    let (newer, copy, anew) = tested();
+    assert_ne!(
+        newer, older,
+        "the changed archive links under the older name"
+    );
+    let named = |summed: &str| std::format!("spdk_sys_checked_kestrike_changed_row_{summed}");
+    assert_eq!(older, named(&first));
+    assert_eq!(newer, named(&sha256(&archive)));
+    assert_eq!(std::fs::read(&copy).ok(), std::fs::read(&archive).ok());
+    assert!(!stood.exists(), "a copy stays under the older name");
+    assert!(
+        anew,
+        "Cargo left the test program of the older archive as it stood"
+    );
+}
+
+/// A run of the build script over the same bytes gives the same names, and a build with no
+/// change runs no script and links nothing. Over a copy of the host's install: the crate's test
+/// program links under one measure of the lane, and each link line of a plan's archive names its
+/// copy by the prefix of the plan's copies, the archive's name, an underscore and the SHA-256 of
+/// the installed archive, by `sha256sum`. The same build again runs no script, and Cargo leaves
+/// the test program as it stood. A build under another measure runs the script over the
+/// unchanged archives, and the script's link lines are the first run's, line for line. A build
+/// script that named a copy by anything that moves between two runs over one install, as a
+/// time or a count, gives other lines at the third build.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_rerun_over_the_same_bytes_gives_the_same_names_and_a_build_with_no_change_links_nothing() {
+    let warm = Warm::new("same-bytes");
+    let tested = |measure: &str| {
+        let ran = warm.cargo(&["test", "--lib", "--no-run"], measure, None);
+        assert!(ran.passed, "the test program links:\n{}", ran.stderr);
+        ran
+    };
+    let first = tested("measured");
+    let script = first.script.as_ref().expect("the script runs");
+    let copies = script.libs.iter().filter_map(|lib| {
+        let name = lib.strip_prefix("static:")?.split_once('=').unwrap().1;
+        (name != "spdk_sys_cpu").then_some(name)
+    });
+    let copies: Vec<&str> = copies.collect();
+    assert!(!copies.is_empty(), "{:?}", script.libs);
+    for copy in copies {
+        let named = copy.strip_prefix("spdk_sys_checked_");
+        let (archive, summed) = named
+            .and_then(|named| named.rsplit_once('_'))
+            .unwrap_or_else(|| std::panic!("{copy} is no name of a plan's copy"));
+        assert_eq!(summed.len(), 64, "the link name {copy} ends in no SHA-256");
+        let installed = warm.lib.join(std::format!("lib{archive}.a"));
+        assert_eq!(summed, sha256(&installed), "{copy}");
+    }
+    let plan = script.out.join("link-plan.txt");
+    let published = inode(&plan);
+    let again = tested("measured");
+    assert_eq!(
+        inode(&plan),
+        published,
+        "a build with no change ran the script"
+    );
+    assert!(
+        !linked_anew(&again),
+        "a build with no change linked the test program anew"
+    );
+    let rerun = tested("measured-again");
+    assert_ne!(inode(&plan), published, "another measure ran no script");
+    let lines = rerun.script.expect("the script runs").libs;
+    assert_eq!(
+        lines, script.libs,
+        "a run over the same bytes gave other names"
+    );
 }
 
 /// The length in bytes of the longest file name that `directory` takes, found by making a file
@@ -7414,11 +7678,11 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
     assert!(!copied, "the file of the copy that failed stays");
     std::fs::remove_file(&archive).unwrap();
     archive_of(root, &archive, "kestrike_bare_row", "rcs");
-    // The second library's name is the longest under which the plan's copy's name fits the
-    // build's directory, so the lookup of that name finds nothing and the copy's first name,
-    // which is longer, is not created.
+    // The second library's name is one byte longer than the longest under which its copy's
+    // first name, `lib<name>.a.created`, fits the build's directory, so that copy is not
+    // created.
     let (installed, staged) = (longest_name(&warm.lib), longest_name(&warm.target));
-    let long = "c".repeat(staged.saturating_sub("libspdk_sys_checked_.a".len()));
+    let long = "c".repeat((staged + 1).saturating_sub("lib.a.created".len()));
     if long.is_empty() || std::format!("lib{long}.so").len() > installed {
         std::println!(
             "a copy that is not made is passed over: the library directory takes a name of \
@@ -7469,8 +7733,9 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
 /// paths in their order and its link lines of the two libraries, the first by its copy's name
 /// and the second by the library's, with no Cargo started and with
 /// one path ahead of the script's, a directory of the case's that holds an archive of another
-/// symbol under the first library's name and one under its checked name with no digest behind
-/// it: the link takes the copy that the run read, which its
+/// symbol under the first library's name, one under its checked name with no digest behind it,
+/// and one under each name that another build's copy of that archive has, with the archive's
+/// SHA-256 behind it: the link takes the copy that the run read, which its
 /// line names by a link name that ends in the SHA-256 of the copy's file, and finds the second
 /// library in the directory handed last. A further build under
 /// the same measure and the same record then runs the script, since the entries made in `lib`
@@ -7609,9 +7874,16 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     let earlier = ahead.join("libkestrike_read_row.a");
     archive_of(root, &earlier, "kestrike_earlier_row", "rcs");
     // The directory ahead also holds an archive of another symbol under the first library's
-    // checked name with no digest behind it, the name that a copy of another build has there.
+    // checked name with no digest behind it, and under each name that a copy of that archive has
+    // in another build: the prefix of the plan's copies and the prefix of the bare names', each
+    // with the library's name, an underscore and the SHA-256 of that archive, by `sha256sum`.
     let other = ahead.join("libspdk_sys_checked_kestrike_read_row.a");
     archive_of(root, &other, "kestrike_earlier_row", "rcs");
+    let summed = sha256(&earlier);
+    for prefix in ["spdk_sys_checked_", "spdk_sys_bare_"] {
+        let copy = std::format!("lib{prefix}kestrike_read_row_{summed}.a");
+        std::fs::copy(&earlier, ahead.join(copy)).unwrap();
+    }
     let first = std::format!("native={}", ahead.display());
     let own = own(&script);
     // The first library's line names its copy, by the name of the copy's file between `lib` and
@@ -7628,13 +7900,14 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
     );
     // The copy's link name ends in the SHA-256 of the file that stands under it, by `sha256sum`,
     // and does not open with the prefix of the plan's copies' names, which the line of the
-    // plan's `libspdk_nvme.a` shows.
+    // plan's `libspdk_nvme.a` shows ahead of that archive's name, an underscore and its SHA-256.
     let link = named.strip_prefix("static:-bundle=").unwrap();
     assert!(link.ends_with(&sha256(&copy)), "{link}");
-    let planned = |lib: &&String| lib.ends_with("spdk_nvme");
+    let nvme = std::format!("spdk_nvme_{}", sha256(&warm.lib.join("libspdk_nvme.a")));
+    let planned = |lib: &&String| lib.ends_with(&nvme);
     let planned = script.libs.iter().find(planned).expect("the plan's line");
     let prefix = planned.split_once('=').unwrap().1;
-    let prefix = prefix.strip_suffix("spdk_nvme").unwrap();
+    let prefix = prefix.strip_suffix(&nvme).unwrap();
     assert!(!prefix.is_empty() && !link.starts_with(prefix), "{link}");
     // The two entries made in `lib` moved that directory's time: a further build under the same
     // measure and the same record runs the script, which reads the archives as they stand and
@@ -8102,6 +8375,8 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
     let operands = std::fs::read_to_string(&log).unwrap();
     let mut read: Vec<&str> = operands.lines().collect();
     read.sort_unstable();
+    // Each check reads the staged copy under the copy's link name, which ends in the archive's
+    // name, an underscore and the SHA-256 of the archive, by `sha256sum`.
     let checked = [
         ("nm", "rte_bus_pci"),
         ("nm", "rte_eal"),
@@ -8111,7 +8386,8 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
         ("objdump", "rte_net_ena"),
     ]
     .map(|(program, archive)| {
-        let copy = staged.join(std::format!("libspdk_sys_checked_{archive}.a"));
+        let summed = sha256(&warm.lib.join(std::format!("lib{archive}.a")));
+        let copy = staged.join(std::format!("libspdk_sys_checked_{archive}_{summed}.a"));
         std::format!("{program} C {}", copy.display())
     });
     assert_eq!(read, checked.each_ref().map(String::as_str), "{operands}");
@@ -8300,8 +8576,10 @@ fn the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive() {
     let script = built.script.expect("Cargo reports the build script's run");
     let plan = std::fs::read_to_string(script.out.join("link-plan.txt")).unwrap();
     let first = |kind: &str| {
-        let line = plan.lines().find_map(|line| line.strip_prefix(kind));
-        PathBuf::from(line.unwrap_or_else(|| std::panic!("no line of {kind}in {plan}")))
+        let line = plan.lines().find(|line| line.starts_with(kind));
+        let line = line.unwrap_or_else(|| std::panic!("no line of {kind}in {plan}"));
+        // The archive's installed path is the last word of its line.
+        PathBuf::from(line.rsplit_once(' ').unwrap().1)
     };
     let (whole, bundled) = (first("archive "), first("static "));
     // The build checks each linked archive copy against its lane row whether build.txt is empty,

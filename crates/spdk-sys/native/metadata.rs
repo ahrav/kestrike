@@ -17,6 +17,10 @@
 //! link drops without a link error. Every refusal is an `Err` that names
 //! the token, archive or header field it refuses, or states that the
 //! metadata holds no archive in a whole-archive scope.
+//!
+//! [`copy_name`] is the one rule for the link name of each copy the build
+//! script makes of an archive: the name carries the SHA-256 of the copy's
+//! bytes, so a file of another build under a copy's name holds the same bytes.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -335,10 +339,29 @@ pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), Strin
     ))
 }
 
-/// The link name of the build script's checked copy of the install's archive
-/// `lib<archive>.a`.
-pub fn checked_name(archive: &str) -> String {
-    std::format!("spdk_sys_checked_{archive}")
+/// The two kinds of archive that the build script copies. The link name of a copy opens with its
+/// kind's prefix.
+#[derive(Clone, Copy)]
+pub enum CopyKind {
+    /// An archive of the link plan, whose copy the build script's checks read.
+    Planned,
+    /// The archive of a library that the link takes by a bare name.
+    Bare,
+}
+
+/// The link name of the build script's copy of the archive `lib<library>.a`: the prefix of the
+/// copy's `kind`, the library's name, an underscore and `digest`, the SHA-256 of the copy's bytes
+/// as 64 hexadecimal digits. A file that another build made under that name holds the same
+/// bytes. A library's name holds ASCII letters, digits and underscores alone, so the last 65
+/// bytes of a name are the underscore and the digest, and one name states one kind, one library
+/// and one digest: the two prefixes differ at their tenth byte, so no library's name makes a
+/// name of one kind out of a name of the other.
+pub fn copy_name(kind: CopyKind, library: &str, digest: &str) -> String {
+    let prefix = match kind {
+        CopyKind::Planned => "spdk_sys_checked_",
+        CopyKind::Bare => "spdk_sys_bare_",
+    };
+    std::format!("{prefix}{library}_{digest}")
 }
 
 /// Checks `symbols`, the `nm --format=posix` listing of the install's
