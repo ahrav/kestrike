@@ -3245,46 +3245,70 @@ fn written(route: &listing::Route<'_>, locks: Option<u32>) -> Option<Vec<String>
 ///
 /// The listing by device is a check and never the source: no listing by
 /// device is taken as the whole of a device's routes. The tool prints
-/// each route of it without a `dev`, and a route of it that names a
-/// device is none of its form. The two listings have to hold the same
-/// routes of the device, each as often, by the words a record
-/// keeps of a route ([`written`]) and by its metrics, whose lock the
-/// tool prints in neither. An entry the kernel derives from `assigned`,
-/// the device's addresses, in another table than main counts in neither
-/// listing: the kernel makes it again with the address. A route of a type that belongs to no device and a
-/// multipath route, which the tool prints alike in both listings, are
-/// the complete listing's to judge.
+/// each route of it without a `dev`, and a route of the device's kind in
+/// it that names a device is none of its form. The two listings have to
+/// hold the same routes of the device, each as often, by the words a
+/// record keeps of a route ([`written`]) and by its metrics, whose lock
+/// the tool prints in neither. An entry the kernel derives from
+/// `assigned`, the device's addresses, in another table than main counts
+/// in neither listing: the kernel makes it again with the address.
+///
+/// A route of a type that belongs to no device stands in a listing by
+/// device only where the tool prints it there ([`DEVICE_LESS`]), so the
+/// complete listing may hold one that this listing lacks. One that this
+/// listing holds is judged as the complete listing's is: through a
+/// nexthop object that names this device or none it refuses, and so does
+/// one the complete listing does not hold. A multipath route with a next
+/// hop on the device refuses as it does in the complete listing, and
+/// every other multipath route is the complete listing's to judge.
 fn agrees(
     by_device: &[listing::Route<'_>],
     listed: &[listing::Route<'_>],
     index: u32,
     assigned: &[Assigned],
 ) -> Option<bool> {
-    // The words of a route that counts: none for a route of no device's type, for a multipath
-    // route and for a derived entry.
-    let counted = |route: &listing::Route<'_>| -> Option<Option<Vec<String>>> {
-        let words = written(route, None)?;
+    let device_less = |words: &[String]| {
         let kind = words.first().map(String::as_str);
+        DEVICE_LESS.iter().any(|less| kind == Some(less))
+    };
+    let derived = |route: &listing::Route<'_>, words: &[String]| {
         let spelled: Vec<&str> = words.iter().map(String::as_str).collect();
-        let passed = DEVICE_LESS.iter().any(|less| kind == Some(less))
-            || !route.hops.is_empty()
-            || (route.table != listing::MAIN && derived_entry(assigned, &spelled));
-        Some((!passed).then_some(words))
+        route.table != listing::MAIN && derived_entry(assigned, &spelled)
     };
     let (mut unclaimed, mut witnessed) = (Vec::new(), false);
     for route in by_device {
+        witnessed |= route.table != listing::MAIN && !route.encapsulated;
+        if !route.hops.is_empty() {
+            if route.hops.contains(&index) {
+                return None;
+            }
+            continue;
+        }
+        let words = written(route, None)?;
+        if device_less(&words) {
+            let same = |other: &listing::Route<'_>| {
+                (other.device, other.object) == (route.device, route.object)
+                    && written(other, None).as_ref() == Some(&words)
+            };
+            let own = route.object && route.device.is_none_or(|on| on == index);
+            if own || !listed.iter().any(same) {
+                return None;
+            }
+            continue;
+        }
         if route.device.is_some() {
             return None;
         }
-        witnessed |= route.table != listing::MAIN && !route.encapsulated;
-        if let Some(words) = counted(route)? {
+        if !derived(route, &words) {
             unclaimed.push((words, route.metrics));
         }
     }
-    for route in (listed.iter()).filter(|route| route.device == Some(index)) {
-        let Some(words) = counted(route)? else {
+    let own = |route: &&listing::Route<'_>| route.device == Some(index) && route.hops.is_empty();
+    for route in listed.iter().filter(own) {
+        let words = written(route, None)?;
+        if device_less(&words) || derived(route, &words) {
             continue;
-        };
+        }
         let claimed = (unclaimed.iter())
             .position(|(own, metrics)| *own == words && *metrics == route.metrics)?;
         unclaimed.swap_remove(claimed);

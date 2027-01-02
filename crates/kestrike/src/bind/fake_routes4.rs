@@ -298,28 +298,24 @@ struct Printed {
 /// such a route in a listing by device, and the kernel's route names
 /// none.
 ///
-/// # Panics
-///
-/// On a word the reader has no member for: a name of a host's file it has
-/// no number for, an encapsulation, whose block a printed line does not
-/// close, and a word of the tool that no case's route held so far. A case
-/// that means such a route scripts its JSON listing, [`ROUTES4`], itself.
-fn printed(line: &str, device: Option<&str>) -> Printed {
-    let refused = |what: &str| -> ! {
-        panic!(
-            "the fixture's reader of a printed IPv4 route cannot cut {what} of the line {line:?}: \
-             script the JSON listing `{ROUTES4}` for this case itself"
-        )
-    };
+/// `None` for a line the reader cannot cut: one that holds no
+/// destination, an attribute with no value, a word the reader has no
+/// member for, as a name of a host's file it has no number for or a
+/// word of the tool that no case's route held so far, and an
+/// encapsulation whose words it cannot place. The tool prints no such
+/// line as JSON, and the line stands in a listing as an element that is
+/// no route ([`element`]). A case that means a route the reader cannot
+/// cut scripts its JSON listing, [`ROUTES4`], itself.
+fn printed(line: &str, device: Option<&str>) -> Option<Printed> {
     // The mark `ip -o` prints where a multipath route's line would break.
     let cut = words_of(line);
     let mut words = (cut.iter().map(String::as_str))
         .filter(|word| *word != "\\")
         .peekable();
-    let first = words.next().unwrap_or_else(|| refused("the destination"));
+    let first = words.next()?;
     let kind = TYPES.iter().find(|(name, _)| *name == first);
     let dst = match kind {
-        Some(_) => words.next().unwrap_or_else(|| refused("the destination")),
+        Some(_) => words.next()?,
         None => first,
     };
     let mut route = Printed {
@@ -350,14 +346,11 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
         // The word behind `word`, which holds its value.
         macro_rules! value {
             () => {
-                words.next().unwrap_or_else(|| refused(word))
+                words.next()?
             };
         }
-        let number = |digits: &str| digits.parse::<u32>().unwrap_or_else(|_| refused(word));
-        let small = |number: Option<u32>| {
-            let small = number.and_then(|number| u8::try_from(number).ok());
-            small.unwrap_or_else(|| refused(word))
-        };
+        let number = |digits: &str| digits.parse::<u32>().ok();
+        let small = |number: Option<u32>| number.and_then(|number| u8::try_from(number).ok());
         if let Some(flag) = FLAGS.iter().find(|flag| **flag == word) {
             match route.hops.last_mut() {
                 Some(hop) => hop.flags.push(flag),
@@ -404,7 +397,7 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
                     (Some(hop), false) => hop.gateway = Some(gateway),
                     (None, false) => route.gateway = Some(gateway),
                     (None, true) => route.via6 = Some(gateway),
-                    (Some(_), true) => refused("a next hop's gateway of the other family"),
+                    (Some(_), true) => return None,
                 }
             }
             "dev" => {
@@ -414,18 +407,15 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
                     None => route.dev = dev,
                 }
             }
-            "weight" => match route.hops.last_mut() {
-                Some(hop) => hop.weight = number(value!()),
-                None => refused(word),
-            },
-            "nhid" => route.nhid = Some(number(value!())),
-            "tos" => route.tos = Some(service(value!()).unwrap_or_else(|| refused(word))),
+            "weight" => route.hops.last_mut()?.weight = number(value!())?,
+            "nhid" => route.nhid = Some(number(value!())?),
+            "tos" => route.tos = Some(service(value!())?),
             "table" => {
                 let table = value!();
                 let table = number_of(&TABLES, table).or_else(|| table.parse().ok());
-                route.table = table.unwrap_or_else(|| refused(word));
+                route.table = table?;
             }
-            "proto" => route.protocol = small(protocol(value!())),
+            "proto" => route.protocol = small(protocol(value!()))?,
             // A scope under a name `ip` holds built in stands as its number, and every other
             // word as the listing spells it.
             "scope" => {
@@ -447,7 +437,7 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
             }
             "from" => route.from = format!(",\"from\":{}", quoted(value!())),
             "mark" | "uid" => {
-                let _ = write!(route.marks, ",\"{word}\":{}", number(value!()));
+                let _ = write!(route.marks, ",\"{word}\":{}", number(value!())?);
             }
             "realm" => route.realms = Some((None, value!().to_owned())),
             // A pair of realms with no slash names no first realm: the member holds an empty one.
@@ -459,7 +449,7 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
             "expires" => {
                 let seconds = value!().strip_suffix("sec");
                 let seconds = seconds.and_then(|seconds| seconds.parse().ok());
-                route.expires = Some(seconds.unwrap_or_else(|| refused(word)));
+                route.expires = Some(seconds?);
             }
             "congctl" => {
                 let locked = words.next_if_eq(&"lock").is_some();
@@ -481,11 +471,11 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
                 // The features the tool holds no name for print as one number in hexadecimal.
                 if let Some(rest) = words.next_if(|word| word.starts_with("0x")) {
                     let digits = u32::from_str_radix(&rest[2..], 16);
-                    bits |= digits.unwrap_or_else(|_| refused(word));
+                    bits |= digits.ok()?;
                     members.push(format!("\"features\":{}", quoted(rest)));
                 }
                 if members.is_empty() {
-                    refused(word);
+                    return None;
                 }
                 (route.metrics).push((
                     FEATURES,
@@ -518,7 +508,7 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
                         members.push(format!("\"dst\":{}", quoted(value!())));
                         &[]
                     }
-                    _ => refused("the kind of the encapsulation"),
+                    _ => return None,
                 };
                 for key in keys {
                     if words.next_if_eq(key).is_none() {
@@ -548,7 +538,7 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
                     None => route.encap = encap,
                 }
             }
-            _ => refused(&format!("the word {word:?}")),
+            _ => return None,
         }
     }
     // A next hop of a listing by device stands on that device where its words name none, and a
@@ -559,7 +549,14 @@ fn printed(line: &str, device: Option<&str>) -> Printed {
     if !route.hops.is_empty() {
         route.dev = None;
     }
-    route
+    Some(route)
+}
+
+/// The element of a JSON listing for `route`, a printed line as
+/// [`printed`] read it: the route's object, or `null` for a line it
+/// could not cut, an element that is no route.
+fn element(route: Option<&Printed>) -> String {
+    route.map_or_else(|| "null".to_owned(), Printed::object)
 }
 
 impl Printed {
@@ -828,10 +825,10 @@ pub(super) fn kernel(host: &Host) -> FakeKernel {
 /// disagree, and the JSON listing by device lacks the route
 /// ([`listed_by`]).
 ///
-/// # Panics
-///
-/// As [`printed`] does, for a line the reader cannot cut.
-fn routes(by_device: &[(&str, &str)], complete: &str) -> Vec<Printed> {
+/// A line the reader cannot cut stands in its place as no route
+/// ([`printed`]), and a line of a listing by device that names a device
+/// itself, which the tool prints in no such listing, keeps that name.
+fn routes(by_device: &[(&str, &str)], complete: &str) -> Vec<Option<Printed>> {
     let words = |line: &str| -> Vec<String> {
         let mut words: Vec<String> = (line.split_ascii_whitespace())
             .filter(|word| !matches!(*word, "linkdown" | "dead"))
@@ -849,10 +846,11 @@ fn routes(by_device: &[(&str, &str)], complete: &str) -> Vec<Printed> {
     for (device, output) in by_device {
         for line in joined(output) {
             let route = printed(&line, Some(device));
+            let named = printed(&line, None).is_some_and(|route| route.dev.is_some());
             // The complete listing prints a route of no device as the listing by device does.
-            let copied = match route.dev {
-                Some(_) => words(&format!("{line} dev {device}")),
-                None => words(&line),
+            let copied = match route.as_ref().and_then(|route| route.dev.as_ref()) {
+                Some(_) if !named => words(&format!("{line} dev {device}")),
+                _ => words(&line),
             };
             own.push((copied, false));
             routes.push(route);
@@ -863,7 +861,9 @@ fn routes(by_device: &[(&str, &str)], complete: &str) -> Vec<Printed> {
         match (own.iter()).position(|(words, claimed)| !claimed && *words == copy) {
             Some(copied) => {
                 own[copied].1 = true;
-                routes[copied].flags = printed(&line, None).flags;
+                if let (Some(route), Some(copy)) = (&mut routes[copied], printed(&line, None)) {
+                    route.flags = copy.flags;
+                }
             }
             None => routes.push(printed(&line, None)),
         }
@@ -876,24 +876,25 @@ fn routes(by_device: &[(&str, &str)], complete: &str) -> Vec<Printed> {
 /// `complete`: one array and a newline ([`routes`]).
 pub(super) fn listed(by_device: &[(&str, &str)], complete: &str) -> String {
     let objects: Vec<String> = (routes(by_device, complete).iter())
-        .map(Printed::object)
+        .map(|route| element(route.as_ref()))
         .collect();
     format!("[{}]\n", objects.join(","))
 }
 
 /// What the tool prints for the JSON listing by `device`, whose printed
 /// listing is `output`: one array and a newline, each route without a
-/// `dev`, which the tool prints in no route of a listing by device.
-///
-/// # Panics
-///
-/// As [`printed`] does, for a line the reader cannot cut.
+/// `dev`, which the tool prints in no route of a listing by device; a
+/// line that names a device itself keeps it, and a line the reader
+/// cannot cut is an element that is no route ([`printed`]).
 pub(super) fn listed_by(device: &str, output: &str) -> String {
     let objects: Vec<String> = (joined(output).iter())
         .map(|line| {
-            let mut route = printed(line, Some(device));
-            route.dev = None;
-            route.object()
+            let named = printed(line, None).and_then(|route| route.dev);
+            let route = printed(line, Some(device)).map(|route| Printed {
+                dev: named,
+                ..route
+            });
+            element(route.as_ref())
         })
         .collect();
     format!("[{}]\n", objects.join(","))
@@ -914,10 +915,6 @@ pub(super) fn listed_by(device: &str, output: &str) -> String {
 ///
 /// A case that changes a printed route listing calls this again before
 /// the capture it means, or scripts the listing through [`script`].
-///
-/// # Panics
-///
-/// As [`printed`] does, for a line the reader cannot cut.
 pub(super) fn list(kernel: &FakeKernel) {
     let mut listings: Vec<(String, Option<String>)> = Vec::new();
     let mut complete = Some(String::new());
@@ -947,7 +944,7 @@ pub(super) fn list(kernel: &FakeKernel) {
     let routes = routes(&printed, complete.as_deref().unwrap_or_default());
     let held = kernel.links();
     let mut dump = String::new();
-    for route in &routes {
+    for route in routes.iter().flatten() {
         let names = (route.dev.iter()).chain(route.hops.iter().filter_map(|hop| hop.dev.as_ref()));
         for name in names {
             let mut addressed = kernel.addressed.borrow_mut();
@@ -964,7 +961,9 @@ pub(super) fn list(kernel: &FakeKernel) {
             dump.push_str(&route.message(index));
         }
     }
-    let objects: Vec<String> = routes.iter().map(Printed::object).collect();
+    let objects: Vec<String> = (routes.iter())
+        .map(|route| element(route.as_ref()))
+        .collect();
     let mut outputs = kernel.outputs.borrow_mut();
     outputs.insert(
         ROUTES4.to_owned(),

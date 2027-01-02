@@ -1041,7 +1041,7 @@ fn a_device_less_host_route_in_the_eni_listing_is_passed_over() {
 /// routes refuse under the recorded destination and metric. A host route
 /// the bind would remove refuses too: a main-table one whose source address
 /// is the device's, and one through a nexthop object the listing names no
-/// other device for.
+/// other device for. So does a line with an attribute that has no value.
 #[test]
 fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
     let listed =
@@ -1059,6 +1059,7 @@ fn a_device_less_host_route_under_a_recorded_route_s_key_refuses_the_bind() {
         "blackhole 10.99.0.0/16 src 10.0.1.5",
         "unreachable 10.99.0.0/16 proto static src 10.0.1.5 metric 9",
         "blackhole 10.99.0.0/16 nhid 8",
+        "blackhole 10.99.0.0/16 metric",
     ] {
         assert_eq!(released_batch(&primary(), &listed(host)), None, "{host}");
     }
@@ -1197,7 +1198,7 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
         "10.8.0.0/16 via 10.0.1.1 proto table",
         "10.8.0.0/16 via 10.0.1.1 proto dead metric 5",
         "10.8.0.0/16 via 10.0.1.1 proto linkdown",
-        "10.8.0.0/16 proto encap scope link",
+        "10.8.0.0/16 proto encap scope 253",
         "10.8.0.0/16 tos offload via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 congctl lock rttvar",
         "10.8.0.0/16 proto metric scope link",
@@ -1231,18 +1232,18 @@ fn a_name_that_spells_a_refused_word_is_a_value_and_binds() {
 }
 
 /// A word outside the attributes release replays refuses the bind, and so
-/// does an attribute whose value is malformed: the tool's JSON holds each
-/// as a member outside those a route of the device may hold, or as a
-/// member of another form. A route of the device's own listing that names
-/// the device is the device's as every other.
+/// does an attribute whose value is missing or malformed. A `dev` word is
+/// none of the listing by device, which prints no route's device: a route
+/// line that names its device is the complete listing's, where a route of
+/// the ENI's device is one the listing by device holds, and the capture
+/// records nothing of it.
 #[test]
 fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
-    let named = "10.8.0.0/16 via 10.0.1.1";
-    let listed = format!("{PREFIX_ROUTE}{named} dev ens6 \n");
-    let batch = released_batch(&primary(), &listed).expect("a route that names its device binds");
-    assert!(
-        route_commands(&batch).contains(&named.to_owned()),
-        "{batch:?}"
+    let listed = format!("{PREFIX_ROUTE}10.8.0.0/16 via 10.0.1.1 dev ens6 \n");
+    assert_eq!(
+        released_batch(&primary(), &listed),
+        None,
+        "a route line that names its device is the complete listing's, and the listing by device holds no line of it"
     );
     for route in [
         "10.8.0.0/16 via 10.0.1.1 pervasive",
@@ -1250,6 +1251,7 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.8.0.0/16 via 10.0.1.1 uid 0",
         "10.8.0.0/16 from 10.0.1.0/24 via 10.0.1.1",
         "10.8.0.0/16 via 10.0.1.1 expires 30sec",
+        "10.8.0.0/16 via 10.0.1.1 metric",
         "10.8.0.0/16 via 10.0.1.1 metric five",
         "10.8.0.0/16 via gateway",
         "10.8.0.0/16 via inet6 10.0.1.1",
@@ -1259,12 +1261,15 @@ fn a_route_word_outside_the_replayed_attributes_refuses_the_bind() {
         "10.0.0.0/08 via 10.0.1.1",
         "10.8.0.0/+16 via 10.0.1.1",
         "ten.eight/16 via 10.0.1.1",
+        "10.8.0.0/16 via 10.0.1.1 mtu lock",
         "10.8.0.0/16 via 10.0.1.1 mtu big",
         "10.8.0.0/16 via 10.0.1.1 scope via",
         "10.8.0.0/16 scope uplink",
         "10.8.0.0/16 scope 256",
         "multicast default via inet6 fe80::1 scope link",
         "10.8.0.0/16 nexthop via 10.0.1.1 weight 1",
+        "10.8.0.0/16 via 10.0.1.1 proto zebra\u{a0}tos 0x10",
+        "10.8.0.0/16 via 10.0.1.1 proto zebra\u{2003}onlink",
     ] {
         let listed = format!("{PREFIX_ROUTE}{route} \n");
         assert_eq!(released_batch(&primary(), &listed), None, "{route}");

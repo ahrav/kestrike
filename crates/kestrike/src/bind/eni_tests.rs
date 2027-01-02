@@ -644,6 +644,17 @@ fn routes_listings_and_drivers_fail_closed() {
         fake_routes4::net_state(&fixture.host, &kernel, "ens6"),
         Err(EniError::Unverifiable("routes"))
     );
+    // A protocol whose name on the host holds a `#` is a number under `-N`, 226 on the
+    // fixture's host, and the capture records the route under that number, which `ip -batch`
+    // takes: a capture of printed words refused the name.
+    kernel.outputs.borrow_mut().insert(
+        "ip -4 -o route show table all dev ens6".into(),
+        Some("10.0.1.0/24 proto my#proto scope link\n".into()),
+    );
+    assert_eq!(
+        fake_routes4::net_state(&fixture.host, &kernel, "ens6").map(|state| state.routes),
+        Ok(vec!["10.0.1.0/24 proto 226 scope link".to_owned()])
+    );
     fixture.file("sys/class/net/ens#6/flags", "0x1003\n");
     // The missing sysfs MTU takes precedence over the `ip -batch`
     // restriction on `#` in interface names.
@@ -5588,10 +5599,8 @@ fn a_gateway_that_is_any_address_of_the_device_is_reached() {
 /// device's name: `label`. In the listing's device name the vertical tab
 /// is such a raw control byte as well, and the no-break space makes the
 /// name another device's than the one the capture asked for: `ip` for
-/// both. In a member of a route each stands in the member's string: the
-/// vertical tab is a raw control byte there as well, `ip`, and the
-/// no-break space is white space in what the record would hold as one
-/// word: `routes`.
+/// both. In a route's line each is whitespace this read
+/// would end a word at, where `ip` ends none: `routes`.
 #[test]
 fn a_vertical_tab_in_an_address_label_or_a_route_line_refuses_the_capture() {
     let prefix = "10.0.1.0/24 proto kernel scope link src 10.0.1.5\n";
@@ -5613,12 +5622,11 @@ fn a_vertical_tab_in_an_address_label_or_a_route_line_refuses_the_capture() {
             Err(EniError::Unverifiable("ip")),
             "{space:?} in the device's name"
         );
-        let routes = format!("{prefix}10.9.0.0/16 via 10.0.1.1 src 10.0.1.5{space}\n");
-        let in_a_member = if space == '\u{b}' { "ip" } else { "routes" };
+        let routes = format!("{prefix}10.9.0.0/16 via 10.0.1.1 proto{space}static\n");
         assert_eq!(
             captured_routes(&address(), &routes),
-            Err(EniError::Unverifiable(in_a_member)),
-            "{space:?} in a route's preferred source"
+            Err(EniError::Unverifiable("routes")),
+            "{space:?}"
         );
     }
 }

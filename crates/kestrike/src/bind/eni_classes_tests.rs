@@ -275,20 +275,19 @@ fn a_class_reads_none_only_where_the_capture_read_its_listings_whole() {
         (&none, &none),
         "a route of the complete listing that names another device"
     );
-    // A route object outside its row: a gateway that is a number.
     set(
         &kernel,
-        fake_routes4::ROUTES4,
-        Some(format!(
-            "[{OWN4},{{\"type\":\"1\",\"dst\":\"10.5.0.0/16\",\"gateway\":7,\"dev\":\"ens6\",\
-             \"table\":\"254\",\"protocol\":\"3\",\"scope\":\"0\",\"flags\":[]}},{LOCAL4}]\n"
-        )),
+        ROUTES,
+        Some(
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.5.0.0/16 via\n"
+                .into(),
+        ),
     );
     let (state, classes) = read(&fixture, &kernel);
     assert_eq!(state, Err(EniError::Unverifiable("routes")));
     assert!(
         unread(&classes.defaults) && unread(&classes.tables),
-        "a route object the reader cannot take: {classes:?}"
+        "a route line the reader cannot take: {classes:?}"
     );
     assert_eq!(classes.rules, none);
     let fixture = Fixture::new(512);
@@ -540,11 +539,6 @@ fn listed6(more: &[Route]) -> Vec<Route> {
 pub(super) const OWN: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
 pub(super) const LOCAL_COPY: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5\n";
-/// The route of [`OWN`] as the tool's JSON holds it under `-details -N`.
-const OWN4: &str = r#"{"type":"1","dst":"10.0.1.0/24","dev":"ens6","table":"254","protocol":"2","scope":"253","prefsrc":"10.0.1.5","metric":1003,"flags":[]}"#;
-/// The route of [`LOCAL_COPY`] in that form: the local-table entry of the device's address,
-/// which shows a listing to be of every table.
-const LOCAL4: &str = r#"{"type":"2","dst":"10.0.1.5","dev":"ens6","table":"255","protocol":"2","scope":"254","prefsrc":"10.0.1.5","flags":[]}"#;
 
 fn whole(entries: &[&str]) -> EniClass {
     listed(entries)
@@ -558,16 +552,16 @@ fn short(entries: &[&str]) -> EniClass {
 }
 
 /// Each row is a host's IPv4 routes, as the printed listing a case scripts
-/// with its other forms or as the tool's JSON itself, with the capture's
-/// refusal and the two route classes. A class lists a route by its
+/// with its other forms, with the capture's
+/// refusal and the two route classes. A line the fixture cannot cut into
+/// a route stands in the tool's JSON as an element that is no route. A class lists a route by its
 /// members, so an encapsulation with an action's table, in the place of
 /// which a printed line held words the reader could not place, is read
 /// whole, and the routes on each side of a route with a program's
 /// annotation are listed. The classes are short beside a route with a
 /// program, which the capture rests on no member of, and beside what a
 /// capture cannot
-/// place under a device: an element that is no route, a member that
-/// holds no one word, a next hop on the device, a nexthop object that
+/// place under a device: an element that is no route, a next hop on the device, a nexthop object that
 /// names no other device, and a route with no device and no next hop.
 /// A route of another table that the complete listing alone names under
 /// the device stands in its class, which is short: the listing by device,
@@ -580,15 +574,12 @@ fn a_route_the_reader_cannot_place_leaves_the_route_classes_short_and_the_rules_
     // and one through a gateway at scope 0.
     let policy7 = "type 1 dst 10.8.0.0/16 gateway 10.0.1.1 dev ens6 table 7 protocol 3 scope 0";
     let beyond8 = "type 1 dst 10.9.0.0/16 gateway 10.0.1.1 dev ens6 table 8 protocol 3 scope 0";
-    let json = |route: &str| format!("[{OWN4},{route},{LOCAL4}]\n");
     type Row<'a> = (&'a str, &'a str, String, &'a str, EniClass, EniClass);
     let rows: [Row<'_>; 13] = [
         (
-            "an element with no destination",
-            fake_routes4::ROUTES4,
-            json(
-                r#"{"type":"1","dev":"ens6","table":"254","protocol":"3","scope":"0","flags":[]}"#,
-            ),
+            "a line whose first word is no destination",
+            ROUTES,
+            format!("{OWN}words of a text\n"),
             "routes",
             short(&[]),
             short(&[]),
@@ -626,22 +617,17 @@ fn a_route_the_reader_cannot_place_leaves_the_route_classes_short_and_the_rules_
             short(&[]),
         ),
         (
-            "an element that is no object",
-            fake_routes4::ROUTES4,
-            json(r#""nexthop via 10.0.1.1 dev ens6 weight 1""#),
+            "a line that opens with whitespace",
+            ROUTES,
+            format!("{OWN}\tnexthop via 10.0.1.1 dev ens6 weight 1\n"),
             "routes",
             short(&[]),
             short(&[]),
         ),
         (
-            "a source that holds whitespace outside ASCII",
-            fake_routes4::ROUTES4,
-            json(concat!(
-                r#"{"type":"1","dst":"10.7.0.0/16","dev":"ens6","table":"254","protocol":"3","#,
-                r#""scope":"253","prefsrc":"10.0.1.5"#,
-                "\u{a0}",
-                r#"b","flags":[]}"#
-            )),
+            "whitespace outside ASCII",
+            ROUTES,
+            format!("{OWN}10.7.0.0/16 proto a\u{a0}b scope link\n"),
             "routes",
             short(&[]),
             short(&[]),

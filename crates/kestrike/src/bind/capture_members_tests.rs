@@ -13,6 +13,7 @@
 
 use super::eni::EniError;
 use super::fake_links::{self, Link};
+use super::fake_routes::READ4;
 use super::fake_routes4::{self, ROUTES4, ROUTES4_BY, SAVED4};
 use super::fixture::{ENS6_LOCAL, FakeKernel, Fixture};
 
@@ -540,7 +541,13 @@ fn the_listing_by_device_checks_the_complete_listing_and_is_no_source_of_a_route
     let policy = extra.replace(r#""table":"254""#, r#""table":"7""#);
     let named = by(OWN4).replacen(r#""table""#, r#""dev":"ens5","table""#, 1);
     let other_mtu = by(METERED).replace("1400", "1500");
-    let rows: [(&str, &[&str], Option<Vec<String>>, _); 8] = [
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        Option<Vec<String>>,
+        Result<Vec<String>, EniError>,
+    );
+    let rows: [Row<'_>; 8] = [
         (
             "the control",
             &[OWN4, LOCAL4],
@@ -788,4 +795,157 @@ fn the_capture_records_the_words_a_build_of_the_tool_printed_for_the_same_routes
         "premise: the main-table lines of the build's listing by device"
     );
     assert_eq!(captured(&fixture, &kernel), Ok(expected));
+}
+
+/// A route's device is the one link of the name in its `dev`, in the
+/// link array of the program of the links and the IPv4 rules: a route
+/// whose `dev` no link of that array carries, one whose next hop's `dev`
+/// none carries, and a route whose `dev` two links carry each refuse the
+/// capture with `routes`, since no index can be read off the name. A
+/// capture that passed such a route over as another device's could
+/// leave a route of the device out of the record.
+#[test]
+fn a_route_whose_device_no_link_or_two_links_carry_refuses_the_capture() {
+    let named = |dev: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.70.0.0/16","dev":"{dev}","table":"254","protocol":"3","scope":"253","flags":[]}}"#
+        )
+    };
+    let hop = r#"{"type":"1","dst":"10.71.0.0/16","table":"254","protocol":"3","scope":"0","flags":[],"nexthops":[{"gateway":"10.0.0.1","dev":"ghost","weight":1,"flags":[]}]}"#;
+    let twice = [
+        Link::ether(5, "ens5", "0a:00:00:00:00:01"),
+        fake_links::ens6(),
+        Link::ether(9, "ens5", "0a:00:00:00:00:09"),
+    ];
+    let rows = [
+        ("the control", named("ens5"), None, recorded(&[OWN])),
+        (
+            "a name no link carries",
+            named("ghost"),
+            None,
+            refused("routes"),
+        ),
+        (
+            "a next hop's name no link carries",
+            hop.to_owned(),
+            None,
+            refused("routes"),
+        ),
+        (
+            "a name two links carry",
+            named("ens5"),
+            Some(&twice),
+            refused("routes"),
+        ),
+    ];
+    for (name, route, links, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let by_device = [by(OWN4), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, &route, LOCAL4], &by_device);
+        if let Some(links) = links {
+            let listed = Some(fake_links::json_numeric(links));
+            (kernel.outputs.borrow_mut()).insert(READ4[0].to_owned(), listed);
+        }
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
+/// Each of the two route listings has to itself the megabyte a tool's
+/// run may print. A host whose complete listing passes it refuses the
+/// capture with `ip`, as a run whose output the runner cut does; the
+/// control, the same host with one route fewer, whose listing ends
+/// inside the bound, is captured. A capture that read what the bound
+/// left of a listing would record a device whose later routes it never
+/// saw.
+#[test]
+fn a_route_listing_past_the_bound_of_a_tool_run_refuses_the_capture() {
+    /// What the tool runner captures of a tool's standard output.
+    const BOUND: usize = 1 << 20;
+    // Routes of another device in the table 7, each object of one length.
+    let filler = |at: usize| {
+        format!(
+            r#"{{"type":"1","dst":"10.{}.{}.0/24","dev":"ens5","table":"7","protocol":"3","scope":"253","flags":[]}}"#,
+            100 + at / 200,
+            100 + at % 200
+        )
+    };
+    let read = |count: usize| {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let filled: Vec<String> = (0..count).map(filler).collect();
+        let complete: Vec<&str> = ([OWN4, LOCAL4].into_iter())
+            .chain(filled.iter().map(String::as_str))
+            .collect();
+        let by_device = [by(OWN4), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        let length = kernel.outputs.borrow()[ROUTES4]
+            .as_ref()
+            .map_or(0, String::len);
+        (length, captured(&fixture, &kernel))
+    };
+    let object = filler(0).len() + 1;
+    let (empty, _) = read(0);
+    let within = (BOUND - empty) / object;
+    let (length, control) = read(within);
+    assert!(
+        length <= BOUND,
+        "premise: {length} bytes end inside the bound"
+    );
+    assert_eq!(control, recorded(&[OWN]));
+    let (length, past) = read(within + 1);
+    assert!(length > BOUND, "premise: {length} bytes pass the bound");
+    assert_eq!(past, refused("ip"));
+}
+
+/// The route program prints one array for each of its two commands and
+/// nothing else. An output outside that form is read for nothing and
+/// refuses the capture with `ip`: a line of words behind the complete
+/// listing's array, as a printed listing holds the words behind a
+/// newline of a name, which count as no route and as no witness of a
+/// table; a listing by device that printed nothing; a third array; and
+/// an array that is cut short.
+#[test]
+fn an_output_of_the_route_program_outside_its_form_refuses_the_capture_with_ip() {
+    let whole = format!("[{OWN4},{LOCAL4}]\n");
+    let own = format!("[{},{}]\n", by(OWN4), by(LOCAL4));
+    let stray = "10.8.0.0/16 dev ens6 table 7 scope link\n";
+    let rows = [
+        ("the control", whole.clone(), own.clone(), recorded(&[OWN])),
+        (
+            "a line behind the array",
+            format!("{whole}{stray}"),
+            own.clone(),
+            refused("ip"),
+        ),
+        (
+            "a listing by device that printed nothing",
+            whole.clone(),
+            String::new(),
+            refused("ip"),
+        ),
+        (
+            "a third array",
+            whole.clone(),
+            format!("{own}[]\n"),
+            refused("ip"),
+        ),
+        (
+            "an array cut short",
+            whole[..whole.len() - 3].to_owned(),
+            own.clone(),
+            refused("ip"),
+        ),
+    ];
+    for (name, complete, by_device, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(ROUTES4.to_owned(), Some(complete));
+        outputs.insert(format!("{ROUTES4_BY}ens6"), Some(by_device));
+        drop(outputs);
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
 }
