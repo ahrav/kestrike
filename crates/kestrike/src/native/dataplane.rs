@@ -404,7 +404,13 @@ impl Claimed {
     ///
     /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
-        shown_stopped(&self.command, held)
+        // A READING ALONE SHOWS NO STOP OF A CLAIMED FUNCTION: the environment was allowed the function, so its probe may have programmed it, and a device can write behind a command register that reads bus mastering off with no request pending. With no port that shows control nothing here can clear it or reset it, so it is not read either.
+        if !held {
+            let unported =
+                "no port of the start's environment holds the function, so a read shows no stop";
+            return Err(io::Error::other(unported));
+        }
+        shown_stopped(&self.command, true)
     }
 
     /// Resets the function through `registers`, the device registers of the port of the start's environment that shows the start to control it, and reads the reset back, as the stop of a start that claimed nothing resets a function it controls ([`Stop::Reset`]): by [`reset_behind`], over the access the claim holds to the function's command register. The caller asks it behind a [`stop`](Self::stop) that cleared the function's bus mastering, which the reset requires to read clear ahead of its write and again behind it.
@@ -627,8 +633,16 @@ pub(crate) fn stop_allowed<R: DeviceRegisters>(
             Some(Some(driver)) if UIO.contains(&driver.as_str()) => {
                 refused(&format!("it stands on the driver {driver}"))
             }
-            Some(Some(driver)) if driver != VFIO => None,
-            Some(None) if absent(&config) => None,
+            Some(Some(driver)) if driver != VFIO => match probed(bdf) {
+                false => None,
+                true => refused(&format!(
+                    "it stands on the driver {driver}, and this start's probe opened it"
+                )),
+            },
+            Some(None) if absent(&config) => match probed(bdf) {
+                false => None,
+                true => refused("it has left the bus, and this start's probe opened it"),
+            },
             Some(_) => {
                 let stop = match port(bdf) {
                     own if controls(&own) => registers(bdf).map(Stop::Reset),

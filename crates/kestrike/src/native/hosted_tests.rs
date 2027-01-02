@@ -31,6 +31,7 @@ use super::bringup_tests::{
 };
 use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings, written_with};
 use super::ena::PortError;
+use super::env::EnvError;
 use super::hosted::runtime::HELD_IN_REACH;
 use super::hosted::{
     ACCEPTS, Counts, Credential, Failure, Free, Given, HANDOFF, HELD_CONTAINED, HELPERS,
@@ -412,6 +413,8 @@ struct Scene {
     steps: OnceLock<Arc<Steps>>,
     supervisor: OnceLock<Arc<super::registration_tests::Recorder>>,
     function: Option<u16>,
+    /// The refusal the environment's stage gives where it is the stage the script fails, where the case sets one: unset, the scripted stages' own, a failed initialization that does not say whether its probe ran.
+    refusal: Option<EnvError>,
     unopenable: bool,
     resetless: bool,
     unheld: bool,
@@ -580,6 +583,7 @@ fn run_scene(
             process.script.fail.set(fail);
             process.script.plant.set(plant);
             process.script.function.set(scene.function);
+            process.script.refusal.replace(scene.refusal.clone());
             process.script.unopenable.set(scene.unopenable);
             process.script.resetless.set(scene.resetless);
             process.script.unheld.set(scene.unheld);
@@ -1303,9 +1307,9 @@ fn a_start_that_made_no_view_records_its_reading_as_noview() {
     ];
     for (fail, counts, second) in rows {
         let state = scratch("noview");
-        // A start whose environment's initialization failed holds no port of its function, so it returns only over a function that reads bus mastering off.
+        // A start whose environment's stage refused behind its initialization's probe ends held, so this row refuses the stage ahead of that initialization's call, by its pre-init hook: the start returns its refusal with nothing probed.
         let scene = Scene {
-            function: (fail == Stage::Environment).then_some(QUIET),
+            refusal: Some(EnvError::PreInit(-libc::ENOMEM)),
             ..Scene::default()
         };
         let script = (Some(fail), None);
@@ -1983,9 +1987,9 @@ fn failed_and_held(state: &Path) -> [String; 3] {
     ["failed", "held", "ok"].map(|key| value(&end, key))
 }
 
-/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function shown stopped, its bus mastering off and no request of its own pending, where it returns its refusal, and asks its stages to show that once. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port: the start writes nothing and returns over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records.
+/// A start that fails at or behind its environment's native initialization with no stop of a port proven has its function shown stopped, its bus mastering off and no request of its own pending, where it returns its refusal, and asks its stages to show that once; where no port of its environment holds the function it returns no refusal. Where a port of the start's environment holds the function, the stages clear its bus mastering and the clear reads back: an attach refused behind the driver's configure, inside a constructed port that took no lease, and one refused at the port's qualification, each with a release that ran to its end, its undo among its steps; a start refused at registration whose environment's finish held; and an attach refused whose release ran the registration's undo, with no port to stop, and then held at the arena. An environment whose initialization failed, which leaves unknown whether its probe ran, holds no port, and no reading shows such a function stopped: that start writes nothing and parks behind its end record with the notice of a function in reach, over a function that reads bus mastering off. A start refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back: its script has recorded no release step where it asks. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records at its park.
 ///
-/// The case rejects a start that returns with the function as the probe left it; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; a port that takes its lease ahead of its configure, which leaves the release of a refused configure held, with a lease that no stop proof retired; a start that asks its stages for the function's stop twice, as one does whose release asks at its port's stop stage and whose reading behind the bring-up's return asks wherever no stop of a port is proven, on the row whose environment's finish holds; and a start refused at its registration or at its port's attach that asks behind a step of its release.
+/// The case rejects a start that returns with the function as the probe left it; one that takes a read of a function no port of its environment holds, bus mastering off and no request pending, for its stop, and returns its environment's refusal; a clear made in the attach's own refusal path, which the registration's and the environment's rows have none of; a rule that counts a probe only where the environment's stage completed; a rule that reads the undo of a release as a proven stop of a port; a port that takes its lease ahead of its configure, which leaves the release of a refused configure held, with a lease that no stop proof retired; a start that asks its stages for the function's stop twice, as one does whose release asks at its port's stop stage and whose reading behind the bring-up's return asks wherever no stop of a port is proven, on the row whose environment's finish holds; and a start refused at its registration or at its port's attach that asks behind a step of its release.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1996,13 +2000,39 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
     crate::exact_child::run(UNSTOPPED_RETURNS, DEADLINE, || {
         for (history, script, counts, [failed, held], named, port, asked) in unstopped(true) {
             let state = scratch("unstopped");
-            // A start whose environment holds no port at the address is shown to control no function: it returns only over a function that reads bus mastering off, which this row scripts, and it writes nothing: the access it claimed takes no write here, so a start that wrote the clear back would fail at its write and park.
+            // A start whose environment holds no port at the address is shown to control no function. No reading shows such a function stopped, so that start does not return, also over a function that reads bus mastering off, which this row scripts: it parks behind its end record and one ask of its stages. It writes nothing: the access it claimed takes no write here, and the register stands as it stood.
             let scene = Scene {
                 function: (!port).then_some(QUIET),
                 unheld: !port,
                 unwritable: !port,
                 ..Scene::default()
             };
+            if !port {
+                let step = "start-fail";
+                let ended = started_over(scene, false, step, &state, UNROUTED, script, &counts);
+                let Ended::Parked(parked) = ended else {
+                    panic!("{history}: the start ended in place of parking");
+                };
+                assert!(parked.stood, "{history}: the end record at the park");
+                assert_eq!(
+                    failed_and_held(&state),
+                    [failed, held, "false"],
+                    "{history}"
+                );
+                assert_eq!(parked.notice, HELD_IN_REACH, "{history}");
+                assert_eq!(
+                    parked.command,
+                    Some(QUIET),
+                    "{history}: the register reads bus mastering off, as it stood"
+                );
+                assert_eq!(parked.clears, 1, "{history}: one ask");
+                assert_eq!(
+                    parked.released, asked,
+                    "{history}: the release steps recorded at the park"
+                );
+                let _ = std::fs::remove_dir_all(&state);
+                continue;
+            }
             let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
             assert!(!shown.ok && !shown.reported, "{history}");
             assert_eq!(
@@ -2670,9 +2700,9 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     ];
     for (peer, fail, counts, failed, second) in rows {
         let state = scratch("start-fail-refused");
-        // A start whose environment's initialization failed holds no port of its function, so it returns only over a function that reads bus mastering off.
+        // A start whose environment's stage refused behind its initialization's probe ends held, so the environment's row refuses the stage ahead of that initialization's call, by its pre-init hook: the start returns its refusal with nothing probed.
         let scene = Scene {
-            function: (fail == environment).then_some(QUIET),
+            refusal: Some(EnvError::PreInit(-libc::ENOMEM)),
             ..Scene::default()
         };
         let script = (fail, None);

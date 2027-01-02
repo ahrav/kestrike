@@ -335,6 +335,53 @@ fn a_probe_that_left_no_port_is_told_apart_from_a_port_that_did_not_read() {
     }
 }
 
+/// A recorded function that the start's probe opened is not shown stopped by the driver it stands under at the stop, nor by its entry having left the bus. Each row is the scratch host's one function, which the fixture's inventory records as its ENI: on the kernel's own driver with its bus mastering on, as a probe leaves it, and on no driver with no entry at its address. Each reading runs twice: with the start's probe of the function shown, and, as its control, with none shown.
+///
+/// - The probe opened it: the stop is refused as unproven, in words that name the function and the probe. It reads no port and opens no register, so it writes nothing: the row's port and its opener fail the case where the stop calls them, and a register that stands reads as it did.
+/// - The probe did not open it: the function counts as stopped, with no port read, no open and no write.
+///
+/// The case rejects a stop that takes another driver's link, or an entry gone from the bus, for the stop of a function its own probe opened, ahead of any look at that probe; one that refuses the two readings whatever the probe shows, which holds the release of a start whose function stood under its kernel driver all along; and one that opens or writes such a function, which would stop another holder's device.
+#[test]
+fn a_function_the_start_s_probe_opened_is_not_shown_stopped_by_another_driver_or_by_a_left_bus() {
+    let recorded = mappings(false);
+    // The driver link, the command register ahead of the stop, `None` where no entry stands, and whether the start's probe opened the function.
+    let rows = [
+        (Some("ena"), Some(LIVE), true),
+        (None, None, true),
+        (Some("ena"), Some(LIVE), false),
+        (None, None, false),
+    ];
+    // Each row as the stop answered it: `None` for a function that counts as stopped, and for a refusal whether it is the unproven one and names the function and the probe. The rows are held together to one expectation, so a form that fails shows what it does with each reading.
+    let mut seen = Vec::new();
+    for (driver, starts, probed) in rows {
+        let scratch = Scratch::new("");
+        let host = scratch.host();
+        match starts {
+            None => std::fs::remove_dir_all(host.pci(BDF)).unwrap(),
+            Some(command) => function_files(&host.pci(BDF), command, Some(true)),
+        }
+        if let Some(driver) = driver {
+            bound(host, BDF, driver);
+        }
+        let unread = |bdf: &str| -> PortReading { panic!("the stop read a port at {bdf}") };
+        let card = |_: &str| Ok(Card::default());
+        let stopped = stop_allowed(host, &recorded, unread, unopened, card, |_| probed);
+        let what = format!("on {driver:?}, probed {probed}");
+        assert_eq!(command_at(&host.pci(BDF)), starts, "{what}: the register");
+        let unshown = match &stopped {
+            Ok(()) => None,
+            Err(Unstopped::Unproven(why)) => Some(why.contains(BDF) && why.contains("probe")),
+            Err(Unstopped::Unported(_)) => Some(false),
+        };
+        seen.push((driver, probed, unshown));
+    }
+    let expected = rows.map(|(driver, _, probed)| (driver, probed, probed.then_some(true)));
+    assert_eq!(
+        seen, expected,
+        "a reading is refused as unproven, naming the function and the probe, only where the probe opened the function"
+    );
+}
+
 /// The native stop clears a recorded function that stands on `vfio-pci` or on no driver and writes no other. Each row is the scratch host's one function, which the fixture's inventory records as its ENI, by its driver link, its command register ahead of the stop, whether the mount table reads, and its opener.
 ///
 /// - On `vfio-pci`, and on no driver with its `config` standing: the stop opens it, and its bus mastering, enabled as a probe leaves it, reads clear.
@@ -974,15 +1021,15 @@ fn an_owner_s_record_is_held_to_its_interface_s_mark_and_passes_with_no_interfac
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written.
+/// A claimed function's command register is written only where a port of the start's environment holds the function, and it is read only there. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone, and the function is shown stopped only where it then has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear. Not held, the stop fails in its own words whatever the register reads, with nothing written: over a register that reads bus mastering off, one that reads it on and one that reads all zeroes, and over a function with a request pending. The same words over the register that reads all zeroes, which a read refuses in other words, show that the stop reads nothing there.
 ///
-/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
+/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes a read of a function no port holds, bus mastering off and no request pending, for its stop, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
 #[test]
 fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let recorded = mappings(false);
     let rows = [
         ("a held port", LIVE, true, true, QUIET),
-        ("no port, bus mastering off", QUIET, false, true, QUIET),
+        ("no port, bus mastering off", QUIET, false, false, QUIET),
         ("no port, bus mastering on", LIVE, false, false, LIVE),
         ("no port, all zeroes", 0, false, false, 0),
         ("a held port, all zeroes", 0, true, false, 0),
@@ -994,6 +1041,7 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     ];
     let rows = rows.map(|row| (row, false));
     let waiting = waiting.map(|row| (row, true));
+    let unported = "no port of the start's environment holds the function, so a read shows no stop";
     for ((what, register, held, shown, left), pending) in rows.into_iter().chain(waiting) {
         let (host, root) = two_functions(register);
         set_pending(&host.pci(RECORDED), pending);
@@ -1002,7 +1050,11 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
             file_backed(host, bdf).inspect(|command| command.pause_with(|| {}))
         };
         let claimed = claim(&host, &recorded, unpaused).expect("the function is claimed");
-        assert_eq!(claimed.stop(held).is_ok(), shown, "{what}");
+        let stopped = claimed.stop(held).map_err(|refused| refused.to_string());
+        assert_eq!(stopped.is_ok(), shown, "{what}");
+        if !held {
+            assert_eq!(stopped, Err(unported.to_owned()), "{what}: nothing is read");
+        }
         assert_eq!(registers(&host), [Some(left), Some(LIVE)], "{what}");
         let _ = std::fs::remove_dir_all(root);
     }

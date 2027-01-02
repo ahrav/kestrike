@@ -92,6 +92,12 @@ const SEED: u64 = 0x5EED_3102;
 /// The libtest ID of the case whose linked start parks its polling thread for good, under which a child process runs its body, so the parked thread ends with that process.
 const IN_REACH: &str = "native::hosted::runtime_tests::a_linked_start_whose_function_s_clear_is_not_shown_returns_contained_and_keeps_its_lock";
 
+/// The test that runs the starts refused behind their environment's probe over a register that reads quiet, each of which leaves a polling thread parked for good, in a child of its own.
+const PROBED_QUIET: &str = "native::hosted::runtime_tests::a_start_refused_behind_its_environment_s_probe_is_contained_though_its_function_reads_quiet";
+
+/// The test that runs the start whose bring-up unwinds with no port known over a register that reads quiet, which leaves a polling thread parked for good, in a child of its own.
+const UNWOUND_QUIET: &str = "native::hosted::runtime_tests::a_bring_up_that_unwinds_with_no_port_known_is_contained_though_its_function_reads_quiet";
+
 /// The libtest IDs of the two cases of a start whose claim of its recorded function is refused, under which a child process runs each body: a start that parks where it is to be refused keeps its polling thread to that process's end.
 const UNBOUND: &str = "native::hosted::runtime_tests::a_start_whose_recorded_interface_stands_on_its_kernel_driver_is_refused_with_no_native_step";
 const UNOPENED: &str = "native::hosted::runtime_tests::a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_step";
@@ -673,6 +679,10 @@ struct Scripted {
     function: Option<u16>,
     /// The acquisition stage that refuses in each start on the public start's path, where a case sets one.
     refuses: Option<bringup::Stage>,
+    /// The refusal the environment's stage gives in each start where it is the stage that refuses, where a case sets one: unset, the scripted stages' own, a failed initialization that does not say whether its probe ran.
+    refusal: Option<EnvError>,
+    /// Whether the scripted environment of each start on the public start's path holds no port at the recorded address: the start is then shown to control no function.
+    unheld: bool,
     /// The driver the scripted host shows the recorded network function bound to in each start, where a case sets one: unset, `vfio-pci`.
     driver: Option<&'static str>,
     /// Whether the scripted network function of each start refuses its open.
@@ -697,6 +707,8 @@ impl Scripted {
             recorded: Arc::default(),
             function: None,
             refuses: None,
+            refusal: None,
+            unheld: false,
             driver: None,
             unopenable: false,
             staged: None,
@@ -766,6 +778,7 @@ impl Scripted {
         let (gate, reached) = (Arc::clone(&self.gate), Arc::clone(&self.reached));
         let recorded = Arc::clone(&self.recorded);
         let function = self.function;
+        let refusal = self.refusal.clone();
         let (driver, unopenable) = (self.driver, self.unopenable);
         let (staged, unwritable) = (self.staged, self.unwritable);
         let (supervisor, made) = (self.supervisor.clone(), self.made.clone());
@@ -778,6 +791,7 @@ impl Scripted {
             let counted = Some(Arc::clone(&script.counted));
             *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
             script.fail.set(fail);
+            script.refusal.replace(refusal);
             script.function.set(function);
             script.driver.set(driver);
             script.unopenable.set(unopenable);
@@ -1272,9 +1286,9 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             ) {
                 continue;
             }
-            // A start refused in its environment's stage holds no port of its function, so it returns only over a function that reads bus mastering off: this row scripts that register.
+            // A start refused in its environment's stage behind its initialization's probe ends contained, as its own case reads: this row refuses the stage ahead of that initialization's call, by its pre-init hook, which returns its refusal with nothing probed.
             let scene = Scripted {
-                function: (stage == bringup::Stage::Environment).then_some(QUIET),
+                refusal: Some(EnvError::PreInit(-libc::ENOMEM)),
                 ..Scripted::new()
             };
             let refused = scene.start(config(), Some(stage), None).err();
@@ -1307,12 +1321,10 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
                 at > 0,
                 "{stage:?}: a mapped arena is released last"
             );
-            // The network function where the start has returned. A start refused at its arena's stage probed nothing and asks nothing of its function. One refused at the registration or at the port's attach stopped no port, and its environment holds its port, so the start clears the function's bus mastering itself, once. One refused in the environment's stage holds no port: it writes nothing and returns over a register that reads bus mastering off, which the row scripts. Behind the attach the release's proven stop of the port cleared it, and the start asks for no second stop.
+            // The network function where the start has returned. A start refused at its arena's stage, or in its environment's stage ahead of the initialization's call, probed nothing and asks nothing of its function. One refused at the registration or at the port's attach stopped no port, and its environment holds its port, so the start clears the function's bus mastering itself, once. Behind the attach the release's proven stop of the port cleared it, and the start asks for no second stop.
             let cleared = match stage {
-                bringup::Stage::Arena => (0, Some(LIVE)),
-                bringup::Stage::Environment
-                | bringup::Stage::Registration
-                | bringup::Stage::PortAttach => (1, Some(QUIET)),
+                bringup::Stage::Arena | bringup::Stage::Environment => (0, Some(LIVE)),
+                bringup::Stage::Registration | bringup::Stage::PortAttach => (1, Some(QUIET)),
                 _ => (0, Some(QUIET)),
             };
             let steps = scene.steps();
@@ -1549,6 +1561,151 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_returns_contained_and_keep
         let steps = scene.steps();
         assert_eq!(steps.clears(), 1, "one attempt at the clear");
         assert!(stopping.held(), "the parked thread keeps the lock");
+    });
+}
+
+/// What the polling thread of a start on the public start's path runs between two turns.
+type Between = Box<dyn FnMut(u64)>;
+
+/// A maker for the polling thread of a start on the public start's path, which sends the notice of that thread's park, where one is told, to the returned receiver.
+fn park_told() -> (
+    impl FnOnce() -> Between + Send + 'static,
+    mpsc::Receiver<String>,
+) {
+    let (told, parked) = mpsc::channel();
+    // The maker runs on the polling thread, where the park's notice is written.
+    let on_polling_thread = move || -> Between {
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let _ = told.send(why.to_owned());
+        })));
+        Box::new(|_| {})
+    };
+    (on_polling_thread, parked)
+}
+
+/// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start whose environment's stage refused behind its native initialization's probe: a command register that reads quiet does not show the claimed function stopped. Each row refuses the environment's stage by one refusal that stands at or behind that call, its timers', its core's and the initialization's own, over a function whose register reads bus mastering off with no request pending from the environment's stage on and that no port of the start holds, since a refused environment comes back with none. The scripted card ignores the bus-master enable and writes until its own reset, which nothing of such a start asks.
+///
+/// Each start returns `Contained`, naming the arena's stage alone, and its polling thread parks with the notice of a function in reach behind one ask of the stages, the lock of its mappings' directory and the mark of the boot. The arena's release ran: the stages were called twice up and once down. No refusal of a stage is told.
+///
+/// The case rejects a start that takes one reading of the claimed function's command register, bus mastering off and no request pending, for its stop, and so tells the environment's refusal, lifts the mark and gives the lock back over a card that still writes; and one that classes a refusal of the timers or of the core, which stand behind an initialization that returned, as ahead of the probe.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_refused_behind_its_environment_s_probe_is_contained_though_its_function_reads_quiet() {
+    run_in_scratch(PROBED_QUIET, Duration::from_secs(120), || {
+        let rows = [
+            ("timers", EnvError::Timers(-libc::ENOMEM)),
+            (
+                "core",
+                EnvError::Core {
+                    expected: 5,
+                    found: 6,
+                },
+            ),
+            ("initialization", EnvError::Init(-libc::ENOMEM)),
+        ];
+        // Each row's start as it ended: its answer, whether the lock of its mappings' directory stays with the process, and the mark of the boot in that directory. The rows are held together to one expectation, so a form that fails shows what it does with each refusal.
+        let mut ended = Vec::new();
+        let mut parks = Vec::new();
+        for (name, refusal) in rows {
+            assert!(refusal.probed(), "{name}: premise: behind the probe");
+            let bound = Bound::new(&format!("probed-quiet-{name}"));
+            let scene = Scripted {
+                refuses: Some(bringup::Stage::Environment),
+                refusal: Some(refusal),
+                function: Some(QUIET),
+                ..Scripted::new()
+            };
+            let (on_polling_thread, parked) = park_told();
+            let started = scene.public_with(bound.config(), on_polling_thread).0;
+            let steps = scene.steps();
+            assert_eq!(
+                (steps.read(), steps.clears(), steps.behind_asking()),
+                ((2, 1), 1, Some(QUIET)),
+                "{name}: premise: the arena's release ran, and the one ask left a register that reads quiet"
+            );
+            assert_eq!(
+                steps.writing_at_ask(),
+                Some(true),
+                "{name}: premise: the card still writes"
+            );
+            ended.push((name, started.err(), bound.held(), boot_mark::mark(&bound)));
+            parks.push((name, parked, bound));
+        }
+        let contained = |name| {
+            let held = bringup_tests::UP[..1].to_vec();
+            let contained = Some(StartError::Contained { held });
+            (name, contained, true, boot_mark::laid())
+        };
+        let expected = Vec::from(["timers", "core", "initialization"].map(contained));
+        assert_eq!(
+            ended, expected,
+            "each start is contained, with its lock and its mark, and tells no stage's refusal"
+        );
+        for (name, parked, _) in &parks {
+            let notice = parked.recv_timeout(PROMPT);
+            assert_eq!(
+                notice,
+                Ok(HELD_IN_REACH.to_owned()),
+                "{name}: the polling thread parks"
+            );
+        }
+    });
+}
+
+/// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start whose bring-up unwound behind a completed stage with no port of its environment known to hold the claimed function: a command register that reads quiet does not show that function stopped. The environment's stage completes over an environment that holds no port at the recorded address and a register that reads bus mastering off with no request pending, and the registration's stage then unwinds.
+///
+/// The start returns `Contained`, naming the arena's and the environment's stages, and no panic; its polling thread parks with the notice of a function in reach behind one ask of the stages, with the lock of its mappings' directory and the mark of the boot.
+///
+/// The case rejects a start that takes one reading of the command register for the stop of a function that no port holds, and so resumes the stage's panic on its starter over a card that still writes.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_bring_up_that_unwinds_with_no_port_known_is_contained_though_its_function_reads_quiet() {
+    run_in_scratch(UNWOUND_QUIET, Duration::from_secs(120), || {
+        let bound = Bound::new("unwound-quiet");
+        let scene = Scripted {
+            staged: Some(bringup_tests::Plant::Unwinds(bringup::Stage::Registration)),
+            unheld: true,
+            function: Some(QUIET),
+            ..Scripted::new()
+        };
+        let (on_polling_thread, parked) = park_told();
+        let start = || scene.public_with(bound.config(), on_polling_thread).0.err();
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let started = started.map_err(|panic| panic.downcast_ref::<String>().cloned());
+        let steps = scene.steps();
+        assert_eq!(
+            (steps.read(), steps.clears(), steps.behind_asking()),
+            ((3, 0), 1, Some(QUIET)),
+            "premise: no release ran, and the one ask left a register that reads quiet"
+        );
+        assert_eq!(
+            steps.writing_at_ask(),
+            Some(true),
+            "premise: the card still writes"
+        );
+        let held = bringup_tests::UP[..2].to_vec();
+        let left = (started, bound.held(), boot_mark::mark(&bound));
+        let contained = (
+            Ok(Some(StartError::Contained { held })),
+            true,
+            boot_mark::laid(),
+        );
+        assert_eq!(
+            left, contained,
+            "the start is contained, with its lock and its mark, and resumes no panic"
+        );
+        let notice = parked.recv_timeout(PROMPT);
+        assert_eq!(
+            notice,
+            Ok(HELD_IN_REACH.to_owned()),
+            "the polling thread parks"
+        );
     });
 }
 
@@ -5431,6 +5588,7 @@ impl Scripted {
         let reached = Arc::clone(&self.reached);
         let recorded = Arc::clone(&self.recorded);
         let (function, refuses) = (self.function, self.refuses);
+        let (refusal, unheld) = (self.refusal.clone(), self.unheld);
         let (staged, unwritable) = (self.staged, self.unwritable);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
@@ -5442,6 +5600,8 @@ impl Scripted {
             let counted = Some(Arc::clone(&script.counted));
             *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
             script.fail.set(refuses);
+            script.refusal.replace(refusal);
+            script.unheld.set(unheld);
             script.plant.set(staged);
             script.unwritable.set(unwritable);
             script.function.set(function);

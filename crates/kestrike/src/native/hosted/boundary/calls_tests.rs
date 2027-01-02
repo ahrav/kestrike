@@ -31,7 +31,7 @@ use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseS
 use crate::native::bringup_tests::{
     Plant, Script, UP, hosted_start, hosted_start_under, process_latch, run_in_scratch,
 };
-use crate::native::env::Reservation;
+use crate::native::env::{EnvError, Reservation};
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -1351,6 +1351,12 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
                 let sized = (dataplane.receive, dataplane.reserve);
                 let scripted = move |script: &Script| -> Box<dyn FnMut(u64)> {
                     script.fail.set(Some(stage));
+                    // The environment's stage, where it is the one that refuses, refuses as an initialization whose kept log shows no probe of the function.
+                    let unprobed = EnvError::Unprobed {
+                        code: -libc::ENOMEM,
+                        words: KEPT.trim_end().to_owned(),
+                    };
+                    script.refusal.replace(Some(unprobed));
                     script.function.set(function);
                     script.probe.set(Some(KEPT));
                     script.sized.set(Some(sized));
@@ -1363,7 +1369,7 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
         };
         // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
         let reader = error.drained_behind(UNREAD);
-        // The function of the start refused at its environment reads its memory space on and bus mastering off, so that start returns: one that the start is not shown to control, and that reads bus mastering on, parks the start's polling thread, and the call returns `PANICKED`.
+        // The start refused at its environment is refused as an initialization whose kept log shows no probe of its function, so it returns its stage's number with nothing asked of the function: one refused behind a probe is shown to control no function and parks its polling thread, whatever the function's register reads, and the call returns no stage's number.
         let at_the_environment = refused(bringup::Stage::Environment, Some(0x0402));
         let drained = reader.join().expect("the reader ends");
         let behind_it = refused(bringup::Stage::PortStart, None);
