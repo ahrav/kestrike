@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 139 |
+| Revision | 140 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -310,7 +310,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
   the label does not tell the cause, and recovery keeps no typed refusal: the hold carries its target and the
   report the label alone. That sentence stands for the labels `driver` and `ready`; `geometry-mismatch` tells
-  its cause. A controller that cannot state single reach, with a fatal controller status or a
+  its cause. That label is the attach's own: an install on a withheld attachment that refuses for the
+  recorded size reads `ready`, and the owner's line beside it names `SpdkAttachError::Geometry`, as the line
+  of an earlier build's attach does, so that line does not say which build wrote it. A controller that cannot state single reach, with a fatal controller status or a
   failed ready wait, reports the same `driver` or `ready` beside a right mapping, and so does a driver that
   states another reach than the record's. Escalate to `{escalation_owner}` with the entry, the record and the
   device evidence the host holds. For a volume of attached reach (`Reach::Attached`), read the volume's EC2
@@ -418,8 +420,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   as an earlier build printed for host IDs that did not read and for a record of another instance or boot,
   a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
   held device address or lock, and a line that names `SpdkAttachError::Geometry`, which the record's own
-  fields alone can raise, with no read of the namespace: an earlier build printed it beside `ready`, and this
-  build reports that refusal as `geometry-mismatch` with the line
+  fields alone can raise, with no read of the namespace. Two roads print that line beside `ready`: the attach
+  of an earlier build, and this build's install on a withheld attachment (`Pending::install_restart`), which
+  refuses where the size changed behind its attach and keeps its attach error as the cause. The line does
+  not say which of the two wrote it, and no report does, since a report's `build.digest` is its agent's: the
+  owner's operator, who holds the lines, names the owner's executable. This build's attach reports its own
+  refusal for the recorded size as `geometry-mismatch` with the line
   `restart::Check::Driver driver=GeometryMismatch`, which the passage above routes. Beside a refusal that does name a cause of the device,
   read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
   provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
