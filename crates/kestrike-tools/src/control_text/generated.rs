@@ -626,7 +626,12 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
 /// which the reader does not restate. The two packages are compared as directories, as the
 /// system resolves them ([`same_directory`]), and the refusal names the path as written:
 /// a path of another package's root that climbs to the tools package is refused, and a
-/// path of the tools package's own root that climbs out and back is read.
+/// path of the tools package's own root that climbs out and back is read. `InvalidData`
+/// with `path` as well for a list whose call names `::core`, as the call of
+/// `tests/tools.rs` does: the crate's root alone can give that name to another crate, and
+/// the file's own text answers for it where the file is the root. Below another root, of
+/// its own package too, the file is a module, and the root that compiles it can write
+/// `extern crate self as core;` beside a macro named `include`.
 pub(super) fn spliced_for(text: String, path: &Path, package: &Path) -> Result<String, PathError> {
     spliced_with(text, path, Some(package), nested)
 }
@@ -721,6 +726,19 @@ fn spliced_with(
             None => {
                 if let Some(refusal) = foreign()? {
                     return Err(refusal);
+                }
+                // The crate's root alone can give `core` to another crate, and a file that
+                // a walk reads as a module is no root: its own text says nothing of the
+                // root that compiles it.
+                if compiled.is_some() && generated.call.starts_with("::core") {
+                    let reason = format!(
+                        "the file includes the module list of {} by a call of `::core`, \
+                         which its own text holds to the standard library's where the file \
+                         is its target's root, and the lookup reads it as a module of \
+                         another root, which can give the name `core` to another crate",
+                        generated.directory
+                    );
+                    return Err(refused(path, reason));
                 }
                 generated.standard(&text, &masked, &calls, &groups, path)?;
                 generated.supplied(package, path)?;
