@@ -64,9 +64,9 @@
 //! - the open fills that are not ready (`vol.queue`), the applied feed position (`vol.replayed`) and the
 //!   reservations the recovered tenure holds (`vol.reused`);
 //! - the record header on each unit's extent (`per.media`), which the record format's own check takes for a header of an
-//!   object's sole extent, at index and payload offset zero, and no whole header of any kind on an empty unit, each byte
-//!   of whose extent is the one that the medium was made with, a unit that no reservation has named standing for an
-//!   empty one;
+//!   object's sole extent, at index and payload offset zero, and no whole header of any kind on an empty unit, whose
+//!   extent the format's scan refuses and each byte of which is the one that the medium was made with, a unit that no
+//!   reservation has named standing for an empty one;
 //! - the entries of the last written checkpoint, read from its slot on the medium, and ahead of the first one that none
 //!   is named (`per.roots`);
 //! - the write commands of the dead tenure that the device holds (`old.q`), each with such a header and with a range
@@ -569,9 +569,10 @@ impl World {
 
     /// The unit whose extent is `range` of the medium, from its first byte to its last.
     fn unit_at(&self, range: DeviceRange) -> Option<u8> {
-        let range = range.start() as usize..range.end() as usize;
+        let range = Some((range.start(), range.end()));
         let mut named = self.units.keys().copied();
-        named.find(|unit| self.bytes(*unit).as_ref() == Some(&range))
+        let ends = |held: Range<usize>| (held.start as u64, held.end as u64);
+        named.find(|unit| self.bytes(*unit).map(ends) == range)
     }
 
     fn record(&self, of: &RecordIdentity) -> Option<Record> {
@@ -628,12 +629,15 @@ impl World {
         self.headed(format, reader, unit, &medium[self.bytes(unit)?])
     }
 
-    /// Whether each byte of `unit`'s extent is the zero that [`replay`] makes the medium with, as it is where no
-    /// reservation has named the unit.
-    fn untouched(&self, unit: u8) -> bool {
+    /// Whether the format's scan refuses `unit`'s extent and each byte of it is the zero that [`replay`] makes the
+    /// medium with; `true` as well where no reservation has named the unit.
+    fn untouched(&self, format: &ValidRecordConfig, unit: u8) -> bool {
         let medium = self.medium.borrow();
-        let bytes = self.bytes(unit).map_or(&[][..], |bytes| &medium[bytes]);
-        bytes.iter().all(|byte| *byte == 0)
+        self.bytes(unit).is_none_or(|bytes| {
+            let bytes = &medium[bytes];
+            let refused = claim_header(Crc32c::detect(), format, bytes).is_err();
+            refused && bytes.iter().all(|byte| *byte == 0)
+        })
     }
 
     /// Seals the header on `unit`'s extent again, every checksum of it true: where the driver overlooks the version,
@@ -1221,7 +1225,7 @@ fn agree(
     }
     for (unit, held) in (1..).zip(state.per.media) {
         let stands = match held {
-            Record { l: 0, g: 0 } => world.untouched(unit),
+            Record { l: 0, g: 0 } => world.untouched(format, unit),
             held => world.header(format, reader, unit) == Some(held),
         };
         if !stands {
