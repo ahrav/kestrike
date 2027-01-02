@@ -2145,7 +2145,7 @@ sweeps no staging entry
 and makes no file, a `bind.lock` among them. A directory that holds an entry
 at `<state-dir>/mappings.removing` is no such directory: a release there
 takes the lock, and where the entry reads as the directory's record it
-restores that record's devices and removes it. Every other release takes the state
+releases that record as one that stands at `<state-dir>/mappings`. Every other release takes the state
 directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
 and the lookups of that name and of `<state-dir>/mappings.removing` under the

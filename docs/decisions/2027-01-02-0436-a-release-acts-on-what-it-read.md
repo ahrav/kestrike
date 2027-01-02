@@ -112,8 +112,8 @@ leads there, and refuses as its lock would otherwise. The return type of `admit_
 crate has to follow. An empty spelling of the state path, which the library's
 release takes and the tool's `--state-dir` refuses, names the working
 directory on a release's road, as at the owner lock, and a release under it
-always takes the lock: the look that answers with no lock is made for no
-empty spelling. A bind still opens its
+answers from no look ahead of the lock: it takes the lock, or refuses as the
+lock would where the working directory does not open. A bind still opens its
 state directory by the path behind its own check.
 
 **The function.** A release through the shipped kernel (`SysfsKernel`) writes
@@ -136,7 +136,8 @@ directory of each recorded function from ahead of its checks to its last
 write": that a function which takes the address between a comparison and the
 write behind it takes that write "of the override as of the `bind` and
 `unbind` files". Through the shipped kernel the override's write no longer
-goes by the address. The `unbind` and `bind` files of a driver take an
+goes by the address. The decision of 2026-12-31 on a release with an identity states the same of
+the restore's writes, and it is narrowed the same way. The `unbind` and `bind` files of a driver take an
 address and nothing else, so a function that takes the address between a
 comparison and one of those two writes takes it, and the rule to attach and
 detach nothing until the release has returned stands.
