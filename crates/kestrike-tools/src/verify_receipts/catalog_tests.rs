@@ -6138,3 +6138,36 @@ fn a_cited_test_that_its_source_ignores_is_refused_unless_its_lane_selects_ignor
     assert_eq!(cited(&["declared"]), [declared]);
     assert_eq!(by_lane(IGNORING, "declared"), Ok(Vec::new()));
 }
+
+/// A lookup of a job with no runner asks no runner. Beside a runner whose listing cannot
+/// be read, a fresh judge, which has listed nothing, answers a lookup of each such job
+/// with no outcome and no fault, and the `tlc` job's from its own cases: the listing's
+/// crash is the `quint` job's alone.
+#[test]
+fn a_lookup_of_a_job_with_no_runner_reads_no_runner_s_input() {
+    let top = Scratch::new("catalog-quint-unlisted");
+    let quint = listing(&top, "no listing");
+    let inventory = json::parse(INVENTORY).unwrap();
+    let declaration = QuintDeclaration::new(&top.0);
+    let test = Text::from("m::t");
+    let unrun = [
+        "workspace",
+        "miri",
+        "sweep",
+        "loom",
+        "asan",
+        "qemu",
+        "kani",
+        "nightly",
+        "",
+    ];
+    for job in unrun {
+        let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
+        assert_eq!(judge.runner_text(&test, job), Ok(None), "{job}");
+    }
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
+    assert_eq!(judge.runner_text(&test, "tlc"), Ok(Some(Text::default())));
+    let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
+    let fault = judge.runner_text(&test, "quint").unwrap_err();
+    assert_eq!(fault.class(), "Crash", "{fault}");
+}
