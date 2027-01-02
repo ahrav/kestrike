@@ -77,7 +77,13 @@ fn the_usage_names_the_options_the_reader_admits_and_no_other() {
         .take_while(|line| !line.starts_with("campaign "))
         .filter(|line| !line.starts_with('#'))
         .collect();
-    assert_eq!(builds.len(), 2, "{builds:?}");
+    assert_eq!(
+        builds,
+        [
+            "bash scripts/tool.sh hardware-lane --help",
+            "cargo test --locked -p kestrike --lib --no-run",
+        ]
+    );
     let mut usage = text();
     for build in builds {
         let whole = format!("`{build}`");
@@ -194,11 +200,15 @@ fn the_readme_table_gives_each_class_of_the_list_its_exit() {
 const STOPPED: &str = "held: process group N stopped until an operator contains it";
 
 /// What each text says behind [`STOPPED`], in this order: the prohibition, directly behind it, that
-/// the line's absence clears nothing, the stop of the host, and last the clearing.
-const BEHIND: [&str; 4] = [
+/// the line's absence clears nothing, the stop of the host that no guest's shutdown comes ahead of,
+/// what holds where nobody can make one, and last the clearing.
+const BEHIND: [&str; 7] = [
     "`, end no process of group N",
     "The absence of that line clears nothing",
-    "take the host out of use and stop it by a forced stop of the instance",
+    "take the host out of use",
+    "stop the instance from outside, and skip the guest's shutdown: on EC2 the member `SkipOsShutdown`",
+    "`Force` alone asks the guest to shut down first",
+    "Where you can make no such stop, leave the host out of use and the group as it is",
     "Clear the custody directory",
 ];
 

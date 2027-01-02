@@ -2715,9 +2715,10 @@ for the profile's roles. With it, `run` starts
 | `--fleet` | file | none | refused: the hardware lane holds no fleet command |
 
 A sweep's lane refuses a `--wall` below what its longest role may take,
-the deadlines, graces and closes of that role's cases and its waits for
-the roles it starts after. It names that number in the refusal,
-`the provisioned roles need up to N s`, which a `rejected` run keeps in
+among it the deadlines, graces and closes of that role's cases, its
+waits for the roles it starts after and its waits for locks. Take the
+number from the refusal and make no sum of your own: it reads
+`the provisioned roles need up to N s`, and a `rejected` run keeps it in
 its `stdout`. A run whose `--wall` passes ahead of that refusal is held
 and names none. The number stands behind the build and counts none of
 it: the build of the tools and of the library's tests runs inside the
@@ -2760,17 +2761,22 @@ the host first:
 1. Read `stdout` and `stderr` under the held run's directory, each marker
    in the custody directory and, for an episode, the `.case.log` under the
    run's `artifacts/` and the receipt that `stderr` names.
-2. Where they read `held: process group N stopped until an operator
-   contains it`, end no process of group N, and none of a group that
-   another `custody` line names. The lane stopped that group and sent it no
-   SIGKILL: the end of a process frees its memory, and a device of its case
-   may still write into it. The absence of that line clears nothing. Where
-   what you read leaves the state of a device unknown, end no process of a
-   case, clear nothing and dispose of nothing. This repository names no way
-   to show such a device stopped, so take the host out of use and stop it
-   by a forced stop of the instance, which sends its processes nothing. An
-   ordinary stop or a reboot ends every process first, those of group N
-   too, while the device may still write into the memory they free.
+2. Where they read
+   `held: process group N stopped until an operator contains it`, end no
+   process of group N, and none of a group that another `custody` line
+   names. The lane stopped that group and sent it no SIGKILL: the end of
+   a process frees its memory, and a device of its case may still write
+   into it. The absence of that line clears nothing. Where what you read
+   leaves the state of a device unknown, end no process of a case, clear
+   nothing and dispose of nothing. This repository names no way to show
+   such a device stopped, so take the host out of use. Copy what you
+   have read to storage off the host, since a stop can lose it. Then
+   stop the instance from outside, and skip the guest's shutdown: on EC2
+   the member `SkipOsShutdown` of `StopInstances`. `Force` alone asks
+   the guest to shut down first, as an ordinary stop does. A shutdown or
+   a reboot can end processes first, those of group N too, while the
+   device may still write into the memory they free. Where you can make
+   no such stop, leave the host out of use and the group as it is.
    The custody directory and the state directory have to outlive the stop.
    The marker of an episode's fault holds across boots only on storage that
    survives one, so where it is gone behind a new boot, that is no release.
