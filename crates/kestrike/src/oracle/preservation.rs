@@ -42,8 +42,8 @@
 //! ahead of the row: with no exclusion beside it, an entry is a member where the
 //! retained set holds it in each order in which none of those of them that can take
 //! hold below the first tenure activated behind that row alone newly covers it, or
-//! lands ahead of it over its version. Such an
-//! invalidation may have landed for another version of the key. Where the key's
+//! lands ahead of it over its version, or in each of those in which one publication landed
+//! it. Such an invalidation may have landed for another version of the key. Where the key's
 //! other rows admit no such order, they contradict the binding, and the entry is the
 //! member that the fact makes it. It is an unknown exclusion where the search of those
 //! orders stops, or where only a clock sample that two tenures could hold bars the last
@@ -362,7 +362,8 @@ enum Bound {
 /// Whether the binding of captured `entry` recorded at `read` makes it a
 /// member at `activation`: the retained set holds the entry in each order in
 /// which none of the invalidations that the binding settles newly covers it or
-/// lands ahead of it over its version. It
+/// lands ahead of it over its version. So it does where each of those orders holds it in
+/// which one publication landed it, since the cut may have captured that one. It
 /// settles those invoked ahead of it that can take hold only below the tenure
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the

@@ -1295,6 +1295,9 @@ struct Tally {
     /// Of the orders that break no rule but by a loss, those with the least [`State::hollow`]:
     /// that number, and the members in every one of them and in some.
     members: Option<(u8, Vec<usize>, Vec<usize>)>,
+    /// The members in every one of those in which an attempt landed a label without the
+    /// witness, for each such landing.
+    under: Vec<(Label, usize, Vec<usize>)>,
     /// The landings of the orders that break no rule.
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
@@ -1309,12 +1312,20 @@ impl Tally {
         if self.members.as_ref().is_none_or(|of| order.hollow < of.0) {
             let members = order.members.clone();
             self.members = Some((order.hollow, members, Vec::new()));
+            self.under.clear();
         }
         let counts = |of: &&mut (u8, _, _)| of.0 == order.hollow;
         if let Some((_, always, ever)) = self.members.as_mut().filter(counts) {
             always.retain(|member| order.members.contains(member));
             ever.extend(&order.members);
             ever.extend(&order.unsure);
+            for landing in order.landings.iter().filter(|landing| !landing.witness) {
+                let of = (landing.label, landing.attempt);
+                match self.under.iter_mut().find(|under| (under.0, under.1) == of) {
+                    Some(under) => under.2.retain(|member| order.members.contains(member)),
+                    None => self.under.push((of.0, of.1, order.members.clone())),
+                }
+            }
         }
     }
 
@@ -1385,7 +1396,9 @@ pub(super) struct Membership {
 /// invalidations of `spared` newly covers the entry of its label or lands ahead of it over its
 /// version. Each of those may still have landed for another version. `None` where no order is
 /// left, and with `spared` also where each one left has a capture of that label ahead of every
-/// landing of it: a binding speaks of an entry that landed. With no `spared`, what is a member
+/// landing of it: a binding speaks of an entry that landed. An entry of that label which each
+/// order keeps where one attempt landed it is a member in each: the cut may hold that landing.
+/// With no `spared`, what is a member
 /// in some order of another reading that bears the key out ([`Doubt`]) is one in some.
 pub(super) fn memberships(
     rows: &[Row],
@@ -1394,6 +1407,7 @@ pub(super) fn memberships(
 ) -> Option<Vec<Membership>> {
     let mut judge = Judge::of(rows, key);
     let binds = spared.is_some();
+    let bound = spared.as_ref().map(|of| of.0);
     judge.spared = spared;
     let mut told = |doubt| {
         judge.doubt = doubt;
@@ -1402,7 +1416,12 @@ pub(super) fn memberships(
         let members = tally
             .members
             .filter(|(hollow, ..)| !(binds && *hollow == 2));
-        members.map(|(_, always, ever)| (bears_out, always, ever))
+        let under = tally.under.into_iter().filter(|of| Some(of.0) == bound);
+        let under: Vec<usize> = under.flat_map(|of| of.2).collect();
+        members.map(|(_, mut always, ever)| {
+            always.extend(under);
+            (bears_out, always, ever)
+        })
     };
     let (_, always, mut ever) = told(None)?;
     for doubt in DOUBTS.into_iter().filter(|_| !binds) {

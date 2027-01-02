@@ -248,6 +248,15 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // B superseded A behind its capture, and the second attempt of A lands nowhere, since a
         // label lands once. So the binding has nothing to hold.
         ("A2? 0<A B1<5 A2? x1-2? bA T<0 m", members(0)),
+        // An acknowledged cover took out the first attempt of A. The cut can hold the second
+        // one, and by the binding each order in which that one landed keeps it. So it is a
+        // member, as it is a loss with no invalidation left open. A capture ahead of the
+        // second attempt holds the first one alone. With one on either side of it the first
+        // landed, and nobody can tell whether the second did.
+        ("A1? x1 A2? 0<A x2? bA T<0 m", unserved(4)),
+        ("A1? x1 A2? 0<A x2? T<0 m", unknown(4)),
+        ("A1? x1 0<A A2? x2? bA T<0 m", members(0)),
+        ("A1? x1 0<A A2? 0<A x2? bA T<0 m", unknown(5)),
     ] {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);

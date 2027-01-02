@@ -205,6 +205,9 @@ struct Word {
     /// in some. An entry that only effects of unknown outcome took out counts as one in some:
     /// the account gives no word on it.
     members: Option<(u8, Vec<u128>, Vec<u128>)>,
+    /// Of those orders, for each publication without the witness that landed the spared
+    /// entry, the members in every one that it landed in.
+    under: Vec<(u8, Vec<u128>)>,
     /// The publications whose entry an order loses that breaks no other rule. A capture
     /// that stands ahead of every landing holds no publication's entry.
     lost: Vec<(u8, Fault)>,
@@ -219,10 +222,11 @@ impl Word {
     /// Counts the members of `order`. A capture shows that its label landed, so an order
     /// in which one holds nothing counts only where no order has less against it: 0 where
     /// each capture holds an entry, 1 where one that is not `asked` holds none, and 2 where
-    /// one that is `asked` does.
-    fn keep(&mut self, order: &Order, asked: u128) {
+    /// one that is `asked` does. `landing` is the publication that landed the spared entry.
+    fn keep(&mut self, order: &Order, asked: u128, landing: Option<u8>) {
         let hollow = u8::from(order.hollow != 0) + u8::from(order.hollow & asked != 0);
         if self.members.as_ref().is_none_or(|of| hollow < of.0) {
+            self.under.clear();
             self.members = Some((hollow, order.members.clone(), order.members.clone()));
         }
         let unsure = |index: usize| order.unsure.get(index).copied().unwrap_or(0);
@@ -232,6 +236,14 @@ impl Word {
         for (index, held) in order.members.iter().enumerate() {
             always[index] &= held;
             ever[index] |= held | unsure(index);
+        }
+        let Some(landing) = landing else { return };
+        match self.under.iter_mut().find(|of| of.0 == landing) {
+            Some((_, under)) => {
+                let both = under.iter_mut().zip(&order.members);
+                both.for_each(|(under, held)| *under &= held);
+            }
+            None => self.under.push((landing, order.members.clone())),
         }
     }
 }
@@ -972,7 +984,10 @@ impl<'r, 'l> Orders<'r, 'l> {
                 };
             }
             if !order.other {
-                word.keep(&order, asked);
+                let spared = self.spared.and_then(|of| {
+                    order.landed[of.label].filter(|_| !self.witnessed(&order, of.label))
+                });
+                word.keep(&order, asked, spared);
             }
             let Some(first) = order.first else {
                 let landed = order.landed.iter().flatten();
@@ -1111,7 +1126,9 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The claims of the key over the orders in which no effect of unknown outcome that
     /// `settled` picks newly covers the entry of `label` or lands ahead of it over its
-    /// version, and a failure where the rows admit no such order with a landing ahead of each
+    /// version. An entry that each order keeps in which one publication without the witness
+    /// landed it counts as one that each order keeps, since the cut can have captured that
+    /// one. It is a failure where the rows admit no such order with a landing ahead of each
     /// capture of that label.
     pub(super) fn sparing(
         &mut self,
@@ -1123,7 +1140,11 @@ impl<'r, 'l> Orders<'r, 'l> {
         let members = word.members.filter(|(hollow, ..)| *hollow < 2);
         Ok(members.map_or_else(
             || Err(self.no_order()),
-            |(_, always, ever)| {
+            |(_, mut always, ever)| {
+                for (_, under) in &word.under {
+                    let all = always.iter_mut().zip(under);
+                    all.for_each(|(all, under)| *all |= under);
+                }
                 Ok(Kept {
                     members: 0,
                     claims: self.members(&always, &ever),
