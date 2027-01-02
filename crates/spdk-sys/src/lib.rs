@@ -514,7 +514,14 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// build's record, and the constant states that build's patch set there
 /// unless a clause above withholds it, as the record's rows of the
 /// replaced archives do. The build
-/// compared the digest with nothing.
+/// compared the digest with nothing. Where the final link plan holds one
+/// library name as an archive and as a system library, the build ends and
+/// hands on nothing. The clause on a library that the metadata names both by
+/// its archive's path and bare holds for a DPDK library of libdpdk's
+/// whole-archive scope too, and this build does not keep it there: the plan
+/// holds that library once, as the scope's archive, no step reads its second
+/// name, and the constant states the digest where it must be `None`. That is
+/// a fault of the build and no exception to the clause.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
     if stated.is_empty() {
