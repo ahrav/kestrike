@@ -6,7 +6,7 @@ line now names every word the program enters: the cell's twelve
 subcommands and, behind them, `siblings` and `siblings-acts`, the two
 readers of saved files that the program enters ahead of the cell. The
 line read the cell's own table alone, so a reader with no device found
-no word for the two that need none.
+no word for the two readers of one saved file.
 
 `measure` of `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`
 puts the two words behind the cell's list (`line`), and `entered` beside
@@ -26,8 +26,8 @@ Two places stay as they were, each for a reason:
 - `crates/kestrike/src/bin/kestrike-measure.rs` keeps its text, so its
   digest stays the one that the workload files under
   `verification/measurement/targets/` state for it. The sentence on the
-  program's words, and on the two that need no device, stands in the
-  doc comment of `measure`, the function that file calls.
+  program's words, and on the two readers of one saved file, stands in
+  the doc comment of `measure`, the function that file calls.
 
 Reason: the front page sends a reader to this line for the program's
 words, and a word that the program enters and the line leaves out is
