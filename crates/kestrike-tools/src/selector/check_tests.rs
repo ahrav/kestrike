@@ -484,8 +484,9 @@ fn check_writes_a_gap_behind_a_problem_and_exits_2() {
 /// its own and holds the checkout's inventory passes: exit 0 and no problem. With the member taken
 /// from the row `fleet-replay`, `check` exits 2 and writes the one problem that the row names two
 /// tests and no `printed`. With a pattern added that gives the sentence of the row's second test to
-/// its first test as well, `check` exits 2 and writes the one problem that two tests print that
-/// sample line.
+/// its first test as well, `check` exits 2 and writes the problem that two tests print that sample
+/// line, and behind it that the lane's sample run leaves the row uncredited: the judge refuses a line
+/// that the row's witness takes and that more than one test of `printed` prints.
 #[test]
 fn check_refuses_a_row_of_several_tests_whose_lines_lack_one_printer() {
     const INVENTORY: &str = "scripts/test-inventory.json";
@@ -541,7 +542,9 @@ fn check_refuses_a_row_of_several_tests_whose_lines_lack_one_printer() {
         (
             2,
             vec![
-                "select-tests: the sample line 'fleet: 11 pinned digests reported alike by two fresh processes' of the qualified row fleet-replay is printed by 2 of the tests in its `printed`, and one test prints a line".to_owned()
+                "select-tests: the sample line 'fleet: 11 pinned digests reported alike by two fresh processes' of the qualified row fleet-replay is printed by 2 of the tests in its `printed`, and one test prints a line".to_owned(),
+                format!("select-tests: the sample run of the qualified lane campaigns is not credited: blocked rows: fleet-replay: {REPORT} prints 1 lines that the row's bound, witnesses or member take and more than one test of `printed` prints"),
+                "select-tests: the sample run of the qualified lane campaigns leaves its row fleet-replay uncredited".to_owned(),
             ]
         )
     );

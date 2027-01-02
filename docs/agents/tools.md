@@ -3812,11 +3812,13 @@ controls from `verification/obligations.json`.
   row's tests, so a row of more than one test names in its member `printed`, an object from a test of
   the row to the list of the patterns of the lines that test prints, which test prints which line. The
   judge refuses a run in which a test of the row prints a line that a pattern of another matches and
-  none of its own does, with the reason `<test> prints N lines that <other> prints`. `check` refuses a
+  none of its own does, with the reason `<test> prints N lines that <other> prints`, and a run in
+  which a line that the row's `bound`, a witness or its member expression takes is printed, by the
+  patterns of `printed`, by no test or by more than one. `check` refuses a
   row of more than one test without the member, the `fleet-scenarios` row aside, whose judge reads each
-  test's own lines; a test in `printed` that is none of the row's; and a line that `samples.json` stores
-  for the row and that the patterns of no test or of more than one match, where a search that passes
-  the matcher's bound of steps counts as no match. The sample run of a selection that names the test
+  test's own lines; a test in `printed` that is none of the row's; a line that `samples.json` stores
+  for the row and that the patterns of no test or of more than one match; and such a line whose search
+  under a pattern of `printed` passes the matcher's bound of steps. The sample run of a selection that names the test
   that prints each line stands the line in the output of that test; a line whose printer the selection
   leaves out stands ahead of the first outcome.
 - `inventory [--catalog FILE]`, `registry [--today DAY]`, `summaries [--output FILE]` (standard input

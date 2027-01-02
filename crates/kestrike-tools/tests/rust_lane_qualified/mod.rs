@@ -45,6 +45,13 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
             &Value::Integer(selection.len().into()),
             "{job}: {credit:?}"
         );
+        // The fixture states the count of the lane's cases by itself, so a case taken from a row of
+        // the inventory leaves the count short.
+        assert_eq!(
+            member(&credit, "executions"),
+            fixture.selected(),
+            "{job}: {credit:?}"
+        );
         // The credit lists the lane's records in the catalog's order, so both lists are compared
         // in the order of their ids' bytes.
         let in_byte_order = |mut ids: Vec<String>| {
@@ -97,6 +104,15 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
         let mut sorted = selection.clone();
         sorted.sort_unstable();
         assert_eq!(words(member(&receipt, "executed")), sorted, "{job}");
+        // A case that prints no line stands in no span of the fixture's lines: the fixture names it,
+        // and the selection and the executed IDs hold it by that name.
+        for silent in fixture.silent() {
+            assert!(selection.contains(&silent), "{job}: {silent} is selected");
+            assert!(
+                words(member(&receipt, "executed")).contains(&silent),
+                "{job}: {silent} is executed"
+            );
+        }
         let selected = member(&receipt, "selection");
         assert_eq!(string(member(selected, "cfg")), "qualified", "{job}");
         assert_eq!(string(member(selected, "module")), job);

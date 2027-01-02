@@ -24,9 +24,10 @@
 //! worker writes it in and compares it by: from its first code point to its last, with no blank
 //! at either end, its label and its root in decimal digits with no leading zero, and each process's
 //! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
-//! the line it is given, but for the digest rule on a digest row whose own text the lane's run gives
-//! beside its line ([`judge_run`]): [`digest_reasons`] states how it tells that row and when it
-//! compares it. The digests line credits nothing without those rows.
+//! the line it is given, but for a digest row that comes with the untrimmed text of it beside its
+//! line ([`judge_run`]): the digest rule and the rule on a line in another test's place both tell
+//! such a row by that text once it is stripped, and [`digest_reasons`] states when it holds the row
+//! to its form on that text as it stands. The digests line credits nothing without those rows.
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
 //! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
@@ -371,13 +372,47 @@ pub(super) fn judge_run(
     }
     let own = rows_of(printed, rows, DIGEST_CASE);
     digest_reasons(row, rows_of(printed, rows, SWEEP), own, &mut reasons)?;
-    misplaced_reasons(printed, &mut reasons);
+    misplaced_reasons(printed, rows, &mut reasons);
     Ok(reasons)
 }
 
-/// A line of a test with the run's untrimmed text of it, where the line is a digest row of a lane's
+/// A line of a test with the reader's untrimmed text of it, where the line is a digest row of a lane's
 /// run.
 type Read<'a> = (&'a Text, Option<&'a Text>);
+
+/// `opens` gives the text whose first code points say what a line is: the line, or for a digest row
+/// that comes with its untrimmed text that text once it is stripped. The rule on a row's form and
+/// the rule on a line in another test's place both decide by it.
+///
+/// # Panics
+///
+/// `opens` panics for an untrimmed row that holds a lone surrogate. Its callers pass the rows of a
+/// run whose every line holds scalar values.
+fn opens<'a>((line, untrimmed): Read<'a>) -> &'a str {
+    match untrimmed {
+        None => scalar(line),
+        Some(row) => strip_str(row.to_str().expect("a row of a run holds scalar values")),
+    }
+}
+
+/// `rows_where` gives each line of the tests of `printed` that `of` holds for, in the order of
+/// `printed`, with its untrimmed text where `rows` holds one at the line's place.
+fn rows_where<'a>(
+    printed: &'a [Printed<'a>],
+    rows: &'a [&'a [Untrimmed]],
+    of: impl Fn(&Text) -> bool + Clone + 'a,
+) -> impl Iterator<Item = Read<'a>> + Clone {
+    let tests = printed.iter().enumerate();
+    tests
+        .filter(move |(_, (test, _))| of(test))
+        .flat_map(move |(entry, (_, lines))| {
+            let rows = rows.get(entry).copied().unwrap_or_default();
+            lines.iter().enumerate().map(move |(place, line)| {
+                let found = rows.binary_search_by_key(&place, |(at, _)| *at).ok();
+                (line, found.map(|at| &rows[at].1))
+            })
+        })
+}
 
 /// `rows_of` gives each line that the test `case` printed, in the order of `printed`, with its
 /// untrimmed text where `rows` holds one at the line's place.
@@ -386,16 +421,7 @@ fn rows_of<'a>(
     rows: &'a [&'a [Untrimmed]],
     case: &'static str,
 ) -> impl Iterator<Item = Read<'a>> + Clone {
-    let tests = printed.iter().enumerate();
-    tests
-        .filter(move |(_, (test, _))| **test == case)
-        .flat_map(move |(entry, (_, lines))| {
-            let rows = rows.get(entry).copied().unwrap_or_default();
-            lines.iter().enumerate().map(move |(place, line)| {
-                let found = rows.binary_search_by_key(&place, |(at, _)| *at).ok();
-                (line, found.map(|at| &rows[at].1))
-            })
-        })
+    rows_where(printed, rows, move |test| *test == case)
 }
 
 /// `lines_of` gives the lines that the test `case` printed, in the order of `printed`.
@@ -414,10 +440,11 @@ fn scalar(line: &Text) -> &str {
     line.to_str().expect("each line passed the surrogate check")
 }
 
-/// `printer` names the test of the row that prints `line`, a line the judge reads: [`DIGEST_CASE`]
-/// for a digest row with no label, and [`SWEEP`] for every other line.
-pub(super) fn printer(line: &Text) -> &'static str {
-    if line.as_bytes().starts_with(FLEET_DIGEST_ROW.as_bytes()) {
+/// `printer` names the test of the row that prints a line the judge reads, by `opens`, the bytes
+/// of the text that says what the line is: [`DIGEST_CASE`] for a digest row with no label, and
+/// [`SWEEP`] for every other line.
+pub(super) fn printer(opens: &[u8]) -> &'static str {
+    if opens.starts_with(FLEET_DIGEST_ROW.as_bytes()) {
         DIGEST_CASE
     } else {
         SWEEP
@@ -440,8 +467,11 @@ fn read_by_the_judge(line: &str) -> bool {
 /// `misplaced_reasons` adds, for each test of `printed` in its order and for each of [`SWEEP`] and
 /// [`DIGEST_CASE`] other than that test, the reason that the test prints lines the other prints: the
 /// count of the test's lines that the judge reads and that [`printer`] gives to the other. Such a line
-/// counts in no other rule of the judge.
-fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
+/// counts in no other rule of the judge. The rule tells what a line is by [`opens`], the text by
+/// which [`digest_reasons`] tells a digest row, so a digest row that the run holds with a blank ahead
+/// of it, on a line of its own or behind the `... ` of a start line, is a row of the test that
+/// prints rows of its start for both rules.
+fn misplaced_reasons(printed: &[Printed<'_>], rows: &[&[Untrimmed]], reasons: &mut Vec<Text>) {
     let mut tests: Vec<&Text> = Vec::new();
     for (test, _) in printed {
         if !tests.contains(test) {
@@ -453,10 +483,9 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
             if *test == owner {
                 continue;
             }
-            let own = printed.iter().filter(|(name, _)| *name == test);
-            let lines = own
-                .flat_map(|(_, lines)| lines.iter())
-                .filter(|line| read_by_the_judge(scalar(line)) && printer(line) == owner)
+            let lines = rows_where(printed, rows, |name| name == test)
+                .map(opens)
+                .filter(|opens| read_by_the_judge(opens) && printer(opens.as_bytes()) == owner)
                 .count();
             if lines > 0 {
                 reasons.push(text!(
@@ -558,14 +587,12 @@ fn digest_reasons<'a>(
     let rows = swept
         .map(|read| (read, FLEET_PROCESS_ROW))
         .chain(own.map(|read| (read, FLEET_DIGEST_ROW)));
-    for ((line, untrimmed), start) in rows {
+    for (read, start) in rows {
         // The row as its form reads it, and the text whose first code points say what the line is.
-        let (line, opens) = match untrimmed {
-            None => (scalar(line), scalar(line)),
-            Some(row) => {
-                let row = row.to_str().expect("a row of a run holds scalar values");
-                (row, strip_str(row))
-            }
+        let opens = opens(read);
+        let line = match read.1 {
+            None => opens,
+            Some(row) => row.to_str().expect("a row of a run holds scalar values"),
         };
         if !opens.starts_with(start) {
             continue;

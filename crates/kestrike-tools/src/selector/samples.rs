@@ -27,6 +27,7 @@ use super::command::{
 };
 use super::fleet_scenarios::printer;
 use super::input::normalized;
+use super::rows::printing;
 use super::{Error, Pattern, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::json::{self, Object, Value};
@@ -527,17 +528,43 @@ fn printers(row: &Value) -> Result<Option<Printers>, Error> {
     Ok(Some(named))
 }
 
-/// Whether one of `patterns` matches `line`. A search past the matcher's bound of steps is no match.
-fn prints(patterns: &[Pattern], line: &Text) -> bool {
-    let found = |pattern: &Pattern, line: &str| matches!(pattern.search(line), Ok(Some(_)));
-    line.to_str()
-        .is_some_and(|line| patterns.iter().any(|pattern| found(pattern, line)))
+/// The places in `printers` of the tests that print `line`, by [`printing`], the function by which
+/// the judge decides it. A line that holds a lone surrogate has no printer.
+///
+/// # Errors
+///
+/// The test whose pattern's search of the line passes the matcher's bound of steps: such a search
+/// gives no answer, and the line is reported, never taken for a line the pattern does not match.
+fn printers_of<'a>(printers: &'a Printers, line: &Text) -> Result<Vec<usize>, &'a Text> {
+    let Some(line) = line.to_str() else {
+        return Ok(Vec::new());
+    };
+    let owners: Vec<&[Pattern]> = printers
+        .iter()
+        .map(|(_, patterns)| patterns.as_slice())
+        .collect();
+    printing(&owners, line).map_err(|(owner, _, _)| &printers[owner].0)
+}
+
+/// The problem of the stored sample line `line` of the row `id` whose search under a pattern of
+/// `test` passes the matcher's bound of steps.
+fn unsearched(id: &str, line: &Text, test: &Text) -> Text {
+    text!(
+        "the sample line ",
+        line.repr(),
+        " of the qualified row ",
+        id,
+        " passes the matcher's bound of steps under a pattern of ",
+        test,
+        " in its `printed`"
+    )
 }
 
 /// `printer_problems` reports what leaves a line of `row` without the one test that prints it: a row
 /// of more than one test without `printed`, the `fleet-scenarios` row aside, whose judge reads each
-/// test's own lines; a test in `printed` that is none of the row's; and a stored sample line that the
-/// patterns of no test or of more than one match.
+/// test's own lines; a test in `printed` that is none of the row's; a stored sample line that the
+/// patterns of no test or of more than one match; and a stored sample line whose search under a
+/// pattern of `printed` passes the matcher's bound of steps.
 fn printer_problems(row: &Value) -> Result<Vec<Text>, Error> {
     let id = row_id(row);
     let tests = text_list(at(row, &["tests"]));
@@ -567,10 +594,13 @@ fn printer_problems(row: &Value) -> Result<Vec<Text>, Error> {
         }
     }
     for line in stored(&id).unwrap_or_default() {
-        let found = printers
-            .iter()
-            .filter(|(_, patterns)| prints(patterns, &line));
-        let found = found.count();
+        let found = match printers_of(&printers, &line) {
+            Ok(found) => found.len(),
+            Err(test) => {
+                problems.push(unsearched(&id, &line, test));
+                continue;
+            }
+        };
         if found != 1 {
             problems.push(text!(
                 "the sample line ",
@@ -639,7 +669,8 @@ fn owner(rows: &[(Value, Vec<Text>)], line: &Text) -> Option<usize> {
 ///
 /// # Errors
 ///
-/// The refusal of [`printers`] for a row of `rows`.
+/// The refusal of [`printers`] for a row of `rows`, and a refusal that names a line of a row whose
+/// search under a pattern of the row's `printed` passes the matcher's bound of steps.
 fn placed(
     rows: &[(Value, Vec<Text>)],
     ran: &[Text],
@@ -656,15 +687,24 @@ fn placed(
     for line in lines {
         let row = owner(rows, line).map(|place| (&rows[place].0, declared[place].as_ref()));
         let tests = match row {
-            Some((row, _)) if row_id(row) == "fleet-scenarios" => vec![Text::from(printer(line))],
+            Some((row, _)) if row_id(row) == "fleet-scenarios" => {
+                vec![Text::from(printer(line.as_bytes()))]
+            }
             Some((row, named)) => {
                 let listed = text_list(at(row, &["tests"]));
-                let printing = |test: &&Text| {
-                    let named = named.into_iter().flatten();
-                    let mut own = named.filter(|(held, _)| held == *test);
-                    own.any(|(_, patterns)| prints(patterns, line))
+                let printing: Vec<&Text> = match named {
+                    None => Vec::new(),
+                    Some(named) => printers_of(named, line)
+                        .map_err(|test| refused(unsearched(&row_id(row), line, test)))?
+                        .into_iter()
+                        .map(|place| &named[place].0)
+                        .collect(),
                 };
-                let printing: Vec<Text> = listed.iter().filter(printing).cloned().collect();
+                let printing: Vec<Text> = listed
+                    .iter()
+                    .filter(|test| printing.contains(test))
+                    .cloned()
+                    .collect();
                 if printing.is_empty() {
                     listed
                 } else {

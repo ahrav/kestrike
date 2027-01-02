@@ -1493,8 +1493,13 @@ fn members_verdict(members: &str, first: &[&str], second: &[&str]) -> Result<Vec
 /// `printed` gives a line to the test whose patterns match it. A line in the output of a test of the
 /// row that a pattern of another test matches, and none of its own, is refused with the count of such
 /// lines, beside what the rules of every row give: the witness still finds its one line in the
-/// joined lines. A line that a pattern of its own test matches counts for that test, whatever other
-/// test's pattern matches it as well, and a line no pattern matches gives no reason.
+/// joined lines. A line that no rule of the row takes and that a pattern of its own test matches, or
+/// that no pattern matches, gives no reason.
+///
+/// A line that the row's witness takes counts only where exactly one test of `printed` prints it and
+/// that test's output holds it. Where the patterns of two tests match it, the row is refused in
+/// either test's output: the patterns do not say which of the two printed the line. Where no
+/// pattern matches it, the row is refused as well: a line that counts for the row has a printer.
 #[test]
 fn a_line_counts_for_the_test_whose_printed_patterns_match_it() {
     let owned = r#"{"two": ["^w [0-9]$", "^note "]}"#;
@@ -1515,13 +1520,55 @@ fn a_line_counts_for_the_test_whose_printed_patterns_match_it() {
         Ok(vec!["repeated witness '^w [0-9]$'".to_owned(), moved(1)])
     );
     let shared = r#"{"one": ["^w 1$"], "two": ["^w [0-9]$"]}"#;
-    assert_eq!(printed_verdict(shared, &["w 1"], &[]), credited);
-    assert_eq!(printed_verdict(shared, &[], &["w 1"]), credited);
+    let taken = "lines that the row's bound, witnesses or member take and";
+    let both =
+        |test: &str| format!("{test} prints 1 {taken} more than one test of `printed` prints");
+    assert_eq!(
+        printed_verdict(shared, &["w 1"], &[]),
+        Ok(vec![both("one")])
+    );
+    assert_eq!(
+        printed_verdict(shared, &[], &["w 1"]),
+        Ok(vec![both("two")])
+    );
     assert_eq!(printed_verdict(shared, &["w 2"], &[]), Ok(vec![moved(1)]));
+    assert_eq!(printed_verdict(shared, &[], &["w 2"]), credited);
     let absent = r#"{"three": ["^w [0-9]$"]}"#;
     assert_eq!(
         printed_verdict(absent, &[], &["w 1"]),
         Ok(vec!["two prints 1 lines that three prints".to_owned()])
+    );
+    let narrow = r#"{"one": ["^note "], "two": ["^w 1$"]}"#;
+    let neither = |test: &str| format!("{test} prints 1 {taken} no test of `printed` prints");
+    assert_eq!(printed_verdict(narrow, &[], &["w 1"]), credited);
+    assert_eq!(
+        printed_verdict(narrow, &[], &["w 2"]),
+        Ok(vec![neither("two")])
+    );
+    assert_eq!(
+        printed_verdict(narrow, &["w 2"], &[]),
+        Ok(vec![neither("one")])
+    );
+    assert_eq!(
+        printed_verdict(narrow, &["aside"], &["w 1", "aside"]),
+        credited
+    );
+    // A line that the row's bound or its member expression takes is held as a witness's line is.
+    let bound = r#""bound": "^b [0-9]$", "printed": {"one": ["^note "], "two": ["^b 1$"]}"#;
+    assert_eq!(members_verdict(bound, &[], &["b 1"]), credited);
+    assert_eq!(
+        members_verdict(bound, &[], &["b 2"]),
+        Ok(vec![neither("two")])
+    );
+    let member = r#""member": "^m ([0-9])$", "members": ["1"],
+        "printed": {"one": ["^m [0-9]$"], "two": ["^m 1$"]}"#;
+    assert_eq!(
+        members_verdict(member, &["m 1"], &[]),
+        Ok(vec![both("one")])
+    );
+    assert_eq!(
+        members_verdict(member, &[], &["m 1"]),
+        Ok(vec![both("two")])
     );
 }
 
@@ -1562,6 +1609,18 @@ fn a_printed_member_the_judge_cannot_read_is_a_fault_once_the_row_holds_a_line()
     assert!(
         refused.starts_with("the judge cannot search with the pattern '^(w': "),
         "{refused}"
+    );
+    // A search of a line under a pattern of `printed` that passes the matcher's bound of steps is a
+    // fault as well, and is taken for no pattern that does not match.
+    let long = "a".repeat(40);
+    let unsearched = printed_verdict(r#"{"two": ["^(?:a|a)*b"]}"#, &[long.as_str()], &["w 1"]);
+    let unsearched = unsearched.expect_err("a fault");
+    let bound = crate::selector::MAX_STEPS;
+    assert_eq!(
+        unsearched,
+        format!(
+            "the judge cannot search with the pattern '^(?:a|a)*b': the search took more than {bound} steps"
+        )
     );
 }
 

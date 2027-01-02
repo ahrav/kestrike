@@ -1634,6 +1634,83 @@ fn a_digest_row_on_a_start_line_holds_the_form_from_its_own_first_code_point_to_
     assert_eq!(judged(" ", ""), outside);
 }
 
+/// The run in which the test `on` of the fleet's two prints `extra` on its start line, behind
+/// `... ` and `ahead`, then its lines on lines of their own and a lone `ok` behind the last; the
+/// other test runs first, and its lines stand ahead of its outcome line.
+fn extra_row_on_the_start_line(
+    swept: &[Text],
+    own: &[Text],
+    on: &str,
+    ahead: &str,
+    extra: &Text,
+) -> Text {
+    let body =
+        |lines: &[Text]| -> String { lines.iter().map(|line| format!("{line}\n")).collect() };
+    let (first, started) = if on == SWEEP_TEST {
+        ((DIGEST_TEST, own), swept)
+    } else {
+        ((SWEEP_TEST, swept), own)
+    };
+    let outcomes = format!(
+        "{}test {} ... ok\ntest {on} ... {ahead}{extra}\n{}ok\n",
+        body(first.1),
+        first.0,
+        body(started)
+    );
+    Text::from(format!(
+        "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)\n\nrunning 2 tests\n{outcomes}\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s\n"
+    ))
+}
+
+/// Which test should have printed a digest row, and whether the row holds its form, are decided on
+/// the same text: the row as the reader gives it, once it is stripped. A run that holds every row the
+/// judge asks and, in the digest case's output, one row more under a process's label is refused as a
+/// run in which the digest case prints a line of the sweep's, and so is the run that holds one row
+/// more with no label in the sweep's output. The extra row stands on the start line of its case, and
+/// the run is refused alike where one blank more stands between the `... ` and the row, which the
+/// rule on a row's form strips before it tells whose row the line is, and where the row stands on a
+/// line of its own behind a blank.
+#[test]
+fn an_extra_digest_row_of_the_other_test_on_a_start_line_is_refused_as_another_test_s_line() {
+    let (lane, swept, own) = scenarios_lane();
+    let labelled = Text::from("fleet: process 1 scenario-digest ");
+    let labelled = swept.iter().find(|line| line.starts_with(&labelled));
+    let labelled = labelled.expect("the first process's first digest row");
+    let refused = |printer: &str, owner: &str| {
+        (
+            false,
+            vec![format!("{printer} prints 1 lines that {owner} prints")],
+        )
+    };
+    for ahead in ["", " "] {
+        let in_digests = extra_row_on_the_start_line(&swept, &own, DIGEST_TEST, ahead, labelled);
+        assert_eq!(
+            fleet_verdict(&lane, &in_digests),
+            refused(DIGEST_TEST, SWEEP_TEST),
+            "{ahead:?}"
+        );
+        let in_sweep = extra_row_on_the_start_line(&swept, &own, SWEEP_TEST, ahead, &own[0]);
+        assert_eq!(
+            fleet_verdict(&lane, &in_sweep),
+            refused(SWEEP_TEST, DIGEST_TEST),
+            "{ahead:?}"
+        );
+    }
+    // The same row on a line of its own behind a blank, which the reader strips, is refused alike.
+    let mut longer = own.clone();
+    longer.insert(0, Text::from(format!(" {labelled}")));
+    assert_eq!(
+        fleet_verdict(&lane, &two_tests(&swept, &longer)),
+        refused(DIGEST_TEST, SWEEP_TEST)
+    );
+    let mut longer = swept.clone();
+    longer.insert(0, Text::from(format!(" {}", own[0])));
+    assert_eq!(
+        fleet_verdict(&lane, &two_tests(&longer, &own)),
+        refused(SWEEP_TEST, DIGEST_TEST)
+    );
+}
+
 /// The judge decides a line it is handed by the line as it stands, with no blank taken from either
 /// end. The process prefix alone, which ends at its blank, starts as a digest row and holds no row's
 /// form, so it counts as a row outside the form. A count line with blanks ahead of it, among the
@@ -1712,8 +1789,9 @@ fn replay_problems(change: impl FnOnce(&mut crate::json::Object)) -> Vec<String>
 /// [`printer_problems`](super::printer_problems), the rule by which `check` holds a row of more than
 /// one test to its `printed` member, reports nothing of the row `fleet-replay` as the checkout
 /// declares it. Without the member it reports the row, since a line of either test would
-/// count from the other; so it does a test in the member that is none of the row's, and a sample line
-/// that the patterns of both tests match, or of neither. The case of `check` itself holds the rule
+/// count from the other; so it does a test in the member that is none of the row's, a sample line
+/// that the patterns of both tests match, or of neither, and a sample line whose search under a
+/// pattern of the member passes the matcher's bound of steps. The case of `check` itself holds the rule
 /// in `check`'s list, by its exit status and its words.
 #[test]
 fn the_rule_of_a_row_s_printers_reports_each_line_that_lacks_its_one_printer() {
@@ -1769,6 +1847,24 @@ fn the_rule_of_a_row_s_printers_reports_each_line_that_lacks_its_one_printer() {
         members.insert("printed", Value::Object(named));
     });
     assert_eq!(of_neither, [printed_by(0)]);
+    // A search past the matcher's bound of steps gives no answer on whether the pattern matches: the
+    // line is reported, and is not taken for a line that the report case does not print.
+    let unsearched = replay_problems(|members| {
+        let mut named = printed(members);
+        let Some(Value::Array(own)) = named.get_mut(REPORT) else {
+            panic!("the report case's patterns");
+        };
+        own.push(Value::String(Text::from(
+            "^fleet: (?:[a-z0-9 ]|[a-z0-9 ])*!",
+        )));
+        members.insert("printed", Value::Object(named));
+    });
+    assert_eq!(
+        unsearched,
+        [format!(
+            "the sample line '{SENTENCE}' of the qualified row fleet-replay passes the matcher's bound of steps under a pattern of {REPORT} in its `printed`"
+        )]
+    );
     let unread = crate::json::parse(r#"{"id": "row", "printed": {"one": ["("]}}"#);
     let refused = super::printers(&unread.expect("the row is JSON")).err();
     assert_eq!(

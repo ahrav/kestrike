@@ -17,8 +17,10 @@
 //! witness that other than one line matches, and for the members that the `member` pattern's group 1
 //! names on no line, outside `members`, or on more than one line. Those rules search the joined lines
 //! of the row's tests, so a row of more than one test names in `printed`, an object from a test to the
-//! patterns of the lines that test prints, which test prints which line, and [`judge_rows`] adds a
-//! reason for each test that prints a line of another's. The `fleet-scenarios` row names two tests
+//! patterns of the lines that test prints, which test prints which line. For a row that holds the
+//! member, [`judge_rows`] adds a reason for a test that prints a line that a pattern of another test
+//! matches and none of its own, and for a test that prints a line that one of those rules takes and
+//! that the patterns of no test, or of more than one, match. The `fleet-scenarios` row names two tests
 //! and holds no such map: its fleet judge reads each test's own lines. It then adds the reasons of the
 //! row's fleet judge, for each id of [`FLEET_JUDGES`]:
 //! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
@@ -68,7 +70,7 @@ use super::fleet_scenarios::{
 };
 use super::input::{read_verbatim, refused};
 use super::summaries::{FINISHED, OUTCOME, STARTED, Summary, target_of};
-use super::{Error, Group, Match, Pattern, members_of};
+use super::{Error, Group, Match, Pattern, StepsExceeded, members_of};
 use crate::classes::compiled;
 use crate::json::{self, Object, Value};
 use crate::python;
@@ -1035,11 +1037,13 @@ fn verdict(
             .ok_or_else(|| unreadable("`witnesses` of the row", Some(listed)))?,
     };
     let bound = object.get("bound").map(|pattern| (pattern, true));
+    // Whether a line of `lines` is taken by the bound, by a witness or by the member expression.
+    let mut taken = vec![false; lines.len()];
     for (pattern, bounds) in bound
         .into_iter()
         .chain(witnesses.iter().map(|witness| (witness, false)))
     {
-        let found = searched(pattern, &lines)?.len();
+        let found = searched(pattern, &lines, &mut taken)?.len();
         let pattern = python::repr(pattern);
         match (found, bounds) {
             (1, _) => {}
@@ -1051,10 +1055,10 @@ fn verdict(
         }
     }
     if object.get("members").is_some() {
-        member_reasons(row, object, &lines, &mut reasons)?;
+        member_reasons(row, object, &lines, &mut taken, &mut reasons)?;
     }
     if let Some(declared) = object.get("printed") {
-        printer_reasons(declared, &printed, &mut reasons)?;
+        printer_reasons(declared, &printed, &taken, &mut reasons)?;
     }
     let id = member(object, "id", ROW)?;
     match id {
@@ -1116,32 +1120,74 @@ fn compiled_of(pattern: &Value) -> Result<Pattern, Error> {
     Pattern::compile(text).map_err(|refusal| search_fault(pattern, &refusal))
 }
 
-/// `searched` returns the match of `pattern` on each of `lines` that holds one, in the lines' order.
-/// It reads and compiles `pattern` once `lines` holds a line, so with no line every `pattern` gives
-/// an empty list.
-fn searched(pattern: &Value, lines: &[&Text]) -> Result<Vec<Match>, Error> {
+/// `searched` returns the match of `pattern` on each of `lines` that holds one, in the lines' order,
+/// and marks in `taken` the place of each such line. It reads and compiles `pattern` once `lines`
+/// holds a line, so with no line every `pattern` gives an empty list.
+fn searched(pattern: &Value, lines: &[&Text], taken: &mut [bool]) -> Result<Vec<Match>, Error> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
     let compiled = compiled_of(pattern)?;
     let mut found = Vec::new();
-    for line in lines {
+    for (line, taken) in lines.iter().zip(taken) {
         let line = line
             .to_str()
             .expect("a line of `test_outputs` holds scalar values");
         let matched = compiled.search(line);
-        found.extend(matched.map_err(|exceeded| search_fault(pattern, &exceeded))?);
+        let matched = matched.map_err(|exceeded| search_fault(pattern, &exceeded))?;
+        *taken |= matched.is_some();
+        found.extend(matched);
     }
     Ok(found)
 }
 
-/// `printer_reasons` adds the reasons that a test of the row prints a line of another's, by
+/// `printing` gives the places in `owners` of the tests that print `line`: `owners` holds, for each
+/// test of a row's `printed` in the member's order, the test's compiled patterns, and a test prints
+/// the line where one of its patterns matches it. [`printer_reasons`] and the check of a row's stored
+/// sample lines both decide by this function.
+///
+/// # Errors
+///
+/// The place of the owner and of its pattern whose search exceeds the step limit, with the matcher's
+/// fault. Such a search gives no answer, and no caller takes it for a pattern that does not match.
+pub(super) fn printing(
+    owners: &[&[Pattern]],
+    line: &str,
+) -> Result<Vec<usize>, (usize, usize, StepsExceeded)> {
+    let mut printing = Vec::new();
+    for (owner, patterns) in owners.iter().enumerate() {
+        for (place, pattern) in patterns.iter().enumerate() {
+            let matched = pattern.search(line);
+            if matched
+                .map_err(|exceeded| (owner, place, exceeded))?
+                .is_some()
+            {
+                printing.push(owner);
+                break;
+            }
+        }
+    }
+    Ok(printing)
+}
+
+/// `printer_reasons` adds the reasons that a line of the row lacks the one test that prints it, by
 /// `declared`, the row's `printed` member: an object from a test to the list of the patterns of the
-/// lines that test prints. For each test of `printed` in its order, and each other test that
-/// `declared` names, in the member's order, the reason counts the test's lines that a pattern of the
-/// other matches and no pattern of its own does. The rules that every row holds search the joined
-/// lines of the row's tests, so without this reason a line moved between two of them, with both
-/// passing, changes no verdict. The function reads `declared` once a test of the row holds a line.
+/// lines that test prints. The rules that every row holds search the joined lines of the row's tests,
+/// so without these reasons a line moved between two of them, with both passing, changes no verdict.
+/// For each test of `printed` in its order the function adds, in this order:
+///
+/// - for each other test that `declared` names, in the member's order, the count of the test's lines
+///   that a pattern of the other matches and no pattern of its own does, whether a rule of the row
+///   takes the line or not;
+/// - the count of the test's lines that `taken` marks, the lines that the row's bound, a witness or
+///   its member expression takes, and that the patterns of no test of `declared` match;
+/// - the count of such lines that the patterns of more than one test of `declared` match, the
+///   printing test among them or not.
+///
+/// A line that `taken` marks so counts for its row only where exactly one test of `declared` prints
+/// it ([`printing`]) and that test is the one whose output holds it. A line that no rule of the row
+/// takes and that a pattern of its own test matches is searched with no other test's patterns. The
+/// function reads `declared` once a test of the row holds a line.
 ///
 /// # Errors
 ///
@@ -1151,6 +1197,7 @@ fn searched(pattern: &Value, lines: &[&Text]) -> Result<Vec<Match>, Error> {
 fn printer_reasons(
     declared: &Value,
     printed: &[Printed<'_>],
+    taken: &[bool],
     reasons: &mut Vec<Text>,
 ) -> Result<(), Error> {
     if printed.iter().all(|(_, lines)| lines.is_empty()) {
@@ -1159,52 +1206,75 @@ fn printer_reasons(
     let Value::Object(declared) = declared else {
         return Err(unreadable("`printed` of the row", Some(declared)));
     };
-    let mut owners: Vec<(&Text, Vec<(&Value, Pattern)>)> = Vec::new();
+    let mut owners: Vec<&Text> = Vec::new();
+    let mut written: Vec<&[Value]> = Vec::new();
+    let mut compiled: Vec<Vec<Pattern>> = Vec::new();
     for (test, patterns) in declared.iter() {
         let Value::Array(patterns) = patterns else {
             let what = "the patterns of a test in `printed` of the row";
             return Err(unreadable(what, Some(patterns)));
         };
-        let compiled = patterns
-            .iter()
-            .map(|pattern| Ok((pattern, compiled_of(pattern)?)));
-        owners.push((test, compiled.collect::<Result<_, Error>>()?));
+        let read = patterns.iter().map(compiled_of);
+        owners.push(test);
+        written.push(patterns);
+        compiled.push(read.collect::<Result<_, Error>>()?);
     }
-    let prints = |patterns: &[(&Value, Pattern)], line: &Text| -> Result<bool, Error> {
+    // The tests of `among`, places in `owners`, that print `line`.
+    let prints = |among: &[usize], line: &Text| -> Result<Vec<usize>, Error> {
         let line = line
             .to_str()
             .expect("a line of `test_outputs` holds scalar values");
-        for (pattern, compiled) in patterns {
-            let matched = compiled.search(line);
-            if matched
-                .map_err(|exceeded| search_fault(pattern, &exceeded))?
-                .is_some()
-            {
-                return Ok(true);
+        let patterns: Vec<&[Pattern]> = among.iter().map(|at| compiled[*at].as_slice()).collect();
+        match printing(&patterns, line) {
+            Ok(found) => Ok(found.into_iter().map(|at| among[at]).collect()),
+            Err((owner, place, exceeded)) => {
+                Err(search_fault(&written[among[owner]][place], &exceeded))
             }
         }
-        Ok(false)
     };
+    let every: Vec<usize> = (0..owners.len()).collect();
     let mut judged: Vec<&Text> = Vec::new();
+    let mut from = 0;
     for (test, lines) in printed {
+        let taken = &taken[from..from + lines.len()];
+        from += lines.len();
         if judged.contains(test) {
             continue;
         }
         judged.push(test);
-        let own = owners.iter().find(|(owner, _)| owner == test);
-        let own = own.map_or(&[][..], |(_, patterns)| patterns.as_slice());
+        let own: Vec<usize> = every
+            .iter()
+            .copied()
+            .filter(|at| owners[*at] == *test)
+            .take(1)
+            .collect();
+        let others: Vec<usize> = every
+            .iter()
+            .copied()
+            .filter(|at| owners[*at] != *test)
+            .collect();
         let mut counts = vec![0usize; owners.len()];
-        for line in *lines {
-            if prints(own, line)? {
+        let (mut unprinted, mut shared) = (0usize, 0usize);
+        for (line, taken) in lines.iter().zip(taken) {
+            let by_own = !prints(&own, line)?.is_empty();
+            if by_own && !taken {
                 continue;
             }
-            for (count, (owner, patterns)) in counts.iter_mut().zip(&owners) {
-                if owner != test && prints(patterns, line)? {
-                    *count += 1;
+            let by_others = prints(&others, line)?;
+            if !by_own {
+                for owner in &by_others {
+                    counts[*owner] += 1;
+                }
+            }
+            if *taken {
+                match usize::from(by_own) + by_others.len() {
+                    0 => unprinted += 1,
+                    1 => {}
+                    _ => shared += 1,
                 }
             }
         }
-        for (count, (owner, _)) in counts.into_iter().zip(&owners) {
+        for (count, owner) in counts.into_iter().zip(&owners) {
             if count > 0 {
                 let count = count.to_string();
                 reasons.push(text!(
@@ -1217,6 +1287,14 @@ fn printer_reasons(
                 ));
             }
         }
+        for (count, printers) in [(unprinted, "no test"), (shared, "more than one test")] {
+            if count > 0 {
+                let words = format!(
+                    " prints {count} lines that the row's bound, witnesses or member take and {printers} of `printed` prints"
+                );
+                reasons.push(text!(*test, words));
+            }
+        }
     }
     Ok(())
 }
@@ -1224,17 +1302,18 @@ fn printer_reasons(
 /// `member_reasons` adds the reasons the names that group 1 of the row's `member` captures on `lines`
 /// disagree with [`members_of`] the row: the members no line names, the names outside the members,
 /// and the names on more than one line, each list sorted. A match that leaves group 1 unset counts
-/// under the name `None`.
+/// under the name `None`. It marks in `taken` the place of each line that the `member` matches.
 fn member_reasons(
     row: &Value,
     object: &Object,
     lines: &[&Text],
+    taken: &mut [bool],
     reasons: &mut Vec<Text>,
 ) -> Result<(), Error> {
     let mut named: BTreeMap<Option<Text>, usize> = BTreeMap::new();
     if !lines.is_empty() {
         let pattern = member(object, "member", ROW)?;
-        for found in searched(pattern, lines)? {
+        for found in searched(pattern, lines, taken)? {
             let name = match found.group() {
                 Group::Absent => {
                     return Err(Error::Fault(Text::from(format!(

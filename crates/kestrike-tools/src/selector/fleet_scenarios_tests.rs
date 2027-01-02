@@ -339,7 +339,7 @@ pub(crate) fn judged_lines(row: &Value, lines: &[Text]) -> Judged {
     let (own, swept): (Vec<Text>, Vec<Text>) = lines
         .iter()
         .cloned()
-        .partition(|line| printer(line) == DIGEST_CASE);
+        .partition(|line| printer(line.as_bytes()) == DIGEST_CASE);
     judged_cases(row, &swept, &own)
 }
 

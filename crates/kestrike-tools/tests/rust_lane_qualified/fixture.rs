@@ -137,6 +137,18 @@ impl<'a> Fixture<'a> {
         string(self.expected("title"))
     }
 
+    /// The count of the cases of the lane's selection, as the fixture states it by itself.
+    pub(super) fn selected(&self) -> &'static Value {
+        self.expected("selected")
+    }
+
+    /// The cases of the lane's selection that the fixture holds by their own names: a case that
+    /// prints no line the lane's rows read stands under no line of the `witnesses` table, so a
+    /// selection without it gives the same passing run.
+    pub(super) fn silent(&self) -> Vec<String> {
+        words(self.expected("silent"))
+    }
+
     fn listing(header: &str, names: &[String]) -> String {
         let mut listed = format!("{header}\n");
         for name in names {

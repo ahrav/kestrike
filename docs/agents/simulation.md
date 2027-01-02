@@ -984,10 +984,15 @@ object from a test of the row to the list of the patterns of the lines that
 test prints, and the judge blocks a row in which a test prints a line that a
 pattern of another matches and none of its own does, with the reason
 `<test> prints N lines that <other> prints`. Both tests may pass in such a
-run and the joined lines may stand as they were.
+run and the joined lines may stand as they were. The judge also blocks a row
+in which a line that the row's `bound`, a witness or its member expression
+takes is printed, by the patterns of `printed`, by no test or by more than
+one: such a line counts for the row only where exactly one test prints it
+and that test's output holds it.
 `bash scripts/tool.sh select-tests check` refuses such a row without the
-member, and a line that `samples.json` stores for the row and that the
-patterns of other than one of the row's tests match. The
+member, a line that `samples.json` stores for the row and that the
+patterns of other than one of the row's tests match, and such a line whose
+search under one of those patterns passes the matcher's bound of steps. The
 `campaigns` row
 `fleet-replay` credits what its two tests print and no more: the digests of
 the lane's own process for its pinned runs, from
