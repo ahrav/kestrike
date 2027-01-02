@@ -38,6 +38,27 @@ zero hits. Never reuse a marker across items or previews; the one exception is
 the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
 its item's marker.
 
+"Who changes a requirement" below names the table that `AGENTS.md` holds beside
+its section [Ownership and autonomy](../../AGENTS.md#ownership-and-autonomy).
+
+**A ticket that names the owner.** Older tickets say "stop and ask the owner", "waits for the owner" or "not delegated". If the ticket says what holds without an answer, do that. Else read the sentence by what it is about:
+
+| About | Who decides |
+|---|---|
+| A plan, a design or a choice between two ways | The lead of the ticket, with the reason on the ticket |
+| A looser requirement, bar, test or definition that agents wrote | The road of "Who changes a requirement": a proof or a reproducible counterexample, and reviewers of other model families |
+| A run that can harm a host, or the removal of stored evidence | The role that its page names, and a second agent who checks |
+| What the owner asked for in his own words | Nobody changes it, and nobody asks him. Where it looks impossible, reviewers of two other model families who wrote neither side check the proof. All agree: "not kept, proven impossible" with the exact cases, and the strongest version is built. Any disagree: his words stand, and all other work goes on |
+
+Write no new ticket with such a sentence. Name who decides, and what holds if nobody does.
+
+Such a sentence in a ticket opened before 2 January 2027 is withdrawn: the lead
+of the ticket decides by the default that the ticket records, and where it
+records none, the table says who decides. A path that the chaos contract
+freezes keeps its three judges, and each other approval that a guide or a
+contract asks for stands as it is: the passage says which road a decision
+takes and makes no requirement of a ticket looser.
+
 ## Create A Specification
 
 Create a temporary body file outside the worktree:
