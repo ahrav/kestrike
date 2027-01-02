@@ -66,9 +66,9 @@ fn a_sentence_with_no_word_of_a_run_or_no_time_rate_or_share_is_no_reading() {
     }
 }
 
-/// A count and a word of a run stand in each sentence of the first list, so the digits that end a name ahead of `of` or
-/// `in` decide there. The shares of the second end in such digits too, behind a number that a hyphen or a low line
-/// goes through or behind a bracket.
+/// A count and a word of a run stand in each sentence of the first list, or the digits at the end of a name alone, so those
+/// digits decide there ahead of `of` or `in`. The shares of the second end in such digits too, behind a number that a
+/// hyphen, a low line or a slash goes through or behind a bracket.
 #[test]
 fn the_digits_at_the_end_of_a_name_make_no_share() {
     for text in [
@@ -77,6 +77,11 @@ fn the_digits_at_the_end_of_a_name_make_no_share() {
         "The 2 sums were a SipHash-1-3 of the key.",
         "The 2 pages were read by step P1 of the guide.",
         "The 2 keys were AES-256 in 1,000 blocks.",
+        "The SHA\u{2011}256 of the file was recorded.",
+        "The SHA\u{2010}256 of the file was recorded.",
+        "The map was loaded from slot/2 of the standby.",
+        "The 2 keys were those of TLS1.3 of the peer.",
+        "The 2 maps were read on node-2 of 3.",
     ] {
         assert!(!refused(text), "{text}");
     }
@@ -84,8 +89,49 @@ fn the_digits_at_the_end_of_a_name_make_no_share() {
         "Of the gets 11-22 of 100 were late.",
         "The gets were late (3 of the reads).",
         "Of the gets 11_000 of 100_000 were late.",
+        "Of the gets 11\u{2011}22 of 100 were late.",
+        "Of the gets 11\u{2013}22 of 100 were late.",
+        "By the end 1/2 of the reads were late.",
+        "Of the gets 12 of 100 were late.",
     ] {
         assert!(refused(text), "{text}");
+    }
+}
+
+#[test]
+fn a_share_is_read_through_signs_of_emphasis_and_a_denominator_grouped_by_a_blank() {
+    for text in [
+        "After replay, **12** of 100 reads were late.",
+        "After replay, 12 of **100** reads were late.",
+        "After replay, **12** of the reads were late.",
+        "Of the gets _12_ in 1,000 were late.",
+        "Of the gets _12_ in every 1,000 were late.",
+        "At restart, 3 in 1 000 reads were late.",
+        "At restart, 3 in 1\u{2009}000 reads were late.",
+        "At restart, 3 in 1\u{a0}000\u{a0}000 reads were late.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+    let text = "The field read 3 in 1 row and 000 in another.";
+    assert!(!refused(text), "{text}");
+}
+
+#[test]
+fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count() {
+    for text in [
+        "The client was on step 1 of 2FA enrollment.",
+        "The build was from release 1.2.3 of the crate and had 2 owners.",
+        "The build was from release **1.2.3** of the crate and had 2 owners.",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+    for text in [
+        "The build of version 1.2.3 served 5 of 100 reads late.",
+        "The build was 1.2.3 of 5 of 100 hosts.",
+        "Of the gets 3 of 10k were late.",
+        "Of the gets 3 of 100.",
+    ] {
+        assert!(quantity(&plain(&bare(text))), "{text}");
     }
 }
 

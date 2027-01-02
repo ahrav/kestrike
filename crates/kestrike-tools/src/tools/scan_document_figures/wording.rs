@@ -48,6 +48,9 @@ const UNIT: &str = r"(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes
 
 const PER: &str = r"/(?:s|sec|second|min|minute|h|hour)\b";
 
+/// The hyphen of a keyboard, the typographic one and the one that breaks no line, for a class of characters.
+const HYPHENS: &str = r"\-\u{2010}\u{2011}";
+
 /// A code span that holds a unit and nothing else.
 static UNIT_SPAN: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?i)^`(?P<unit>\s*(?:{UNIT}|\w+{PER})\s*)`$")));
@@ -59,11 +62,20 @@ static NUMBER: LazyLock<Regex> =
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
 
-/// A number beside the unit that makes it a time, a rate or a share. The number of a share begins where no word and no
-/// other number stands ahead of it, so the digits that end a name, as in `SHA-256 of the file`, are none.
+/// A number beside the unit that makes it a time or a rate. [`share`] reads the shares.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|(?:^|[^\w.,-])[\d.,_-]*\d (?:of (?:\d|a hundred\b|its\b|the\b|raw\b)|in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b))",
+        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})",
+    ))
+});
+
+/// A number ahead of `of` or `in` and the whole of which it is a share. It begins where no word and no other number
+/// stands ahead of it, so the digits that end a name, as in `SHA-256 of the file` or `slot/2 of the standby`, are none.
+/// A whole in digits ends with them, so the `2` of `2FA` is none. Each blank can be more than one, since [`plain`]
+/// leaves one for each sign of emphasis.
+static SHARE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d)\s+(?:of\s+(?:\d[\d.,_]*k?\b|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{2,}}\b|1(?:[,\s]0{{3}})+\b|a\s+(?:hundred|thousand|million)\b))",
     ))
 });
 
@@ -174,7 +186,21 @@ fn valued(plain: &str) -> bool {
 /// `quantity` is true for a number in digits that is a time, a rate or a share: by the unit beside it, or
 /// by a word such as `percentile` or `ratio` in the text where the number has no unit.
 pub fn quantity(plain: &str) -> bool {
-    figure(plain) && (QUANTITY.is_match(plain) || valued(plain))
+    figure(plain) && (QUANTITY.is_match(plain) || share(plain) || valued(plain))
+}
+
+/// `share` is true where a [`SHARE`] stands in `plain` whose own number is no ordinal and no version ([`APART`]). Another
+/// count in the sentence makes no share of a version.
+fn share(plain: &str) -> bool {
+    let mut at = 0;
+    while let Some(found) = SHARE.captures_at(plain, at) {
+        let number = found.name("number").expect("each match holds the group");
+        if !APART.is_match(number.as_str()) {
+            return true;
+        }
+        at = number.end();
+    }
+    false
 }
 
 pub fn opens(plain: &str) -> bool {
