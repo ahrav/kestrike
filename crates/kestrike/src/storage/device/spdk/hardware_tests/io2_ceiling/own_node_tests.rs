@@ -140,18 +140,20 @@ fn a_state_path_that_fio_run_takes_no_device_below_gets_no_node() {
     }
 }
 
-/// A state directory on a mount that opens no device node is refused in words of its own, ahead of the node's making. The mount of the case is the first such directory in the process's mount list.
+/// A state directory on a mount that opens no device node is refused in words of its own, ahead of the node's making. The mount of the case is one of procfs or sysfs, where no account can make an entry: another mount can lie over a row of the list, and a node made there as root would stay.
 #[test]
 fn a_mount_that_opens_no_device_node_is_refused_ahead_of_the_making() {
     let list = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
     let nodev = list.lines().find_map(|row| {
+        let (row, behind) = row.split_once(" - ")?;
         let fields: Vec<&str> = row.split(' ').collect();
         let named = fields[5].split(',').any(|option| option == "nodev");
+        let kernel_s = behind.starts_with("proc ") || behind.starts_with("sysfs ");
         let at = Path::new(fields[4]);
-        (named && std::fs::read_dir(at).is_ok()).then(|| at.to_owned())
+        (named && kernel_s && std::fs::read_dir(at).is_ok()).then(|| at.to_owned())
     });
     let Some(mount) = nodev else {
-        eprintln!("not run: no mount of this host is nodev");
+        eprintln!("not run: no mount of procfs or sysfs on this host is nodev");
         return;
     };
     let at = mount.join("cell-raw-node-of-a-case");
