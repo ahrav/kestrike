@@ -38,6 +38,7 @@ const ROOT_READ: i32 = 25;
 const SERVER_UNKEPT: i32 = 26;
 const LEVEL_REFUSED: i32 = 27;
 const ONE_MOUNT: i32 = 28;
+const UNCOVERED: i32 = 29;
 pub(super) const NO_NAMESPACE: i32 = 30;
 pub(super) const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
@@ -463,6 +464,87 @@ fn a_level_bound_onto_itself_directly_below_a_sticky_directory_is_refused_by_the
             REFUSED_ELSEWHERE => panic!(
                 "the check names another entry than the level, or the selection returns another base than the home fallback"
             ),
+            code => unrooted(code),
+        },
+    );
+}
+
+/// `covered` makes `/working`, which holds `state`, the working directory and mounts a tmpfs over its name. The
+/// kernel's `.` is then the directory below the mount, and the text of the working directory names the mount's
+/// root, a private directory that holds no `state`. It has `make_state_dir` make the relative `state`, which
+/// the kernel's own creation finds standing, and reads both directories' entries behind the call.
+fn covered(root: &Path) -> i32 {
+    use super::binder::{StateDirFault, StateDirRefusal, make_state_dir};
+    if !changed_root(root) {
+        return NO_CHROOT;
+    }
+    let working = Path::new("/working");
+    let state = working.join("state");
+    for dir in [working, state.as_path()] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::env::set_current_dir(working).unwrap();
+    if mount_code(Path::new("none"), working, c"tmpfs", 0).is_err() {
+        return NO_TMPFS;
+    }
+    fs::set_permissions(working, fs::Permissions::from_mode(0o700)).unwrap();
+    // The entries of the kernel's working directory, and of the directory its text names.
+    let entries = || {
+        let count = |dir: &str| fs::read_dir(dir).map(Iterator::count).ok();
+        (count("."), count("/working"))
+    };
+    let text = std::env::current_dir().ok();
+    if text.as_deref() != Some(working) || entries() != (Some(1), Some(0)) {
+        eprintln!(
+            "the working directory's text reads {text:?}, with entries {:?}",
+            entries()
+        );
+        return UNCOVERED;
+    }
+    let made = make_state_dir(Path::new("state"), 0);
+    eprintln!("behind the cover: {made:?}, with entries {:?}", entries());
+    let Err(refused) = made else {
+        return ACCEPTED;
+    };
+    if entries() != (Some(1), Some(0)) {
+        return ACCEPTED;
+    }
+    let elsewhere = StateDirRefusal::of(&refused).is_some_and(|refusal| {
+        let stale = matches!(
+            refusal.fault(),
+            StateDirFault::Unexamined(_, cause) if cause.raw_os_error() == Some(libc::ESTALE)
+        );
+        stale && refusal.path() == Path::new(".")
+    });
+    match elsewhere {
+        true => REFUSED_AS_EXPECTED,
+        false => REFUSED_ELSEWHERE,
+    }
+}
+
+/// A relative level is made below the kernel's working directory or nowhere, over a real mount. The walk of a
+/// relative path starts from the text of the working directory, which names the root of a mount that covers
+/// the working directory, and the kernel's `.` is the directory below that mount, which holds the level
+/// already. A maker that made the level below the directory its walk started in would make it in the mount's
+/// root and answer success: the call is refused for the difference of place at `.`, and neither directory
+/// holds a new entry.
+#[test]
+fn a_relative_state_directory_under_a_covered_working_directory_is_refused_and_nothing_is_made() {
+    run_body(
+        "bind::fuse_base_tests::a_relative_state_directory_under_a_covered_working_directory_is_refused_and_nothing_is_made",
+        CHILD_DEADLINE,
+        || match outcome_of(|root| rooted(root).map_or_else(|unmade| unmade, |()| covered(root))) {
+            REFUSED_AS_EXPECTED => {}
+            UNCOVERED => panic!(
+                "premise: the working directory's text names the mount over it, whose root holds no entry, \
+                 and the kernel's `.` holds `state`"
+            ),
+            ACCEPTED => panic!(
+                "a relative level was made, or the call answered success, under a working directory that \
+                 a mount covers"
+            ),
+            REFUSED_ELSEWHERE => panic!("the refusal is not the difference of place at `.`"),
             code => unrooted(code),
         },
     );

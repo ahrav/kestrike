@@ -170,15 +170,17 @@ still open the state directory by its path behind the walk.
 
 Not shown: no case runs on a mount with `nosymfollow`; two stand-ins of
 the test build answer for the kernel as such a mount does, one for the
-next lookup and one for the spellings a case names. No case covers a
-working directory by a mount: a stand-in of the test build answers the
-text of the working directory. The cases on a renamed parent change the
-tree at two points the test build gives, at the walk's end and behind
-the hold, and no case shows a second process winning either window. On
-a host where `/proc` is no process file system the refusal by the text
-`/proc` is reasoned from the check and held by no case of its own. The
-case over a FUSE mount runs its body only where a user namespace may
-mount one.
+next lookup and one for the spellings a case names. A working directory
+under a mount is held by two cases: one in every lane, where a stand-in
+of the test build answers the text of the working directory, which
+shows the rule and not the kernel; and one over a real mount, whose body
+runs only where a user namespace may mount a tmpfs. The cases on a
+renamed parent change the tree at two points the test build gives, at
+the walk's end and behind the hold, and no case shows a second process
+winning either window. On a host where `/proc` is no process file system
+the refusal by the text `/proc` is reasoned from the check and held by
+no case of its own. The case over a FUSE mount runs its body only where
+a user namespace may mount one.
 
 Limits:
 
