@@ -34,7 +34,9 @@ event.
 
 This is a second source for one mechanism with a switch at run time,
 which "What gets committed" of `AGENTS.md` asks to record with its
-reason in the same change.
+reason in the same change. The entry of 2027-01-01 at the end of "What
+is committed" in [Decisions](../DECISIONS.md) holds that reason on the
+page and names this file.
 
 Reason for the file: a case's transcripts also carry the lines that the
 case forwards or quotes from the programs it starts. A line there that
@@ -91,6 +93,50 @@ and the lane, which makes it and moves nothing of it, does not see it
 moved, so a path that is gone with its directory reads as a file that
 was never made; and the cases run over a child of the test executable and
 a shell stand-in, with nothing run on hardware.
+
+Older entries that this decision touches, each with its sentence as it
+stands there and one line on what is different now:
+
+- The entry of 2026-12-29 in [Decisions](../DECISIONS.md) that opens "At
+  a role's kill point the hardware lane reads the case's output once for
+  a custody notice". Its sentence:
+
+  > The start made both files and the readiness was read from one of them, so a stream that gives no text at the kill point is an anomaly: withholding costs one run, and the kill frees the memory.
+
+  Different now: the readiness of a case that made its readiness file
+  was read from that file and from neither transcript. The start still
+  makes both transcripts, so one that gives no text at the kill point
+  stays the anomaly, and the kill is withheld as that entry has it.
+- [The decision of 2026-12-31 that opens "Three reads of the hardware
+  lane and the fault controller follow no file's length"](2026-12-31-0650-lane-reads-follow-no-length.md).
+  Its sentence:
+
+  > A turn of the lane's watch loop searches, for a role's readiness text,
+  > the bytes of each of a case's two streams that stand behind the turn
+  > before it, with that turn's last bytes ahead of them (`Sought` of
+  > `crates/kestrike-tools/src/hardware_run/supervise.rs`).
+
+  Different now: a turn searches the two streams only while no look has
+  found an entry at the path of the case's readiness file. A case that
+  made the file is searched in the file, by whole lines, with a place
+  and the budget as that decision gives them to a stream.
+- [The decision of 2026-12-31 that opens "The hardware lane's reads of a
+  run's files open through one opener"](2026-12-31-0652-lane-one-opener.md).
+  Its sentence:
+
+  > Six opens keep flags and a look at the descriptor of
+  > their own and stand with it in one row of
+  > [Rules held twice](../agents/tools.md#rules-held-twice): the observer
+  > log's, the custody marker's and the fault controller's read of the
+  > mappings file, the two opens for writing of
+  > [the decision on a run's opens](2026-12-31-0654-run-opens-and-bounded-reads.md),
+  > and the host reservation's open of its lock file, of
+  > [the decision on the reservation's lock](2026-12-31-1720-reservation-lock-opens-without-a-wait.md).
+
+  Different now: seven. The look of the readiness search opens a case's
+  readiness file with such flags and a look at the descriptor of its
+  own, stands in that row as the seventh, and has its case that calls
+  the helper.
 
 Rejected:
 
