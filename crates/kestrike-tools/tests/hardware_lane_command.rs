@@ -474,20 +474,38 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
     assert_eq!(executed, ROWS.len(), "the executed rows");
 }
 
-/// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
-/// them: each receipt in a run directory of its own under one artifacts directory, beside the
-/// standard output and standard error transcripts of its case, which print what the receipt
-/// records, the case's summary lines on the one and each recorded witness on the other, and the
-/// exit event each case records under `end`, with the role's `end` event of the status 0 behind
-/// it, which names the exit event of the role's last case, in the observer's log
-/// `observer/<episode>.jsonl` of
-/// the artifacts directory.
-/// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
-/// file's bytes as they were laid, which a judge that truncates a transcript does not.
-#[test]
-fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
+/// `value` with `run` as the member `run` of every event in it: an object that holds an
+/// `ordinal` is an event.
+fn named(value: &Value, run: &str) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut told = Object::new();
+            for (name, member) in members.iter() {
+                told.insert(name.clone(), named(member, run));
+            }
+            if members.get("ordinal").is_some() {
+                told.insert("run", Value::String(run.into()));
+            }
+            Value::Object(told)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(|item| named(item, run)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The row of the launcher's `judge` over the document's manifest and its two paired receipts,
+/// laid as a sweep's roles leave them: each receipt in a run directory of its own under one
+/// artifacts directory, beside the standard output and standard error transcripts of its case,
+/// which print what the receipt records, the case's summary lines on the one and each recorded
+/// witness on the other, and the exit event each case records under `end`, with the role's `end`
+/// event of the status 0 behind it, which names the exit event of the role's last case, in the
+/// observer's log `observer/<episode>.jsonl` of the artifacts directory. With `run`, every event
+/// of both receipts and of the log holds that name as its `run` and each transcript opens with
+/// the line of that name, as the lane writes a run's name; with none, the receipts stand as they
+/// were recorded, from a lane that wrote no name. The row expects the exit status `exit` and the
+/// line `stdout`, and that every laid file keeps its bytes.
+fn paired_row(run: Option<&str>, exit: u64, stdout: &str) -> Value {
     let document = document();
-    let inputs = object(&document, "inputs", "the document");
     let word = |text: &str| Value::String(text.into());
     let mut files = Object::new();
     files.insert("manifest.json", word("@plain"));
@@ -495,12 +513,14 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
     let mut argv: Vec<Value> = options.map(word).to_vec();
     argv.push(word("manifest.json"));
     let (mut log, mut events) = (String::new(), String::new());
+    let opening = run.map_or_else(String::new, |run| format!("run: {run}\n"));
     for role in ["owner", "client"] {
         let name = format!("paired-{role}");
         let text = string(member(&document, "inputs", "the document"), &name, "inputs");
-        let receipt = json::parse(text).expect("the receipt is JSON");
+        let recorded = json::parse(text).expect("the receipt is JSON");
+        let receipt = run.map_or_else(|| recorded.clone(), |run| named(&recorded, run));
         let section = member(&receipt, "hardware", "the receipt");
-        let run = format!("artifacts/{role}");
+        let directory = format!("artifacts/{role}");
         if role == "owner" {
             let revision = string(section, "revision", "the section");
             argv.extend([word("--revision"), word(revision)]);
@@ -522,12 +542,12 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
                 err.push_str(&format!("{witness}\n").repeat(count));
             }
             for (extension, text) in [("stdout", out), ("stderr", err)] {
-                let transcript = format!("{run}/{}.{extension}", id.replace("::", "-"));
+                let transcript = format!("{directory}/{}.{extension}", id.replace("::", "-"));
                 assert!(
                     !text.is_empty(),
                     "{transcript} prints what its receipt records"
                 );
-                files.insert(transcript, word(&text));
+                files.insert(transcript, word(&format!("{opening}{text}")));
             }
             events.push_str(&json::line_sorted(member(case, "end", "a case")));
             events.push('\n');
@@ -544,26 +564,59 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
             "last_exit",
             member(last, "ordinal", "an exit event").clone(),
         );
+        if let Some(run) = run {
+            end.insert("run", word(run));
+        }
         events.push_str(&json::line_sorted(&Value::Object(end)));
         events.push('\n');
-        files.insert(format!("{run}/receipt.json"), word(&format!("@{name}")));
-        argv.push(word(&format!("{run}/receipt.json")));
+        let laid = match run {
+            Some(_) => json::text(&receipt),
+            None => format!("@{name}"),
+        };
+        files.insert(format!("{directory}/receipt.json"), word(&laid));
+        argv.push(word(&format!("{directory}/receipt.json")));
     }
     files.insert(log, word(&events));
     let mut row = Object::new();
-    row.insert(
-        "name",
-        word("judge: the paired receipts beside their runs' files"),
-    );
+    let told = match run {
+        Some(_) => "judge: the paired receipts of a named run beside their run's files",
+        None => "judge: the paired receipts as recorded beside their runs' files",
+    };
+    row.insert("name", word(told));
     row.insert("argv", Value::Array(argv));
     row.insert("env", Value::Object(Object::new()));
     row.insert("files", Value::Object(files));
-    row.insert("exit", Value::Integer(0_u64.into()));
-    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
-    row.insert("stdout", word(credited));
+    row.insert("exit", Value::Integer(exit.into()));
+    row.insert("stdout", word(stdout));
     row.insert("stderr", word(""));
     row.insert("written", Value::Array(Vec::new()));
-    replay(&top(), inputs, &Value::Object(row));
+    Value::Object(row)
+}
+
+/// The launcher's `judge` credits the profile over the two receipt paths of a named run, by
+/// [`paired_row`], and leaves every laid file's bytes as they were laid, which a judge that
+/// truncates a transcript does not.
+#[test]
+fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
+    let document = document();
+    let inputs = object(&document, "inputs", "the document");
+    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
+    let run = "5d41402abc4b2a76b9719d911017c592";
+    replay(&top(), inputs, &paired_row(Some(run), 0, credited));
+}
+
+/// The launcher's `judge` credits no pair whose events name no run: the document's two paired
+/// receipts as they were recorded, from a lane that wrote no name, each whole beside its run's
+/// files, are refused, each by the reason that its run is not shown. A judge that holds the
+/// receipts to the exit events they record alone credits the pair.
+#[test]
+fn the_launcher_s_judge_credits_no_pair_of_receipts_whose_events_name_no_run() {
+    let document = document();
+    let inputs = object(&document, "inputs", "the document");
+    let unshown = "uncredited by its run's files: its run is not shown, so it is credited with no \
+                   other role's receipt";
+    let refused = format!("host-pair: not credited: role client {unshown}; role owner {unshown}\n");
+    replay(&top(), inputs, &paired_row(None, 1, &refused));
 }
 
 fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<String, String>) {

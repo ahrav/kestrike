@@ -80,7 +80,60 @@ fn manifest_text(name: &str) -> &'static str {
 }
 
 fn receipt(name: &str) -> &'static Value {
+    member(&NAMED, name)
+}
+
+/// The name the fixture gives the run of each recorded receipt, as the lane writes one: the 32
+/// hexadecimal digits a starter draws once for its run.
+const RUN: &str = "5d41402abc4b2a76b9719d911017c592";
+
+/// The name of a second run.
+const OTHER_RUN: &str = "7d793037a0760186574b0282f2f435e7";
+
+/// The recorded receipts, each with [`RUN`] as the `run` of every event it records, as the lane
+/// leaves a receipt: the recording's lane wrote no such member.
+static NAMED: LazyLock<Object> = LazyLock::new(|| {
+    let mut named = Object::new();
+    for (name, receipt) in object(member(&DOCUMENT, "receipts")).iter() {
+        named.insert(name.clone(), of_run(receipt, Some(RUN)));
+    }
+    named
+});
+
+/// The receipt `name` as it was recorded, from a lane that wrote no run's name into an event.
+fn recorded(name: &str) -> &'static Value {
     member(object(member(&DOCUMENT, "receipts")), name)
+}
+
+/// `value` with `run` as the member `run` of every event in it, and with no such member where
+/// `run` is none.
+fn of_run(value: &Value, run: Option<&str>) -> Value {
+    worded(value, "run", run)
+}
+
+/// `value` with `word` as the member `key` of every event in it, and with no such member where
+/// `word` is none. An object that holds an `ordinal` is an event.
+fn worded(value: &Value, key: &str, word: Option<&str>) -> Value {
+    match value {
+        Value::Object(members) => {
+            let event = members.get("ordinal").is_some();
+            let mut told = Object::new();
+            for (name, member) in members.iter() {
+                if !(event && name.as_bytes() == key.as_bytes()) {
+                    told.insert(name.clone(), worded(member, key, word));
+                }
+            }
+            if let Some(word) = word.filter(|_| event) {
+                told.insert(key, Value::String(Text::from(word)));
+            }
+            Value::Object(told)
+        }
+        Value::Array(items) => {
+            let items = items.iter().map(|item| worded(item, key, word));
+            Value::Array(items.collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// The recorded answer of the registry's child for the manifest `name`: `None` where it admits the
@@ -113,16 +166,23 @@ fn printed(case: &Object) -> [String; 2] {
 }
 
 /// `transcripts` lays the two transcripts of each recorded case of `receipt` in the directory
-/// `run`, under the case's stem, with what [`printed`] gives for the case.
+/// `run`, under the case's stem, with what [`printed`] gives for the case, behind the line
+/// `run: <name>` where the case's exit event holds a run's name: the lane writes that line into
+/// each transcript it makes, ahead of the case.
 fn transcripts(run: &Path, receipt: &Value) {
     let section = object(member(object(receipt), "hardware"));
     for case in array(member(section, "cases")).iter().map(object) {
         let Some(Value::String(id)) = case.get("id") else {
             continue;
         };
+        let named = match case.get("end") {
+            Some(Value::Object(end)) => end.get("run"),
+            _ => None,
+        };
+        let opening = named.map_or_else(String::new, |name| format!("run: {}\n", string(name)));
         for (extension, text) in ["stdout", "stderr"].into_iter().zip(printed(case)) {
             let transcript = run.join(format!("{}.{extension}", artifact_name(id)));
-            fs::write(transcript, text).expect("the transcript is written");
+            fs::write(transcript, format!("{opening}{text}")).expect("the transcript is written");
         }
     }
 }
@@ -132,7 +192,8 @@ fn transcripts(run: &Path, receipt: &Value) {
 /// `observer/<episode>.jsonl` of the directory that holds `run`, the exit event the case records
 /// under `end`, where it records one, and behind them the role's `end` event, of the section's
 /// `episode`, `profile` and `role`, with the status 0 and, as `last_exit`, the `ordinal` of the
-/// exit event the last case records, where that event holds one. A receipt with no object
+/// exit event the last case records, where that event holds one, and with that event's `run`,
+/// where it holds one. A receipt with no object
 /// `hardware`, no array `cases` or no text `episode` gets no file.
 fn planted(run: &Path, receipt: &Value) {
     let Value::Object(top) = receipt else { return };
@@ -159,10 +220,13 @@ fn planted(run: &Path, receipt: &Value) {
     }
     end.insert("status", Value::Integer(0_u64.into()));
     let last = cases.last().and_then(|case| object(case).get("end"));
-    if let Some(Value::Object(exit)) = last
-        && let Some(ordinal) = exit.get("ordinal")
-    {
-        end.insert("last_exit", ordinal.clone());
+    if let Some(Value::Object(exit)) = last {
+        if let Some(ordinal) = exit.get("ordinal") {
+            end.insert("last_exit", ordinal.clone());
+        }
+        if let Some(run) = exit.get("run") {
+            end.insert("run", run.clone());
+        }
     }
     events.push_str(&json::line_sorted(&Value::Object(end)));
     events.push('\n');
@@ -195,8 +259,9 @@ fn cases_mut(receipt: &mut Value) -> &mut Vec<Value> {
 
 /// `ended` returns `receipt` with an exit event under `end` in each recorded case that records
 /// none: the event the lane's observer appends for a case, of kind `exit` with the section's
-/// `episode`, `profile` and `role`, the case's `id`, its `exit` as the status and its place in the
-/// receipt as the ordinal. The stopped owner's receipt was recorded from a run with no observer
+/// `episode`, `profile` and `role`, the case's `id`, its `exit` as the status, its place in the
+/// receipt as the ordinal and [`RUN`] as the run's name. The stopped owner's receipt was recorded
+/// from a run with no observer
 /// directory, so its cases record a null `end`, and the judge credits no such receipt.
 fn ended(receipt: &Value) -> Value {
     let section = object(member(object(receipt), "hardware")).clone();
@@ -215,6 +280,7 @@ fn ended(receipt: &Value) -> Value {
         event.insert("case", case.get("id").cloned().unwrap_or(Value::Null));
         event.insert("status", case.get("exit").cloned().unwrap_or(Value::Null));
         event.insert("ordinal", Value::Integer(ordinal.into()));
+        event.insert("run", Value::String(Text::from(RUN)));
         case.insert("end", Value::Object(event));
     }
     ended
@@ -4191,7 +4257,9 @@ fn a_run_file_s_path_is_written_by_its_repr() {
 }
 
 /// The credit stands where the transcripts say the same in another form, as the lane's writer
-/// reads the two. Standard output holds a declared witness and, behind 90,112 bytes of other
+/// reads the two. Each keeps the line of its run's name as its first, which the lane writes
+/// ahead of the case. Behind it standard output holds a declared witness and, behind 90,112
+/// bytes of other
 /// lines, the summary line, each line ended by `\r\n`, with white space at both ends. Standard
 /// error holds a line with `test result:` behind other words, which is no summary line, and a byte
 /// that is no UTF-8. A judge that refuses a transcript for a byte that is no UTF-8, one that takes
@@ -4205,14 +4273,18 @@ fn transcripts_that_say_the_same_in_another_form_keep_the_credit() {
         let (stdout, stderr) = (run.join(OWNER_STDOUT), run.join(OWNER_STDERR));
         let summary = fs::read_to_string(&stdout).expect("the planted transcript reads");
         let witnesses = fs::read_to_string(&stderr).expect("the planted transcript reads");
+        let opening = format!("run: {RUN}\n");
+        let behind = |text: String| text.strip_prefix(&opening).map(str::to_owned);
+        let summary = behind(summary).expect("the planted transcript opens with its run");
+        let witnesses = behind(witnesses).expect("the planted transcript opens with its run");
         let moved = witnesses.replacen(&format!("{witness}\n"), "", 1);
         assert_ne!(moved, witnesses, "the planted transcript holds the witness");
         let summary = summary.replace('\n', "\r\n");
         let long = "a line of a long run\r\n".repeat(1 << 12);
         assert!(long.len() > 1 << 16, "more than one buffer of a read");
-        let out = format!(" \r\n\t{witness} 7\r\n{long}{summary}\r\n ");
+        let out = format!("{opening} \r\n\t{witness} 7\r\n{long}{summary}\r\n ");
         fs::write(stdout, out).expect("the transcript is written");
-        let mut err = format!("note: test result: ok.\n{moved}").into_bytes();
+        let mut err = format!("{opening}note: test result: ok.\n{moved}").into_bytes();
         err.extend_from_slice(b"\xff\n");
         fs::write(stderr, err).expect("the transcript is written");
     });
@@ -5629,4 +5701,153 @@ fn a_file_of_a_run_past_the_judge_s_budget_is_a_defect_and_no_part_of_it_is_judg
             vec![uncredited("owner", OWNER_CASE, &long), client]
         },
     );
+}
+
+/// The judge's reason for the receipt of the role `role` among two receipts or more, where its
+/// events name no run.
+fn unshown(role: &str) -> String {
+    format!(
+        "role {role} uncredited by its run's files: its run is not shown, so it is credited with \
+         no other role's receipt"
+    )
+}
+
+/// The paired receipts as they were recorded, from a lane that wrote no run's name, each whole
+/// beside its run's files: the pair is refused, each receipt by the reason that its run is not
+/// shown, whichever receipt is handed over first. With the owner's events named and the client's
+/// not, the client alone has the reason. The stopped owner's receipt with no name in its events,
+/// judged alone, keeps its credit, and the judge's line says that its run is not shown. A judge
+/// that compares the recorded exit events alone credits the recorded pair: the events of two
+/// runs that are equal in every member are not told apart by them.
+#[test]
+fn receipts_whose_events_name_no_run_are_credited_with_no_other_role_s() {
+    let bare = ["paired-owner", "paired-client"].map(|name| recorded(name).clone());
+    let (_written, head, [owner, client]) = laid_once(&bare);
+    let refused = refused_by(&[unshown("client"), unshown("owner")]);
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
+    assert_eq!(judged_over(&head, [&client, &owner]), refused);
+    let [owner, _] = pair();
+    let half = [owner, recorded("paired-client").clone()];
+    let (_written, head, [owner, client]) = laid_once(&half);
+    let refused = refused_by(&[unshown("client")]);
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
+    let mut alone = Written::new();
+    let args = stopped_args(&mut alone, &of_run(&ended(receipt("stopped-owner")), None));
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    let told = "spdk-volume-stop: credited on platform row x86_64-nitro-ebs; role owner: its run \
+                is not shown\n";
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (0, told, "")
+    );
+}
+
+/// The judge's reason for the receipt of the role `role`, whose events name the run `own`,
+/// beside the receipt of the role `other`, whose events name the run `theirs`.
+fn of_two_runs(role: &str, own: &str, other: &str, theirs: &str) -> String {
+    format!(
+        "role {role} uncredited by its run's files: its events name the run '{own}' and those \
+         of the receipt of role {other} the run '{theirs}'"
+    )
+}
+
+/// One log holds the owner's events of one run and the client's of another, as a rerun of the
+/// client into the first run's log leaves them, and each receipt is whole beside it: every
+/// recorded exit event stands in the log, and no case and no role has a second attempt there.
+/// The pair is refused, each receipt by the two names. A judge that holds each log to the
+/// recorded exit events alone credits the pair.
+#[test]
+fn receipts_whose_events_name_two_runs_earn_no_credit_together() {
+    let [owner, client] = pair();
+    let rerun = of_run(&client, Some(OTHER_RUN));
+    let (_written, head, [owner, client]) = laid_once(&[owner, rerun]);
+    let reasons = [
+        of_two_runs("client", OTHER_RUN, "owner", RUN),
+        of_two_runs("owner", RUN, "client", OTHER_RUN),
+    ];
+    let refused = refused_by(&reasons);
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
+    assert_eq!(judged_over(&head, [&client, &owner]), refused);
+}
+
+/// One receipt whose two cases record exit events of two runs is refused, and so is one whose
+/// case records a start event of another run than its exit event: a run writes one name into
+/// each event of its cases. A judge that reads no name credits both beside the log that holds
+/// the events.
+#[test]
+fn a_receipt_that_records_events_of_two_runs_earns_no_credit() {
+    let split = "the receipt records events of more than one run";
+    let mut exits = ended(receipt("stopped-owner"));
+    let other = Value::String(Text::from(OTHER_RUN));
+    end_mut(&mut cases_mut(&mut exits)[1]).insert("run", other.clone());
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, &exits);
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    let refused = stopped_refused(split);
+    assert_eq!((judged.code, judged.out, judged.err), refused, "two exits");
+    let mut starts = stamped(0);
+    let Value::Object(case) = &mut cases_mut(&mut starts)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let Some(Value::Object(start)) = case.get_mut("start") else {
+        panic!("the case records its start event")
+    };
+    start.insert("run", other);
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, &starts);
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    assert_eq!((judged.code, judged.out, judged.err), refused, "a start");
+}
+
+/// A transcript that opens with the name of another run than the case's exit event holds, and
+/// one that opens with no such line, leaves its receipt uncredited: the lane writes its run's
+/// name as the first line of each transcript it makes, so a transcript laid beside the receipt
+/// from another run is told by it. A judge that reads the summary and the witnesses alone
+/// credits both.
+#[test]
+fn a_transcript_that_names_another_run_earns_its_receipt_no_credit() {
+    let opening = format!("run: {RUN}\n");
+    let defect = |run: &Path| {
+        let at = shown(&run.join(OWNER_STDERR));
+        let unnamed = format!(
+            "has a standard error transcript at {at} that does not open with the line of its \
+             run's name"
+        );
+        vec![uncredited("owner", OWNER_CASE, &unnamed)]
+    };
+    refuses(
+        "the standard error transcript opens with another run's name",
+        |run, _| {
+            let path = run.join(OWNER_STDERR);
+            let text = fs::read_to_string(&path).expect("the transcript reads");
+            let rest = text.strip_prefix(&opening).expect("the run's line");
+            fs::write(&path, format!("run: {OTHER_RUN}\n{rest}")).expect("written");
+        },
+        |run, _| defect(run),
+    );
+    refuses(
+        "the standard error transcript opens with no run's name",
+        |run, _| {
+            let path = run.join(OWNER_STDERR);
+            let text = fs::read_to_string(&path).expect("the transcript reads");
+            let rest = text.strip_prefix(&opening).expect("the run's line");
+            fs::write(&path, rest).expect("written");
+        },
+        |run, _| defect(run),
+    );
+}
+
+/// Two runs of the paired profile that were handed one name and whose recorded events equal
+/// each other in every member, each whole beside its own log under an artifacts directory of
+/// its own: the judge credits the owner of either run beside the client of the other. No file
+/// of the two runs tells them apart, so the sentence of the module's text that an owner of one
+/// run and a client of another are not credited together is not kept on this input, and the
+/// text says so beside it. The case lays both runs from one recorded pair and starts no lane.
+#[test]
+fn receipts_of_two_runs_that_were_handed_one_name_and_hold_equal_events_are_credited_together() {
+    let (_written, head, [first, second]) = laid_twice([pair(), pair()]);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    for (owner, client) in [(&first[0], &second[1]), (&second[0], &first[1])] {
+        assert_eq!(judged_over(&head, [owner, client]), credited);
+    }
 }

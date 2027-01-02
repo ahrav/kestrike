@@ -325,18 +325,21 @@ const OPTIONS: [Opt; 5] = [
 /// again under the same episode earns no credit beside a peer's receipt; nor is a
 /// log written or joined by hand told apart; and a receipt handed over beside a copy of the log
 /// that does not hold another role's exit event, as a copy cut ahead of it or kept to its own
-/// role's lines, is refused, though its run was whole. The rule holds the exit events the
-/// receipts record to each log and does not show that a role's transcripts came from the run of
-/// those events, so a receipt of another run that is given this run's start and exit events as
-/// its own is not told apart. Two runs whose recorded exit events equal each other in every
-/// member, as the same readings behind two boots of one host would give them, are told apart
-/// only by start events that differ or, within one log, by `end` events that differ. A profile
+/// role's lines, is refused, though its run was whole. The receipts of one judgment are also
+/// held to the name of one run, which a run's starter makes once and the lane writes into each
+/// event as `run` and at the head of each transcript: two or more receipts are credited
+/// together only where the events of each hold one and the same name, a transcript of a case
+/// whose exit event holds a name opens with that name's line, and a receipt that records events
+/// of more than one run is refused. Two runs that were handed one name and whose recorded
+/// events equal each other in every member are not told apart. A profile
 /// that the receipts' own values
 /// leave uncredited keeps the reasons of [`judge_profile`] alone.
 ///
 /// `judge` writes one line to `out` and returns the corresponding exit code:
 /// `<profile>: credited on platform row <row>` and 0, with the platform row the first receipt's
-/// section records, or `None`; `<profile>: not credited: <reasons joined by "; ">` and 1; or
+/// section records, or `None`, and behind it `; role <role>: its run is not shown` for a receipt
+/// whose events name no run, which a receipt judged alone can be;
+/// `<profile>: not credited: <reasons joined by "; ">` and 1; or
 /// `rejected input: <sentence>` and 2, where the manifest cannot be read or is refused, `registry` or
 /// `revision` fails, a receipt cannot be read or decoded, the manifest declares no such profile,
 /// [`judge_profile`] returns a fault, or the credited or not credited line holds a surrogate, which
@@ -506,6 +509,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         &digest,
         Some(&revision),
     )?;
+    let mut unshown = Vec::new();
     if reasons.is_empty() {
         let roles = keyed(shape::object(declared).ok(), "roles");
         let roles = shape::object(roles).ok();
@@ -519,6 +523,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
             ));
         }
         reasons.extend(judgment.apart());
+        unshown.extend(judgment.unshown().into_iter().cloned());
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
@@ -526,7 +531,11 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     }
     let row = receipts.first().and_then(section).and_then(recorded_row);
     let row = row.cloned().unwrap_or_else(|| Text::from("None"));
-    Ok((0, text!(profile, ": credited on platform row ", row)))
+    let mut line = text!(profile, ": credited on platform row ", row);
+    for role in unshown {
+        line = text!(line, "; role ", role, ": its run is not shown");
+    }
+    Ok((0, line))
 }
 
 /// `read_receipt` resolves `path` once, opens the file at that place through the opener of the

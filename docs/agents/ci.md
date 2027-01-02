@@ -4049,7 +4049,17 @@ from `judge`. The reads hold two rules more, which
 `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` states at its
 head: a case that is a release is held to its start event and its two
 observations of the released record in that log, and the receipts of one
-judgment are held to one run. A hardware
+judgment are held to one run, by the exit events they record and by the
+run's name. A sweep draws that name once and hands it to each role it
+starts, the lane writes it into each event of a role's cases, into the
+role's `end` event and at the head of each transcript, and `judge` credits
+two receipts or more only where the events of each hold one and the same
+name. Who starts the sweeps of two hosts for one run gives both the same
+`--run NAME`; two sweeps that are given none draw two names, and their
+receipts are not credited together. A receipt whose events hold no name, as
+a lane that wrote none leaves them, is credited with no other role's, and
+where it is judged alone the judge's line ends `; role <role>: its run is
+not shown`. A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`
