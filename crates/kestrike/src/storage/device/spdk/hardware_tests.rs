@@ -390,7 +390,8 @@ struct Unready {
     /// failure follows behind the words `behind the proven disable`.
     words: String,
     /// Whether the failure kept native state that no later step of the case undoes: a registration that failed
-    /// and kept the arena held, or a shared proven stop that failed behind its proven disable. That stop's
+    /// and kept the arena held, a refused attach whose registration's undo failed, or a shared proven stop
+    /// that failed behind its proven disable. That stop's
     /// failure is of its own kind. The controller is disabled, and proven so, so no stop is unproven and
     /// nothing parks. It is no detach either: the controller can still be attached and the arena registered
     /// for the process's life. A case that ends on a failure of this kind ends by the abort of
@@ -400,10 +401,28 @@ struct Unready {
 
 #[cfg(test)]
 impl Unready {
-    /// The failure `words` of a bring-up that left no controller attached. A registration can still stand
-    /// behind it: an attach that was refused clean returns with the arena registered.
+    /// The failure `words` of a bring-up that left no controller attached and no registration behind it.
     fn ended(words: String) -> Self {
         Self { words, kept: false }
+    }
+
+    /// The failure `reason` of an attach that was refused and left no controller attached. `registration` is
+    /// the one the attach was to lease from: it still holds the arena and counts in the environment, and a
+    /// drop of it would keep both for the process's life, so it is undone here, under the teardown's own
+    /// watchdog. Where the undo ran to its end the failure is the attach's own and kept nothing. Where the
+    /// undo failed, the words hold both failures and the failure kept the arena registered.
+    fn unattached(reason: String, registration: ArenaRegistration<'_>) -> Self {
+        let undone = super::connect::unregistered(registration, super::connect::teardown_watchdog);
+        match undone {
+            Ok((watchdog, undone)) => {
+                drop((undone, watchdog));
+                Self::ended(reason)
+            }
+            Err(undo) => Self {
+                words: format!("{reason}; {undo}"),
+                kept: true,
+            },
+        }
     }
 
     /// Ends a case on this failure, which it names behind `what`. A failure that kept native state is said
@@ -595,7 +614,9 @@ fn volume_of<'a, V, N: Native>(
 /// # Errors
 ///
 /// The step that failed: by then no controller of this attach is attached with its disable unproven, as
-/// [`Refused::Stops`] states, and the failure says whether the stop behind the step failed in its turn.
+/// [`Refused::Stops`] states, and the failure says whether the stop behind the step failed in its turn. An
+/// attach that was refused and left no controller attached has its registration undone
+/// ([`Unready::unattached`]), and the failure says whether that undo failed.
 #[cfg(test)]
 fn attach_as<'a, 'l>(
     lock: &'l OwnerLock,
@@ -639,7 +660,15 @@ fn readied<'a, 'l, N: Native>(
     refused: Refused,
 ) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), Unready> {
     let attached = super::connect::attach_or_hold(&mut registration, attach);
-    let mut disk = attached.map_err(|error| Unready::ended(format!("attach: {error}")))?;
+    let mut disk = match attached {
+        Ok(disk) => disk,
+        Err(error) => {
+            return Err(Unready::unattached(
+                format!("attach: {error}"),
+                registration,
+            ));
+        }
+    };
     if let Some(facts) = disk.attach_facts() {
         let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
         let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());

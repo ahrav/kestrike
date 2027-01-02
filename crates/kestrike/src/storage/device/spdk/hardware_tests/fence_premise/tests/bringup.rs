@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use super::super::cases::tabled;
 use super::custody::pipe_at_capacity;
-use crate::native::{ArenaRegistration, Environment, registration_tests};
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationError, RegistrationStep, registration_tests,
+};
 use crate::storage::device::identify_tests::SERIAL;
 use crate::storage::device::spdk::attach_tests::{CONFIG, configure, configure_with, script};
 use crate::storage::device::spdk::connect;
@@ -19,7 +21,7 @@ use crate::storage::device::spdk::hardware_tests::{
     Refused, Unready, arena_on, canaried, injection_installed, masks, readied,
 };
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Disk, PoolKind};
+use crate::storage::{Disk, PoolKind, Released};
 
 /// The patience of a stop that is to be proven.
 const WITHIN: Duration = Duration::from_secs(5);
@@ -120,6 +122,51 @@ fn an_attach_that_fails_clean_returns_and_one_that_kept_its_controller_parks() {
                 "the bring-up returned with its controller attached"
             );
             assert!(attached().contains(KEPT));
+        },
+    );
+}
+
+/// A refused attach that left no controller attached has its registration undone, and its failure says truly
+/// what it kept. The attach refuses clean over a registered arena. With the undo taken, the failure is the
+/// attach's own with nothing kept, and the arena releases whole: the registration's hold on it ended. With
+/// the undo's first step refused by the script, the failure names the attach's error and the undo's, it is
+/// kept, and the arena's release is refused for the one registration. A bring-up that dropped the registration
+/// at the refusal would say that nothing was kept in both, with the arena held in both.
+#[test]
+fn a_refused_attach_undoes_its_registration_and_names_an_undo_that_failed() {
+    in_child(
+        "a_refused_attach_undoes_its_registration_and_names_an_undo_that_failed",
+        || {
+            let failure = format!("attach: {}", SpdkAttachError::Connect);
+            let stops = Refused::Stops(WITHIN);
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let registration = registration_tests::registered(&env, &arena);
+            let Err(clean) = readied(refuses, registration, stops) else {
+                panic!("a refused attach fails the bring-up");
+            };
+            assert_eq!(
+                (clean.words.as_str(), clean.kept),
+                (failure.as_str(), false)
+            );
+            assert!(
+                matches!(arena.release(), Ok(Released::Complete)),
+                "the undone registration holds the arena no longer"
+            );
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let registration = registration_tests::unregister_refused(&env, &arena);
+            let Err(kept) = readied(refuses, registration, stops) else {
+                panic!("a refused attach fails the bring-up");
+            };
+            let undo = RegistrationError {
+                step: RegistrationStep::SpdkUnregister,
+                code: Some(libc::EIO),
+                page: None,
+                retained: true,
+            };
+            let both = format!("{failure}; unregister: {undo:?}");
+            assert_eq!((kept.words.as_str(), kept.kept), (both.as_str(), true));
+            let held = arena.release().map_err(|blocked| blocked.registrations);
+            assert_eq!(held.err(), Some(1), "the kept registration holds the arena");
         },
     );
 }
