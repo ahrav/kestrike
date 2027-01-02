@@ -1910,7 +1910,9 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
 }
 
 /// `read_formats` returns each of `records` whose first line states another format, with that format, in
-/// input order. `read_formats` reads each distinct path once.
+/// input order. `read_formats` reads each distinct path once. It reads behind the refusal, with no lock held,
+/// so a record can hold other bytes by then than the read that refused it found: the cause's clause says
+/// that it is a later read.
 fn read_formats(records: impl IntoIterator<Item = PathBuf>) -> Vec<(String, u32)> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut stated = Vec::new();
@@ -1931,7 +1933,11 @@ fn stated_formats(stated: &[(String, u32)]) -> Option<(String, String)> {
     formats.sort_unstable();
     formats.dedup();
     let lines: Vec<String> = (stated.iter())
-        .map(|(record, format)| format!("the first line of {record} states format {format}"))
+        .map(|(record, format)| {
+            format!(
+                "the first line of {record} states format {format} at a later read with no lock held"
+            )
+        })
         .collect();
     let builds: Vec<String> = (formats.iter())
         .map(|format| {
@@ -6141,7 +6147,7 @@ mod tests {
             format!(
                 "kestrike-bind: cause: the record {record} holds mappings format 3 in its format= \
                  line, and this build reads formats 4 to 5 and writes format 5: the first line of {record} \
-                 states format 3, and this build writes format 5"
+                 states format 3 at a later read with no lock held, and this build writes format 5"
             )
         );
     }
@@ -6896,6 +6902,9 @@ mod tests {
         };
         let mut seen = Vec::new();
         for (name, bytes, named, stated) in [
+            // The refusal is of format 3, and the file states format 6 by the time the cause is
+            // written: the clause reports that later read, made with no lock held, and says so.
+            ("later", "format=6\ninstance=i-0\n", Some(3), Some(6)),
             ("below", "format=3\ninstance=i-0\n", Some(3), Some(3)),
             ("above", "format=6\ninstance=i-0\n", Some(6), Some(6)),
             ("unstated", "instance=i-0\n", None, None),
@@ -6972,7 +6981,7 @@ mod tests {
                     assert_eq!(
                         cause,
                         format!(
-                            "{present}: the first line of {record} states format {format}, and this build writes format 5"
+                            "{present}: the first line of {record} states format {format} at a later read with no lock held, and this build writes format 5"
                         ),
                         "{name}"
                     );
@@ -6986,7 +6995,7 @@ mod tests {
         }
         assert!(
             several.0.ends_with(&format!(
-                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 5"
+                ": the first line of {sixth}/mappings states format 6 at a later read with no lock held, the first line of {third}/mappings states format 3 at a later read with no lock held, the first line of {again}/mappings states format 3 at a later read with no lock held, and this build writes format 5"
             )),
             "each other record once, in the command's order, and no clause for the own record of this build's format: {several:#?}"
         );
@@ -7000,7 +7009,7 @@ mod tests {
         );
         assert!(
             bound[1].ends_with(&format!(
-                ": the first line of {third}/mappings states format 3, and this build writes format 5"
+                ": the first line of {third}/mappings states format 3 at a later read with no lock held, and this build writes format 5"
             )),
             "{bound:#?}"
         );

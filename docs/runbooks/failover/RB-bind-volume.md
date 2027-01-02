@@ -2320,12 +2320,16 @@ What the read does not see:
       first digit, and this build writes the format `<m>`. The cause names the record, or
       the directories given, with the record's format and the formats this build reads and writes, and neither
       number names the build that wrote the record.
-      Where a record's first line states its format, the cause ends
-      `the first line of <record> states format <n>, and this build writes format <m>`, and the remedy names
+      Where a record's first line states its format at a read that the tool makes behind the refusal, with
+      no lock held, the cause ends
+      `the first line of <record> states format <n> at a later read with no lock held, and this build writes format <m>`,
+      and the remedy names
       the check of a build,
       `a kestrike-bind that writes format <n> and answers --version prints family=Mappings with writes=<n>-<n>`,
       and ends
       `a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record`.
+      That clause's format is the one the later read found, so it is another than the first line's `<n>`
+      where the record changed between the two reads.
       A release that names a volume with `--volume`, or a record's identity with `--record`, is sent to the
       escalation: this build could not compare what the command names with the record whose format it refused,
       and its remedy names no build and no check of one.
