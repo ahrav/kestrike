@@ -1,7 +1,7 @@
 //! An abandoned action holds its host in the gate's flight, and its transfer in the count, until a tick reads an
 //! end of its request.
 
-use super::rules::{gate_with, handoff};
+use super::rules::{gate_with, handoff, make_readable, reporting};
 use super::*;
 use crate::failover::report::Restart;
 use crate::net::ownership::ShardGeneration;
@@ -395,23 +395,25 @@ const BESIDE: [(i64, i32); 3] = [(0, 1), (0, -1), (-1, 0)];
 
 #[test]
 fn a_withdrawal_on_an_entry_at_another_tenure_is_no_handling_of_a_transfer() {
-    for at @ (generations, attempts) in BESIDE {
-        let mut world = World::new().current();
+    let rows = [SCHEMA, 9].map(|schema| BESIDE.map(|at| (schema, at)));
+    for (schema, at @ (generations, attempts)) in rows.into_iter().flatten() {
+        let mut world = reporting(schema);
         let mut gate = gate();
         let command = handoff(&world, 1, 7);
+        make_readable(&mut world);
         let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
         world.later(20);
         world.complete(&action);
         world.departed[0].1.tenure = tenure(&action, generations, attempts);
-        world.assert_readable();
+        make_readable(&mut world);
         tick(&mut gate, &mut world, Vec::new());
         let kept = (gate.unreleased().count(), gate.halt());
-        assert_eq!(kept, (1, None), "{at:?}");
+        assert_eq!(kept, (1, None), "schema {schema}, {at:?}");
         world.departed[0].1.tenure = tenure(&action, 0, 0);
         world.later(20);
-        world.assert_readable();
+        make_readable(&mut world);
         tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(gate.unreleased().count(), 0, "{at:?}");
+        assert_eq!(gate.unreleased().count(), 0, "schema {schema}, {at:?}");
     }
 }
 
@@ -419,10 +421,13 @@ fn a_withdrawal_on_an_entry_at_another_tenure_is_no_handling_of_a_transfer() {
 fn a_refusal_on_an_entry_at_another_tenure_is_no_refusal_of_a_transfer() {
     let rows = BESIDE.map(|at| (at, (0, None)));
     let admitted = ((0, 0), (1, Some(Reason::Takeover)));
-    for (at @ (generations, attempts), completed) in rows.into_iter().chain([admitted]) {
-        let mut world = World::new().current();
+    let rows = || rows.into_iter().chain([admitted]);
+    let rows = [SCHEMA, 9].map(|schema| rows().map(move |row| (schema, row)));
+    for (schema, (at @ (generations, attempts), completed)) in rows.into_iter().flatten() {
+        let mut world = reporting(schema);
         let mut gate = gate();
         let command = handoff(&world, 1, 7);
+        make_readable(&mut world);
         let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
         let owned = world.entries[&action.shard.0];
         let refused = VolumeEntry {
@@ -432,17 +437,17 @@ fn a_refusal_on_an_entry_at_another_tenure_is_no_refusal_of_a_transfer() {
         };
         world.entries.insert(action.shard.0, refused);
         world.later(20);
-        world.assert_readable();
+        make_readable(&mut world);
         tick(&mut gate, &mut world, Vec::new());
         let reported = (gate.unreleased().count(), gate.halt());
-        assert_eq!(reported, (1, None), "{at:?}");
+        assert_eq!(reported, (1, None), "schema {schema}, {at:?}");
         world.entries.insert(action.shard.0, owned);
         world.later(20);
         world.complete(&action);
-        world.assert_readable();
+        make_readable(&mut world);
         tick(&mut gate, &mut world, Vec::new());
         let read = (gate.unreleased().count(), gate.halt());
-        assert_eq!(read, completed, "{at:?}");
+        assert_eq!(read, completed, "schema {schema}, {at:?}");
     }
 }
 

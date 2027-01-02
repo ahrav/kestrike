@@ -728,28 +728,38 @@ fn a_refused_tick_keeps_a_restart_s_resume_on_a_view_without_the_shard_s_record(
     }
 }
 
+/// The record of shard 3 names host 4 its owner, and host 4's entry states a completed takeover, or no recovery and
+/// so no kind. The gate reads the change from the two owners, so the tick halts beside either entry.
 #[test]
 fn a_refused_tick_halts_on_an_owner_change_that_its_view_alone_shows() {
-    for back in [true, false] {
+    for (back, stated) in [(true, true), (true, false), (false, true), (false, false)] {
+        let row = format!("back {back}, a kind {stated}");
+        let change = |world: &mut World, owner| {
+            taken_by(world, 3, owner);
+            if !stated {
+                world.entry(3).recovery = Recovery::UNAVAILABLE;
+                assert_eq!(world.entry(3).encode().err(), None);
+            }
+        };
         let (mut gate, mut world, extra) = crowded();
-        taken_by(&mut world, 3, 4);
+        change(&mut world, 4);
         world.omitted.clone_from(&extra);
         world.later(1);
         let over = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&over), TAKEOVER, "back {back}");
+        assert_eq!(read(&over), TAKEOVER, "{row}");
         world.omitted.clear();
         match back {
-            true => taken_by(&mut world, 3, 3),
+            true => change(&mut world, 3),
             false => world.omitted.push(shard(3)),
         }
         world.later(1);
         let fitting = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&fitting), TAKEOVER, "back {back}");
+        assert_eq!(read(&fitting), TAKEOVER, "{row}");
         world.omitted.clear();
         world.later(1);
         let resumed = tick(&mut gate, &mut world, vec![resumption()]);
         assert_eq!(resumed.decisions, [Decision::Accepted]);
-        assert_eq!(gate.halt(), None, "back {back}: one halt for one change");
+        assert_eq!(gate.halt(), None, "{row}: one halt for one change");
     }
 }
 

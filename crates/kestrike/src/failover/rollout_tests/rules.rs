@@ -1,7 +1,58 @@
 use super::baseline::{TAKEOVER, read, unreleased_rows};
 use super::gate::{admitted_pairs, solo, tick};
 use super::*;
+use crate::failover::report::ENTRY_9;
 use crate::net::ownership::ShardGeneration;
+
+/// A zone of [`World::new`] whose hosts report in `schema`.
+pub(super) fn reporting(schema: u16) -> World {
+    let mut world = World::new();
+    for hosted in world.hosts.values_mut() {
+        hosted.schema = schema;
+    }
+    world
+}
+
+/// Takes out of each entry of a schema 9 report the counts that the schema has no field for, then asserts that the
+/// product reads what the next tick is given. An entry's own encoder and decoder give back each entry in its report's
+/// schema, this build's or 9. [`World::assert_readable`] holds for the same reports in this build's schema, which
+/// carries each entry of a schema 9 report as well.
+pub(super) fn make_readable(world: &mut World) {
+    let World {
+        hosts,
+        records,
+        entries,
+        departed,
+        ..
+    } = world;
+    let owned = (entries.iter_mut()).map(|(at, entry)| (records[at].owner, entry));
+    let left = departed.iter_mut().map(|(at, entry)| (*at, entry));
+    for (at, entry) in owned.chain(left) {
+        if hosts[&at].schema == 9 {
+            entry.missed = None;
+            entry.retention = entry.retention.map(|kept| Retention {
+                expired: None,
+                disputed_units: None,
+                disputed_blocks: None,
+                ..kept
+            });
+        }
+    }
+    for &number in world.hosts.keys() {
+        let report = world.report(number);
+        for entry in report.entries {
+            let read = match report.schema {
+                9 => {
+                    (entry.encode_as::<ENTRY_9>()).and_then(|bytes| VolumeEntry::decode_as(&bytes))
+                }
+                SCHEMA => entry.encode().and_then(|bytes| VolumeEntry::decode(&bytes)),
+                schema => panic!("a report in schema 9 or {SCHEMA}, not {schema}"),
+            };
+            assert_eq!(read, Ok(entry), "{number:?}");
+        }
+    }
+    world.clone().current().assert_readable();
+}
 
 pub(super) fn handoff(world: &World, at: u32, id: u8) -> Command {
     let record = &world.records[&shard(at)];
@@ -2459,16 +2510,17 @@ fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_
 /// The gate keeps the lineage reading where it comes ahead of the owner's exit. Host 1's report is not fresh on the
 /// tick that reads its target at the count of the target's own bump after a completed lineage recovery, so that
 /// tick holds the lineage fact alone and releases nothing. The target then restarts one attempt higher, and a
-/// fresh report of host 1 shows the action's exit `exited`, first beside no cause and beside a cause other than the
-/// plan, which releases nothing, and then beside its planned withdrawal: the transfer is released on that tick, on a
-/// record and an entry that show no lineage recovery.
+/// fresh report of host 1 shows the action's exit `exited` beside its planned withdrawal: the transfer is released
+/// on that tick, on a record and an entry that show no lineage recovery. Two histories branch from the kept reading.
+/// In one the planned exit is the next tick's reading, the first fresh one of host 1 behind the kept one. In the other
+/// two ticks come ahead of it, on which the exit stands beside no cause and beside a cause other than the plan, and
+/// each releases nothing.
 ///
-/// The gate keeps a labeled and an unlabeled lineage reading apart, so the history runs on each: with host 3's report
+/// The gate keeps a labeled and an unlabeled lineage reading apart, so the histories run on each: with host 3's report
 /// in the schema that this build writes, where the recovery counts beside its end label, and in schema 9, which
 /// carries no such label. Host 1's report is in this build's schema in both.
 #[test]
 fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
-    use crate::failover::report::ENTRY_9;
     use crate::failover::report::RecoveryKind::{Lineage, Restart};
     for schema in [SCHEMA, 9] {
         let mut world = World::new().current();
@@ -2476,33 +2528,9 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         world.entries.remove(&shard(5));
         world.states.remove(&shard(5));
         world.hosts.get_mut(&host(3)).unwrap().schema = schema;
-        // Asserts that the product reads what the next tick is given. In schema 9 the entries of host 3 first drop the
-        // counts that the schema has no field for; a report of this build carries the entries that are left as well.
-        let readable = |world: &mut World| {
-            if schema == 9 {
-                let World {
-                    entries, records, ..
-                } = world;
-                for (at, entry) in entries {
-                    if records[at].owner == host(3) {
-                        entry.missed = None;
-                        entry.retention = entry.retention.map(|kept| Retention {
-                            expired: None,
-                            disputed_units: None,
-                            disputed_blocks: None,
-                            ..kept
-                        });
-                    }
-                }
-                for entry in world.report(host(3)).entries {
-                    assert_eq!(entry.encode_as::<ENTRY_9>().err(), None, "{entry:?}");
-                }
-            }
-            world.clone().current().assert_readable();
-        };
         let mut gate = gate();
         let command = handoff(&world, 1, 7);
-        readable(&mut world);
+        make_readable(&mut world);
         let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
         assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
         let (_, _, admitted) = action.shard;
@@ -2510,7 +2538,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         world.hosts.get_mut(&host(1)).unwrap().fresh = false;
         world.later(1);
         served_by_target(&mut world, admitted, 2, Some(Lineage));
-        readable(&mut world);
+        make_readable(&mut world);
         let first = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             (first.state, first.reason, gate.unreleased().count()),
@@ -2519,28 +2547,31 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         );
         world.hosts.get_mut(&host(1)).unwrap().fresh = true;
         served_by_target(&mut world, admitted, 3, Some(Restart));
-        for cause in [None, Some(Withdrawal::Flipped)] {
+        for ahead in [&[][..], &[None, Some(Withdrawal::Flipped)]] {
+            let (mut world, mut gate) = (world.clone(), gate.clone());
+            for &cause in ahead {
+                world.later(20);
+                let unplanned = left_by_owner(owned, 7, ExitStatus::Exited, cause);
+                world.departed = vec![(host(1), unplanned)];
+                make_readable(&mut world);
+                let read = tick(&mut gate, &mut world, Vec::new());
+                assert_eq!(
+                    (read.state, read.reason, gate.unreleased().count()),
+                    (State::Verifying, None, 1),
+                    "schema {schema}, {cause:?}"
+                );
+            }
             world.later(20);
-            let unplanned = left_by_owner(owned, 7, ExitStatus::Exited, cause);
-            world.departed = vec![(host(1), unplanned)];
-            readable(&mut world);
-            let read = tick(&mut gate, &mut world, Vec::new());
+            let planned = left_by_owner(owned, 7, ExitStatus::Exited, Some(Withdrawal::Planned));
+            world.departed = vec![(host(1), planned)];
+            make_readable(&mut world);
+            let second = tick(&mut gate, &mut world, Vec::new());
             assert_eq!(
-                (read.state, read.reason, gate.unreleased().count()),
-                (State::Verifying, None, 1),
-                "schema {schema}, {cause:?}"
+                (second.state, second.reason, gate.unreleased().count()),
+                (State::Idle, Some(Reason::NoWave), 0),
+                "schema {schema}, behind {ahead:?}"
             );
         }
-        world.later(20);
-        let planned = left_by_owner(owned, 7, ExitStatus::Exited, Some(Withdrawal::Planned));
-        world.departed = vec![(host(1), planned)];
-        readable(&mut world);
-        let second = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(
-            (second.state, second.reason, gate.unreleased().count()),
-            (State::Idle, Some(Reason::NoWave), 0),
-            "schema {schema}"
-        );
     }
 }
 
@@ -5014,20 +5045,23 @@ fn left_by_owner(
 /// window, reads the target at the count of its own bump behind a completed lineage recovery with a standby enrolled
 /// again, so the owner's reported exit is the one reading the release waits on. On the second and third ticks the
 /// reports of the hosts of `left` hold its entries, and host 1's report is fresh where `fresh` reads true. Each report
-/// is in the schema that this build writes and is one that its writer seals ([`World::assert_readable`]). Returns the
+/// is in `schema`, this build's or 9, which carries no end label beside the lineage recovery. Ahead of each tick the
+/// entry's own encoder takes each entry of it and the report's writer seals it ([`make_readable`]). Returns the
 /// unreleased actions and the halt behind the second tick and behind the third.
 fn played(
+    schema: u16,
     first: ExitStatus,
     fresh: bool,
     left: impl FnOnce(VolumeEntry) -> Vec<(Host, VolumeEntry)>,
 ) -> [(usize, Option<Reason>); 2] {
-    let mut world = World::new().current();
+    let mut world = reporting(schema);
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
+    make_readable(&mut world);
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     world.later(1);
     world.entry(1).exit = exit(action.id, first);
-    world.assert_readable();
+    make_readable(&mut world);
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
     world.departed = left(world.entries[&shard(1)]);
@@ -5038,13 +5072,13 @@ fn played(
     let target = world.entry(1);
     target.serving = Some(Serving::Recovering);
     target.recovery = Recovery::UNAVAILABLE;
-    world.assert_readable();
+    make_readable(&mut world);
     tick(&mut gate, &mut world, Vec::new());
     let written = (gate.unreleased().count(), gate.halt());
     world.later(20);
     let lineage = Some(RecoveryKind::Lineage);
     served_by_target(&mut world, action.shard.2, 2, lineage);
-    world.assert_readable();
+    make_readable(&mut world);
     tick(&mut gate, &mut world, Vec::new());
     [written, (gate.unreleased().count(), gate.halt())]
 }
@@ -5065,10 +5099,14 @@ fn played(
 /// entry of the shard, with the state that cause leaves. The planned cause alone releases the transfer. Three more
 /// plays hold the planned cause beside each of those labels on a report of the owner that is not fresh from the
 /// second tick on: each keeps its slot, since the gate takes the owner's exit from a fresh report alone.
+///
+/// Every row ends alike in this build's schema, where the target's lineage recovery is labeled, and in schema 9, where
+/// it is unlabeled. The three rows of the cause `suspend` run in this build's schema alone: the label table of schema 9
+/// ends ahead of that cause, so its reader refuses an entry that holds it.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
     use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
-    use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
+    use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Suspend, Unheld, Unverified};
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
     // The planned entry of a row whose report holds two entries of the shard: its place among the two, and the
@@ -5109,9 +5147,13 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .collect();
     let mut read = Vec::new();
     let mut expected = Vec::new();
-    for first in [Received, Draining] {
+    let firsts = [SCHEMA, 9].map(|schema| [(schema, Received), (schema, Draining)]);
+    for (schema, first) in firsts.into_iter().flatten() {
         for &((name, id, status, cause, beside, unreleased), fresh) in &rows {
-            let ticks = played(first, fresh, |owned| {
+            if schema == 9 && cause == Some(Suspend) {
+                continue;
+            }
+            let ticks = played(schema, first, fresh, |owned| {
                 let mut left = vec![(host(1), left_by_owner(owned, id, status, cause))];
                 if let Some((at, of, tracked)) = beside {
                     left.insert(at, (host(1), left_by_owner(owned, of, tracked, planned)));
@@ -5119,15 +5161,16 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
                 }
                 left
             });
-            read.push((name, status, cause, first, ticks));
+            read.push((name, schema, status, cause, first, ticks));
             let ends = [(1, None), (unreleased, None)];
-            expected.push((name, status, cause, first, ends));
+            expected.push((name, schema, status, cause, first, ends));
         }
     }
-    // Each row is played behind each of the two first reports: the named rows, then each label beside no cause and
-    // beside each cause of the table, then the stale reports.
+    // Each row is played in each of the two schemas behind each of the two first reports: the named rows, then each
+    // label beside no cause and beside each cause of the table, then the stale reports. Schema 9 leaves out one cause.
     let causes = crate::failover::report::WITHDRAWALS.len();
-    assert_eq!(read.len(), 2 * (15 + 3 * (1 + causes) + 3));
+    let plays = |causes| 2 * (15 + 3 * (1 + causes) + 3);
+    assert_eq!(read.len(), plays(causes) + plays(causes - 1));
     // Each play that reads another end than its row gives, as the pair of what it read and what the row gives.
     let differing: Vec<_> = (read.iter().zip(&expected))
         .filter(|(read, expected)| read != expected)
@@ -5156,7 +5199,7 @@ fn a_transfer_s_first_kept_reading_takes_no_exit_of_another_host_shard_state_or_
     let planned = Some(Withdrawal::Planned);
     let kept = [(1, None); 2];
     let read = |entry: &dyn Fn(VolumeEntry) -> (Host, VolumeEntry)| {
-        played(Draining, true, |owned| vec![entry(owned)])
+        played(SCHEMA, Draining, true, |owned| vec![entry(owned)])
     };
     for status in [Withdrawn, Waiting, Exited] {
         let elsewhere = read(&|owned| (host(4), left_by_owner(owned, 7, status, planned)));
@@ -5811,7 +5854,12 @@ fn a_rebuilt_row_under_a_retry_identity_replaces_nothing_with_another_count_or_k
         let unreleased: Vec<_> = alone.unreleased().map(|action| action.id).collect();
         assert_eq!(unreleased, [row.id]);
     }
-    for row in [second, transfer] {
+    // The action beside the transfer reads a checkpoint as well, so the two rows differ in their kind alone.
+    let read = Action {
+        saved: true,
+        ..action
+    };
+    for (action, row) in [(action, second), (read, transfer)] {
         for log in [[action, row], [row, action]] {
             let mut world = world.clone();
             let mut restarted = Gate::new(bounds());
