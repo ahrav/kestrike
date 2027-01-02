@@ -1061,6 +1061,55 @@ fn a_release_whose_two_observations_trade_their_ordinals_in_the_receipt_alone_ea
 }
 
 /// A profile's chain names the release ahead of the selection, and the run, which selects
+/// first, is refused by it. The release's ordinal is then set to `true` in the log's line and
+/// in the receipt's copy alike, every line in its place. The order judge reads `true` as 1,
+/// below the selection's ordinal, so the chain is met, and the log's lines hold the selection
+/// ahead of the release, as the release's own check asks. The judge refuses the receipt by the
+/// release, whose event holds no integer as its ordinal: the observer numbers each event it
+/// appends with an integer. A judge whose check of the log's order passes over an ordinal
+/// that is no integer credits the receipt.
+#[test]
+fn a_release_whose_ordinal_is_true_in_the_receipt_and_in_the_log_alike_earns_no_credit() {
+    let (mut state, receipt) = chained();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let truly = |event: &Value| match event {
+        Value::Object(event) if member(event, "name") == text(RELEASED[1]) => {
+            let mut event = event.clone();
+            event.insert("ordinal", Value::Bool(true));
+            Value::Object(event)
+        }
+        other => other.clone(),
+    };
+    let told: String = events
+        .lines()
+        .map(|line| json::line_sorted(&truly(&Value::Object(parsed(line)))) + "\n")
+        .collect();
+    assert_eq!(
+        told.matches(r#""ordinal": true"#).count(),
+        1,
+        "one line of the log holds the release: {told}"
+    );
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let case = first_case(&mut whole);
+    let Value::Array(observed) = member(case, "observed") else {
+        panic!("the case records its observations")
+    };
+    case.insert(
+        "observed",
+        Value::Array(observed.iter().map(truly).collect()),
+    );
+    fs::write(&log, told).expect("the log is written");
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    let refused = format!(
+        "{RELEASE}: not credited: role owner uncredited by its run's files: the event '{}' the \
+         receipt of role owner records for {RELEASE_CASE} holds no integer as its ordinal\n",
+        RELEASED[1]
+    );
+    assert_eq!(state.judge(RELEASE, &[&receipt]), (1, refused));
+}
+
+/// A profile's chain names the release ahead of the selection, and the run, which selects
 /// first, is refused by it. The receipt alone is then given a `ready` event of the release's
 /// name: a copy of the case's start event, whose ordinal stands below both observations', with
 /// the kind `ready` and the name `mappings-released`. The order judge reads an entry's `ready`
