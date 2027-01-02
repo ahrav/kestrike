@@ -79,8 +79,17 @@ pub(crate) trait Timer: Send + Sync + 'static {
     ) -> MutexGuard<'a, Table>;
 }
 
-/// The production timer: the microseconds since its start, over the condition's own timed wait.
-pub(crate) struct Monotonic(Instant);
+/// The production timer: the microseconds since its start, over the condition's own timed wait. In a Loom build each reading is zero and reads no clock of the host: the model leaves the production timer out, and a kernel that builds a production shell starts this timer with it, whose readings are then one value under every schedule.
+pub(crate) struct Monotonic(
+    #[cfg_attr(
+        all(test, loom),
+        expect(
+            dead_code,
+            reason = "a Loom build's readings are zero and read no start"
+        )
+    )]
+    Instant,
+);
 
 impl Monotonic {
     /// A clock that reads zero now.
@@ -101,6 +110,9 @@ impl Timer for Monotonic {
         if let Some(now_us) = SIMULATED_US.get() {
             return now_us;
         }
+        #[cfg(all(test, loom))]
+        return 0;
+        #[cfg(not(all(test, loom)))]
         u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 
