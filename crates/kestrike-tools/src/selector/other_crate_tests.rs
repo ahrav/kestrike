@@ -1010,3 +1010,27 @@ fn the_comparison_reports_the_tests_another_crate_lists_and_refuses_another_diff
         Err(difference.to_owned())
     );
 }
+
+/// The least of the doubly listed tests is refused also where a greater one is met first.
+/// Three targets outside the holder's crate: the first lists `b::second` and `a::first`, the
+/// second `b::second`, the third `a::first`. Whatever order a list is read in, the second
+/// target's list is read ahead of the third's, so `b::second` is found doubly listed first,
+/// and the refusal still names `a::first` with its two targets.
+#[test]
+fn the_least_doubly_listed_test_is_refused_where_a_greater_one_is_met_first() {
+    let lists = TOOLS
+        .replace(
+            r#"["tools::alpha::tests::holds"]"#,
+            r#"["tools::alpha::tests::holds", "b::second", "a::first"]"#,
+        )
+        .replace(r#"["words::holds"]"#, r#"["words::holds", "b::second"]"#);
+    assert_ne!(lists, TOOLS);
+    let third = r#""third": {"targets": ["spare"], "required": {
+      "spare": {"modules": ["a"], "tests": ["a::first"]}}}"#;
+    let uncited = [record("other", &["k::cited"], &[])];
+    let reason = "the required targets tools_lib of crate tools and spare of crate third both \
+                  list a::first";
+    let others = format!("{lists}, {third}");
+    let declared = loaded(&inventory(KERNEL, UNIT, &others), &[], &uncited);
+    assert_eq!(declared, Err(mismatch(reason)));
+}
