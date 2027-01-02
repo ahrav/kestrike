@@ -40,8 +40,82 @@ pub(crate) enum Line {
     Stopped,
 }
 
-/// When an owner left through `Stage::leave_to_join`, and the `Start::proof` it left with.
+/// When an owner left through `Stage::leave_to_join`, by the stage's wall clock, and the `Start::proof` it left
+/// with.
 type Left = (Instant, Receiver<DeviceStopped>);
+
+/// The clock of a fixture of the owners' loop, beside the state that its step reads.
+pub(crate) mod clocked {
+    use std::ops::{Deref, DerefMut};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Mutex, MutexGuard, TryLockError};
+
+    /// A clock and, under one lock, the state that decides its step. Any thread reads the clock. Its one writer is
+    /// [`Hold::step`], an act of the lock as held, so a fixture steps its clock through the hold under which it
+    /// read that state: a `park` that let the lock go ahead of its step has nothing left to step with.
+    #[derive(Default)]
+    pub(crate) struct Clocked<T> {
+        now: AtomicU64,
+        state: Mutex<T>,
+        waits: AtomicUsize,
+    }
+
+    /// The lock of a [`Clocked`], held.
+    pub(crate) struct Hold<'c, T> {
+        state: MutexGuard<'c, T>,
+        now: &'c AtomicU64,
+    }
+
+    impl<T> Clocked<T> {
+        pub(crate) fn now(&self) -> u64 {
+            self.now.load(Ordering::Acquire)
+        }
+
+        /// Takes the lock. The caller counts among [`waits`](Self::waits) from this call to its hold.
+        pub(crate) fn hold(&self) -> Hold<'_, T> {
+            self.waits.fetch_add(1, Ordering::AcqRel);
+            let state = self.state.lock();
+            self.waits.fetch_sub(1, Ordering::AcqRel);
+            Hold {
+                state: state.unwrap(),
+                now: &self.now,
+            }
+        }
+
+        /// Whether a thread holds the lock.
+        pub(crate) fn held(&self) -> bool {
+            matches!(self.state.try_lock(), Err(TryLockError::WouldBlock))
+        }
+
+        /// How many threads stand in [`hold`](Self::hold) and have yet to take the lock.
+        pub(crate) fn waits(&self) -> usize {
+            self.waits.load(Ordering::Acquire)
+        }
+    }
+
+    impl<T> Hold<'_, T> {
+        /// Steps the clock by `by`.
+        pub(crate) fn step(&mut self, by: u64) {
+            self.now.fetch_add(by, Ordering::AcqRel);
+        }
+    }
+
+    impl<T> Deref for Hold<'_, T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.state
+        }
+    }
+
+    impl<T> DerefMut for Hold<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            &mut self.state
+        }
+    }
+}
+
+use clocked::Clocked;
 
 /// `park` advances the clock by `STEP_US` when it finds no owner behind. An owner that runs is behind while the
 /// value it read last is not the clock's: `read` keeps that value, and `UNREAD` from the lend of the owner's seat
@@ -51,12 +125,15 @@ type Left = (Instant, Receiver<DeviceStopped>);
 /// the clock is the loop's time, and the loop reads a thread that has yet to return as an owner that runs. The
 /// clock stands from that leave to that join: `park` holds the lock of `ends` from its reading of the owners to
 /// its step, and `leave_to_join` publishes under that lock, so a step lands ahead of a leave or behind its join.
-/// The stage takes `ends` ahead of `lines` and of an owner's `unread`, and holds no lock where it takes `ends`.
+/// The step is an act of that hold (`clocked::Hold::step`), and the stage has no other writer of its clock.
+/// The stage takes `ends` ahead of `lines` and of an owner's `last`, and holds no lock where it takes `ends`.
 /// An owner that was lent and whose thread never reads the clock holds it for good, so `park` fails where an
 /// owner that runs has not read the clock for 120 s of the wall clock, as `until` fails a body that stands still.
+/// The stage keeps the time of an owner's last read apart from the value that it read: the 120 s run from that
+/// read, and from the lend of the seat where the owner has read nothing since, whatever the read still counts
+/// for.
 #[derive(Default)]
 pub(crate) struct Stage {
-    clock: AtomicU64,
     pub(crate) lines: Mutex<Vec<(u64, Line)>>,
     runs: [AtomicBool; OWNERS],
     read: [AtomicU64; OWNERS],
@@ -72,16 +149,36 @@ pub(crate) struct Stage {
     cells: [StatusCell; OWNERS],
     word: Mutex<Option<Ended>>,
     bare: AtomicBool,
-    /// Each owner's leave through `leave_to_join`. A leave is published under this lock, and `park` holds it from
-    /// its reading of the owners to its step.
-    ends: Mutex<[Option<Left>; OWNERS]>,
-    /// When `park` first found the owner running with the clock's value unread.
-    unread: [Mutex<Option<Instant>>; OWNERS],
+    /// The stage's clock and, under its lock, each owner's leave through `leave_to_join`. A leave is published
+    /// under this lock, and `park` holds it from its reading of the owners to its step, which is an act of that
+    /// hold.
+    ends: Clocked<[Option<Left>; OWNERS]>,
+    /// When the owner read the clock last, by the stage's wall clock, and when its seat was lent where it has
+    /// read nothing since.
+    last: [Mutex<Option<Instant>>; OWNERS],
+    /// The microseconds by which the stage's wall clock stands ahead of the host's, which a case lets pass.
+    passed: AtomicU64,
 }
 
 impl Stage {
     pub(crate) fn now(&self) -> u64 {
-        self.clock.load(Ordering::Acquire)
+        self.ends.now()
+    }
+
+    /// The stage's wall clock: the host's, ahead by what a case let pass.
+    fn wall(&self) -> Instant {
+        Instant::now() + Duration::from_micros(self.passed.load(Ordering::Acquire))
+    }
+
+    /// Lets `by` of the wall clock pass for the stage, with no sleep of that length.
+    fn passes(&self, by: Duration) {
+        let by = u64::try_from(by.as_micros()).expect("a span of the wall clock in microseconds");
+        self.passed.fetch_add(by, Ordering::AcqRel);
+    }
+
+    /// How long ago `then` was, by the stage's wall clock.
+    fn since(&self, then: Instant) -> Duration {
+        self.wall().saturating_duration_since(then)
     }
 
     pub(crate) fn log(&self, line: Line) {
@@ -115,9 +212,11 @@ impl Stage {
         lines.iter().filter(|(_, line)| counted(line)).count()
     }
 
-    /// Reads the clock for `owner` and returns the value that `park` counts the read for.
+    /// Reads the clock for `owner` and returns the value that `park` counts the read for. The time of the read is
+    /// kept beside that value.
     fn read(&self, owner: usize) -> u64 {
         let now = self.now();
+        *self.last[owner].lock().unwrap() = Some(self.wall());
         self.read[owner].store(now, Ordering::Release);
         std::thread::yield_now();
         now
@@ -139,22 +238,22 @@ impl Stage {
         proof: Receiver<DeviceStopped>,
         last: Option<Line>,
     ) {
-        let mut ends = self.ends.lock().unwrap();
+        let mut ends = self.ends.hold();
         if let Some(last) = last {
             self.log(last);
         }
-        ends[owner] = Some((Instant::now(), proof));
+        ends[owner] = Some((self.wall(), proof));
         self.leave(owner);
     }
 
     /// How long ago an owner left through `leave_to_join`, while the loop has yet to join its thread: `end` is
     /// that owner's entry of `ends`. It takes every proof that stands queued before it reads the channel's end,
     /// so a queued proof hides no drop of the sender.
-    fn unjoined(end: &Option<Left>) -> Option<Duration> {
+    fn unjoined(&self, end: &Option<Left>) -> Option<Duration> {
         let (left, proof) = end.as_ref()?;
         let emptied = std::iter::repeat_with(|| proof.try_recv()).find_map(Result::err);
         let joined = emptied == Some(TryRecvError::Disconnected);
-        (!joined).then(|| left.elapsed())
+        (!joined).then(|| self.since(*left))
     }
 
     pub(crate) fn until(&self, owner: usize, done: impl Fn(u64) -> bool) {
@@ -172,30 +271,29 @@ impl Stage {
     /// `park`, with `pause` called between its reading of the owners and its step.
     fn park_pausing(&self, pause: &mut dyn FnMut()) {
         let now = self.now();
-        let ends = self.ends.lock().unwrap();
+        let mut ends = self.ends.hold();
         let behind = |owner: &usize| {
             let runs = self.runs[*owner].load(Ordering::Acquire);
-            let left = Self::unjoined(&ends[*owner]);
+            let left = self.unjoined(&ends[*owner]);
             let stands = left.is_some_and(|left| left > Duration::from_secs(60));
             assert!(
                 !stands,
                 "owner {owner} left 60 s ago and the loop has not joined its thread"
             );
-            let read = self.read[*owner].load(Ordering::Acquire);
-            let unread = left.is_none() && runs && read != now;
-            let mut since = self.unread[*owner].lock().unwrap();
-            *since = unread.then(|| since.unwrap_or_else(Instant::now));
-            let stands = since.is_some_and(|since| since.elapsed() > Duration::from_secs(120));
+            let works = left.is_none() && runs;
+            let last = *self.last[*owner].lock().unwrap();
+            let silent = last.filter(|_| works).map(|last| self.since(last));
+            let stands = silent.is_some_and(|silent| silent > Duration::from_secs(120));
             assert!(
                 !stands,
                 "owner {owner} runs and has not read the clock for 120 s"
             );
-            left.is_some() || unread
+            left.is_some() || (works && self.read[*owner].load(Ordering::Acquire) != now)
         };
         let steps = (0..OWNERS).filter(behind).count() == 0;
         pause();
         if steps {
-            self.clock.fetch_add(STEP_US, Ordering::AcqRel);
+            ends.step(STEP_US);
         }
         drop(ends);
         std::thread::yield_now();
@@ -229,6 +327,7 @@ impl<'t> Holding for Held<'t> {
         let free = !closing && !stage.lent[range].swap(true, Ordering::AcqRel);
         free.then(|| {
             stage.read[range].store(UNREAD, Ordering::Release);
+            *stage.last[range].lock().unwrap() = Some(stage.wall());
             stage.runs[range].store(true, Ordering::Release);
             Seat {
                 stage,
@@ -1453,7 +1552,7 @@ fn no_step_of_a_park_lands_behind_the_leave_of_an_owner_that_its_reading_found_a
     };
     let held = Cell::new(false);
     stage.park_pausing(&mut || {
-        held.set(stage.ends.try_lock().is_err());
+        held.set(stage.ends.held());
         if !held.get() {
             leave();
         }
@@ -1478,24 +1577,26 @@ fn no_step_of_a_park_lands_behind_the_leave_of_an_owner_that_its_reading_found_a
     );
 }
 
-/// The moment `ago` before now, which a case stores in the stage to cross a bound of the wall clock with no sleep
-/// of that length. The clock of a host that came up less than `ago` ago can name no such moment: there the case
-/// sleeps, a second at a time, until the clock can.
-fn before_now(ago: Duration) -> Instant {
-    loop {
-        match Instant::now().checked_sub(ago) {
-            Some(then) => return then,
-            None => std::thread::sleep(Duration::from_secs(1)),
-        }
-    }
+/// The words with which the stage fails this `park`, and none where the `park` returns. It catches the panic of
+/// this call alone, so a stage that fails at a `park` ahead of it fails the case that called.
+fn failed(stage: &Stage) -> Option<String> {
+    let failed = catch_unwind(AssertUnwindSafe(|| stage.park())).err()?;
+    let words = failed.downcast::<String>();
+    Some(*words.expect("the stage fails in words"))
 }
 
 /// An owner whose seat is out and whose thread reads the clock no more holds it for good, so `park` fails by the
-/// wall clock. The wait it measures ends at the owner's read and begins again at the next `park` that finds the
-/// clock's value unread. The case ages the wait that this `park` began: it sets back the moment the stage stored
-/// and stores none of its own, so a stage whose `park` begins no wait fails the case at its second premise.
+/// wall clock once the owner has read nothing for 120 s, whatever its last read still counts for. Owner 1 reads
+/// at 0 s and never again. Owner 0 reads first at 110 s: until then the clock stands behind owner 0 alone, and
+/// no `park` has stepped since, so at 121 s each owner's read is of the clock's value and the `park` there is one
+/// that would step. The stage fails at it for owner 1, which read nothing for 121 s, and not for owner 0, which
+/// read 11 s before. The case turns two wrong stages away by reading that this `park` failed, where each of them
+/// steps: a stage that begins an owner's 120 s where a `park` first finds the clock's value unread by it, which
+/// has begun none for owner 1, and a stage that keeps the time of each read and fails for an owner only while
+/// the clock's value stands unread by it. By the owner that the words of the failure name it turns away a stage
+/// that keeps no time at a read, which fails there for owner 0. The case lets the wall clock pass for the stage
+/// and catches the panic of its last `park` alone, so a stage that fails at 110 s or ahead of it fails the case.
 #[test]
-#[should_panic(expected = "owner 1 runs and has not read the clock for 120 s")]
 fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
     let stage = Stage::default();
     let mut holder = Held {
@@ -1503,35 +1604,39 @@ fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
         owners: 2,
         dies: false,
     };
-    let _seat = holder.lend(1);
-    stage.park();
+    let _seats = [holder.lend(0), holder.lend(1)];
     stage.until(1, |_| true);
     stage.park();
-    let waits = stage.unread[1].lock().unwrap().is_some();
-    assert!(
-        !waits && stage.now() == STEP_US,
-        "premise: a read ends the wait, and the clock steps"
+    stage.passes(Duration::from_secs(110));
+    stage.park();
+    assert_eq!(
+        stage.now(),
+        0,
+        "premise: owner 0 has read nothing, and the clock stands behind it at 110 s"
     );
-    stage.park();
-    let mut wait = stage.unread[1].lock().unwrap();
-    let began = wait.as_mut();
-    let began = began.expect("premise: the park behind the clock's step began owner 1's wait");
-    *began = before_now(Duration::from_secs(121));
-    drop(wait);
-    stage.park();
+    stage.until(0, |_| true);
+    stage.passes(Duration::from_secs(11));
+    assert_eq!(
+        failed(&stage).as_deref(),
+        Some("owner 1 runs and has not read the clock for 120 s"),
+        "at 121 s the stage fails for owner 1, which read at 0 s and never again"
+    );
 }
 
 /// A loop that joins an owner's thread no more leaves the clock standing behind that owner's leave, so `park`
-/// fails by the wall clock.
+/// fails by the wall clock. The case catches the panic of its last `park` alone, so a stage that fails at the
+/// `park` ahead of it fails the case.
 #[test]
-#[should_panic(expected = "owner 0 left 60 s ago and the loop has not joined its thread")]
 fn park_fails_behind_an_owner_that_left_and_whose_thread_the_loop_joins_no_more() {
     let stage = Stage::default();
     let (_running, proof) = mpsc::channel();
     stage.leave_to_join(0, proof, None);
     stage.park();
     assert_eq!(stage.now(), 0, "premise: the leave holds the clock");
-    let left = before_now(Duration::from_secs(61));
-    stage.ends.lock().unwrap()[0].as_mut().unwrap().0 = left;
-    stage.park();
+    stage.passes(Duration::from_secs(61));
+    assert_eq!(
+        failed(&stage).as_deref(),
+        Some("owner 0 left 60 s ago and the loop has not joined its thread"),
+        "at 61 s behind the leave the stage fails for owner 0"
+    );
 }

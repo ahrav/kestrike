@@ -14,14 +14,15 @@ There it fails a `park` that counts an owner as behind only while it has read no
 value it read last is more than one step behind the clock's, so that the clock runs one step ahead of an
 owner at work.
 
-No step stands between an owner's leave and the loop's join of that owner's thread. `Stage::park` of
-`crates/kestrike/src/host/owners_tests.rs` holds the lock of the stage's leaves from its reading of the owners
-to its step, and `leave_to_join` publishes a leave under that lock, so a step lands ahead of a leave or behind
-its join. Reason: a `park` that read the owners and stepped with no lock could step behind the leave of an
-owner that its reading had found at work. A body logs its `Cleaned` line in the call that leaves, under the
-same lock, so the line's stamp is the loop's time at the join. The case that requires one backoff between
-that stamp and the owner's next start then fails a loop that starts the owner one step early. Logged ahead
-of the leave, the line could stand one step ahead of the join, and such a loop passed the case.
+No step stands between an owner's leave through `leave_to_join` and the loop's join of that owner's thread.
+`Stage::park` of `crates/kestrike/src/host/owners_tests.rs` holds the lock of the stage's leaves from its
+reading of the owners to its step, and `leave_to_join` publishes a leave under that lock, so a step lands
+ahead of a leave or behind its join. Reason: a `park` that read the owners and stepped with no lock could
+step behind the leave of an owner that its reading had found at work. A body logs its `Cleaned` line in the
+call that leaves, under the same lock, so the line's stamp is the loop's time at the join. The case that
+requires one backoff between that stamp and the owner's next start then fails a loop that starts the owner
+one step early. Logged ahead of the leave, the line could stand one step ahead of the join, and such a loop
+passed the case.
 
 `Sim` of `crates/kestrike/src/host/incarnation_owner_body_tests.rs` keeps its clock by the same two rules.
 `Sim::park` holds the lock of the ranges' running from its reading of the ranges to its step, and `Rig::ended`

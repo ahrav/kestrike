@@ -16,6 +16,8 @@ struct Beside {
     ended: Option<(u32, u64)>,
     asked: Option<(u32, u64)>,
     stopped: bool,
+    /// The clock at the two ends of the span of a late run.
+    span: Option<(u64, u64)>,
 }
 
 impl Fault {
@@ -39,17 +41,20 @@ impl Fault {
     }
 }
 
-/// How many turns of the loop owner 0's thread stands behind its end once owner 1 has ended, in a run that holds
-/// it there. A clock that nothing held would step at each of them, a backoff in every ten.
+/// How many turns of the loop the span of a late run lasts. A clock that nothing held would step at each of them,
+/// a backoff in every ten.
 const LATE: u32 = 1_000;
 
 /// Runs the loop over owner 0's `fault`. Where `late` is set, the thread of owner 0's body stands in
-/// `Rig::ended` until the loop has turned `LATE` times behind owner 1's end.
+/// `Rig::ended` from its end to the end of the run's span, `LATE` turns of the loop. The span begins where owner
+/// 0's end is told, the thread of owner 1's body has ended, and the loop has had a turn behind that thread's end,
+/// in which it joined the thread: from there the loop counts owner 1's backoff, and only the clock holds its next
+/// start back. The run keeps the clock's value at both ends of the span.
 fn run(fault: Fault, comes: Comes, late: bool) -> Run {
     let sim = Sim::new(1 << 40);
     sim.renews.store(true, Ordering::Release);
     sim.ranges[0].stays.store(late, Ordering::Release);
-    let mut waited = 0;
+    let (mut returned, mut from, mut waited) = (false, None, 0);
     let stick = Act::Stick(fault, comes);
     let tenures = if fault.ahead_of_live() { 2 } else { 1 };
     match fault.ahead_of_live() {
@@ -73,10 +78,23 @@ fn run(fault: Fault, comes: Comes, late: bool) -> Run {
         if beside.ended.is_none() && ends(0) == tenures {
             beside.ended = Some(own);
         }
-        if late && ends(1) > 0 {
-            waited += 1;
-            if waited == LATE {
-                sim.ranges[0].stays.store(false, Ordering::Release);
+        if late && beside.span.is_none() {
+            if let Some(from) = from {
+                waited += 1;
+                if waited == LATE {
+                    beside.span = Some((from, sim.now()));
+                    sim.ranges[0].stays.store(false, Ordering::Release);
+                }
+            } else if returned {
+                // The loop had a turn behind the script's reading of the thread's end, and joined the thread
+                // in it.
+                from = Some(sim.now());
+            } else {
+                let thread = sim.ranges[1].thread.lock().unwrap();
+                let ended = thread
+                    .as_ref()
+                    .is_none_or(|lives| lives.strong_count() == 0);
+                returned = ends(0) == tenures && ends(1) > 0 && ended;
             }
         }
         let from = beside.ended.filter(|_| beside.asked.is_none());
@@ -233,10 +251,13 @@ fn a_stop_that_hands_no_port_back_parks_its_owner_and_no_owner_starts_again() {
 }
 
 /// The loop learns of owner 0's lost port at the join of owner 0's thread. That thread stands between
-/// `Rig::ended` and its return while owner 1 renews, is asked to stop and ends, and the loop turns on. The clock
-/// stands from owner 0's end to its join, so owner 1's backoff runs out on no step ahead of that join, and the
-/// loop starts owner 1 no more. A fixture that lets an ended range leave the clock's count ahead of the join lets
-/// that backoff run out, and owner 1 starts twice.
+/// `Rig::ended` and its return while owner 1 renews, is asked to stop and ends, while the loop joins owner 1's
+/// thread, and from there through the run's span of `LATE` turns. The clock stands from owner 0's end to its
+/// join, so it reads one value at both ends of the span, owner 1's backoff runs out on no step ahead of that
+/// join, and the loop starts owner 1 no more. A fixture that lets an ended range leave the clock's count ahead of
+/// the join steps through the span: the clock differs at its ends, that backoff runs out, and owner 1 starts
+/// twice. The span begins behind the loop's join of owner 1's thread, so a thread of owner 1 that returns late
+/// takes no turn of it.
 #[test]
 fn an_owner_whose_thread_returns_late_behind_its_lost_port_holds_the_clock_and_no_owner_starts_again()
  {
@@ -244,11 +265,13 @@ fn an_owner_whose_thread_returns_late_behind_its_lost_port_holds_the_clock_and_n
     crate::exact_child::run(&format!("{MODULE}::{name}"), DEADLINE, || {
         let run = run(Fault::PortStop, Comes::Never, true);
         let lines = run.sim.lines();
+        let stepped = run.beside.span.map(|(from, to)| to - from);
         assert_eq!(
-            (run.sim.began(0), run.sim.began(1)),
-            (1, 1),
-            "owner 1 starts once: the thread of owner 0's body, whose join tells the loop of the lost port, had yet \
-             to return while the loop turned {LATE} times behind owner 1's end: {lines:?}"
+            (run.sim.began(0), run.sim.began(1), stepped),
+            (1, 1, Some(0)),
+            "owner 1 starts once and the clock stands: the thread of owner 0's body, whose join tells the loop of \
+             the lost port, had yet to return while the loop turned {LATE} times behind its join of owner 1's \
+             thread: {lines:?}"
         );
         assert_eq!(
             (run.over, &run.held[..]),
