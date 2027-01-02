@@ -812,23 +812,56 @@ fn a_case_with_no_deadline_runs_under_the_runner_s_seconds_and_ends_as_the_sente
     assert!(started.into_iter().all(gone));
 }
 
+/// A declared deadline of one second ends a run whose runner's seconds are `runner`, with the
+/// deadline's sentence and both of the stand-in's processes gone. The stand-in sleeps an hour, so
+/// a deadline alone ends the run. `a_declared_second_ends_a_run_under` returns the time from
+/// ahead of the stand-in's install to the run's return.
+fn a_declared_second_ends_a_run_under(runner: u64) -> Duration {
+    let case = typecheck("declared", Some(Integer::from(1u64)));
+    let at = std::time::Instant::now();
+    let (ran, started) = slept(&case, runner);
+    let took = at.elapsed();
+    assert_eq!(
+        ran.end,
+        End::Incomplete("declared: incomplete command exit 124".into())
+    );
+    assert!(started.into_iter().all(gone));
+    took
+}
+
 #[test]
 fn a_declared_deadline_stands_in_the_place_of_the_runner_s_seconds() {
     // The runner's seconds bound the run as well. The stand-in sleeps an hour, past them, so a
     // deadline alone ends the run: the declared second returns it inside those seconds, and the
     // runner's own would return it no sooner than they pass.
     const RUNNER: u64 = 600;
-    let case = typecheck("declared", Some(Integer::from(1u64)));
-    let at = std::time::Instant::now();
-    let (ran, started) = slept(&case, RUNNER);
-    assert_eq!(
-        ran.end,
-        End::Incomplete("declared: incomplete command exit 124".into())
-    );
-    assert!(at.elapsed() < Duration::from_secs(RUNNER));
-    assert!(started.into_iter().all(gone));
+    let took = a_declared_second_ends_a_run_under(RUNNER);
+    assert!(took < Duration::from_secs(RUNNER));
     let safety = listed("safety");
     assert_eq!(safety.fields().deadline, Some(Integer::from(5400u64)));
+}
+
+/// A run that a declared second ends returns within thirty seconds of the stand-in's install, in
+/// a process that runs this case alone on one thread: no other thread forks there, so the
+/// install, the start and the stop take what the runner takes. The runner's seconds stay 600 and
+/// the stand-in's sleep an hour, so the declared second alone ends the run. The act waits that
+/// second by its design, and so does the twin of `alone_beside_a_twin` ahead of its program of no
+/// work. The runner reads the monotonic clock itself and takes none from a case, so the bound is
+/// one of the wall clock.
+#[test]
+fn a_declared_second_returns_the_run_within_thirty_seconds_in_a_process_of_its_own() {
+    const NAME: &str =
+        "a_declared_second_returns_the_run_within_thirty_seconds_in_a_process_of_its_own";
+    const BOUND: Duration = Duration::from_secs(30);
+    let roles = [
+        "KESTRIKE_QUINT_DECLARED_ACT",
+        "KESTRIKE_QUINT_DECLARED_TWIN",
+    ];
+    let waits = Duration::from_secs(1);
+    if !crate::restart::alone_beside_a_twin(module_path!(), NAME, roles, waits, BOUND) {
+        return;
+    }
+    crate::restart::in_time(a_declared_second_ends_a_run_under(600), BOUND);
 }
 
 #[test]
@@ -857,8 +890,11 @@ fn a_deadline_below_zero_stops_the_case_at_its_start() {
     );
 }
 
-#[test]
-fn a_signal_ends_the_case_with_its_code_and_no_result() {
+/// A signal that follows the stand-in's mark ends the case `safety` with the signal's code, its
+/// one progress line, its log and the endpoint among the stand-in's words, and the run returns
+/// behind the record of the signal. `a_signal_behind_the_mark_ends_the_case` returns the time the
+/// waiter spent from its start, ahead of the stand-in's install, to the mark.
+fn a_signal_behind_the_mark_ends_the_case() -> Duration {
     let interrupt = Interrupt::new();
     let marks = Scratch::new("quint-marks");
     let args = marks.0.join("args");
@@ -874,13 +910,14 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let quint =
         format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
     let case = listed("safety");
-    let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
+    let (ran, returned, (marked, began, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
             // install and start beside other cases, so it runs far past either. A wait that ends
             // with no mark records the signal as well, so that the case ends, and returns that it
             // saw none.
-            let limit = std::time::Instant::now() + Duration::from_secs(600);
+            let began = std::time::Instant::now();
+            let limit = began + Duration::from_secs(600);
             let marked = loop {
                 if args.exists() {
                     break true;
@@ -892,7 +929,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
             };
             let recorded = std::time::Instant::now();
             interrupt.record(libc::SIGTERM);
-            (marked, recorded)
+            (marked, began, recorded)
         });
         let ran = own(&case, &quint, 3600, &interrupt);
         let returned = std::time::Instant::now();
@@ -920,6 +957,28 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         .find_map(|word| word.strip_prefix("127.0.0.1:"));
     let port: u16 = endpoint.unwrap().trim().parse().unwrap();
     assert_ne!(port, 0);
+    recorded.duration_since(began)
+}
+
+#[test]
+fn a_signal_ends_the_case_with_its_code_and_no_result() {
+    a_signal_behind_the_mark_ends_the_case();
+}
+
+/// The stand-in's mark stands within thirty seconds of the waiter's start, in a process that runs
+/// this case alone on one thread: no other thread installs a stand-in or forks there, so the
+/// span is the runner's own road to the launch. The signal, the run's return behind it and every
+/// result are held as in the case above. The act waits for nothing ahead of the mark by its
+/// design, so the twin of `alone_beside_a_twin` waits for nothing.
+#[test]
+fn a_stand_in_s_mark_stands_within_thirty_seconds_in_a_process_of_its_own() {
+    const NAME: &str = "a_stand_in_s_mark_stands_within_thirty_seconds_in_a_process_of_its_own";
+    const BOUND: Duration = Duration::from_secs(30);
+    let roles = ["KESTRIKE_QUINT_MARK_ACT", "KESTRIKE_QUINT_MARK_TWIN"];
+    if !crate::restart::alone_beside_a_twin(module_path!(), NAME, roles, Duration::ZERO, BOUND) {
+        return;
+    }
+    crate::restart::in_time(a_signal_behind_the_mark_ends_the_case(), BOUND);
 }
 
 #[test]

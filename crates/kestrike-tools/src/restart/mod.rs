@@ -23,6 +23,8 @@ mod token;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/traced.rs"]
 mod traced;
+#[cfg(target_os = "linux")]
+mod twin;
 #[cfg(all(target_os = "linux", not(miri)))]
 mod watcher;
 
@@ -42,6 +44,8 @@ use token::expect_child;
 pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
+#[cfg(target_os = "linux")]
+pub(crate) use twin::{alone_beside_a_twin, in_time};
 #[cfg(all(target_os = "linux", not(miri)))]
 pub(crate) use watcher::{
     exempt, fork_handlers_registered, inherited_death_signal, watcher_answered,

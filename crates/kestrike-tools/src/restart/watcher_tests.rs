@@ -32,7 +32,9 @@ use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, pidfd};
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::bounded_started;
-use crate::restart::{Start, case_id, rerun, rerun_failed, started_again, started_alone};
+use crate::restart::{
+    Start, alone_beside_a_twin, case_id, in_time, rerun, rerun_failed, started_again, started_alone,
+};
 use crate::rust_tokens::{self, Bracket, Kind};
 use crate::stand_in::waitable;
 
@@ -475,8 +477,9 @@ fn thread_end_ends_its_sleeper() {
 
 /// The case takes the sleeper from its forking thread within `wait` and then sees it sleep within
 /// `wait` again, both while that thread runs. The kill it asserts stands behind the thread's end
-/// and keeps [`BOUND`].
-fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
+/// and keeps [`BOUND`]. It returns the two spans it waited: from the forking thread's spawn to the
+/// hand-over of the started sleeper, and from that hand-over to the sleeper's first sleep.
+fn thread_end_ends_a_sleeper_started_within(wait: Duration) -> [Duration; 2] {
     let (started, taken) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();
     let forking = std::thread::spawn(move || {
@@ -486,7 +489,9 @@ fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
             .expect("the case takes the sleeper");
         let _the_case_dropped_its_end = held.recv();
     });
+    let spawned = Instant::now();
     let sleeper = taken.recv_timeout(wait).expect("the sleeper started");
+    let handed = spawned.elapsed();
     let begun = Instant::now();
     while !sleeper.sleeps() {
         assert!(
@@ -495,15 +500,37 @@ fn thread_end_ends_a_sleeper_started_within(wait: Duration) {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    let slept = begun.elapsed();
     drop(release);
     forking.join().expect("the forking thread ends");
     let status = sleeper.ended("the sleeper of an ended thread");
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    [handed, slept]
 }
 
 #[test]
 fn a_forked_child_gets_sigkill_when_the_thread_that_forked_it_ends() {
     thread_end_ends_a_sleeper_started_within(FORK_WAIT);
+}
+
+/// The sleeper's start and its first sleep each take less than [`BOUND`] in a process that runs
+/// this case alone on one thread and whose watcher answered: no other thread forks there, and
+/// the process has grown by one case. The body's own waits run to [`FORK_WAIT`], so a span past
+/// the bound reaches [`in_time`], and `alone_beside_a_twin` gives no verdict on it where a twin
+/// that starts a program of no work ran out of the same bound. The act waits for nothing by its
+/// design, so the twin waits for nothing.
+#[test]
+fn a_sleeper_forked_in_a_process_of_its_own_starts_and_sleeps_within_the_bound() {
+    const NAME: &str =
+        "a_sleeper_forked_in_a_process_of_its_own_starts_and_sleeps_within_the_bound";
+    let roles = [START, "KESTRIKE_TOOLS_WATCHER_TWIN"];
+    if !alone_beside_a_twin(module_path!(), NAME, roles, Duration::ZERO, BOUND) {
+        return;
+    }
+    assert!(arranged().watched, "the role's watcher answered");
+    for took in thread_end_ends_a_sleeper_started_within(FORK_WAIT) {
+        in_time(took, BOUND);
+    }
 }
 
 #[test]

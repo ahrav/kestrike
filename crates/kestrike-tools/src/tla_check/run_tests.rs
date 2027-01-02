@@ -1187,8 +1187,10 @@ const STARTED: Duration = Duration::from_secs(600);
 /// within four seconds of that observation: the stalled step's start stands ahead of the
 /// observation, and the run starts nothing behind it. The four seconds hold that 500 ms timeout,
 /// the stop and, for `tla2sany.SANY` alone, the end of the capture's thread.
-#[test]
-fn a_java_deadline_retains_only_the_files_reached_before_it() {
+/// `a_java_deadline_retains_what_it_reached` returns the longest time, over the stalled steps,
+/// from the hold's making to the read that observed the stamp.
+fn a_java_deadline_retains_what_it_reached() -> Duration {
+    let mut longest = Duration::ZERO;
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-deadline");
         let (source, output) = made_source(&scratch.0);
@@ -1215,6 +1217,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
         let mut out = Vec::new();
         let case_dir = output.join("bounded");
         let stamp = case_dir.join("java.pid");
+        let made = Instant::now();
         let hold =
             stalled.map(|_| hold_clock_for(STARTED, move || java_pid(&stamp).is_some(), unshifted));
         let result = run_with(
@@ -1240,6 +1243,7 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             }
             Some(name) => {
                 let seen = seen.expect("the clock saw the stand-in's PID stamp");
+                longest = longest.max(seen.duration_since(made));
                 assert!(seen.elapsed() < Duration::from_secs(4));
                 assert!(
                     matches!(result, Err(RunFailure::Expired(ref text)) if text.contains(name)),
@@ -1273,6 +1277,36 @@ fn a_java_deadline_retains_only_the_files_reached_before_it() {
             }
         }
     }
+    longest
+}
+
+#[test]
+fn a_java_deadline_retains_only_the_files_reached_before_it() {
+    a_java_deadline_retains_what_it_reached();
+}
+
+/// A read of the held clock observes a stalled stand-in's `java.pid` within [`GATE_BUDGET`] of the
+/// hold's making, in a process that runs this case alone on one thread: no other thread forks
+/// there, so the span is the run's own road to the stand-in's launch and the launches ahead of
+/// it. The hold's own budget stays [`STARTED`] and every result is held as in the case above.
+/// The act waits for nothing ahead of the stamp by its design, so the twin of
+/// `alone_beside_a_twin` waits for nothing.
+#[test]
+fn a_stalled_stand_in_s_stamp_stands_within_the_gate_budget_in_a_process_of_its_own() {
+    const NAME: &str =
+        "a_stalled_stand_in_s_stamp_stands_within_the_gate_budget_in_a_process_of_its_own";
+    let roles = ["KESTRIKE_TLC_STAMP_ACT", "KESTRIKE_TLC_STAMP_TWIN"];
+    let twinned = crate::restart::alone_beside_a_twin(
+        module_path!(),
+        NAME,
+        roles,
+        Duration::ZERO,
+        GATE_BUDGET,
+    );
+    if !twinned {
+        return;
+    }
+    crate::restart::in_time(a_java_deadline_retains_what_it_reached(), GATE_BUDGET);
 }
 
 /// The bound on the run's return behind the record of a stalled step's signal. The record can stand
@@ -1289,14 +1323,16 @@ const RETURNED: Duration = Duration::from_secs(600);
 /// step only at its limit returns an hour behind that step's start, past [`RETURNED`] of a record
 /// that stands at most [`STARTED`] behind the case's start. Under the ordinary limit of
 /// `tla2sany.SANY`, which equals [`RETURNED`], such a run could return inside the bound.
-#[test]
-fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+/// `a_recorded_signal_ends_a_run` returns two times, each the longest over the three rows: from a
+/// row's start to the record of its signal, and from a row's start to the run's return.
+fn a_recorded_signal_ends_a_run() -> [Duration; 2] {
     let hour = Duration::from_secs(3600);
     let limits = Limits {
         sany: hour,
         tlc: hour,
         ..LIMITS
     };
+    let mut longest = [Duration::ZERO; 2];
     for stalled in [None, Some("tla2sany.SANY"), Some("tlc2.TLC")] {
         let scratch = Scratch::new("tlc-interrupt");
         let (source, output) = made_source(&scratch.0);
@@ -1363,6 +1399,8 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
             span.is_some_and(|span| span < RETURNED),
             "the run returned {span:?} behind the record"
         );
+        let spans = [recorded, returned].map(|at| at.duration_since(began));
+        longest = [longest[0].max(spans[0]), longest[1].max(spans[1])];
         assert!(
             matches!(result, Err(RunFailure::Interrupted(found)) if found == signal),
             "{result:?}"
@@ -1388,6 +1426,32 @@ fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
             assert!(!case_dir.exists());
         }
     }
+    longest
+}
+
+#[test]
+fn a_recorded_signal_ends_the_run_after_reaping_the_java_child() {
+    a_recorded_signal_ends_a_run();
+}
+
+/// A stalled stand-in's `java.pid` stands within ten seconds of its row's start and the run
+/// returns within twenty seconds of that start, in a process that runs this case alone on one
+/// thread: no other thread forks there, so both spans are the run's own. The waits of the case
+/// above keep their bounds as watchdogs, and every result is held as there. The act waits for
+/// nothing by its design, so the twin of `alone_beside_a_twin` waits for nothing, under the
+/// tighter of the two bounds.
+#[test]
+fn a_recorded_signal_returns_the_run_within_twenty_seconds_in_a_process_of_its_own() {
+    const NAME: &str =
+        "a_recorded_signal_returns_the_run_within_twenty_seconds_in_a_process_of_its_own";
+    const MARKED: Duration = Duration::from_secs(10);
+    let roles = ["KESTRIKE_TLC_SIGNAL_ACT", "KESTRIKE_TLC_SIGNAL_TWIN"];
+    if !crate::restart::alone_beside_a_twin(module_path!(), NAME, roles, Duration::ZERO, MARKED) {
+        return;
+    }
+    let [marked, returned] = a_recorded_signal_ends_a_run();
+    crate::restart::in_time(marked, MARKED);
+    crate::restart::in_time(returned, Duration::from_secs(20));
 }
 
 #[test]

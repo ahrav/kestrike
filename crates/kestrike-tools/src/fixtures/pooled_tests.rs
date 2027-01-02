@@ -831,7 +831,13 @@ fn grouped(token: &str, rest: &str) -> String {
 #[cfg(target_os = "linux")]
 const STARTED: Duration = Duration::from_secs(240);
 
-/// `member` waits up to [`STARTED`] for `marker` and pins the one process it names through a
+/// `member` is [`member_within`] with a wait of [`STARTED`].
+#[cfg(target_os = "linux")]
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+    member_within(marker, token, STARTED)
+}
+
+/// `member_within` waits up to `wait` for `marker` and pins the one process it names through a
 /// process descriptor. The pin holds where the process carries `token`, runs, and still has the
 /// record it wrote, in the process group its parent leads. Every later read of the member, and
 /// the SIGKILL of the pin's drop, goes through that descriptor.
@@ -841,12 +847,16 @@ const STARTED: Duration = Duration::from_secs(240);
 /// A sentence that opens with `setup:` for a marker that stays away and for a process that is
 /// another than the case's running member. A refused process keeps running.
 #[cfg(target_os = "linux")]
-fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+fn member_within(
+    marker: &Path,
+    token: &str,
+    wait: Duration,
+) -> Result<crate::process_support::Pinned, String> {
     use crate::process_support::{Pinned, records};
 
     let begun = std::time::Instant::now();
     while !marker.exists() {
-        if begun.elapsed() >= STARTED {
+        if begun.elapsed() >= wait {
             return Err(format!("setup: no member published {}", marker.display()));
         }
         thread::sleep(Duration::from_millis(1));
@@ -979,6 +989,56 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
         elapsed >= limit && elapsed < Duration::from_secs(20),
         "{elapsed:?}"
     );
+}
+
+/// The pool's own start of a job, `started` with a limit of two seconds, stops the stand-in's
+/// shell and its member at the limit, in a process that runs this case alone on one thread: no
+/// other thread forks there, so the job's start returns at once and the member publishes its
+/// marker inside the limit. A thread beside the start pins the member within ten seconds of its
+/// own start, the call lasts its two seconds and less than twenty, counted from ahead of
+/// `started`, and the member ends within ten seconds of the call's return. The act waits the
+/// job's two seconds by its design, and so does the twin of `alone_beside_a_twin` ahead of its
+/// program of no work, under the tighter of the two bounds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pooled_job_s_member_is_pinned_within_ten_seconds_of_its_start_in_a_process_of_its_own() {
+    const NAME: &str =
+        "a_pooled_job_s_member_is_pinned_within_ten_seconds_of_its_start_in_a_process_of_its_own";
+    const BOUND: Duration = Duration::from_secs(10);
+    let roles = ["KESTRIKE_POOL_GROUP_ACT", "KESTRIKE_POOL_GROUP_TWIN"];
+    let limit = Duration::from_secs(2);
+    if !crate::restart::alone_beside_a_twin(module_path!(), NAME, roles, limit, BOUND) {
+        return;
+    }
+    let scratch = Scratch::new("pool-limit-group-alone");
+    let quint = scratch.0.join("quint");
+    let token = format!("limit-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let marker = scratch.0.join("member");
+    let (outcome, elapsed, (pinned, pinning)) = thread::scope(|scope| {
+        let pin = scope.spawn(|| {
+            let at = std::time::Instant::now();
+            (member_within(&marker, &token, BOUND), at.elapsed())
+        });
+        let at = std::time::Instant::now();
+        let outcome = super::started(quint.as_os_str(), &[], &scratch.0, Stdio::null, Some(limit));
+        let elapsed = at.elapsed();
+        (outcome, elapsed, pin.join().expect("the pin's thread ends"))
+    });
+    crate::restart::in_time(pinning, BOUND);
+    let pinned = pinned.expect("the member is pinned ahead of the limit");
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of its job's process group",
+        pinned.pid
+    );
+    let failure = outcome.expect_err("the job ran past its limit");
+    assert_eq!(
+        failure.to_string(),
+        "Quint ran past 2 seconds; its leader ended and its process group was sent the stop's signals"
+    );
+    assert!(elapsed >= limit, "{elapsed:?}");
+    crate::restart::in_time(elapsed, Duration::from_secs(20));
 }
 
 /// The pool gives a job's limit to the wait behind the job's start: a stand-in that sleeps an
@@ -2176,9 +2236,11 @@ fn a_running_job_holds_no_permit() {
 /// before it goes on, so the start returns behind a reading of the cut. A cut that takes its first
 /// reading inside `launched` has the start's thread beside its pause; a cut that takes it ahead of
 /// that thread pauses the limit out with no setter, and the case fails at that reading.
+///
+/// The setter sleeps `setter` behind the reading's word. `a_start_beside_a_paused_cut` returns the
+/// time from the cut's first reading to the return of `limited_with`.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
+fn a_start_beside_a_paused_cut(setter: Duration) -> Duration {
     use std::sync::mpsc;
 
     let scratch = Scratch::new("pool-start-beside-a-paused-cut");
@@ -2192,12 +2254,15 @@ fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_ins
         entered.send(()).expect("the cut's clock is held");
         let word = reads.recv_timeout(limit);
         word.expect("the cut reads its clock beside the start's setter");
+        thread::sleep(setter);
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let paused = std::cell::Cell::new(false);
+    let first = std::cell::Cell::new(None);
     let clock = || {
         let at = std::time::Instant::now();
         if !paused.replace(true) {
+            first.set(Some(at));
             read.send(()).expect("the start's setter is held");
             let word = enters.recv_timeout(limit);
             word.expect("the start's setter runs beside the cut's first reading");
@@ -2213,6 +2278,34 @@ fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_ins
         "the start returned {outcome:?} {elapsed:?} in"
     );
     assert!(scratch.0.join("ran").exists(), "the start's program ran");
+    let first: std::time::Instant = first.get().expect("the cut's first reading stands");
+    (at + elapsed).duration_since(first)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_inside_its_limit() {
+    a_start_beside_a_paused_cut(Duration::ZERO);
+}
+
+/// A start whose setter sleeps one second returns within three seconds of the cut's first clock
+/// reading, in a process that runs this case alone on one thread: no other thread forks there,
+/// so the span is the start's own. The cut's limit and the two channel waits stay ten minutes,
+/// as watchdogs, and the order of the reading and the setter is held as in the case above. The
+/// act waits the setter's second by its design, and so does the twin of `alone_beside_a_twin`
+/// ahead of its program of no work.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_beside_a_paused_cut_returns_within_three_seconds_in_a_process_of_its_own() {
+    const NAME: &str =
+        "a_start_beside_a_paused_cut_returns_within_three_seconds_in_a_process_of_its_own";
+    const BOUND: Duration = Duration::from_secs(3);
+    let roles = ["KESTRIKE_POOL_CUT_ACT", "KESTRIKE_POOL_CUT_TWIN"];
+    let setter = Duration::from_secs(1);
+    if !crate::restart::alone_beside_a_twin(module_path!(), NAME, roles, setter, BOUND) {
+        return;
+    }
+    crate::restart::in_time(a_start_beside_a_paused_cut(setter), BOUND);
 }
 
 #[cfg(target_os = "linux")]
