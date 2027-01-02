@@ -853,8 +853,8 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback`, `Reaches`, `SingleLoss` and the two
-reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
+`DeposedCandidate`, `UnheldLoss`, `ColdFallback`, `Reaches`, `SingleLoss` and
+the two reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
 fleet's rules; its line names that profile, and it never counts as a legal
@@ -867,7 +867,10 @@ hostile entry, its profile, the verdicts it judges, its credit and the names
 of the situations it requires in the row's `hostile` table beside its alternative
 of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member. The entry also changes
+scenario with no entry runs in no scheduled member of that row. The sweep of
+the alarm sets, a case of the row `fleet-scheduled-roots`, lists its scenarios
+itself and holds each to the credit it states: `UnheldLoss`, which has no
+catalog entry, states there a failed settle verdict, and that is no pass. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
