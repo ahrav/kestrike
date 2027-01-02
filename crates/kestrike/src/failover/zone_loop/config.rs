@@ -366,6 +366,11 @@ pub enum ConfigRefusal {
     Silence,
 }
 
+/// The requirement of the failed check: each field of it between backquotes, as a configuration file spells
+/// it, each fixed bound by its value, and no value of the configuration. Two arms state no requirement:
+/// `Bounds(Zero(..))` and `Bounds(Overflow)` print `` `owner` refused: `` and the nested refusal's name, as
+/// `Zero(Window)`, which names the record `owner`, no field of it as the file spells it, and no bound. The
+/// two window refusals carry the window they judged and print none of their numbers.
 impl fmt::Display for ConfigRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -375,7 +380,13 @@ impl fmt::Display for ConfigRefusal {
             Self::Directory => f.write_str("`directory` must be an absolute path"),
             Self::Zero(Field::HostHold) => f.write_str("both terms of `host_hold` must be above 0"),
             Self::Zero(field) => write!(f, "`{field}` must be above 0"),
-            Self::Bounds(error) => write!(f, "`owner` refused: {error:?}"),
+            Self::Bounds(BoundsError::WindowTooShort { .. }) => f.write_str(
+                "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, \
+                 plus `owner.report_deadline` plus `owner.clock_error`",
+            ),
+            Self::Bounds(error @ (BoundsError::Zero(_) | BoundsError::Overflow)) => {
+                write!(f, "`owner` refused: {error:?}")
+            }
             Self::PairCap => f.write_str("`owner.registrant_max` must be 3 or more"),
             Self::FreshPeriods => f.write_str("`fresh_periods` must be 2 or more"),
             Self::SilentPeriods => f.write_str("`silent_periods` must be above `fresh_periods`"),
@@ -401,13 +412,10 @@ impl fmt::Display for ConfigRefusal {
                 f,
                 "`detach_settle_us` times {FENCE_PERIODS} must fit 64 bits"
             ),
-            Self::WindowSettle {
-                window,
-                detach_settle_us,
-            } => write!(
+            Self::WindowSettle { .. } => write!(
                 f,
-                "`owner.window`, {window}, times {} must be below `detach_settle_us`, {detach_settle_us}, times \
-                 {}: raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+                "`owner.window` times {} must be below `detach_settle_us` times {}: raise `detach_settle_us`, or \
+                 lower each owner's window and `owner.window` with it",
                 1_000_000 + CLOCK_RATE_PPM,
                 1_000_000 - CLOCK_RATE_PPM
             ),

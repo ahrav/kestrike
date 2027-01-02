@@ -775,6 +775,45 @@ impl HeldMemory {
             .fold(Held::default(), |held, (_, bytes)| held.with(*bytes)))
     }
 
+    /// The files of the directory but for the entry `apart`.
+    pub fn stands_beside(&self, apart: &str) -> io::Result<Held> {
+        let entries = listed(&self.0.held)?;
+        let counted = entries.iter().filter(|(name, _)| name != apart);
+        Ok(counted.fold(Held::default(), |held, (_, bytes)| held.with(*bytes)))
+    }
+
+    /// Whether `name` is the name of a range's directory below a start's.
+    pub(crate) fn range_named(name: &[u8]) -> bool {
+        of_a_range(name)
+    }
+
+    /// Whether the entry `name` is now a regular file on this directory's device whose device and inode are
+    /// `file`: the entry of this directory, or of its range's directory `range`, which is opened below this
+    /// one. Each lookup goes through the descriptor that holds the directory and follows no link.
+    ///
+    /// # Errors
+    ///
+    /// The lookup's error, `NotFound` for an absent entry among them.
+    pub(crate) fn names(
+        &self,
+        range: Option<&OsStr>,
+        name: &OsStr,
+        file: (u64, u64),
+    ) -> io::Result<bool> {
+        let below;
+        let directory = match range {
+            None => &self.0.held,
+            Some(range) if of_a_range(range.as_bytes()) => {
+                below = self.0.held.subdirectory(range)?;
+                &below
+            }
+            Some(_) => return Ok(false),
+        };
+        let found = directory.link_metadata(name)?;
+        let here = self.0.held.metadata()?.dev();
+        Ok(found.is_file() && found.dev() == here && (found.dev(), found.ino()) == file)
+    }
+
     pub(crate) fn mapped<T>(
         &self,
         name: &str,

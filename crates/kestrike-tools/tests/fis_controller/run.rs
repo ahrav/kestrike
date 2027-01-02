@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -672,18 +672,37 @@ fn a_record_that_turns_local_ahead_of_the_launch_is_invalid_and_starts_no_case()
     assert_eq!(ran.case_log, None);
 }
 
+/// The windows of the absent mappings file: each role with the name of its temporary directory
+/// and that name as the program writes it, between double quotation marks where a name with an
+/// apostrophe can take them, and between apostrophes. The first name holds an apostrophe and a
+/// backslash, the second an apostrophe, a tab and two double quotation marks.
+const QUOTED: [(&str, &str, Option<&str>, &str); 2] = [
+    ("apostrophe", "it's\\so", Some("it's\\\\so"), "it\\'s\\\\so"),
+    ("quotes", "it's\t\"so\"", None, "it\\'s\\t\"so\""),
+];
+
 /// While the first target check describes the volumes, the mappings file changes to the same record
 /// under another volume, to an empty file, or to no file. The launch reads the file anew and takes
 /// the target check's verdict and the launch identity's facts from that one read: each run is
 /// INVALID with its status at NOT_STARTED, no start is asked of the plane, and the episode holds no
 /// case, no launch identity and no case log. Each scene ends with the check's own sentence:
 /// `unexpected targets` for the other volume, the record rule's for the empty file, and the read's
-/// for the absent file, where `<mappings>` stands for the file's path. The observer log of
+/// for the absent file, which names the file as the program writes it: `'<d>/mappings'` stands for
+/// the representation of that path under the scene's directory, with the quotation marks the
+/// representation takes. In a window of [`QUOTED`], whose temporary directory the role names, the
+/// scene of the absent file also holds its whole sentence to the path written out. The window's
+/// directory stands in it as the row spells it, with the scene's directory and the file's name
+/// behind it: between double quotation marks where the row gives that spelling and no name
+/// above the window's directory holds such a mark, and else between apostrophes. The names
+/// above the window's directory, which the host gives, stand with a backslash ahead of each
+/// backslash and each mark. The observer log of
 /// the last refused scene holds a line that is no event, which a read of the frontier would return
 /// as the run's error. In the control the file's own bytes are written again at that moment, and
 /// the case starts.
 #[test]
 fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
+    let role = crate::fis_support::window::role();
+    let quoted = QUOTED.iter().find(|row| Some(row.0) == role.as_deref());
     let slow = || {
         describe(
             Some(crate::fis_support::episode::described(&[volume(&[])])),
@@ -713,19 +732,13 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
             "no file",
             |_| Post::Remove,
             Some(b"[1]\n"),
-            "the mappings file cannot be read: [Errno 2] No such file or directory: '<mappings>'",
+            "the mappings file cannot be read: [Errno 2] No such file or directory: '<d>/mappings'",
         ),
     ];
     for (change, post, observed, sentence) in changes {
         let mut scene = Scene::new("mapping-changed-ahead-of-launch", "fis-read-latency");
         let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
-        let sentence = sentence.replace(
-            "<mappings>",
-            scene
-                .path("mappings")
-                .to_str()
-                .expect("the scratch path is UTF-8"),
-        );
+        let sentence = scene.scratch.filled(sentence);
         if let Some(line) = observed {
             crate::fis_support::clock::append(&scene.log(), line)
                 .expect("the observer log takes a line that is no event");
@@ -743,9 +756,38 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
         );
         assert_eq!(
             ran.verdict(),
-            ("INVALID".to_owned(), sentence),
+            ("INVALID".to_owned(), sentence.clone()),
             "{change}: the check's own sentence"
         );
+        if let Some((_, parent, double, single)) = quoted.filter(|_| change == "no file") {
+            let path = scene.path("mappings");
+            let path = path.to_str().expect("the scratch path is UTF-8");
+            let directory = scene.scratch.path().file_name().and_then(OsStr::to_str);
+            let directory = directory.expect("the scene's directory has a name that is text");
+            let above = path
+                .strip_suffix(&format!("/{parent}/{directory}/mappings"))
+                .unwrap_or_else(|| panic!("the scene lies below the window's directory: {path}"));
+            let (mark, name) = match double.filter(|_| !above.contains('"')) {
+                Some(name) => ('"', name),
+                None => ('\'', *single),
+            };
+            let mut written = String::from(mark);
+            for character in above.chars() {
+                if character == '\\' || character == mark {
+                    written.push('\\');
+                }
+                written.push(character);
+            }
+            written.push_str(&format!("/{name}/{directory}/mappings{mark}"));
+            assert_eq!(
+                sentence,
+                format!(
+                    "the mappings file cannot be read: [Errno 2] No such file or directory: \
+                     {written}"
+                ),
+                "the window's directory stands as its row spells it"
+            );
+        }
         assert_eq!(
             (ran.started, scene.plane.starts.log.len()),
             (false, 0),
@@ -780,6 +822,99 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
         [DESCRIBE, DESCRIBE],
         "the run passed readiness and its next check got no reply"
     );
+}
+
+/// The control of the launch's fresh read where the record passes. While the first target check
+/// describes the volumes, another eligible record of the contract's volume takes the file's place
+/// by a rename, as a writer publishes a whole file. The case starts, by one start, and the launch
+/// identity holds the facts of the published record: its digest, the SHA-256 that `sha256sum`
+/// prints for the record written out here, and its functions, the one `nvme.bdf` it names. A
+/// launch that kept the facts of the file the first check read, or that read on through a
+/// descriptor of the file the rename replaced, holds the digest of the scene's own record, which
+/// differs from the published one in its `nvme.bdf` alone, and one that kept the parsed facts
+/// under a digest it read anew holds the scene's own function.
+///
+/// The publication is a new file: a descriptor opened on the scene's own file ahead of the run
+/// reads that file's bytes behind it, while the path gives the published record.
+#[test]
+fn a_record_published_during_the_first_check_is_the_one_the_launch_identity_names() {
+    let published = "format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.bdf=0000:00:1e.0\n\
+                     nvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+    let digest = "2bc509523fa68b38e5f1bf2c4c406a1573561a43e102243bdeefb19ccaf54a06";
+    let mut scene = Scene::new("mapping-published-ahead-of-launch", "fis-read-latency");
+    let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+    let mut replaced = File::open(scene.path("mappings")).expect("the scene's own file opens");
+    assert_eq!(
+        own.replace("0000:00:1f.0", "0000:00:1e.0"),
+        published,
+        "the published record is the scene's own under another function"
+    );
+    assert_ne!(own, published);
+    scene.replies(vec![
+        describe(
+            Some(crate::fis_support::episode::described(&[volume(&[])])),
+            1.0,
+        ),
+        describe(None, 0.0),
+    ]);
+    scene.plane.clock.post_at(
+        T0 + 0.5,
+        scene.path("mappings"),
+        Post::Publish(published.as_bytes().to_vec()),
+    );
+    scene.ready_at(T0 + 1.5, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        (ran.started, scene.plane.starts.log.len()),
+        (true, 1),
+        "the published record starts the case, by one start"
+    );
+    let Some(Value::Object(identity)) = &ran.launch_identity else {
+        panic!("the launch identity is recorded: {:?}", ran.launch_identity);
+    };
+    let Some(Value::Object(facts)) = identity.get("mappings") else {
+        panic!("the identity holds the file's facts: {identity:?}");
+    };
+    assert_eq!(
+        (facts.get("sha256"), facts.get("functions")),
+        (
+            Some(&Value::String(Text::from(digest))),
+            Some(&Value::Array(vec![Value::String(Text::from(
+                "0000:00:1e.0"
+            ))])),
+        ),
+        "the identity holds the digest and the function of the record published during the \
+         first check"
+    );
+    let mut behind = String::new();
+    replaced
+        .read_to_string(&mut behind)
+        .expect("the replaced file reads");
+    let standing = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+    assert_eq!(
+        (behind, standing),
+        (own, published.to_owned()),
+        "the publication is a new file: the replaced one keeps its bytes"
+    );
+}
+
+/// The refusal of an absent mappings file names the path as the program writes it, whichever
+/// quotation marks the path holds. The windows of [`QUOTED`] run the scenes of the changed
+/// mappings file under a temporary directory whose name holds an apostrophe and a backslash,
+/// and under one whose name holds an apostrophe, a tab and two double quotation marks; each
+/// scene's own directory lies below that name.
+#[test]
+fn the_refusal_of_an_absent_mappings_file_holds_under_a_directory_named_with_an_apostrophe() {
+    use crate::fis_support::window::{passed, window};
+    let name = "fis_controller::run::a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case";
+    for (role, directory, ..) in QUOTED {
+        let scratch = crate::fis_support::Folder::new("run-quoted");
+        let parent = scratch.path().join(directory);
+        crate::paths::tests::private_dir(&parent).expect("the directory is made");
+        let tmpdir = parent.to_str().expect("the scratch path is UTF-8");
+        passed(name, &window(name, role, &[], &[("TMPDIR", tmpdir)]));
+    }
 }
 
 /// While the first target check describes the volumes, the mappings file grows to one byte past

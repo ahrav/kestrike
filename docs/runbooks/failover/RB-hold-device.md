@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 137 |
+| Revision | 139 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -301,8 +301,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `begin` parks it with check `records` ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). The mappings
   can have changed behind that read: first compare the record's reach with the device the holding host's
   mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). On that
-  host `kestrike-inspect plan --config <file>`, with the owner's configuration file, prints the recorded kind
-  behind `kind=` and not the PCI identity. The read of the host's
+  host `kestrike-inspect plan --config <file>`, with the owner's configuration file and, where it states several
+  owners, `--owner <k>`, prints the recorded kind
+  behind `kind=` and not the PCI identity, where the file plans over that mapping. A refusal holds no kind: it goes into
+  the escalation and says nothing of the record. The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
@@ -1245,8 +1247,8 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 An owner's start reads the mark of the boot, the entry `cell-unstopped` of its state directory, under the
 directory's owner lock (`bind/boot_mark.rs`). On a host that its configuration lists as one that may run with no
 IOMMU (`no_iommu=1`), the start lays the mark ahead of its dataplane and lifts it behind an end that left no device
-in reach of memory, so an owner that was killed leaves a mark that holds the running boot's id. The next start of
-that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
+in reach of memory, so an owner that was killed between the two leaves a mark that holds the running boot's id. The
+next start of that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
 claim of the recorded device entry it disables the volume's controller while its bus mastering reads off
 and reads it back as stopped, it proves the recorded network function as the passage below states, and
 it removes the mark behind both. A start whose proofs removed the mark ends there, with status 10 and the line
@@ -1435,7 +1437,7 @@ child of several owners: each `status` line of the record ends in `shard=`.
 
 The last line of a run that reached the bring-up opens `kestrike-owner: run: the owners of the drive ended:` or
 `kestrike-owner: run: the start of the owners is refused:`. A start that ends ahead of the bring-up prints its cause
-behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end it was:
+behind `kestrike-owner: run:`, with status 1, 2 or 10. The status names the end:
 
 | Exit status | What ended the process | What follows |
 | --- | --- | --- |
@@ -1443,9 +1445,9 @@ behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end
 | 1 | The start was refused ahead of the first owner. It took no device, or each device is shown stopped. | The supervisor's next start. |
 | 2 | The command line, the configuration or the key file is refused, or the build does not serve the drive. No device was taken. | Correct what the line names and start the unit by hand: it starts nothing behind status 2. |
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
-| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
+| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range does not end within 30 s of its stop, where a write of the owner fails, and where an owner that has served gives no status for 60 s and does not end within 30 s of its stop, each counted by the loop's turns. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
 | 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
-| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
+| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | First keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}`; then the operator's `reset`. It empties the store of every owner of the drive, the supervisor's record and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
 | 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
 | 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9, the act of the row above first. |
 
@@ -1469,10 +1471,14 @@ memory run one owner behind another, and the drive's controller stops behind the
 The longest road through the bounds is a drive that proves its stop late: 366 s plus 60 s for each owner, which is
 486 s for 2 owners, 606 s for 4 and 846 s for 8. The two rows with no bound come on top.
 
-The owner's unit is set for one owner. It ends the process by a kill 40 s behind the stop (`TimeoutStopSec`), which is
-shorter than each sum, so a stop with a drive that answers late ends by that kill. On a host with an IOMMU the next
-start serves. On a host with no IOMMU the kill leaves the mark of the boot: the next start lifts it and ends, and the
-start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
+The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
+shorter than each sum, so a stop that still runs then ends by that kill. On a host with an IOMMU the next
+start goes on to its ordinary admission where no mark of this boot stands. On a host with no IOMMU a kill
+leaves the mark of the boot where the process had written it and had not lifted it. Where no mark stands, the next
+start is an ordinary one. Where it stands, the next start lifts it where its proofs hold, and ends; a pool file that it
+could not remove stays on the host. The start behind that one is an ordinary start, which the host's free pages can
+still refuse. Where the mark still stands behind it, the act is the one that the
+start's line names ([the section on the mark](#a-start-that-the-mark-of-the-boot-refuses)). Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
 drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
 for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. The rows are
 bounds and no times seen: over a scripted drive and scripted cards the stop of two owners took 12 to 13 ms in 20
@@ -1502,6 +1508,36 @@ other way leaves its files, whether a start follows it or not: by SIGKILL, by th
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
 commands that the ended owner left open name those pages.
 
+Such a start checks where each range lies that it lets into a device's reach, and lists it. Where it holds a range
+at its frames, an arena or a page that the native library maps, it reads the process's table of mappings and lets the
+range in only where every byte of it lies in a shared mapping of a file that the start's directory names at that
+moment, in the directory itself or in one of its `owner.<k>` directories. Each range that it lets in stands in the file
+`held-pages` of the start's directory. Its first line reads `held start <pid> <directory>`, and each further line is
+one part of a range that lies in one mapping: its addresses, its offset in its file and the file's name below the
+directory, in hexadecimal, and the text ends at the file's first zero byte. The list is one page of the pool, taken
+ahead of the first check and the first frame read, and it goes with the start's other files. A range that the check
+refuses is refused at its hold, with nothing pinned and no frame read: the initialization returns the first such
+refusal of a page of the library that stands at the library's return, a registration refuses its arena, and the
+line holds `step: Outside(`, or `registration: Outside` where the soak tool's registration refuses, with the range's
+addresses and what the kernel reads there; a list that the start
+cannot lay ends it with `step: List`, and a table of mappings that does not open with `step: Mappings`.
+
+The list speaks for a held start alone: an owner's, and a run of the soak tool, which holds its start under an owner's
+lock as an owner does. A hosted client, a cell and the test builds take no named file, so nothing installs the check
+for them and they write no list. The check holds nothing against a writer with the owner's user or root, a cleaner of
+temporary files or a last unmount of the pool, since nothing seals a file, and nothing against a frame that the host
+moves behind the end of the process. A killed start's pages stay while four things hold:
+
+| What holds | Who shows it |
+| --- | --- |
+| The mapping is shared | The start's check, of each range where it holds the range. |
+| The name stays | The start's check, where it holds the range; behind that, the next start removes the names only behind its proofs of quiet devices. |
+| Nobody cuts the file | No program of the owner truncates a held file or punches a hole in one ahead of those proofs. Nothing stops another hand. |
+| The pool stays mounted | A start reads that its directory stands on the pool's file system, with the arena's page size, and that each file stands on the directory's device. That the mount stays is the host's setup. |
+
+The check and the list change nothing of what the next start does behind an end that is not proven: it proves the
+devices quiet or asks for the reboot, as this section and [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) state.
+
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
@@ -1521,11 +1557,11 @@ Three things follow for a person.
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
   short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
-  arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
+  arena of 21 on the one host that was read, and the start's list takes one page more, so lay the pool for all three. Each end of an owner by a kill keeps that many pages until a start lifts the mark or the host boots, so the pool needs them once more for each such end that no start has cleared. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
-  out at the native library's own memory. A line that holds `Environment(Unprobed {` gives the library's own last
+  out at the native library's own memory, or at the start's list, whose line holds `step: List` with `code: 12`, or with `code: 14` where the page is refused at its fault. A line that holds `Environment(Unprobed {` gives the library's own last
   words and the count of free pages: the library ended ahead of its first call of a device's driver, so the start
   removed its files and its mark, and the next start needs more free pages and no reboot. Where files of an ended owner stand beside such a line, the reboot that
   [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds
@@ -1556,7 +1592,7 @@ release held behind one, and a start or an incarnation that unwound print a line
 
 | The line ends | What it means | What it asks |
 | --- | --- | --- |
-| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
+| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset. Keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}` ahead of the `reset`, which empties that record and the shard's store records; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
 | `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. |
 | `that owner's own line behind this one states the act` | The function is one owner's of [several that share a drive](#one-owner-of-several-that-share-a-drive). The process goes on, and its other owners serve until their own next ends. | The act in that owner's next line, which opens `owner <k> ended with a device`. |
 | `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | A program that holds no named files, as a hosted client, is parked for good on a host with no IOMMU. A mark of the boot can be lifted by a next start whose proof passes; this process can not. | The reboot, by step M1's request, with this line. Until then leave the process, its files and the mark. A reboot of the host's system signals the process itself, and on one host its kill came about 6 s ahead of the new kernel: for those seconds only the kernel's own reset of the function, which comes with the end of the process, stands between the function and pages that the host uses again. A forced stop of the instance sends the process nothing, and it loses the bytes of a disk that leaves with its instance. |

@@ -498,6 +498,14 @@ impl<P: Platform> Put<'_, '_, P> {
         self.lent
     }
 
+    fn writes_behind_checks(&self, ahead: bool) -> bool {
+        let decided = match &self.stage {
+            Some(Stage::Filling(_, fill)) => fill.decided_ahead(),
+            _ => None,
+        };
+        !(self.lent && decided.unwrap_or(ahead))
+    }
+
     fn checked(&self) -> bool {
         !self.lends() || self.counted == self.consumed
     }
@@ -665,7 +673,6 @@ struct Lane<'m> {
 pub(super) struct Place {
     table: RequestId,
     index: u32,
-    /// Whether the upload copies its fragments, so the fragment's write waits for its check. A lent fragment is written ahead of it.
     copied: bool,
 }
 
@@ -1053,7 +1060,7 @@ pub(super) struct PutCore<'m> {
     acks_pending: u32,
     ends_seen: u64,
     counted_whole: bool,
-    /// The units of the uploads made ready since the owner's last maintenance call.
+    /// `taken_units` counts units when a PUT reserves or claims them.
     taken_units: u64,
     /// The newest upload of more than [`SHORT_FRAGMENTS`] fragments whose PUT READY granted its whole body, until a turn finds no write command of it left to send.
     body: Option<RequestId>,
@@ -2605,7 +2612,8 @@ impl<'m> PutCore<'m> {
             || (1..self.config.run_waiters).contains(&self.report.run_waiters);
         let clocked = (room, &mut self.turn_ticks);
         match reserve(put, volume, shape, (tries, work), (queued, asking), clocked) {
-            Ok(()) => {
+            Ok(taken) => {
+                self.taken_units += taken;
                 if let Some(class) = put.class {
                     self.classed[class as usize] += 1;
                     self.peer_classed[usize::from(session.peer.0)][class as usize] += 1;
@@ -2896,6 +2904,7 @@ impl<'m> PutCore<'m> {
                 match claimed {
                     Ok(fill) => {
                         *granted = Some(holding + 1);
+                        self.taken_units += units;
                         put.grants = true;
                         self.granting += 1;
                         put.stage = Some(Stage::Filling(Filling::Priming, fill));
@@ -3013,7 +3022,6 @@ impl<'m> PutCore<'m> {
                         .filter(|&first| {
                             FragmentGeometry::cut_fragments(first, total) <= u64::from(LENT)
                         });
-                    self.taken_units += u64::from(fill.progress(volume).len_units);
                     *filling = Filling::Ready;
                     if put.ahead == Ahead::Unasked
                         && let Some(first) = lent
@@ -3038,7 +3046,7 @@ impl<'m> PutCore<'m> {
                                 self.ahead_ready.push(Place {
                                     table,
                                     index: 0,
-                                    copied: !put.lends(),
+                                    copied: put.writes_behind_checks(volume.may_send_ahead()),
                                 });
                             }
                         } else {
@@ -3112,7 +3120,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn claim_place<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        receive: (&PacketPool<'a>, bool),
         opened: (Opened, &Header),
         received: &mut Option<(PacketLease<'m>, Received)>,
         keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
@@ -3130,7 +3138,7 @@ impl<'m> PutCore<'m> {
     fn claim_frame<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        (receive, ahead): (&PacketPool<'a>, bool),
         (opened, header): (Opened, &Header),
         received: &mut Option<(PacketLease<'m>, Received)>,
         keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
@@ -3201,7 +3209,7 @@ impl<'m> PutCore<'m> {
         let place = Place {
             table,
             index: header.index,
-            copied: !put.lends(),
+            copied: put.writes_behind_checks(ahead),
         };
         let body = put_body_at(lease.bytes())..lease.len();
         let hold = (put.count() > 1).then(|| receive.hold_inner(lease, body).ok());
@@ -3282,7 +3290,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn claim_run<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        (receive, ahead): (&PacketPool<'a>, bool),
         (table, peer): (RequestId, PeerId),
         run: &mut [Option<PacketLease<'m>>],
         keep: &mut [Option<(Place, NicHold<'a>, PeerId)>],
@@ -3302,7 +3310,7 @@ impl<'m> PutCore<'m> {
             _ => put.granted,
         };
         let (window, open) = (self.config.window, put.consumed..granted);
-        let copied = !put.lends();
+        let copied = put.writes_behind_checks(ahead);
         let Lane { ring, owed, .. } = &mut self.lanes[usize::from(put.lane)];
         let mut claimed = 0;
         for (received, keep) in run.iter_mut().zip(keep) {
@@ -5409,7 +5417,7 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     (tries, work): (usize, usize),
     (queued, asking): (bool, u32),
     (room, turn_ticks): (Option<[bool; 2]>, &mut Option<u64>),
-) -> Result<(), ReserveRefusal> {
+) -> Result<u64, ReserveRefusal> {
     let storage = volume.storage();
     let lengths = (
         Some(shape.metadata_len as usize),
@@ -5524,7 +5532,10 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     put.expires_s = expires_s;
     put.class = Some(class);
     put.journal = short.filter(|_| matches!(put.stage, Some(Stage::Claiming(..))));
-    Ok(())
+    Ok(match put.stage {
+        Some(Stage::Claiming(..)) => 0,
+        _ => admitted.units(),
+    })
 }
 
 /// `puts` counts the grant-holding PUTs plus the requesting PUT. At each claim of a progress pass, [`journal_admits`] checks for one widest-body record per counted PUT via [`Storage::suffix_admits`](crate::storage::Storage::suffix_admits); the PREPARE reads the same room through [`Storage::admits_prepare`](crate::storage::Storage::admits_prepare). If the capture mutex is busy, [`journal_admits`] returns `Ok`. It also returns `Ok`, with no log read, while [`Storage::closed_to_fills`](crate::storage::Storage::closed_to_fills) returns a cause, and the claim behind it refuses the PUT with that cause. The answer is a reading: an INVALIDATE and a REMOVE record without asking it. `publish` asks again for the PUT's own record through [`Storage::suffix_short`](crate::storage::Storage::suffix_short).

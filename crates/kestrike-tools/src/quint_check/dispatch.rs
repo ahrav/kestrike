@@ -251,8 +251,8 @@ impl Dispatch {
     }
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
-    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay and a replay of the joins report each
-    /// trace's bounds in `trace_bounds`. The fixture declaration supplies those bounds.
+    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay, the saturation replay and a replay of
+    /// the joins report each trace's bounds in `trace_bounds`. The fixture declaration supplies those bounds.
     ///
     /// # Errors
     ///
@@ -265,7 +265,7 @@ impl Dispatch {
         {
             return Ok(("trace_bounds", suffix::trace_bounds(&declared, &driven)));
         }
-        if case.fields().family == "join"
+        if ["join", "saturation"].contains(&case.fields().family.as_str())
             && let Some(declared) = self.replay_traces(case)?
         {
             return Ok(("trace_bounds", join::trace_bounds(&declared)));

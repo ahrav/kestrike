@@ -46,6 +46,50 @@ struct Read {
     unreleased: bool,
 }
 
+/// A rollout zone that holds `record`, whose standby is C, and a gate that has admitted one restart: the restart of
+/// `record`'s owner. The owner's host then reports the restart's build from a later boot.
+pub(super) fn restart_admitted(record: ShardRecord) -> (zone::World, Gate, Action) {
+    let own = record.owner;
+    let mut around = zone::World::new();
+    around.records.clear();
+    around.entries.clear();
+    around.states.clear();
+    let placed = [
+        (own, 5, zone::A),
+        (c_host(), 6, zone::B),
+        (host(OTHER.0), 7, zone::A),
+        (host(OTHER.1), 8, zone::B),
+    ];
+    for (number, partition, color) in placed {
+        let hosted = Hosted {
+            placement: zone::placed(partition, color),
+            digest: Some(zone::OLD),
+            boot: 1,
+            sequence: 1,
+            fresh: true,
+            reported: true,
+            recovery: Gauge::known(0, 1),
+            schema: crate::failover::report::SCHEMA,
+        };
+        around.hosts.insert(number, hosted);
+    }
+    around.put(zone::sixth(OTHER.0, OTHER.1));
+    around.put(record);
+    let mut gate = zone::gate();
+    around.later(20);
+    let command = zone::start(zone::A, zone::release(1, zone::NEW));
+    let started = zone::tick(&mut gate, &mut around, vec![command]);
+    let [restart] = started.admitted[..] else {
+        panic!("the start admits one restart: {started:?}");
+    };
+    assert_eq!((restart.host, restart.shard.0), (own, record.shard));
+    assert_eq!(restart.shard.2, record.attempts);
+    let hosted = around.hosts.get_mut(&own).expect("the owner's host");
+    hosted.digest = Some(zone::NEW);
+    hosted.boot += 1;
+    (around, gate, restart)
+}
+
 struct Hosting {
     agent: Agent,
     placement: [(Host, Partition); 4],
@@ -74,43 +118,7 @@ impl Hosting {
         )
         .unwrap();
         let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
-        let mut around = zone::World::new();
-        around.records.clear();
-        around.entries.clear();
-        around.states.clear();
-        let placed = [
-            (own, 5, zone::A),
-            (c_host(), 6, zone::B),
-            (host(OTHER.0), 7, zone::A),
-            (host(OTHER.1), 8, zone::B),
-        ];
-        for (number, partition, color) in placed {
-            let hosted = Hosted {
-                placement: zone::placed(partition, color),
-                digest: Some(zone::OLD),
-                boot: 1,
-                sequence: 1,
-                fresh: true,
-                reported: true,
-                recovery: Gauge::known(0, 1),
-                schema: crate::failover::report::SCHEMA,
-            };
-            around.hosts.insert(number, hosted);
-        }
-        around.put(zone::sixth(OTHER.0, OTHER.1));
-        around.put(record);
-        let mut gate = zone::gate();
-        around.later(20);
-        let command = zone::start(zone::A, zone::release(1, zone::NEW));
-        let started = zone::tick(&mut gate, &mut around, vec![command]);
-        let [restart] = started.admitted[..] else {
-            panic!("the start admits one restart: {started:?}");
-        };
-        assert_eq!((restart.host, restart.shard.0), (own, record.shard));
-        assert_eq!(restart.shard.2, record.attempts);
-        let hosted = around.hosts.get_mut(&own).expect("the owner's host");
-        hosted.digest = Some(zone::NEW);
-        hosted.boot += 1;
+        let (around, gate, restart) = restart_admitted(record);
         Self {
             agent,
             placement,

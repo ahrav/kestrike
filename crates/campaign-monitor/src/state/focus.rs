@@ -49,8 +49,8 @@ pub(crate) enum Target {
         build: String,
         variant: String,
     },
-    /// A signal, by [`Signal::key`], and its detector for when the key
-    /// changes with the signal's subjects.
+    /// A signal, by [`Signal::key`], which can change with its subjects,
+    /// and its detector.
     Signal { key: String, detector: &'static str },
     /// A failure group, by [`crate::snapshot::FailureGroup::key`].
     Group { key: String },
@@ -61,7 +61,8 @@ pub(crate) enum Target {
 /// from the target, so jobs that join or leave the target follow it. `f`
 /// clears it, as does Esc on Jobs once the Jobs query is empty; `^o`
 /// restores the focus that was active before the drill-down. The Jobs
-/// title shows `label` after the row count.
+/// title shows `label` after the row count; a signal's `label` is its
+/// title in the snapshot that `jobs` comes from.
 #[derive(Debug, Clone)]
 pub struct Focus {
     pub(crate) label: String,
@@ -70,12 +71,15 @@ pub struct Focus {
 }
 
 /// A drill-down's return point: the tab left, its selected item, and the
-/// focus active before the drill-down, which `go_back` re-resolves against
-/// the snapshot shown.
+/// focus active before the drill-down. A signal's key, which `mark` holds,
+/// can change with its subjects, so a return point on Signals also keeps
+/// the focus the drill-down opened: `signal` is resolved at each snapshot
+/// shown, also once `f` or Esc has cleared the active focus.
 #[derive(Debug)]
 pub(super) struct Back {
     pub(super) tab: Tab,
     pub(super) mark: Mark,
+    pub(super) signal: Option<Focus>,
     pub(super) focus: Option<Focus>,
 }
 
@@ -100,29 +104,55 @@ impl App {
         }
     }
 
-    /// `focus` with its jobs re-resolved against the snapshot shown. A
-    /// signal whose key changed with its subjects is found again as the
-    /// first signal of the same detector that names one of the focused
-    /// jobs; with none, the focus keeps its jobs.
-    pub(super) fn refocus(&self, mut focus: Focus) -> Focus {
+    /// Resolves the active focus and every focus on the back stack against
+    /// the snapshot shown. Each snapshot that is shown has to pass through
+    /// here: where a signal's key is gone, the jobs of the last match choose
+    /// the row that takes its place.
+    ///
+    /// At most `2 * BACK_DEPTH + 1` focuses are resolved. A match copies its
+    /// job ids. A signal whose key is gone first marks each focused job
+    /// once, in a mask over the snapshot's jobs, so no focused job is looked
+    /// up again at each signal. The jobs that its detector's signals name
+    /// are still read, each signal's list once, up to the first marked job.
+    pub(super) fn refocus_all(&mut self) {
+        let mut active = self.focus.take();
+        let mut back = std::mem::take(&mut self.back);
+        let saved = back
+            .iter_mut()
+            .flat_map(|back| back.focus.iter_mut().chain(&mut back.signal));
+        for focus in saved.chain(&mut active) {
+            self.refocus(focus);
+        }
+        self.back = back;
+        self.focus = active;
+    }
+
+    /// Resolves `focus` against the snapshot shown: its jobs and, for a
+    /// signal, its key and its label. Where a signal's key is gone, the
+    /// first row of its detector that names one of the jobs of the last
+    /// match takes its place; where none does, the focus keeps its key, its
+    /// label and its jobs.
+    fn refocus(&self, focus: &mut Focus) {
+        let Some(d) = self.derived() else {
+            return;
+        };
+        if let Target::Signal { key, detector } = &mut focus.target {
+            let keys = &d.keys[Tab::Signals.index()];
+            let row = keys.iter().position(|row| row == key).or_else(|| {
+                let focused = d.job_mask(&focus.jobs);
+                d.signals.iter().zip(&d.named).position(|(signal, named)| {
+                    signal.detector == *detector && named.iter().any(|&job| focused[job])
+                })
+            });
+            let Some(row) = row else {
+                return;
+            };
+            key.clone_from(&keys[row]);
+            focus.label.clone_from(&d.signals[row].title);
+        }
         if let Some(jobs) = self.resolve(&focus.target) {
             focus.jobs = jobs;
-            return focus;
         }
-        if let (Target::Signal { detector, .. }, Some(d)) = (&focus.target, self.derived()) {
-            let detector = *detector;
-            let found = d.signals.iter().enumerate().find(|(index, signal)| {
-                signal.detector == detector && focus.jobs.iter().any(|id| d.names(*index, id))
-            });
-            if let Some((index, _)) = found {
-                focus.target = Target::Signal {
-                    key: d.keys[Tab::Signals.index()][index].clone(),
-                    detector,
-                };
-                focus.jobs = self.resolve(&focus.target).unwrap_or_default();
-            }
-        }
-        focus
     }
 
     pub(super) fn relist(&mut self) {
@@ -155,7 +185,7 @@ impl App {
     }
 
     /// The jobs `target` names in the snapshot shown, or `None` when the
-    /// target's signal or group is gone.
+    /// target's signal or group matches no row.
     pub(super) fn resolve(&self, target: &Target) -> Option<BTreeSet<String>> {
         let d = self.derived()?;
         let snapshot = &d.snapshot;
@@ -252,17 +282,19 @@ impl App {
         if self.back.len() == BACK_DEPTH {
             self.back.remove(0);
         }
-        let back = Back {
-            tab: self.tab,
-            mark: self.mark(self.tab),
-            focus: self.focus.take(),
-        };
-        self.back.push(back);
-        self.focus = Some(Focus {
+        let opened = Focus {
             label,
             target,
             jobs,
-        });
+        };
+        let back = Back {
+            tab: self.tab,
+            mark: self.mark(self.tab),
+            signal: (self.tab == Tab::Signals).then(|| opened.clone()),
+            focus: self.focus.take(),
+        };
+        self.back.push(back);
+        self.focus = Some(opened);
         self.tab = Tab::Jobs;
         self.relist_from_top();
         Ok(())
@@ -283,10 +315,17 @@ impl App {
     }
 
     pub(super) fn go_back(&mut self) {
-        let Some(back) = self.back.pop() else {
+        let Some(mut back) = self.back.pop() else {
             return;
         };
-        self.focus = back.focus.map(|focus| self.refocus(focus));
+        if let Some(Focus {
+            target: Target::Signal { key, .. },
+            ..
+        }) = back.signal
+        {
+            back.mark.identity = Some(key);
+        }
+        self.focus = back.focus;
         self.relist_keeping();
         self.tab = back.tab;
         let row = self.locate(back.tab, &back.mark);

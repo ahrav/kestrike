@@ -16,18 +16,25 @@
 //! with standard output a pipe that no process reads.
 //!
 //! A dry run writes one line of the load's progress to standard error at each 65,536 fills of
-//! the load that have ended, and no other line at exit 0.
+//! the load that have ended, and no other line at exit 0. A dry run whose standard error is a
+//! full pipe that nobody reads exits 0 inside its bound with the samples file of a run whose
+//! reader drains.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, PipeReader, Read};
+use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use rustix::fs::{fcntl_getfl, fcntl_setfl};
+
 use crate::measure::unread_pipe;
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::soft_file_size_at_least;
-use crate::restart::{bounded, bounded_started, waitable};
+use crate::pre_push_checks::push::filled;
+use crate::restart::{bounded, bounded_started, nonblocking, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -82,16 +89,22 @@ fn put(scratch: &Path, name: &str, text: &str) -> String {
     path
 }
 
-/// Starts `command` with `stdout` as its standard output and standard error on a pipe, and
-/// returns its output; [`bounded_started`] ends a run past [`WITHIN`].
-fn ran_to(mut command: Command, stdout: Stdio) -> Output {
+/// Starts `command` with `stdout` as its standard output and `stderr` as its standard error,
+/// and returns its output, with the bytes of each stream that is a pipe of this call;
+/// [`bounded_started`] ends a run past [`WITHIN`].
+fn ran_with(mut command: Command, stdout: Stdio, stderr: Stdio) -> Output {
     command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(Stdio::piped());
+        .stderr(stderr);
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     bounded_started(command.spawn().expect("the run starts"), WITHIN)
+}
+
+/// [`ran_with`] with standard error on a pipe that the call reads.
+fn ran_to(command: Command, stdout: Stdio) -> Output {
+    ran_with(command, stdout, Stdio::piped())
 }
 
 /// The words of `plan` for the workload file at `workload` and the run `case-1`.
@@ -266,14 +279,11 @@ fn a_plan_written_to_a_pipe_that_no_process_reads_exits_1() {
     assert_eq!((output.status.code(), notes.as_str()), (Some(1), refused));
 }
 
-/// The load of a dry run writes one line to standard error behind each 65,536 fills that have
-/// ended, with the fills the tape plans over its sizes and the count that ended refused or
-/// failed, which is 0 on the stand-in. A load of 140,000 fills of two sizes writes two lines,
-/// and the run exits 0 with its one line on standard output and no other line on standard
-/// error.
-#[test]
-fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_that_ended() {
-    let scratch = Scratch::within(scratch_root(), "measure-drive-progress");
+/// Writes into `scratch` the plan and the tape of a load of 140,000 fills of two sizes, the
+/// workload of [`WORKLOAD`] with a second class and that population, and returns their paths,
+/// the plan's first. The two fill counts that call for a line of progress, 65,536 and
+/// 131,072, stand inside that load.
+fn long_load(scratch: &Path) -> (String, String) {
     let long = [
         (
             "[64], \"metadata_bytes\": [48], \"weights\": [1],",
@@ -292,7 +302,7 @@ fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_tha
         assert_eq!(text.matches(from).count(), 1, "{from} stands once");
         text.replacen(from, to, 1)
     });
-    let workload = put(&scratch.0, "workload.json", &long);
+    let workload = put(scratch, "workload.json", &long);
     let printed = |command: Command| {
         let output = bounded(command, WITHIN);
         let notes = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -311,26 +321,98 @@ fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_tha
     taped
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .args(words);
-    let tape = put(&scratch.0, "tape.jsonl", &printed(taped));
+    let tape = put(scratch, "tape.jsonl", &printed(taped));
     let plan = printed(tool(&plan_words(&workload)));
-    let plan = put(&scratch.0, "plan.txt", &plan);
+    (put(scratch, "plan.txt", &plan), tape)
+}
+
+/// The words of `dry` for the plan at `plan`, the tape at `tape` and the samples file `samples`.
+fn dry_words<'a>(plan: &'a str, tape: &'a str, samples: &'a str) -> [&'a str; 7] {
+    ["dry", "--plan", plan, "--tape", tape, "--samples", samples]
+}
+
+/// The line a dry run prints for the samples file at `samples`: the SHA-256 of the file's bytes.
+fn digest_line(samples: &str) -> String {
+    let bytes = fs::read(samples).expect("the samples file reads");
+    let digest = kestrike_tools::measure::sha256::hex(&bytes);
+    format!("samples_sha256 {digest}\n")
+}
+
+/// The load of a dry run writes one line to standard error behind each 65,536 fills that have
+/// ended, with the fills the tape plans over its sizes and the count that ended refused or
+/// failed, which is 0 on the stand-in. A load of 140,000 fills of two sizes writes two lines,
+/// and the run exits 0 with its one line on standard output and no other line on standard
+/// error.
+#[test]
+fn a_dry_run_writes_one_line_of_the_load_s_progress_behind_each_65_536_fills_that_ended() {
+    let scratch = Scratch::within(scratch_root(), "measure-drive-progress");
+    let (plan, tape) = long_load(&scratch.0);
     let samples = at(&scratch.0, "samples.jsonl");
-    let dry: [&str; 7] = [
-        "dry",
-        "--plan",
-        &plan,
-        "--tape",
-        &tape,
-        "--samples",
-        &samples,
-    ];
-    let output = bounded(tool(&dry), WITHIN);
+    let output = bounded(tool(&dry_words(&plan, &tape, &samples)), WITHIN);
     let notes = String::from_utf8_lossy(&output.stderr).into_owned();
     let progress = "load: 65536 of 140000 fills ended, 0 refused or failed\n\
                     load: 131072 of 140000 fills ended, 0 refused or failed\n";
     assert_eq!((output.status.code(), notes.as_str()), (Some(0), progress));
-    let bytes = fs::read(&samples).expect("the samples file reads");
-    let digest = kestrike_tools::measure::sha256::hex(&bytes);
-    let line = format!("samples_sha256 {digest}\n");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), line);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        digest_line(&samples)
+    );
+}
+
+/// The two ends of a pipe that is full to its last byte, whatever its size, with the count of
+/// the zero bytes it holds. Both ends block, so a write of one byte to it waits for a read.
+fn full_pipe() -> (PipeReader, File, usize) {
+    let (unread, full) = io::pipe().expect("the pipe is made");
+    let full = File::from(OwnedFd::from(full));
+    let blocking = fcntl_getfl(&full).expect("the write end's flags read");
+    nonblocking(&full).expect("the write end takes O_NONBLOCK");
+    let held = filled(&full);
+    fcntl_setfl(&full, blocking).expect("the write end blocks again");
+    (unread, full, held)
+}
+
+/// A dry run whose standard error is a full pipe ends as one whose standard error is read.
+/// The load of 140,000 fills calls for
+/// two lines of progress, and the run's standard error is a pipe that the case filled to its
+/// last byte and reads only behind the run's end, so neither line is ever taken. The run still
+/// ends inside [`WITHIN`], at exit 0, with the line of its samples file on standard output,
+/// and that file holds, byte for byte, the samples file of the same run with a standard error
+/// that is read as the run writes it. Behind the run the pipe holds the case's own bytes and
+/// none of the run's: the case shows that the pipe took nothing, and so that the run did not
+/// end by a line that found room.
+///
+/// Of drivers that differ from the one under test in the one point named, the case rejects
+/// one whose write of a line on the thread that runs the load blocks on this pipe, and one
+/// that waits with no bound, on the way this run takes, for a writer that the pipe holds:
+/// neither run ends, and [`bounded_started`] stops it at [`WITHIN`]. Of such drivers it
+/// passes one that writes a line on that thread only where the sink is ready for it, and one
+/// that writes no line, which the case of the two lines rejects.
+#[test]
+fn a_dry_run_whose_standard_error_takes_no_byte_ends_with_the_samples_file_of_a_read_run() {
+    let scratch = Scratch::within(scratch_root(), "measure-drive-unread-progress");
+    let (plan, tape) = long_load(&scratch.0);
+    let read = at(&scratch.0, "read.jsonl");
+    let output = bounded(tool(&dry_words(&plan, &tape, &read)), WITHIN);
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{notes}");
+    let samples = at(&scratch.0, "unread.jsonl");
+    let (mut unread, full, held) = full_pipe();
+    let dry = tool(&dry_words(&plan, &tape, &samples));
+    let output = ran_with(dry, Stdio::piped(), Stdio::from(full));
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        digest_line(&samples)
+    );
+    let wrote = |path: &str| fs::read(path).expect("the samples file reads");
+    assert!(
+        wrote(&samples) == wrote(&read),
+        "the two runs wrote the same samples file"
+    );
+    // The run has ended and the case's copy of the write end went into its start, so the read
+    // ends at the bytes the pipe holds.
+    let mut taken = Vec::new();
+    unread.read_to_end(&mut taken).expect("the pipe reads");
+    assert_eq!(taken.len(), held, "the pipe took no byte of the run");
+    assert!(taken.iter().all(|byte| *byte == 0), "the pipe's bytes");
 }
