@@ -506,11 +506,14 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
     let window = complete_lines(&root.join("suspects.jsonl"));
     let pause = scripted(case, "confirm.ms", index, 0);
     wait(Instant::now() + Duration::from_millis(pause));
+    // The file holds the index of the first confirm that waits for its end, or nothing for each one.
     let hold = case.join("confirm.hold");
+    let goes =
+        || fs::read_to_string(&hold).map_or(true, |from| index < from.trim().parse().unwrap_or(0));
     wait_until(
         Instant::now() + Duration::from_secs(120),
         Duration::from_millis(10),
-        || !hold.exists(),
+        goes,
     );
     let backlog = code == 4 && scripted(case, "confirm.backlog", index, 0) == 1;
     if code == 0 || backlog {
@@ -950,8 +953,10 @@ fn git(case: &Path, args: &[String]) -> u64 {
                     eprintln!("error: task 'gc' failed");
                     return 1;
                 }
-                eprintln!("fatal: unable to access the remote");
-                eprintln!("Auto packing the repository for optimum performance.");
+                eprintln!("error: the helper ended");
+                eprintln!(
+                    "fatal: unable to access 'https://mirror.example/repo.git?token=harmless-mark': 403"
+                );
                 return 128;
             }
             let remote = head(case);

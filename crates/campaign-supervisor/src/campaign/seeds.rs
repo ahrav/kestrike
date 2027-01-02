@@ -2506,9 +2506,9 @@ fn manifests_of<'a, 'b>(
 /// Whether `listing`, of the archive of `pins`, admits a fresh sweep of
 /// `profiles` at `counts`. A count applies to the profiles, to the controls
 /// and to the histories that the sweep schedules beside them. The answer
-/// holds for every campaign: each manifest is frozen with the widest root
-/// that the listing allows, so counts that hold a narrower one alone are
-/// refused.
+/// holds for every campaign: each manifest is frozen with the greatest root
+/// that a campaign can draw, so counts that hold a shorter one alone are
+/// refused, and so is a listing whose roots end below it.
 ///
 /// # Errors
 ///

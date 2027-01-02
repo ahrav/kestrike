@@ -302,21 +302,43 @@ const SAID: usize = 64 << 10;
 /// The most characters of one line that a reason takes.
 const LINE: usize = 512;
 
-/// `text` without the user and the secret of a URL: of each one, what stands between its `://` and the
-/// last `@` ahead of the end of its host is left out. Cargo, a build script and Git print the URL of a
-/// registry or a remote as they were given it, and the record and the log are read by more people.
+/// `text` with less of each word that can hold a user, a secret or a token of a URL. Cargo, a build script
+/// and Git print the URL of a registry or a remote as they were given it, and the record and the log are
+/// read by more people. A word ends at white space.
 fn scrubbed(text: &str) -> String {
-    let mut kept = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (ahead, behind) = rest.split_at(at + 3);
-        kept.push_str(ahead);
-        let host = behind
-            .find(|next: char| next.is_whitespace() || "/?#".contains(next))
-            .unwrap_or(behind.len());
-        rest = &behind[behind[..host].rfind('@').unwrap_or(0)..];
+    text.split_inclusive(char::is_whitespace)
+        .flat_map(|word| {
+            let bare = word.trim_end();
+            [shown(bare), word[bare.len()..].to_owned()]
+        })
+        .collect()
+}
+
+/// Of a URL the scheme and the host stand, and `/...` is everything behind the host. The scheme stands
+/// alone where no host follows two slashes, and where an `@` stands behind the host, since what looks
+/// like the host can then be a part of the secret. Another word that holds an `@` and a `:` is `...`, as
+/// `user@host:path` is, but for the `name@version:` of a crate, which ends at its `:`.
+fn shown(word: &str) -> String {
+    let Some(at) = word.find(":/") else {
+        let hidden = word.contains('@') && word.trim_end_matches(':').contains(':');
+        return if hidden { "..." } else { word }.to_owned();
+    };
+    let (scheme, rest) = word.split_at(at + 1);
+    if scheme.contains('@') {
+        return "...".to_owned();
     }
-    kept + rest
+    let rest = rest.strip_prefix("//").unwrap_or_default();
+    let (named, behind) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
+    let named = &named[named.rfind('@').map_or(0, |at| at + 1)..];
+    let end = named.find(|next: char| !next.is_alphanumeric() && !".-_".contains(next));
+    let host = &named[..end.unwrap_or(named.len())];
+    if host.is_empty() || behind.contains('@') {
+        format!("{scheme}...")
+    } else if host.len() == named.len() && behind.is_empty() {
+        format!("{scheme}//{host}")
+    } else {
+        format!("{scheme}//{host}/...")
+    }
 }
 
 /// What the standard error `said` of a command that failed gives as its cause, in at most `room` bytes:
@@ -396,12 +418,15 @@ fn run(
     }
 }
 
-/// Git's text is asked for in the C locale, whose words [`run`] looks for.
+/// Git's text is asked for in the C locale, whose words [`run`] looks for. What a command that succeeded
+/// printed is [`scrubbed`] too, since a refusal can quote it, as the name of a file that makes the checkout
+/// dirty. A commit id has no byte that this takes.
 fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
     let env = [("LC_ALL", "C")];
-    run(Path::new("git"), checkout, args, &env, GIT_WAIT).map_err(|failure| match failure {
-        Failure::Refused(reason) | Failure::Retry(reason) => reason,
-    })
+    match run(Path::new("git"), checkout, args, &env, GIT_WAIT) {
+        Ok(said) => Ok(scrubbed(&said)),
+        Err(Failure::Refused(reason) | Failure::Retry(reason)) => Err(reason),
+    }
 }
 
 fn read_record(bucket: &Bucket, key: &str, scratch: &Path) -> Result<Vec<u8>, Error> {
@@ -678,23 +703,38 @@ mod tests {
     }
 
     #[test]
-    fn a_url_keeps_its_host_and_path_and_loses_its_user_and_secret() {
+    fn a_url_shows_its_scheme_and_its_host_and_nothing_ahead_of_the_host_or_behind_it() {
         for (text, kept) in [
             (
                 "get https://reader:mark@crates.example/x failed",
-                "get https://@crates.example/x failed",
-            ),
-            ("'https://mark@a.example'", "'https://@a.example'"),
-            ("http://u:m@rk@a:80/?q=c@d", "http://@a:80/?q=c@d"),
-            (
-                "ssh://git@a/b,https://u:mark@c/d",
-                "ssh://@a/b,https://@c/d",
+                "get https://crates.example/... failed",
             ),
             (
-                "registry+https://a.example/index#openssl-sys@0.9.1",
-                "registry+https://a.example/index#openssl-sys@0.9.1",
+                "access 'https://a.example/repo.git?access_token=mark': The",
+                "access 'https://a.example/... The",
             ),
-            ("a :// b@c", "a :// b@c"),
+            ("https://a.example/mark/x#mark", "https://a.example/..."),
+            ("https://a.example\n", "https://a.example\n"),
+            ("http://u:m@rk@a:80", "http://a/..."),
+            ("ssh://git@a/b,https://u:mark@c/d", "ssh:..."),
+            ("https:///reader:mark@a.example/repo", "https:..."),
+            ("https:/reader:mark@a.example/repo", "https:..."),
+            ("https://mark/mark@a.example/repo", "https:..."),
+            (
+                "crate x (registry+https://a.example/index#x@0.9.1)",
+                "crate x (registry+https:...",
+            ),
+            ("'reader@a.example:mark' is no", "... is no"),
+            ("reader:mark@a.example:/repo", "..."),
+            ("reader:mark@a.example", "..."),
+            (
+                "error: openssl-sys@0.9.1: no\tlibrary\n\n",
+                "error: openssl-sys@0.9.1: no\tlibrary\n\n",
+            ),
+            (
+                "'/a/.git/index.lock': File exists.",
+                "'/a/.git/index.lock': File exists.",
+            ),
         ] {
             assert_eq!(scrubbed(text), kept);
         }

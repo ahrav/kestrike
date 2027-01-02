@@ -521,10 +521,11 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
 }
 
 /// The publisher builds the archive of each head by itself and links the native SPDK into it, by the
-/// compiler that its user has as the default. Its section of the guide has a step that installs the
-/// native SPDK ahead of the unit's start, and a comparison for each thing that a later head can ask for
-/// anew: the patches of the install, in the directory that the install script lists, and the compiler's
-/// pin, which the section's own `sed` has to read from the workflow.
+/// compiler that its user has as the default. Its section of the guide names the native SPDK ahead of
+/// the unit's start, and holds a comparison for each thing that a later head can ask for anew: the
+/// patches of the install, in the directory that the install script lists, and the compiler's pin. The
+/// section writes the workflow to a file, looks at the end of that command, and its own `sed` has to
+/// read the pin from the file.
 #[test]
 fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -556,13 +557,18 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     place(&format!(
         "\n   git diff --quiet BUILT \"$TARGET\" -- crates/spdk-sys/{root}/patches\n"
     ));
-    let shown = format!("\n   git show \"$TARGET:{pin}\" |\n");
+    let shown = format!(
+        "\n   git show \"$TARGET:{pin}\" > ../agent-checks.yml\n   echo \"workflow: exit $?\"\n"
+    );
     let (_, filter) = section
         .split_once(&shown)
         .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
     let filter = filter.lines().next().expect("a filter").trim_start();
+    let filter = filter
+        .strip_suffix(" ../agent-checks.yml")
+        .unwrap_or_else(|| panic!("`{filter}` reads another file than the one written"));
     let ran = std::process::Command::new("sh")
-        .args(["-c", &format!("{filter} < {pin}")])
+        .args(["-c", &format!("{filter} {pin}")])
         .current_dir(top())
         .output()
         .expect("a shell");

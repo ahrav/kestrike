@@ -13,9 +13,9 @@ use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
 
-/// `judge` classifies exit 2 as `Unprobed` when a line of standard error
-/// starts with `USAGE`, the opening words of the launcher's usage text. A
-/// warning can stand ahead of it.
+/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when a line
+/// of standard error starts with `USAGE`, the opening words of the launcher's
+/// usage text. A warning can stand ahead of it.
 const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
@@ -50,7 +50,7 @@ impl Pair {
 pub enum Verdict {
     /// Exit 0.
     Admitted,
-    /// Exit 2 with the launcher's usage on standard error.
+    /// Exit 2 with the launcher's usage on standard error and no reason.
     Unprobed,
     /// Any other exit 2, with the launcher's reason.
     Refused(String),
@@ -61,27 +61,30 @@ struct Line {
     reason: String,
 }
 
-/// `reason` returns the JSON `reason` field from standard output. If
-/// deserialization fails, `reason` returns `output.reason()`.
-fn reason(output: &Output) -> String {
-    serde_json::from_slice::<Line>(&output.stdout)
-        .map_or_else(|_| output.reason(), |line| line.reason)
+/// The JSON `reason` field of standard output, where it holds one.
+fn stated(output: &Output) -> Option<String> {
+    let line = serde_json::from_slice::<Line>(&output.stdout);
+    line.ok().map(|line| line.reason)
 }
 
-/// Exit 0 and exit 2 give a [`Verdict`].
+/// Exit 0 and exit 2 give a [`Verdict`]. Where no `reason` is stated,
+/// [`Output::reason`] stands in for it.
 ///
 /// # Errors
 ///
 /// Every other exit code, with the reason.
 fn judge(output: &Output) -> Result<Verdict, String> {
     let mut lines = output.stderr.split(|byte| *byte == b'\n');
+    let stated = stated(output);
+    let usage = stated.is_none() && lines.any(|line| line.starts_with(USAGE.as_bytes()));
+    let reason = || stated.unwrap_or_else(|| output.reason());
     match output.code {
         0 => Ok(Verdict::Admitted),
-        2 if lines.any(|line| line.starts_with(USAGE.as_bytes())) => Ok(Verdict::Unprobed),
-        2 => Ok(Verdict::Refused(reason(output))),
+        2 if usage => Ok(Verdict::Unprobed),
+        2 => Ok(Verdict::Refused(reason())),
         code => Err(format!(
             "campaign sim capabilities exited {code}: {}",
-            reason(output)
+            reason()
         )),
     }
 }
@@ -197,6 +200,11 @@ mod tests {
                 "campaign sim: see the usage: campaign sim -h".to_owned()
             )),
             "a refusal that names the usage inside a line"
+        );
+        assert_eq!(
+            judge(&output(2, &line(), &format!("campaign sim: x\n{usage}"))),
+            Ok(Verdict::Refused(REFUSAL.to_owned())),
+            "a stated refusal stands beside the usage"
         );
         assert_eq!(
             judge(&output(0, "{}\n", usage)),

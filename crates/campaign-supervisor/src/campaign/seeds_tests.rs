@@ -3728,19 +3728,30 @@ fn a_swept_root_rejects_another_campaign_or_other_counts() {
 /// Worked by hand: the lines of this manifest but `cpu` take 325 bytes
 /// beside the root's digits, so a root of 19 digits fills 8 chunks of 43
 /// bytes and one of 20 digits takes a byte of a ninth. With a ring of 64,
-/// 8 chunks need 77 records and 9 chunks need 78.
+/// 8 chunks need 77 records and 9 chunks need 78. A listing whose roots end
+/// at 3 admits no count, since a campaign's seed can lie past it.
 #[test]
 fn counts_at_the_recorder_s_edge_are_admitted_for_every_campaign_or_refused() {
-    let listing = LISTING.replace("profile: upload ", "profile: lone ");
-    let listing = Listing::parse(&listing).unwrap();
+    let full = LISTING.replace("profile: upload ", "profile: lone ");
+    let listing = Listing::parse(&full).unwrap();
+    let narrow = full.replace(
+        &format!("root count min=1 max={}", u64::MAX),
+        "root count min=1 max=3",
+    );
+    let narrow = Listing::parse(&narrow).unwrap();
     let of = |build: char| Pins {
         toolchain: word("rustc 1"),
         ..pins(build)
     };
-    let asked = |build: char, records: u64| {
+    let asked = |listing: &Listing, build: char, records: u64| {
         let counts = [(word("records"), records)].into();
-        sweepable(&[word("lone")], &counts, &of(build), &listing)
+        sweepable(&[word("lone")], &counts, &of(build), listing)
     };
+    let refused = asked(&narrow, 'b', 78).err();
+    assert!(
+        matches!(&refused, Some(Error::Rejected(reason)) if reason == "root fails its listed form"),
+        "{refused:?}"
+    );
     let mut frozen = 0;
     for at in 0..64 {
         let sweep = |records: u64| {
@@ -3765,13 +3776,13 @@ fn counts_at_the_recorder_s_edge_are_admitted_for_every_campaign_or_refused() {
     );
     // A build enters the seed too, so an answer for one root differs here.
     for build in "0123456789abcdef".chars() {
-        let refused = asked(build, 77).err();
+        let refused = asked(&listing, build, 77).err();
         assert!(
             matches!(&refused, Some(Error::Rejected(reason))
                 if reason == "recorder counts cannot hold the manifest"),
             "{build}: {refused:?}"
         );
-        asked(build, 78).unwrap();
+        asked(&listing, build, 78).unwrap();
     }
 }
 

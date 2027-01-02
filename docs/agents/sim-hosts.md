@@ -236,7 +236,9 @@ archive build is a debug build and the publisher passes on what a build
 step wrote only where the step failed. A worker that another compiler
 built is published as any other. So take the steps below once a merge that
 touched either path has reached `verified`, and where a head is refused for
-either. `BUILT` stands for the commit that step 3 wrote down.
+either. `BUILT` stands for the commit that step 3 wrote down. Look at the
+end of each command. The first one that fails ends the procedure, and the
+unit's old drop-in stays as it is.
 
 1. Stop the unit, as root: `systemctl stop sim-host-publish.service`.
 2. As `sim` in the second checkout of step 3, fetch the branch and take its
@@ -253,36 +255,57 @@ either. `BUILT` stands for the commit that step 3 wrote down.
    ```sh
    git diff --quiet BUILT "$TARGET" -- crates/spdk-sys/native/patches
    echo "patches: exit $?"
-   git show "$TARGET:.github/workflows/agent-checks.yml" |
-     sed -n 's/^ *STABLE: "\(.*\)"$/\1/p'
+   git show "$TARGET:.github/workflows/agent-checks.yml" > ../agent-checks.yml
+   echo "workflow: exit $?"
+   sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' ../agent-checks.yml
    (cd /data/sim-publish/checkout &&
      env -u RUSTUP_TOOLCHAIN /home/sim/.cargo/bin/rustc --version)
+   echo "compiler: exit $?"
    ```
 
-   The patches agree at `patches: exit 0` alone. The compilers agree where
-   the next line is one version and the last line names the same one. Every
-   other answer counts as a difference: a command that fails, no version or
-   two, or an install whose commit nobody wrote down, which is then built
-   once. Where both agree, go on at step 6.
+   The patches agree at `patches: exit 0` and differ at `patches: exit 1`.
+   An install whose commit nobody wrote down counts as one that differs. Any
+   other exit there, and one of the two other lines that is not 0, is a
+   command that failed. The line
+   behind `workflow: exit 0` is the version that the head asks for: none, or
+   two, ends the procedure as well. The compilers agree where `rustc` names
+   that version. Where both agree, go on at step 6.
 4. Where the compilers differ, run `rustup toolchain install VERSION
    --profile minimal` and `rustup default VERSION` as `sim`, with the
    version of the workflow. This comes ahead of step 5, whose command
    builds a tool with the toolchain that its own checkout pins.
 5. Where the patches differ, build the install again as `sim`, from a
-   checkout that holds that commit and nothing else, into a new `PREFIX`:
+   checkout that holds that commit and nothing else, into a `PREFIX` that
+   does not exist yet:
 
    ```sh
    git worktree add --detach "../native-$TARGET" "$TARGET" &&
      cd "../native-$TARGET" && crates/spdk-sys/native/install.sh build PREFIX
+   echo "install: exit $?"
    ```
 
    The checkout is a new one because the command applies each patch file
-   that it finds, also one that no commit holds. Then, as root, name the new
+   that it finds, also one that no commit holds. A directory that an earlier
+   try left at either name fails the command, so take another name for it.
+   Only behind `install: exit 0`, as root, name the new
    `PREFIX/lib/pkgconfig` in the unit's drop-in and run
    `systemctl daemon-reload`: until then the unit builds with the old
-   install.
-6. Start the unit. Where step 5 built an install, write its commit and its
-   `PREFIX` down in place of the old ones.
+   install. Where the reload fails, put the old name back.
+6. Start the unit. Once a head has been published behind the start, and
+   where step 5 built an install, write its commit and its `PREFIX` down in
+   place of the old ones.
+
+**What these steps do not hold.** The comparison of step 3 is one of two
+trees of patches and not of the install: a drop-in that names another
+`PREFIX` than the one written down, or an install that lost a file, reads as
+equal. The default of step 4 is not always what the unit builds with: a
+toolchain that is set for `/data/sim-publish/checkout`, as by
+`rustup override`, or in the unit's environment wins over it. And `verified`
+can move between the comparison and the start. So read behind the start what
+was built: the `head` of the first `publisher.json` that reads `published`,
+and for the build that `commits/<head>.json` names the compiler, which is
+`.record.provenance.toolchain` of the file `archive/build` in its
+`archive.tar`.
 
 Builds that were published in between keep their commit records: the new
 install and the new compiler show in the next head alone.
@@ -367,13 +390,20 @@ with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
 binary past 4 GiB publish nothing. The publisher skips that head on
-later passes. Of a build step that failed, the `reason` holds the first
+later passes, for as long as the same process goes on seeing it. Of a build
+step that failed, the `reason` holds the first
 three lines in which Cargo or a build script names an error or its cause,
 and the step's last line; the unit's log, `journalctl -u sim-host-publish`,
 holds the last 64 KiB of what the step wrote to standard error. A build
 script's own words can stand in both, and the record is read by everyone
-who reads the bucket: of a URL the user and the secret ahead of its host
-are left out, and nothing else is. After
+who reads the bucket. So of a URL both hold the scheme and the host, with
+`/...` for everything behind it, or the scheme alone where the host cannot
+be told. A word that holds an `@` and a `:` ahead of its end, as
+`user@host:path` does, is `...`. That holds for what Git says too. Nothing
+else is left out: a token that a build script
+prints on its own stands in both. Of a step that wrote more than 16 MiB to
+one stream the `reason` names the command, the stream and that bound, and
+neither place holds the step's own words. After
 fixing the cause, restart the publisher to retry
 the same head: the process alone remembers that it refused it. A later head
 gets its own attempt when `verified`
@@ -394,7 +424,9 @@ record names no lock. With the unit stopped and no
 Git running in the checkout, remove the file if it stands. Then recover
 the checkout as `sim` with
 `git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
-and check that `git status --porcelain` prints nothing. Starting the unit
+and, where that command succeeded, check that
+`git -C /data/sim-publish/checkout status --porcelain` succeeds and prints
+nothing. Starting the unit
 again also tries a head that it had refused.
 
 The publisher refuses a fetch that moves its tracking ref backwards.
@@ -785,24 +817,29 @@ build's history needs, would end every sweep of every host that takes
 the document, until a person stores another one or a build that takes the
 count is handed out. The probe of a document with `counts` therefore asks
 the build what its listing would refuse a fresh sweep of these profiles,
-with their scheduled controls and histories. The refusal is the sweep's own
-reason, which names the count where the rule is one count's, as
+with their scheduled controls and histories. The refusal is a reason of the
+listing's own checks, which names the count where the rule is one count's, as
 `unlisted count restart` or
 `history h6-get: actors lies outside 13..=18446744073709551615`, and names
-none where several counts fail together, as `recorder counts cannot hold
-the manifest`. That last rule counts the digits of a run's root, which
-differ from one campaign to the next. The probe asks for the widest root,
+none where the recorder's rule fails, as `recorder counts cannot hold
+the manifest`. Of several faults the sweep can name another one first. The
+recorder's rule counts the digits of a run's root, which
+differ from one campaign to the next. The probe asks for the root
+18446744073709551615, the longest and the greatest that a campaign can draw,
 so it can refuse counts within one chunk of the limit that one root would
-have passed: raise `records`. A sweep can still end for what no listing
+have passed. Then raise the smaller of `records` and of `bytes` divided by
+48, within the listing's own bounds. A listing whose roots end below that
+one is refused as `root fails its listed form`, since some campaign's root
+would be. A sweep can still end for what no listing
 holds, as its cgroup, its root directory or the progress stored there.
 
 A build of an earlier commit can lack one flag or both. What the probe asks
-and what then guards the document:
+of the profiles and the counts, and which of the two nobody judges then:
 
-| Document and launcher | First question | Last question | Unjudged |
+| Document and launcher | First question | Last question | Profiles or counts unjudged |
 | --- | --- | --- | --- |
-| no `counts`; takes `--profile` | the profiles | the same | nothing that the document sets |
-| `counts`; takes both flags | the profiles and the counts | the same | nothing that the document sets |
+| no `counts`; takes `--profile` | the profiles | the same | none |
+| `counts`; takes both flags | the profiles and the counts | the same | none |
 | `counts`; takes `--profile` alone | both, answered with the usage text | the profiles | the counts: a count it cannot sweep ends the sweep, as a failed stint, and `assignment_error` says nothing of it |
 | takes neither | answered with the usage text | answered with the usage text | the profiles, with the note below, and the counts, with none |
 
@@ -842,8 +879,8 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | Probe | What follows |
 | --- | --- |
 | exit 0 | the pair is admitted |
-| exit 2 with a line that opens with `usage: campaign sim` on standard error, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
-| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or is the one that the sweep at these counts would end with; a launcher that refuses the archive itself also exits 2, with that reason |
+| exit 2 with a line that opens with `usage: campaign sim` on standard error and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
+| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
 | any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
@@ -851,7 +888,8 @@ does at its start and at the start of each stint. A document that names a
 new set of profiles or other counts therefore waits for its probe and for
 the next stint
 after it, and takes force there only where it is still the wanted one: a
-document that another replaced meanwhile is passed over. A fetched build is
+document that the runner's latest read has replaced by then is passed over.
+A fetched build is
 probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
@@ -1725,8 +1763,9 @@ on `PATH`:
      host keeps no earlier assignment.
    - `memory`: at least `(slots + reserve_slots) * tree_memory`. Step 3's
      8 GiB is too little for its two slots once `tree_memory` passes 4 GiB.
-     Each limit above the delegated cgroup has to stand above that sum, as
-     the README's requirements say.
+     Each finite memory limit from the delegated cgroup upwards has to stand
+     above that sum: what the README's requirements say of the cgroups above
+     it holds for its own limit too.
 
    Go on only where `configure` succeeded. Where neither the line nor the
    assignment of its stint gives a value, take that one from the assignment

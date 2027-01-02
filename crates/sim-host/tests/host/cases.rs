@@ -2390,7 +2390,7 @@ fn a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it() {
     assert_ne!(repaired, digest, "the repaired copy is recorded");
     case.wait_for("the stored record of the repaired copy", |case| {
         stored_record(case, RECORD).is_some_and(|record| {
-            record["assignment"] == repaired && record["assignment_error"].is_null()
+            record["assignment"] == repaired && record.get("assignment_error") == Some(&Value::Null)
         })
     });
     stop(runner);
@@ -3025,12 +3025,13 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
 
 /// A confirm whose whole report is the full backlog has passed every step ahead of the backlog's look, so
 /// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
-/// The first confirm here reports the backlog, the second holds for another cause, which stops the
-/// stints, and each later one reports the backlog again, as while nobody disposes a finding: none of
-/// them exits 0. The order of the lines that the two commands logged gives the verdict, so no moment at
-/// which the case looks enters it: no stint starts between the exit of the second confirm and the exit of
-/// the third, and the first one behind that stands ahead of a fourth confirm. Each retry waits a stint
-/// length.
+/// The first confirm here reports the backlog, the second holds for another cause, and each later one
+/// reports the backlog again, as while nobody disposes a finding: none of them exits 0. The third confirm
+/// waits until the record has said for three stint lengths that the root is held, in which a runner that
+/// passes the hold over starts a stint. The runner writes the first such record behind the end of each
+/// earlier sweep, so a stint that starts between it and the third confirm's exit starts during the hold.
+/// The fourth confirm waits until a stint has started, so the third one's report ends the hold. Each
+/// retry waits a stint length.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     let case = Case::new("held-backlog");
     let build = case.build("one");
@@ -3038,21 +3039,39 @@ fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     case.script("sweep.suspects", &"1 ".repeat(40));
     case.script("confirm.codes", &"4 ".repeat(40));
     case.script("confirm.backlog", &format!("1 0 {}", "1 ".repeat(38)));
+    let holds_from = |confirm: &str| {
+        fs::write(case.dir.join("confirm.hold"), confirm).expect("the first confirm that waits");
+    };
+    holds_from("2");
     let places = |log: &[Value], command: &str, event: &str| -> Vec<usize> {
         let named = |entry: &Value| entry["command"] == command && entry["event"] == event;
         (0..log.len()).filter(|&at| named(&log[at])).collect()
     };
-    let resumed = |log: &[Value]| {
-        let third = *places(log, "confirm", "exit").get(2)?;
-        let sweeps = places(log, "sweep", "start");
-        sweeps.into_iter().find(|&start| start > third)
-    };
     let runner = case.start();
-    case.wait_for("a stint or two confirms behind the third", |case| {
-        let log = case.log();
-        resumed(&log).is_some() || places(&log, "confirm", "exit").len() >= 5
+    case.wait_for("the record of the hold", |case| {
+        case.health_now()["phase"] == "held"
     });
     let record = case.health_now();
+    assert_eq!(record["root"], case.runner_state()["current"], "{record:#}");
+    let held = case.log().len();
+    case.wait_for("the third confirm", |case| {
+        case.events("confirm", "start").len() == 3
+    });
+    let later = record["written"].as_u64().expect("a time") + 3;
+    case.wait_for("a record of the hold three stints later", |case| {
+        let record = case.health_now();
+        record["phase"] == "held" && record["written"].as_u64() >= Some(later)
+    });
+    holds_from("3");
+    case.wait_for("the end of the third confirm", |case| {
+        case.events("confirm", "exit").len() == 3
+    });
+    let ended = places(&case.log(), "confirm", "exit")[2];
+    case.wait_for("a stint behind the third confirm", |case| {
+        let starts = places(&case.log(), "sweep", "start");
+        starts.last().is_some_and(|&start| start > ended)
+    });
+    fs::remove_file(case.dir.join("confirm.hold")).expect("no confirm waits");
     stop(runner);
     let log = case.log();
     let (starts, ends) = (
@@ -3060,19 +3079,11 @@ fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
         places(&log, "confirm", "exit"),
     );
     assert_eq!(codes(&case.events("confirm", "exit"))[..3], [4, 4, 4]);
-    let first = resumed(&log).unwrap_or_else(|| {
-        panic!("no stint starts behind a hold that has ended: {record:#}");
-    });
-    let held = ends[1]..ends[2];
     assert!(
         !places(&log, "sweep", "start")
             .iter()
-            .any(|start| held.contains(start)),
+            .any(|start| (held..ended).contains(start)),
         "a stint starts during the hold: {log:#?}"
-    );
-    assert!(
-        starts.get(3).is_none_or(|&next| first < next),
-        "the third confirm's report ends no hold: {log:#?}"
     );
     for index in 0..2 {
         let gap = time(&log[starts[index + 1]]) - time(&log[ends[index]]);
@@ -4167,7 +4178,11 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
     let case = Case::new("publish-dirty");
     let heads = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
-    fs::write(case.dir.join("git.dirty"), " M crates/a.rs\n").expect("a dirty checkout");
+    fs::write(
+        case.dir.join("git.dirty"),
+        "R  a.rs -> reader@mirror.example:harmless-mark\n",
+    )
+    .expect("a dirty checkout");
     case.script("cargo.codes", "1 0");
     let release = case.dir.join("checkout/target/release");
     fs::create_dir_all(&release).expect("an earlier build");
@@ -4244,7 +4259,7 @@ fn a_dirty_checkout_or_a_failed_build_publishes_nothing_until_the_next_head() {
         .map(|(_, record)| record)
         .filter(|record| record["outcome"] != "running")
         .collect();
-    let dirty = "the checkout is dirty:  M crates/a.rs";
+    let dirty = "the checkout is dirty: R  a.rs -> ...";
     assert_eq!(
         (&ended[0]["outcome"], &ended[0]["head"], &ended[0]["reason"]),
         (&json!("refused"), &json!(heads[0]), &json!(dirty)),
@@ -4368,13 +4383,16 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
 /// publisher's log. The first head's `cargo build` cannot fetch a crate, whose cause stands under
 /// Cargo's error, and the second head's archive build stops in a dependency's build script, whose own
 /// error stands behind the one that Cargo gives for it. Each command ends with a line that names no
-/// cause, as the real ones do. The secret of the registry's URL stands in neither place.
+/// cause, as the real ones do. Of the registry's URLs both places hold the scheme and at most the host:
+/// the mark stands as the secret of a user, in a query, in a path and behind three slashes.
 fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
     let case = Case::new("publish-cause");
     let heads = ["1".repeat(40), "2".repeat(40)];
-    let fetch = "    Updating crates.io index\nerror: failed to get `serde` as a dependency\n\n\
+    let fetch = "    Updating crates.io index\nerror: failed to get `serde` as a dependency from \
+                 https://crates.example/index?token=harmless-mark\n\n\
                  Caused by:\n  the download of https://reader:harmless-mark@crates.example/serde was \
-                 reset by the peer\n";
+                 reset by the peer\nerror: neither https:///reader:harmless-mark@crates.example/serde nor \
+                 https://crates.example/harmless-mark/serde\n";
     let script = "   Compiling spdk-sys v0.1.0\nerror: failed to run custom build command for \
                   `spdk-sys v0.1.0`\n\nCaused by:\n  process didn't exit successfully\n  --- stdout\n  \
                   cargo::rerun-if-changed=build.rs\n\n  --- stderr\n  error: no usable pkg-config \
@@ -4385,7 +4403,7 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
     case.script("archive.codes", "3");
     let publisher = publish(&case);
     let causes = [
-        "the download of https://@crates.example/serde was reset by the peer",
+        "the download of https://crates.example/... was reset by the peer",
         "no usable pkg-config metadata",
     ];
     let mut reasons = Vec::new();
@@ -4419,9 +4437,14 @@ fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
 }
 
 /// A failed fetch can leave a stale tracking ref. The publisher builds
-/// and stores nothing until a later fetch succeeds.
+/// and stores nothing until a later fetch succeeds. Git's last line is the
+/// one that names the remote, and its URL ends at the host.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
-    failed_fetch("publish-fetch", "remote", "unable to access the remote");
+    failed_fetch(
+        "publish-fetch",
+        "remote",
+        "error: the helper ended; fatal: unable to access 'https://mirror.example/... 403",
+    );
 }
 
 fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
@@ -4512,6 +4535,7 @@ fn failed_fetch(name: &str, failure: &str, reason: &str) {
     assert_eq!(calls(&case, "cargo").len(), 1);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(reason), "{stderr}");
+    assert!(!stderr.contains("harmless-mark"), "{stderr}");
 }
 
 /// The publisher removes the built binary's path as one file before it

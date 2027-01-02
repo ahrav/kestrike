@@ -75,10 +75,11 @@ pub(super) fn freeze_scoped(
     Ok((job, manifest))
 }
 
-/// Whether `request` freezes for the widest root that `listing` allows, and
-/// so for each root that it allows. A root is a campaign's seed, whose
-/// decimal digits take room in the recorder, and a caller that knows no
-/// campaign knows no root.
+/// Whether `request` freezes for the root `u64::MAX`, and so for each root
+/// that the listing's form takes. A root is a campaign's seed, which is any
+/// `u64` but 0, and its decimal digits take room in the recorder. A caller
+/// that knows no campaign knows no root, so a listing whose roots end below
+/// that one is refused by its own form: some campaign's seed lies past it.
 ///
 /// # Errors
 ///
@@ -89,11 +90,7 @@ pub(super) fn freezes_for_every_root(
     request: &Request,
 ) -> Result<String, Error> {
     let (job, manifest) = derived(listing, pins, request, None)?;
-    let widest = listing.keys.iter().find_map(|key| match key.form {
-        Form::Count { max, .. } if key.name == "root" => Some(max),
-        _ => None,
-    });
-    let widest = format!("root = {}", widest.unwrap_or(u64::MAX));
+    let widest = format!("root = {}", u64::MAX);
     let manifest: String = manifest
         .lines()
         .map(|line| match line.starts_with("root = ") {
