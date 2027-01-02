@@ -94,10 +94,16 @@ pub fn scanned(path: &[u8], first: &[u8]) -> bool {
 /// at the line's end and at each byte other than an ASCII letter, a digit, `_` and `-`. To its
 /// left a `.` continues it as well, and a `-` continues it only behind a letter, a digit or `_`, so
 /// `setup-python` holds no such word and `${PYTHON:-python3}`, `env python3`,
-/// `python3.12 -m venv` and `python3.13t` each hold one.
+/// `python3.12 -m venv` and `python3.13t` each hold one. A `-` behind `${` and a name alone opens
+/// the default of a shell's variable and continues no word, so `${PYTHON-python3}` holds one too,
+/// and so does `${my-python}` in a makefile, where it is a variable's whole name.
 pub fn starts(line: &[u8]) -> bool {
     let name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let variable = |ahead: &[u8]| {
+        let length = ahead.iter().rev().take_while(|byte| name(byte)).count();
+        ahead[..ahead.len() - length].ends_with(b"${")
+    };
     if line.iter().find(|byte| !blank(byte)) == Some(&b'#') {
         return false;
     }
@@ -107,7 +113,7 @@ pub fn starts(line: &[u8]) -> bool {
         };
         let end = version(rest);
         let joined = match &line[..at] {
-            [.., before, b'-'] => name(before),
+            [ahead @ .., b'-'] => ahead.last().is_some_and(name) && !variable(ahead),
             [.., before] => name(before) || *before == b'.',
             [] => false,
         };

@@ -248,6 +248,41 @@ fn starting(path: &str, line: &str) -> Finding {
     Finding::Starts(path.as_bytes().to_vec(), line.as_bytes().to_vec())
 }
 
+/// The findings of a tree of regular files, each its path and its text, in the files' order.
+fn tree(files: &[(&str, &str)]) -> Vec<Finding> {
+    let read = |(path, held): &(&str, &str)| findings(path.as_bytes(), Some(held.as_bytes()));
+    files.iter().flat_map(read).collect()
+}
+
+/// A shell takes the word behind `${NAME-` where the variable is unset, as it takes the one
+/// behind `${NAME:-`, so an interpreter's name there is a start in both forms. The hyphen of
+/// the other lines joins the name to the word ahead of it, whose braces or dollar sign open no
+/// default. A rule that ends a word at each hyphen refuses those lines, and one that takes a
+/// hyphen behind any name for a part of the word passes the default of the first line.
+#[test]
+fn a_default_behind_a_hyphen_alone_is_a_start_as_one_behind_a_colon_is() {
+    let script = r##"#!/bin/sh
+"${PYTHON-python3}" --version
+"${PYTHON:-python3}" --version
+exec ${A-${B_2-python3.12}} tool
+install setup-python
+echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
+"##;
+    let workflow = "with:\n  key: ${{runner-python3}}\n";
+    assert_eq!(
+        tree(&[
+            ("tools/run", script),
+            (".github/workflows/ci.yml", workflow)
+        ]),
+        [
+            starting("tools/run", r##""${PYTHON-python3}" --version"##),
+            starting("tools/run", r##""${PYTHON:-python3}" --version"##),
+            starting("tools/run", "exec ${A-${B_2-python3.12}} tool"),
+            Finding::Shell(b"tools/run".to_vec())
+        ]
+    );
+}
+
 #[test]
 fn a_tree_passes_with_exactly_the_lines_of_the_port_list() {
     let left = [
