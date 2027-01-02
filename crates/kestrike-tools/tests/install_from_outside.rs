@@ -182,8 +182,11 @@ fn digest(scratch: &Scratch, root: &Path, prefixes: Option<(&Path, &Path)>) -> S
     let printed = String::from_utf8_lossy(&output.stdout);
     let digest = printed.trim_end_matches('\n');
     assert!(
-        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "{call} prints {printed:?}, which is no SHA-256"
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "{call} prints {printed:?}, which is no SHA-256 in lower-case digits"
     );
     digest.to_owned()
 }
@@ -221,6 +224,66 @@ fn install_headers(root: &Path, prefix: &Path, lcores: u32) {
     headers(
         root,
         &[("rte_build_config.h", &config), ("spdk/config.h", settings)],
+    );
+}
+
+/// The stand-in install by itself, with no script started. [`HEADERS`] is the list of the headers
+/// that `native/bindings.h` includes from an install, so the case holds the list to that file. The
+/// names under a fixture's include root are those headers, `rte_config.h` and the header the case
+/// gave bytes to, and no other. Each listed header is empty, `rte_config.h` is its one include
+/// line, and the header the case gave bytes to holds them.
+#[test]
+fn a_stand_in_install_holds_the_headers_the_bindings_name_with_the_bytes_the_case_wrote() {
+    let scratch = case_scratch();
+    let prefix = scratch.0.join("first");
+    let root = prefix.join("include");
+    let config = build_config(&prefix, 128);
+    headers(&root, &[("rte_build_config.h", &config)]);
+
+    let bindings = fs::read_to_string(spdk_sys().join("native/bindings.h"))
+        .expect("the bindings' header reads");
+    let mut included: Vec<&str> = bindings
+        .lines()
+        .filter_map(|line| line.strip_prefix("#include <")?.strip_suffix('>'))
+        .collect();
+    included.sort_unstable();
+    let mut listed = HEADERS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(
+        listed, included,
+        "HEADERS is the list that native/bindings.h includes from an install"
+    );
+
+    let mut found = Vec::new();
+    let mut directories = vec![root.clone()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(&directory).expect("a directory of the fixture lists") {
+            let path = entry.expect("an entry of the fixture reads").path();
+            if path.is_dir() {
+                directories.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(&root)
+                    .expect("the entry stands under the include root");
+                let bytes = fs::read(&path).expect("a header of the fixture reads");
+                found.push((shown(name).to_owned(), bytes));
+            }
+        }
+    }
+    found.sort();
+    let mut asked: Vec<(String, Vec<u8>)> = HEADERS
+        .iter()
+        .map(|name| ((*name).to_owned(), Vec::new()))
+        .collect();
+    asked.push((
+        "rte_config.h".to_owned(),
+        b"#include \"rte_build_config.h\"\n".to_vec(),
+    ));
+    asked.push(("rte_build_config.h".to_owned(), config.into_bytes()));
+    asked.sort();
+    assert_eq!(
+        found, asked,
+        "the fixture holds the listed headers, each empty, and the two the case gave bytes to"
     );
 }
 
@@ -322,10 +385,11 @@ fn a_prefix_that_holds_a_dot_and_a_plus_is_replaced_as_literal_bytes() {
     );
 }
 
-/// Every quoted lead of a path at the install's prefix is replaced, in each header, and no other
-/// byte: the prefix in a comment, outside quotes, as a whole quoted word and as the lead of a longer
-/// name stays. The headers under `first` are those under `second` with each quoted lead rewritten
-/// where the case writes them, and every other place names `second` in both.
+/// Every quoted lead of a path at the install's prefix is replaced, in each header and in a comment
+/// as in a define, and no other byte: the bare prefix in a comment, outside quotes, as a whole
+/// quoted word and as the lead of a longer name stays. The headers under `first` are those under
+/// `second` with each quoted lead rewritten where the case writes them, the comment's among them,
+/// and every other place names `second` in both.
 ///
 /// Each header's bytes count, a comment's among them. One byte that belongs to no prefix, changed in
 /// `rte_eal.h` alone, gives another digest, and so does one byte of the comment's line, each in the
@@ -337,7 +401,8 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
     // The bytes of `rte_build_config.h` and of `rte_eal.h` whose quoted leads name `lead`.
     let texts = |lead: &Path| {
         let config = format!(
-            "{config}#define STAND_IN_TWICE \"{lead}/a\" \"{lead}/b\"\n/* installed under {bare}/lib */\n\
+            "{config}#define STAND_IN_TWICE \"{lead}/a\" \"{lead}/b\"\n\
+             /* installed under {bare}/lib, as \"{lead}/lib\" */\n\
              #define STAND_IN_BARE {bare}/lib\n#define STAND_IN_WHOLE \"{bare}\"\n\
              #define STAND_IN_LONGER \"{bare}-other/lib\"\n",
             config = build_config(lead, 128),
