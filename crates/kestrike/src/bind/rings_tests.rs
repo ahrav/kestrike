@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use super::binder::BindError;
 use super::fixture::{
-    Fixture, RELEASE, Slots, TRACER, held_at_opens, hold_ring, listened_behind_opens, ring_info,
-    ring_info_listing,
+    Fixture, RELEASE, Slots, TRACER, held_at_opens, hold_ring, listened_behind_opens, not_run,
+    ring_info, ring_info_listing, run_body,
 };
 use super::host::CHUNK;
 use super::identity::{IdentityError, ring_label};
@@ -117,7 +117,7 @@ fn a_thread_on_the_leader_s_table_is_left_to_the_reads_of_that_table() {
 // case, so `kcmp` compares this case's own threads.
 #[test]
 fn a_ring_reading_reads_on_its_entry_whether_proc_numbers_tasks_as_kcmp_does() {
-    exact_child::run(
+    run_body(
         "bind::rings_tests::a_ring_reading_reads_on_its_entry_whether_proc_numbers_tasks_as_kcmp_does",
         CHILD_DEADLINE,
         each_ring_reading_reads_the_numbering_of_proc_on_its_entry,
@@ -146,6 +146,17 @@ fn each_ring_reading_reads_the_numbering_of_proc_on_its_entry() {
             let _ = released.recv();
         });
         let tid: i32 = thread_id.recv().unwrap();
+        // The case rests on the kernel's answer that the two threads use one descriptor table. A kernel
+        // built without `kcmp`, or a policy that refuses it, gives none, and a reading then reads every
+        // thread's table under either numbering: the body does not run there.
+        // SAFETY: `kcmp` takes each argument by value: the two task IDs, the type `KCMP_FILES`, which is 0,
+        // and two indexes that the type leaves unread.
+        let shared = unsafe { libc::syscall(libc::SYS_kcmp, pid, tid, 0, 0, 0) };
+        if shared != 0 {
+            not_run("this kernel or its policy compares no two threads' descriptor tables by kcmp");
+            drop(release);
+            return None;
+        }
         let fixture = Fixture::new(4096);
         let numbered = |ids: &str| {
             let status = format!("Name:\ttest\nNStgid:\t{ids}\n{TRACER}");
@@ -161,8 +172,11 @@ fn each_ring_reading_reads_the_numbering_of_proc_on_its_entry() {
         numbered(&format!("7\t{pid}"));
         let second = reading();
         drop(release);
-        [first, second]
+        Some([first, second])
     });
+    let Some(reported) = reported else {
+        return;
+    };
     let names = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect());
     let expected: [Result<Vec<String>, Unanswered>; 2] =
         [names(&["leader"]), names(&["leader", "shared"])];

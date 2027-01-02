@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::ffi::CString;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -322,6 +322,9 @@ const NO_LINK: i32 = 36;
 const LINK_NOT_DETACHED: i32 = 37;
 const LINK_FOLLOWED: i32 = 38;
 const LINK_READ_AS_ABSENT: i32 = 39;
+const LINK_REFUSED_FOR_ANOTHER_CAUSE: i32 = 40;
+/// The file of `sysfs` that the second cover's link leads to.
+const COUNTER: &str = "/sys/kernel/uevent_seqnum";
 
 /// `read` with the mount at [`CLASS`] detached when the way of an entry takes hold of the object at `at`, and
 /// whether that detach ran and ended the mount.
@@ -373,21 +376,28 @@ fn held_around_a_detached_cover() -> i32 {
         return refused;
     }
     let supplied = Path::new(SUPPLIED);
-    let counter = fs::read_to_string("/sys/kernel/uevent_seqnum").ok();
+    let counter = Path::new(COUNTER);
+    let identity = |at: &Path| fs::metadata(at).ok().map(|file| (file.dev(), file.ino()));
+    // The premise is the link's target, by its device and inode: the counter's text moves with every
+    // event of the host.
     if symlink("../../kernel/uevent_seqnum", supplied).is_err()
-        || counter.is_none()
-        || fs::read_to_string(supplied).ok() != counter
+        || identity(counter).is_none()
+        || identity(supplied) != identity(counter)
     {
         return NO_LINK;
     }
-    let (detached, text) = with_the_cover_detached_at(supplied, || host.shown_text(supplied, 64));
+    // The cover goes once the walk holds the link's target: every step of the walk, the two steps up from
+    // the cover among them, was taken while the cover stood.
+    let (detached, text) = with_the_cover_detached_at(counter, || host.shown_text(supplied, 64));
     if detached != Some(true) || host.kernel(supplied).is_err() {
         return LINK_NOT_DETACHED;
     }
     match text {
         Ok(_) => LINK_FOLLOWED,
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => LINK_READ_AS_ABSENT,
-        Err(_) => 0,
+        // The walk was whole, so the refusal is the comparison of its entries with the accepted mount.
+        Err(covered) if covered.to_string() == "a mount covers the entry" => 0,
+        Err(_) => LINK_REFUSED_FOR_ANOTHER_CAUSE,
     }
 }
 
@@ -425,12 +435,12 @@ fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
                  cover's object"
             ),
             NO_LINK => panic!(
-                "premise: a link in a second cover of {CLASS} reads the uevent counter of this \
-                 host's sysfs by name"
+                "premise: a link in a second cover of {CLASS} leads by name to the uevent counter of this \
+                 host's sysfs"
             ),
             LINK_NOT_DETACHED => panic!(
-                "premise: the way's hold of {SUPPLIED} detaches its cover, and the table read \
-                 behind the detach shows the name as the kernel's own"
+                "premise: the walk's hold of the link's target detaches the link's cover, and the table \
+                 read behind the detach shows the name as the kernel's own"
             ),
             LINK_FOLLOWED => panic!(
                 "the uevent counter is read as {SUPPLIED}: the link that the detached cover \
@@ -439,6 +449,10 @@ fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
             LINK_READ_AS_ABSENT => panic!(
                 "{SUPPLIED} reads as the kernel's own absence, where its way passed objects of \
                  a cover"
+            ),
+            LINK_REFUSED_FOR_ANOTHER_CAUSE => panic!(
+                "{SUPPLIED} is refused for another cause than its entries' mounts, where the walk held \
+                 every object down to the link's target"
             ),
             code => panic!("the copy exited {code}"),
         },

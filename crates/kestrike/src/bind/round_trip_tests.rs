@@ -1911,10 +1911,24 @@ fn a_route_through_an_ipv6_gateway_binds_only_where_a_new_device_starts_with_ipv
 /// The capture reads the IPv6 switch for new devices through a file it holds ahead of the mount table's read.
 /// A file put in the switch's place between the hold and the table's read, or between the verdict and the
 /// read, is not the one read: a route through an IPv6 gateway binds on the switch that stood, though the name
-/// reads as disabled for that stretch.
+/// reads as disabled from that point to the capture's end. A bind captures more than once, and each capture
+/// is one reading of the switch: the switch's own file is back when the next capture begins.
 #[test]
 fn a_file_put_in_the_ipv6_switch_s_place_behind_its_hold_is_not_the_one_the_capture_reads() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::held_tie_tests::{Behind, Swap};
+    use super::replay_control::{Ahead, ahead_of};
+    /// Runs `act` ahead of each capture's read on this thread, while `held` lives.
+    fn at_each_capture(act: Rc<dyn Fn()>, held: Rc<RefCell<Vec<Ahead>>>) {
+        let (again, keep) = (Rc::clone(&act), Rc::clone(&held));
+        let ahead = ahead_of("captureRead", move || {
+            act();
+            at_each_capture(again, keep);
+        });
+        held.borrow_mut().push(ahead);
+    }
     for behind in [Behind::Hold, Behind::Verdict] {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
@@ -1922,7 +1936,11 @@ fn a_file_put_in_the_ipv6_switch_s_place_behind_its_hold_is_not_the_one_the_capt
         let state = State::listed(format!("{PREFIX_ROUTE}{} \n", IPV6_GATEWAYS[0]));
         install(&binder.kernel, &state, primary());
         let swap = Swap::of(&switch, "1\n", behind);
+        let captures = Rc::new(RefCell::new(Vec::new()));
+        at_each_capture(swap.back(), Rc::clone(&captures));
         let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        // Dropping the registrations cancels the act that waits for a further capture.
+        captures.borrow_mut().clear();
         assert!(
             swap.ran(),
             "the capture's read of the switch passed no hold and no verdict of a held read: nothing \

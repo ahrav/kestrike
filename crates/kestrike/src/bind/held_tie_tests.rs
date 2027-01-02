@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::behind_open::{Opened, STAND_IN_READ};
+use super::behind_open::{BehindOpen, Opened, STAND_IN_READ};
+use super::behind_open_tests::StandIn;
 use super::binder::{OPENED, STAND_IN_TYPE, private_canonical};
 use super::binder_tests::private_base;
 use super::fixture::{
-    BDF, BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, ring_info_listing,
+    BDF, BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, not_run, ring_info_listing,
 };
 use super::held_directory::{PLACES_SPARED, UNPLACED, UNREPORTED};
 use super::host::{ATTRIBUTE_BYTES, Host};
@@ -282,10 +283,10 @@ pub(super) enum Behind {
 }
 
 /// A file of another text put in an entry's place, by a rename, at one point of the entry's held read, as a
-/// mount placed over a name stands there. The other file stays in the entry's place behind the result of that
-/// read, so a read that opens the name again reads the other text. The entry's own file comes back when the
-/// next walk of a held read begins on the thread, as for a caller that reads the entry once more, or when the
-/// value drops, which also ends the acts.
+/// mount placed over a name stands there. The other file stays in the entry's place through the result of the
+/// read and behind it, so a reader that opens the name again, by any road, reads the other text. The entry's
+/// own file comes back where the case [puts it back](Self::back), between two readings that it tells apart, or
+/// when the value drops, which also ends the acts.
 pub(super) struct Swap {
     ran: Rc<Cell<bool>>,
     back: Rc<dyn Fn()>,
@@ -324,12 +325,7 @@ impl Swap {
         let (ahead, at_verdict) = (Rc::clone(&put), put);
         let held = Rc::new(Cell::new(false));
         let (kept, walked) = (Rc::clone(&held), fs::canonicalize(entry).unwrap());
-        let begun = Rc::clone(&back);
         OPENED.set(Some(Box::new(move |at: &Path| {
-            // A walk begins at the root directory.
-            if at == Path::new("/") {
-                begun();
-            }
             kept.set(kept.get() || at == walked);
         })));
         TABLE_AHEAD.set(Some(Box::new(move |_: &Path| {
@@ -350,6 +346,12 @@ impl Swap {
     /// swap was armed at.
     pub(super) fn ran(&self) -> bool {
         self.ran.get()
+    }
+
+    /// The act that puts the entry's own file back where the other stands in its place, once: for a case
+    /// whose consumer reads the entry in more than one reading and that ends a reading by it.
+    pub(super) fn back(&self) -> Rc<dyn Fn()> {
+        Rc::clone(&self.back)
     }
 }
 
@@ -524,7 +526,8 @@ fn a_link_whose_text_leaves_the_base_is_refused_on_the_held_road() {
 
 /// A link of a `proc` file system that prints an absolute text leads to a held place and not along its text,
 /// as a task's `root` and a descriptor's link do, so a held read turns the walk down at such a link. A link of
-/// `proc` with a relative text, as `self` and `net` are, is followed. A fixture makes no `proc`, and its own
+/// `proc` with a relative text, as `self` and `net` are, is followed. The walk stops at the text it read,
+/// ahead of any step along it: it opens no name of that text. A fixture makes no `proc`, and its own
 /// links with an absolute text are followed: the case lets every object read as one of a `proc` file system,
 /// and the same two links then differ.
 #[test]
@@ -537,21 +540,37 @@ fn a_link_of_proc_with_an_absolute_text_is_turned_down_and_one_with_a_relative_t
     fs::write(task.join("stat"), "1\n").unwrap();
     symlink(&task, host.proc.join("absolute")).unwrap();
     symlink("4242", host.proc.join("relative")).unwrap();
-    let read =
-        || ["absolute", "relative"].map(|link| refused(host, &host.proc.join(link).join("stat")));
+    let opened = Rc::new(Cell::new(0_usize));
+    let read = || {
+        ["absolute", "relative"].map(|link| {
+            // Counts the entries that the walk opens behind the link.
+            let (behind, link_at) = (Rc::clone(&opened), host.proc.join(link));
+            let mut passed = false;
+            behind.set(0);
+            OPENED.set(Some(Box::new(move |at: &Path| {
+                behind.set(behind.get() + usize::from(passed));
+                passed |= at == link_at;
+            })));
+            let refused = refused(host, &host.proc.join(link).join("stat"));
+            OPENED.set(None);
+            (refused, opened.get() > 0)
+        })
+    };
     let plain = read();
     STAND_IN_TYPE.set(Some(|_| Ok(libc::PROC_SUPER_MAGIC)));
     let of_proc = read();
     STAND_IN_TYPE.set(None);
     assert_eq!(
         plain,
-        [None, None],
-        "premise: (a fixture's link with an absolute text, one with a relative text) are followed"
+        [(None, true), (None, true)],
+        "premise: (a fixture's link with an absolute text, one with a relative text) are followed, each \
+         with whether the walk opens an entry behind the link"
     );
     assert_eq!(
         of_proc,
-        [Some(io::ErrorKind::Other), None],
-        "(a link with an absolute text, one with a relative text) where each stands on a proc file system"
+        [(Some(io::ErrorKind::Other), false), (None, true)],
+        "(a link with an absolute text, one with a relative text) where each stands on a proc file system, \
+         each with whether the walk opens an entry behind the link"
     );
 }
 
@@ -607,75 +626,145 @@ fn an_absent_name_is_the_kernel_s_absence_only_in_a_held_directory_of_the_accept
     );
 }
 
-/// On the running host, the three entries that rest on the admitted bind and a device of the network class
-/// read through a held object as they read by name: the walk keeps the kernel's own directories and follows
-/// the class's own link, by the mount IDs the kernel reports. Each entry is a body of its own. It runs where
-/// the entry stands and the mount table's judgment shows it, and says which of the two is missing where it
-/// does not run. The texts compared stand for a boot or until the host's setting changes. A base spelled
-/// through a process's `root` link is refused, by the product's own read.
+/// Whether no mount stands on the way from `base` to `entry` on the running host, by the mount ID that a
+/// `statx` of each name reports: the case's own look, apart from the binder's judgment. `None` where a name
+/// of the way is absent.
+///
+/// # Panics
+///
+/// Where a look fails otherwise, or the kernel reports no mount ID: that is a failed observation, and no
+/// answer.
+fn uncovered(base: &Path, entry: &Path) -> Option<bool> {
+    let mount = |at: &Path| {
+        let spelled = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap();
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: `spelled` is NUL-terminated and `found` is writable for one `statx` record.
+        let looked = unsafe {
+            libc::statx(
+                libc::AT_FDCWD,
+                spelled.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+                libc::STATX_MNT_ID,
+                found.as_mut_ptr(),
+            )
+        };
+        if looked != 0 {
+            let error = io::Error::last_os_error();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound, "the look at {at:?}");
+            return None;
+        }
+        // SAFETY: the call filled the record.
+        let found = unsafe { found.assume_init() };
+        assert_ne!(
+            found.stx_mask & libc::STATX_MNT_ID,
+            0,
+            "the kernel reports no mount ID for {at:?}"
+        );
+        Some(found.stx_mnt_id)
+    };
+    let own = mount(base)?;
+    let below = entry.strip_prefix(base).unwrap();
+    let mut at = base.to_owned();
+    for name in below {
+        at.push(name);
+        if mount(&at)? != own {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// On the running host an entry that no mount covers reads through a held walk as it reads by name: the walk
+/// keeps the kernel's own directories, by the mount IDs the kernel reports. The boot ID and the kernel's
+/// release stand on every host whose `proc` is a `proc`, and each is asserted where the case's own look
+/// finds no mount on its way: the held text is the text by name, which stands for a boot, and the held object
+/// is the one the name leads to. The IPv6 switch and the loopback device of the network class are held where
+/// they stand, and compared by their object alone, since a setting and a listing can change between two
+/// reads. A host where a mount stands on the way to the two mandatory entries does not run the body.
 #[test]
-fn the_running_host_s_entries_read_through_a_held_walk_and_a_base_through_a_root_link_is_refused() {
+fn the_running_host_s_entries_read_through_a_held_walk() {
     let host = Host::system();
-    let runs = |entry: &Path| {
-        if fs::symlink_metadata(entry).is_err() {
-            eprintln!("not run: {} is absent on this host", entry.display());
-            return false;
-        }
-        if host.kernel(entry).is_err() {
-            eprintln!(
-                "not run: the mount table's judgment does not show {} on this host",
-                entry.display()
-            );
-            return false;
-        }
-        true
+    let identity = |file: fs::Metadata| (file.dev(), file.ino());
+    let held = |entry: &Path| {
+        let held = host.held(entry).and_then(|held| held.metadata());
+        held.map(identity).map_err(|error| error.to_string())
     };
-    for entry in [BOOT_ID, RELEASED, SWITCH].map(|below| host.proc.join(below)) {
-        if !runs(&entry) {
-            continue;
-        }
-        let by_name = fs::read_to_string(&entry).unwrap().trim().to_owned();
-        assert_eq!(
-            host.shown_text(&entry, ATTRIBUTE_BYTES).ok(),
-            Some(by_name),
-            "{entry:?}"
-        );
-    }
-    let device = Path::new("/sys/class/net/lo");
-    if runs(device) {
-        assert!(
-            fs::symlink_metadata(device).unwrap().is_symlink(),
-            "premise: the class names its device by a link"
-        );
-        let mut by_name: Vec<_> = (fs::read_dir(device).unwrap())
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        let mut held = host.shown_names(device).unwrap();
-        by_name.sort_unstable();
-        held.sort_unstable();
-        assert_eq!(
-            held, by_name,
-            "the device's directory, through the class's link"
-        );
-    }
-    let through = Host {
-        proc: "/proc/self/root/proc".into(),
-        ..Host::system()
-    };
-    if fs::read_to_string(through.proc.join(RELEASED)).is_err() {
-        eprintln!("not run: the release does not read by name through the process's root link");
+    let by_name = |entry: &Path| fs::metadata(entry).map(identity).unwrap();
+    let mandatory = [BOOT_ID, RELEASED].map(|below| host.proc.join(below));
+    if mandatory
+        .iter()
+        .map(|entry| uncovered(&host.proc, entry))
+        .any(|clear| clear != Some(true))
+    {
+        not_run("a mount stands on this host's way to the boot ID or to the kernel's release");
         return;
     }
-    let refused = through.held(&through.proc.join(RELEASED)).err();
+    for entry in &mandatory {
+        assert_eq!(
+            held(entry),
+            Ok(by_name(entry)),
+            "the object held for {entry:?}"
+        );
+        assert_eq!(
+            host.shown_text(entry, ATTRIBUTE_BYTES)
+                .map_err(|error| error.to_string()),
+            Ok(fs::read_to_string(entry).unwrap().trim().to_owned()),
+            "the text of {entry:?}"
+        );
+    }
+    let optional = [
+        (&host.proc, host.proc.join(SWITCH)),
+        (&host.sys, host.sys.join("class/net/lo")),
+    ];
+    for (base, entry) in &optional {
+        match uncovered(base, entry) {
+            Some(true) => assert_eq!(
+                held(entry),
+                Ok(by_name(entry)),
+                "the object held for {entry:?}"
+            ),
+            Some(false) => {
+                eprintln!("optional probe left out: a mount stands on the way to {entry:?}")
+            }
+            None => eprintln!("optional probe left out: this host has no {entry:?}"),
+        }
+    }
+}
+
+/// The walk of a held read stops at a link of `proc` that leads to a held place, on the running kernel's own
+/// `proc`: a task's `root` prints an absolute text, and the walk turns it down where it reads that text, with
+/// the error that names the link. The link `self`, whose text is relative, is followed to the task's own
+/// directory.
+#[test]
+fn the_walk_of_a_held_read_stops_at_a_task_s_root_link_on_the_running_kernel() {
+    let proc = Path::new("/proc");
+    if uncovered(proc, &proc.join("self/root")) != Some(true) {
+        not_run(
+            "a mount stands on this host's way to its own task directory, or the host has none",
+        );
+        return;
+    }
+    let through = super::binder::pinned(&proc.join("self/root/proc/sys/kernel/osrelease"));
+    assert_eq!(
+        through.err().map(|error| (error.kind(), error.to_string())),
+        Some((
+            io::ErrorKind::Other,
+            "a link of proc that leads to a held place".to_owned()
+        )),
+        "the walk through the task's `root` link"
+    );
+    let own = super::binder::pinned(&proc.join("self/stat"));
     assert!(
-        refused.is_some_and(|error| error.kind() != io::ErrorKind::NotFound),
-        "the release below a base spelled through a root link"
+        own.is_ok_and(|walk| walk.missed.is_none()),
+        "the walk through the link `self`, whose text is relative"
     );
 }
 
 /// The text of a held file counts only where the descriptor that is read shows its whole place, as the held one
-/// does. Where the kernel reports no mount for the two, the reopen takes them for one file by device and inode
-/// alone, which is no proof for a read of evidence: the read is refused.
+/// does. Where the kernel reports no mount for one of the two, the reopen of an ordinary read takes them for
+/// one file by device and inode alone, which is no proof for a read of evidence: the read is refused. The
+/// mount is withheld from both looks, from the held descriptor's alone and from the read descriptor's alone,
+/// so a comparison that asks one of the two alone reads where this one refuses.
 #[test]
 fn a_held_text_is_read_only_where_both_descriptors_show_their_whole_place() {
     let fixture = Fixture::new(512);
@@ -686,21 +775,42 @@ fn a_held_text_is_read_only_where_both_descriptors_show_their_whole_place() {
         Some(INSTANCE),
         "premise: the tag reads where the kernel reports each mount"
     );
-    // The judgment's own looks read whole, and the mount is withheld from the looks behind them.
-    SPARED.set(64);
-    UNREPORTED.set(libc::STATX_MNT_ID);
-    let read = host.shown_instance();
-    UNREPORTED.set(0);
-    SPARED.set(0);
+    // The judgment's own looks read whole. The reopen looks at the descriptor it reads first and at the held
+    // one behind it.
+    let withheld = |arm: &dyn Fn()| {
+        SPARED.set(64);
+        arm();
+        let read = host.shown_instance();
+        let left = (UNPLACED.take().is_some(), PLACES_SPARED.replace(0));
+        UNREPORTED.set(0);
+        SPARED.set(0);
+        (read, left)
+    };
     assert_eq!(
-        read, None,
+        withheld(&|| UNREPORTED.set(libc::STATX_MNT_ID)),
+        (None, (false, 0)),
         "the tag where the kernel reports no mount for the held descriptor and for the one that is read"
+    );
+    assert_eq!(
+        withheld(&|| {
+            PLACES_SPARED.set(1);
+            UNREPORTED.set(libc::STATX_MNT_ID);
+        }),
+        (None, (false, 0)),
+        "the tag where the kernel reports no mount for the held descriptor alone"
+    );
+    assert_eq!(
+        withheld(&|| UNPLACED.set(Some((false, libc::EOPNOTSUPP)))),
+        (None, (false, 0)),
+        "the tag where the kernel does not report the place of the descriptor that is read, and reports \
+         the held one's whole"
     );
 }
 
-/// A look at the descriptor of an entry that stands fails once with `ENOENT`. The entry is then unread, and
-/// never absent: only a name that its held directory lacks is the kernel's absence, so the class that stands
-/// reads as no answer and not as a host with no guest IOMMU.
+/// A look at the descriptor of an entry that stands fails with `ENOENT` behind the verdict: the walk's own
+/// look at the class passes, and the look that the held read takes at the kept descriptor fails. The entry is
+/// then unread, and never absent: only a name that its held directory lacks is the kernel's absence, so the
+/// class that stands reads as no answer and not as a host with no guest IOMMU. The error names the look.
 #[test]
 fn a_failed_look_at_an_entry_that_stands_is_unread_and_never_the_kernel_s_absence() {
     let fixture = Fixture::new(512);
@@ -713,31 +823,33 @@ fn a_failed_look_at_an_entry_that_stands_is_unread_and_never_the_kernel_s_absenc
         Some(true),
         "premise: the class lists a unit"
     );
-    // The next look at the class's own descriptor fails with `ENOENT`, once.
-    let failing = || {
-        let failed = Rc::new(Cell::new(false));
-        let once = Rc::clone(&failed);
-        STAND_IN_READ.set(Some(Box::new(move |operation, opened| {
-            let stands =
-                matches!(opened, Opened::Named(name) if Path::new(name).ends_with("class/iommu"));
-            (operation == "fstat" && stands && !once.replace(true)).then_some(libc::ENOENT)
-        })));
-        failed
-    };
-    let failed = failing();
-    let held = refused(host, &class);
-    let looked = failed.get();
-    let failed = failing();
-    let unit = host.guest_iommu();
-    STAND_IN_READ.set(None);
-    assert!(
-        looked && failed.get(),
-        "premise: each read looked at the class's descriptor"
+    let named = fs::canonicalize(&class).unwrap().display().to_string();
+    // The second `fstat` of the class is the held read's look behind the verdict: the first is the walk's.
+    let look = StandIn::not_found("fstat", &named, 1);
+    let held = host.held(&class).map(drop).map_err(|error| {
+        let look = BehindOpen::of(&error).map(|cause| cause.operation);
+        (error.kind(), look)
+    });
+    let asked = look.asked_of(&named);
+    drop(look);
+    assert_eq!(
+        asked,
+        [("fstat", false), ("fstatfs", false), ("fstat", true)],
+        "premise: the walk looked at the class and at its file system, and the look behind the verdict failed"
     );
     assert_eq!(
-        (held, unit),
-        (Some(io::ErrorKind::Other), None),
-        "(the held class, the guest IOMMU's answer) where the look at the class's descriptor fails with ENOENT"
+        held,
+        Err((io::ErrorKind::Other, Some("fstat"))),
+        "the held class, as the kind of its error and the look that the error names"
+    );
+    let look = StandIn::not_found("fstat", &named, 1);
+    let unit = host.guest_iommu();
+    let failed = look.asked_of(&named).contains(&("fstat", true));
+    drop(look);
+    assert!(failed, "premise: the look behind the verdict failed");
+    assert_eq!(
+        unit, None,
+        "the guest IOMMU's answer where the look at the class's kept descriptor fails with ENOENT"
     );
 }
 
@@ -892,31 +1004,52 @@ const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const LEFT_FREE: libc::rlim_t = 6;
 const LEVELS: usize = 16;
 
-/// Runs `body` with the process's soft limit of open descriptors at [`LEFT_FREE`] past the lowest free one,
-/// and puts the limit back. The limit is the process's, so a caller runs inside a one-case child.
+/// The process's soft limit of open descriptors, lowered to [`LEFT_FREE`] past the lowest free one until the
+/// value drops. The limit is the process's, so a caller runs inside a one-case child.
+struct FewDescriptors(libc::rlimit);
+
+impl FewDescriptors {
+    fn set() -> Self {
+        let probe = fs::File::open("/").unwrap();
+        let free = libc::rlim_t::try_from(probe.as_raw_fd()).unwrap();
+        drop(probe);
+        let mut kept = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `kept` is writable for one record.
+        assert_eq!(
+            unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut kept) },
+            0
+        );
+        let low = libc::rlimit {
+            rlim_cur: free + LEFT_FREE,
+            ..kept
+        };
+        // SAFETY: `low` is one initialized record.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+        let lowered = Self(kept);
+        // A descriptor in use above the lowest free one would leave fewer.
+        let probes: Vec<_> = (0..LEFT_FREE).map(|_| fs::File::open("/")).collect();
+        assert!(
+            probes.iter().all(Result::is_ok) && fs::File::open("/").is_err(),
+            "premise: {LEFT_FREE} descriptors open under the limit, and no more"
+        );
+        lowered
+    }
+}
+
+impl Drop for FewDescriptors {
+    fn drop(&mut self) {
+        // SAFETY: the record is the one `getrlimit` filled.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.0) };
+    }
+}
+
+/// Runs `body` with [`LEFT_FREE`] descriptors free, and puts the limit back where it returns or unwinds.
 fn with_few_descriptors<R>(body: impl FnOnce() -> R) -> R {
-    let probe = fs::File::open("/").unwrap();
-    let free = libc::rlim_t::try_from(probe.as_raw_fd()).unwrap();
-    drop(probe);
-    let mut kept = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `kept` is writable for one record.
-    assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut kept) },
-        0
-    );
-    let low = libc::rlimit {
-        rlim_cur: free + LEFT_FREE,
-        ..kept
-    };
-    // SAFETY: `low` is one initialized record.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
-    let result = body();
-    // SAFETY: `kept` is one initialized record.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &kept) }, 0);
-    result
+    let _few = FewDescriptors::set();
+    body()
 }
 
 /// The walk keeps a descriptor of each entry for a held read alone. The walk of the state-directory rule closes
@@ -957,7 +1090,9 @@ fn the_state_directory_rule_passes_a_path_of_more_names_than_the_process_may_ope
 
 /// A held read whose walk meets the limit of descriptors is unread, and never the kernel's absence: the walk
 /// keeps a descriptor of each entry until the verdict, and the error of the one it cannot take is the limit's
-/// own. The class that stands then reads as no answer, and reads again once the limit is lifted.
+/// own. The entry is a directory the case makes more levels below `sys` than the limit leaves descriptors,
+/// whatever the depth of the fixture's own path. It is held ahead of the limit and again once the limit is
+/// lifted.
 #[test]
 fn a_held_read_whose_walk_meets_the_limit_of_descriptors_is_unread_and_never_absent() {
     exact_child::run(
@@ -967,36 +1102,32 @@ fn a_held_read_whose_walk_meets_the_limit_of_descriptors_is_unread_and_never_abs
             let fixture = Fixture::new(512);
             let host = &fixture.host;
             tabled(&fixture, WHOLE);
-            let class = host.sys.join("class/iommu");
-            fs::create_dir(class.join("dmar0")).unwrap();
-            let entries = fs::canonicalize(&class).unwrap().components().count();
-            assert!(
-                entries > usize::try_from(LEFT_FREE).unwrap(),
-                "premise: the walk of the class keeps more descriptors than the limit leaves: {entries}"
-            );
+            let deep = (0..LEVELS).fold(host.sys.join("deep"), |above, level| {
+                above.join(format!("level-{level}"))
+            });
+            fs::create_dir_all(&deep).unwrap();
             let read = || {
-                let held = host.held(&class).map(drop);
-                let held = held.map_err(|error| {
+                let held = host.held(&deep).map(drop);
+                held.map_err(|error| {
                     (
                         error.kind() == io::ErrorKind::NotFound,
                         error.raw_os_error(),
                     )
-                });
-                (held, host.guest_iommu())
+                })
             };
             let ahead = read();
             let at_the_limit = with_few_descriptors(read);
             let behind = read();
             assert_eq!(
                 (ahead, behind),
-                ((Ok(()), Some(true)), (Ok(()), Some(true))),
-                "premise: (the held class, the guest IOMMU's answer) ahead of the limit and behind it"
+                (Ok(()), Ok(())),
+                "premise: the held directory ahead of the limit and behind it"
             );
             assert_eq!(
                 at_the_limit,
-                (Err((false, Some(libc::EMFILE))), None),
-                "(the held class, as whether its error is an absent name's and the error's number, the guest \
-                 IOMMU's answer) where {LEFT_FREE} descriptors are free"
+                Err((false, Some(libc::EMFILE))),
+                "the held directory, {LEVELS} levels below `sys`, as whether its error is an absent name's \
+                 and the error's number, where {LEFT_FREE} descriptors are free"
             );
         },
     );

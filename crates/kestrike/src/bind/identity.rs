@@ -2771,10 +2771,10 @@ impl Host {
     /// calling thread's mount table and judges the entry by name as [`shown`](Self::shown) does. Behind
     /// that verdict it takes one [look](Look) at each kept descriptor and holds the walk to the table by
     /// two rules, each of which refuses alone. The walk is the one the judgment
-    /// [accepted](Accepted::holds): one of its entries is the directory the rule walked from, on the
-    /// mount it accepted, and every entry the walk took behind that one stands on the mount that answers
-    /// for the entry. And the table [lists](Self::stands) the mount of the object the walk ended at for
-    /// the entry's base, above the name the walk resolved.
+    /// [accepted](Accepted::holds): the entry at which the walk resolved the base as spelled is the place
+    /// the judgment accepted, by its directory and its mount, and every entry the walk took behind that
+    /// one stands on the mount that answers for the entry. And the table [lists](Self::stands) the mount
+    /// of the object the walk ended at for the entry's base, above the name the walk resolved.
     /// The order closes two windows. A mount placed between the verdict and the read changes nothing of
     /// what is read, since the object is held by then. A mount that stood while the walk ran and is gone
     /// from the table stands under a kept descriptor, whose mount ID is then none the table accepts.
@@ -2783,24 +2783,21 @@ impl Host {
     /// function's link in `bus/pci/devices` and a device's in `class/net` are objects of the `sysfs`
     /// mount, while a link that another mount supplies stands on that mount, as the directory it is
     /// looked up in does. A text that leads the walk above the base, as an absolute one does, takes it
-    /// through a directory of another mount and is refused the same way. A link of a `proc` file system
-    /// that prints an absolute text leads to a held place and not along that text, as a process's `root`
-    /// and a descriptor's link do: the walk's entry for it refuses the read. Where the table prints the
+    /// through a directory of another mount and is refused the same way. Where the table prints the
     /// base's mount under another spelling than the name the walk resolved, the second rule finds no
     /// record above the entry and the entry is refused, though its objects are the kernel's own.
     ///
     /// # Errors
     ///
-    /// `NotFound` only where the walk found a name absent from the directory it held above it, that
-    /// directory passes as an entry of its own, and a second lookup of the name in it, behind the
-    /// verdict, finds it absent still, so a caller reads the kernel's own absence. Otherwise an error of
-    /// another kind: that of [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of
-    /// [`shown`](Self::shown) for an entry that counts as covered, that of the walk, which at the
-    /// process's limit of descriptors is the limit's own, a failed look at an
+    /// `NotFound` only where the walk's own lookup of a name of the entry as spelled found the name
+    /// absent, the directory it held above that name passes both rules as the walk's end does, and a
+    /// second lookup of the name in that directory's kept descriptor, behind the verdict, finds it absent
+    /// still, so a caller reads the kernel's own absence. Otherwise an error of another kind: that of
+    /// [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of [`shown`](Self::shown) for an
+    /// entry that counts as covered, that of the [walk](super::binder::pinned), a failed look at an
     /// object the walk opened, `Other` where an entry of the walk stands on another mount than the one
-    /// that answers or the table lists the mount of the walk's end nowhere above it, `Other` for a link
-    /// of `proc` that leads to a held place, and `Other` where the lookup ended at no object, as under a
-    /// link with no target or a name that came behind the walk.
+    /// that answers or the table lists the mount of the walk's end nowhere above it, and `Other` where
+    /// the lookup ended at no object, as under a link with no target or a name that came behind the walk.
     pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
         let pinned = super::binder::pinned(entry);
         let table = self.mount_table()?;
@@ -2846,20 +2843,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// The look's error, and that of reading a link's text. A `NotFound` of either is an error of
-    /// another kind, since the walk opened the object. `Other` for a link of a `proc` file system whose
-    /// text is absolute.
+    /// The look's error. Its `NotFound` is an error of another kind, since the walk opened the object.
     fn looked(&self, kept: &Walked) -> io::Result<Look> {
         let opened = Opened::Named(kept.path.as_os_str());
-        if kept.proc_link
-            && opened
-                .read("readlink", || link_target(&kept.held))?
-                .is_absolute()
-        {
-            return Err(io::Error::other(
-                "the entry's lookup passes a link of proc that leads to a held place",
-            ));
-        }
         // A fixture makes no mount: the object is its own, and its mount is the one a case states.
         #[cfg(test)]
         if self.file_nodes || self.root != Path::new("/") {

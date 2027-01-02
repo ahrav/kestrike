@@ -145,8 +145,9 @@ thread_local! {
     /// [`HeldDirectory::mounts`] alone, or the entry's alone.
     pub(crate) static UNPLACED: std::cell::Cell<Option<(bool, i32)>> =
         const { std::cell::Cell::new(None) };
-    /// The number of place reads that [`UNPLACED`] would fail and lets pass first, on the calling thread: a
-    /// case that sets it fails a later look at a descriptor, behind the looks that came first.
+    /// The number of place reads that [`UNPLACED`] would fail, or that would lose the bits of [`UNREPORTED`],
+    /// and that pass untouched first, on the calling thread: a case that sets it fails or narrows a later
+    /// look at a descriptor, behind the looks that came first.
     pub(crate) static PLACES_SPARED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -193,7 +194,11 @@ impl Place {
         #[cfg(test)]
         let found = {
             let mut found = found;
-            found.stx_mask &= !UNREPORTED.get();
+            match (UNREPORTED.get(), PLACES_SPARED.get()) {
+                (0, _) => {}
+                (unreported, 0) => found.stx_mask &= !unreported,
+                (_, spared) => PLACES_SPARED.set(spared - 1),
+            }
             found
         };
         Self::read(&found)

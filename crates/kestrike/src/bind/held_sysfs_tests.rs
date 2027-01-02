@@ -80,8 +80,8 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
     // A fixture below the canonical name of its base, so that the walk of an entry below it opens the entry's
     // own names and no link's.
     let fixture = Fixture::under(&fs::canonicalize(temp_base()).unwrap(), 4096);
-    let released = fixture.host.proc.join("sys/kernel/osrelease");
-    let names = u32::try_from(released.components().count()).unwrap() - 1;
+    let released_at = fixture.host.proc.join("sys/kernel/osrelease");
+    let names = u32::try_from(released_at.components().count()).unwrap() - 1;
     let mode = |mode: u32| {
         fs::set_permissions(&fixture.root, fs::Permissions::from_mode(mode)).unwrap();
     };
@@ -89,6 +89,11 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
     let listed = fs::read_dir(&fixture.root)
         .map(drop)
         .map_err(|error| error.kind());
+    // The release's read by itself, which the check makes once: its opens are counted apart from the
+    // check's open of the root, so that neither count can hide a change of the other.
+    OPENS.set(0);
+    let _ = super::rings::Release::read(&fixture.host);
+    let released = OPENS.replace(0);
     OPENS.set(0);
     let unused = fixture.host.check_unused("nvme1n1").map(drop);
     let checked = OPENS.replace(0);
@@ -97,6 +102,15 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
     let lookup = missed(&fixture);
     let looked = OPENS.replace(0);
     mode(0o700);
+    assert_eq!(
+        released,
+        names + 3,
+        "the bind module's bounded opens on this thread during one held read of the kernel's release, \
+         counted by hand. The walk goes from the root directory down: the root directory, each of the \
+         {names} names of {released_at:?} in the directory held above it, `osrelease` once more, since the \
+         walk's first open of a name asks a directory and a file refuses that, and the held file for \
+         reading by its descriptor's path, which gives the text"
+    );
     assert_eq!(
         (listed, unused, lookup),
         (
@@ -109,15 +123,11 @@ fn the_resolved_root_is_held_with_search_permission_alone_by_the_configfs_check_
          the root for reading fails, the check then refuses as configfs and the lookup as controllers"
     );
     assert_eq!(
-        (checked, looked),
-        (names + 4, 1),
-        "(the bind module's bounded opens on this thread during the unused check, during the missed lookup). \
-         Each is counted by hand. The lookup makes one: the `O_PATH` open of the resolved root, the one open \
-         that it makes by its path. The check makes that open and, for the kernel's release, which it reads \
-         once for its two ring readings, the opens of one held read, whose walk goes from the root directory \
-         down: the root directory, each of the {names} names of {released:?} in the directory held above \
-         it, `osrelease` once more, since the walk's first open of a name asks a directory and a file \
-         refuses that, and the held file for reading by its descriptor's path, which gives the text. \
+        (checked.checked_sub(released), looked),
+        (Some(1), 1),
+        "(the bind module's bounded opens on this thread during the unused check beside those of its one \
+         read of the release, during the missed lookup). Each makes one: the `O_PATH` open of the resolved \
+         root, the one open that it makes by its path. \
          The counter holds that module's opens alone, so a root opened through the standard library's \
          options leaves none. On a GNU target the answers above show no such open, since the flag reaches \
          the kernel there: the standard library clears from its custom flags what the C library's access \

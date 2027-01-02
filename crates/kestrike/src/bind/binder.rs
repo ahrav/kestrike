@@ -1359,6 +1359,18 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
         };
         named.extend(marked.then_some(at));
         match walk.opened[at].target.take() {
+            // A link of a `proc` file system that prints an absolute text leads to a place the kernel holds
+            // for it and not along that text. A walk that keeps its entries stops at the text it read,
+            // ahead of any step along it.
+            Some(Ok(target))
+                if keep
+                    && walk.opened[at].kind == libc::PROC_SUPER_MAGIC
+                    && target.is_absolute() =>
+            {
+                let held = io::Error::other("a link of proc that leads to a held place");
+                stopped = Some(unexamined(PathFault::Unresolved, held));
+                break;
+            }
             Some(Ok(target)) => pending.extend(unfollowed(&target)),
             Some(Err(error)) => {
                 stopped = Some(unexamined(PathFault::Unresolved, error));
@@ -1378,12 +1390,11 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
     })
 }
 
-/// One entry of the walk that [`pinned`] made: the path the walk resolved for it, a descriptor of the object
-/// the walk opened for it, and whether it is a link on a `proc` file system.
+/// One entry of the walk that [`pinned`] made: the path the walk resolved for it, and a descriptor of the
+/// object the walk opened for it.
 pub(super) struct Walked {
     pub(super) path: PathBuf,
     pub(super) held: File,
-    pub(super) proc_link: bool,
 }
 
 /// The walk of a path that [`pinned`] made, with every entry kept.
@@ -1407,6 +1418,7 @@ pub(super) struct Walk {
 /// The walk's own error, with `NotFound` as `Other`: a name of the path as spelled that its directory lacks
 /// is no error and stands in [`Walk::missed`], and a name of a link's text that its directory lacks is
 /// `Other`, since the entry's lookup then ends at no object. No other step of the walk looks up a name.
+/// `Other` for a link of a `proc` file system whose text, as the walk read it, is absolute.
 pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
     let unnamed = || io::Error::other("the walk ended at no object");
     let cause =
@@ -1436,7 +1448,6 @@ pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
     let unkept = || io::Error::other("the walk kept no descriptor of an entry");
     let kept = |entry: Entry| {
         Ok(Walked {
-            proc_link: entry.meta.file_type().is_symlink() && entry.kind == libc::PROC_SUPER_MAGIC,
             path: entry.path,
             held: entry.held.ok_or_else(unkept)?,
         })
