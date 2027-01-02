@@ -28,17 +28,21 @@ tool each starts.
 `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`
 reads its owner and mode by the replay's rule for a scratch parent.
 `pre_push_checks::row_place::a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout`
-reads them by the two tests of the pre-push checks that hold under every
-map of user IDs. Where neither root nor the test's user owns `/tmp`, or
-where its group or other users can write it and it has no sticky bit, each
-case holds its tool to the refusal: the whole line, with the owner it
-found where the line names one, nothing on standard output, and no work
-begun. The first reads a mark that the judge's stand-in writes as its
-first act, and the second reads the execution logs, the checkout and the
-list of worktrees as they stood ahead of the push. On every other `/tmp`
-the cases ask for the scratch tree's and the row's placement, as before.
-Where a tool refuses `/tmp` for a reason the case does not read, as a
-mount on the way, the case fails, as before. The second case does not use
+reads its owner by the one test of the pre-push checks whose line the
+directory's status settles under every map of user IDs. Where neither
+root nor the test's user owns `/tmp`, each case holds its tool to the
+refusal: the whole line, with the owner it found where the line names one,
+nothing on standard output, and no work begun. The first case does the
+same where the group or other users can write `/tmp` and it has no sticky
+bit. The second does not: the pre-push checks refuse such a `/tmp` by its
+mode or, under a map in which they do not take its owner for root's or
+the user's, by its owner, and the status does not say which. The first
+reads a mark that the judge's stand-in writes as its first act, and the
+second reads the execution logs, the checkout and the list of worktrees
+as they stood ahead of the push. On every other `/tmp` the cases ask for
+the scratch tree's and the row's placement, as before. Where a tool
+refuses `/tmp` for a reason the case does not read, as a mount on the way,
+the case fails, as before. The second case does not use
 the helper of its neighbour in `pre_push_checks::exits`, which makes a
 directory in `/tmp` to learn whether the tool takes it: a tool that
 wrongly refused a sound `/tmp` would have answered for its own case.
@@ -57,8 +61,10 @@ root directory the test's user owns, no user ID reaches the refusal of the
 test's own build directory: `/` stands in every lineage, only its owner
 trusts it, and for that owner the build directory is its own. The row then
 has the name `temporary-directory-reported-ahead-of-the-build`, which says
-what it holds. The second case of that file expects `/` among the reported
-paths exactly where the reading finds it.
+what it holds. Run as root, the case has neither row, as before: root's
+directories pass whatever user ID judges them. The second case of that
+file expects `/` among the reported paths exactly where the reading finds
+it.
 `red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
 the mode of `/tmp` and not its owner, and now reads the path as the row
 does.
@@ -67,7 +73,7 @@ What it costs: on a host whose `/tmp` the tools refuse, the two cases of
 `/tmp` show the refusal and not the placement of a scratch tree, and on a
 host whose root directory the test's user owns no case shows the refusal
 of a build directory of another user. [The CI guide](../agents/ci.md#fast-tier)
-states what each case reads.
+names the five cases.
 
 Limits: the cases were run in a user namespace that maps one user ID
 alone, on a host whose root directory the test's user owns and whose

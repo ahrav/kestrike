@@ -271,30 +271,24 @@ fn above(directory: &Path, entry: &Path) -> bool {
 }
 
 /// `host_tmp_refusal` is the whole line with which the tool has to refuse the host's `/tmp` as its
-/// scratch directory, where the resolved directory's own status makes the refusal certain under
-/// every id map: the line of the owner where the owner is neither id 0 nor the test's user, and
-/// otherwise the line of the mode where its group or other users can write it and it has no sticky
-/// bit. It is `None` for every other `/tmp`, one that is no directory included.
+/// scratch directory where the owner of the resolved directory is neither id 0 nor the test's
+/// user: the tool refuses such a directory by its owner under every map of user ids, and the line
+/// names the id. It is `None` for every other `/tmp`. That holds one that is no directory. It also
+/// holds one of id 0 or of the test's user that its group or other users can write with no sticky
+/// bit: the tool refuses it by its mode, or by its owner under a map in which it does not take
+/// that id for root's or the user's, so the directory's status does not say which line is owed.
 fn host_tmp_refusal() -> Option<String> {
     let status = fs::metadata("/tmp").ok().filter(fs::Metadata::is_dir)?;
     // SAFETY: `getuid` takes no argument and touches no memory.
     let me = unsafe { libc::getuid() };
-    if ![0, me].contains(&status.uid()) {
-        Some(format!(
+    (![0, me].contains(&status.uid())).then(|| {
+        format!(
             "pre-push: the scratch directory /tmp reads as owned by the user id {}, which is \
              neither your id nor one the tool takes for root's; set TMPDIR to a private \
              directory, one that you own and only you can write\n",
             status.uid()
-        ))
-    } else if status.mode() & 0o022 != 0 && status.mode() & 0o1000 == 0 {
-        Some(
-            "pre-push: the scratch directory /tmp is writable by its group or by other users and \
-             has no sticky bit; set TMPDIR to a directory that you own and only you can write\n"
-                .to_owned(),
         )
-    } else {
-        None
-    }
+    })
 }
 
 /// The tool judges its scratch directory at its start, ahead of the read of which rows a push

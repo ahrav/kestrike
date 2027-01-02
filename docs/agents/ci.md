@@ -410,38 +410,19 @@ Pull requests and pushes to `main` run, in dependency order:
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    Five cases of the target read the owner and the mode of a directory of
-   their host and expect a tool's refusal only where that status makes the
-   refusal certain by the tool's own rule. On every other host they hold
-   the tool to its work. None of them prints a line, and none
-   passes without its assertions. The cases
-   `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`
-   and
-   `pre_push_checks::row_place::a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout`
-   read the resolved `/tmp`. Where neither root nor the test's user owns
-   it, or where its group or other users can write it and it has no sticky
-   bit, each holds its tool to the whole line of that refusal, to nothing on
-   standard output and to no work begun: the first to no judge entered, the
-   second to empty execution logs and to the checkout and the list of
-   worktrees as they stood ahead of the push. The cases
-   `red_green::rejected::rejected_input_starts_no_worktree_and_no_build` and
-   `red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
-   each directory of the resolved temporary directory's path, and the Cargo
-   and rustup configuration entries in them, by the rule of `red-green`,
-   which reports a sticky directory too. Where that reading finds a path,
-   the run has to end at the rejection by the temporary directory, and the
-   line's list has to open with the found directories and hold each found
-   entry as a whole member. The first of the two judges by another user ID
-   with `/` as the temporary directory: where nothing is found, its row
-   `build-directory-owned` expects the refusal of the build directory, and
-   where a path is found, as on a host whose root directory the test's user
-   owns, no run reaches the build directory and the row is named
-   `temporary-directory-reported-ahead-of-the-build`. Run as root, the case
-   has neither row: root's directories pass whatever user ID judges them.
-   The case
+   their host, `/tmp` or the directories and the Cargo and rustup
+   configuration entries of a resolved path, and expect a tool's refusal only
+   where that status makes the refusal certain by the tool's own rule:
+   `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`,
+   `pre_push_checks::row_place::a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout`,
+   `red_green::rejected::rejected_input_starts_no_worktree_and_no_build`,
    `red_green::rejected::toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_directory_is_rejected`
-   expects `/` among the reported paths exactly where that reading finds it.
-   Where a tool refuses a directory for a reason these cases do not read,
-   the case fails.
+   and `red_green::children::an_unset_or_empty_temporary_directory_is_tmp`.
+   On every other host they hold the tool to its work. None of them prints
+   a line, and none passes without its assertions. Where a tool refuses a
+   directory for a reason these cases do not read, the case fails.
+   [The decision on these cases](../decisions/2027-01-01-2058-tools-cases-read-their-host.md)
+   states what each reads and what it holds its tool to.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
    library test executable's close-on-exec marking, Linux 6.9 for its
    watcher's group signal, and a user namespace that its user can make for
