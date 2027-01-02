@@ -1067,7 +1067,7 @@ pub struct Retention {
     pub expired: Option<u64>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
-    /// Slot units that failed a check, and slot units that no read of the load returned whole or whose two reads differ.
+    /// Slot units that failed a check, and slot units of which the load holds no confirmed whole image.
     pub failed_units: u32,
     pub unread_units: u32,
     pub disputed_units: Option<u16>,

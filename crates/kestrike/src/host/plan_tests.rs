@@ -11170,6 +11170,10 @@ fn a_unit_the_device_cannot_read_holds_a_load_of_64_units_a_command_behind_one_r
     };
     let plan = planned(&config).expect("the sizing plans");
     let sized = (config.volume_bytes, 8_200);
+    // 8,200 entries of 41 a data unit fill 200 units behind unit 0. The slot starts at the device's unit 9, behind the
+    // root area and the activation unit, and the reader's windows end at each 64th unit of the device.
+    const UNITS: u64 = 201;
+    const WINDOWS: [(u64, u64); 4] = [(0, 55), (55, 119), (119, 183), (183, UNITS)];
     for unreadable in [100_u32..101, 100..104, 100..105, 55..119] {
         for one_buffer in [false, true] {
             let arena = match one_buffer {
@@ -11179,23 +11183,43 @@ fn a_unit_the_device_cannot_read_holds_a_load_of_64_units_a_command_behind_one_r
             let held = warm_open(&plan, &arena, sized, (1_000, unreadable.clone()));
             assert_eq!(held.held.0 as u32, held.held.1, "{held:?}");
             assert_eq!(held.held.0 == 1, one_buffer, "one read at a time: {held:?}");
-            let units = held
-                .sent
-                .iter()
-                .map(|(_, end, _)| *end)
-                .max()
-                .expect("a read of the slot");
             let returned = |unit: &u64| {
                 let covers = |(start, end, _): &&(u64, u64, bool)| (*start..*end).contains(unit);
                 (held.sent.iter().filter(covers)).any(|(_, _, failed)| !failed)
             };
-            let unread: Vec<u64> = (0..units).filter(|unit| !returned(unit)).collect();
-            let alone = |unit: u64| {
-                held.sent
-                    .iter()
-                    .filter(|(start, end, _)| (*start, *end) == (unit, unit + 1))
-                    .count()
+            let unread: Vec<u64> = (0..UNITS).filter(|unit| !returned(unit)).collect();
+            let of = |one: bool| {
+                let ranges = held.sent.iter().map(|(start, end, _)| (*start, *end));
+                let mut ranges: Vec<_> =
+                    ranges.filter(|(at, end)| (end - at == 1) == one).collect();
+                ranges.sort_unstable();
+                ranges
             };
+            assert_eq!(
+                of(false),
+                WINDOWS,
+                "units {unreadable:?}: each window of the slot is read by one command, and by no second: {held:?}"
+            );
+            let bad = u64::from(unreadable.start);
+            let split = WINDOWS.iter().find(|(_, end)| bad < *end);
+            let (from, _) = *split.expect("the window of the lowest bad unit");
+            let alone: Vec<u64> = of(true).iter().map(|(unit, _)| *unit).collect();
+            let last = *alone.last().expect("a read of one unit alone");
+            let most = if one_buffer { bad } else { bad + 15 };
+            assert_eq!(
+                alone,
+                (from..=last).collect::<Vec<_>>(),
+                "units {unreadable:?}: the units of the failed window are read alone once each, in their order: {held:?}"
+            );
+            assert!(
+                (bad..=most).contains(&last),
+                "units {unreadable:?}: no unit is read alone but those under way when unit {bad} failed: {held:?}"
+            );
+            assert_eq!(
+                held.reads as usize,
+                2 + WINDOWS.len() + alone.len(),
+                "units {unreadable:?}: the two roots, the windows and the units alone are every read: {held:?}"
+            );
             assert_eq!(
                 (held.outcome, held.installed, held.unread),
                 (
@@ -11204,10 +11228,6 @@ fn a_unit_the_device_cannot_read_holds_a_load_of_64_units_a_command_behind_one_r
                     (unread.len() as u32, Some(unreadable.start))
                 ),
                 "units {unreadable:?}: {held:?}"
-            );
-            assert!(
-                alone(u64::from(unreadable.start)) == 1 && (0..units).all(|unit| alone(unit) <= 1),
-                "units {unreadable:?}: the lowest unit the device cannot read is read alone once, and no unit twice: {held:?}"
             );
             assert!(
                 held.line.contains(" first_unit_read=Nvme(1282) "),

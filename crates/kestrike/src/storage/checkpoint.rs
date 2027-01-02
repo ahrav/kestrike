@@ -2179,8 +2179,10 @@ impl SlotReader {
         self.decode.reading_places(places);
     }
 
+    /// Past the deadline no unit is read alone any more, and a read of one that is still under way leaves its unit
+    /// unread whatever it returns, also where an unread unit had stopped the issue of such reads before.
     pub(in crate::storage) fn expire(&mut self, now: u64) {
-        if now <= self.until || !self.reads_alone {
+        if now <= self.until {
             return;
         }
         for unit in self.splits.iter_mut().flat_map(|split| &mut split.units) {

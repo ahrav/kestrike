@@ -3207,6 +3207,22 @@ fn a_refused_capture_start_pages_behind_a_load_that_lost_nothing_and_not_behind_
             );
             assert_eq!(entry.publication_due, Some(true), "damaged {damaged}");
         }
+        if damaged {
+            let earlier: Vec<VolumeEntry> = (entries.iter())
+                .map(|entry| {
+                    let mut entry = *entry;
+                    let kept = entry.retention.as_mut().expect("the load's account");
+                    (kept.first_damage, kept.unread_units) = (Some(Damage::Unread), 1);
+                    entry
+                })
+                .collect();
+            assert_eq!(
+                ["retention-damage", "replacement-refused"]
+                    .map(|id| fired_on_entries(id, &earlier)),
+                [1, 1],
+                "the entries of an earlier build's owner that opened without a unit beside a damaged one: {refused:?}"
+            );
+        }
     }
 }
 

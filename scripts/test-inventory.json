@@ -10758,7 +10758,7 @@
             "storage::volume::warm::read_tests::lost_unit_tests::a_failed_read_of_several_units_whose_units_each_read_alone_loads_the_whole_slot",
             "storage::volume::warm::read_tests::lost_unit_tests::a_held_load_s_open_line_names_how_the_read_of_its_lowest_unread_unit_and_of_its_lowest_unread_lsn_ended",
             "storage::volume::warm::read_tests::lost_unit_tests::a_load_holds_for_one_unit_the_device_cannot_read_as_for_many",
-            "storage::volume::warm::read_tests::lost_unit_tests::a_unit_0_that_contradicts_the_named_count_beside_an_unread_unit_refuses_stale_and_clears_nothing",
+            "storage::volume::warm::read_tests::lost_unit_tests::a_unit_0_that_contradicts_the_named_count_beside_an_unread_unit_refuses_stale_and_is_not_droppable",
             "storage::volume::warm::read_tests::lost_unit_tests::a_damaged_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_unread_unit_0_holds_the_load",
             "storage::volume::warm::read_tests::lost_unit_tests::an_unread_unit_beside_an_unread_suffix_block_holds_the_load",
             "storage::volume::warm::read_tests::lost_unit_tests::a_slot_whose_every_window_fails_reads_the_units_of_four_windows_alone_and_holds_at_the_fifth",

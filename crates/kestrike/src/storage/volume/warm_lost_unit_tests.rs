@@ -431,7 +431,7 @@ fn a_refused_load_with_a_failed_slot_read_is_not_droppable_where_each_of_its_uni
 }
 
 #[test]
-fn a_unit_0_that_contradicts_the_named_count_beside_an_unread_unit_refuses_stale_and_clears_nothing()
+fn a_unit_0_that_contradicts_the_named_count_beside_an_unread_unit_refuses_stale_and_is_not_droppable()
  {
     let (store, _, named, layout) = wide_checkpoint();
     let before = store.borrow().clone();

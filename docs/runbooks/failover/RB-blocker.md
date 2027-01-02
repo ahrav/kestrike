@@ -1932,7 +1932,7 @@ it asks is one reading of a reader opened for the next start, taken on the check
 turns untrusted or widens between the withdrawal and the next start's load meets that load, and so does a
 next start that opens its reader under other paths or settings than the composition's reader, or under
 another build. The check refuses for the clock where the load would not: a load whose stored pairs are all
-absent, on a slot that lost no data unit, opens under any reading, and the check counts no pair. It counts no
+absent, on a slot with no failed data unit, opens under any reading, and the check counts no pair. It counts no
 byte for the shard's coverage: a start reads that table through its fencing's own pointer and charges its
 budget nothing for it. The first
 start under such a change loads warm where the retained history fits the changed values. Where its load
@@ -2094,7 +2094,10 @@ Which unread unit or block holds (`Fold::apply` in `storage/recovery/delta_repla
   incarnation's open line reads `first_unit_read=Late` where the lowest unread unit is one that this deadline left
   unread with no failed read of it alone. Every unit of such a window holds at a tenure with no capture policy. A
   device behind a kernel driver reports no such status, so its units hold.
-- A data unit whose bytes fail their check alike on both reads holds no start by itself. The tenure serves its other
+- A data unit whose bytes fail their check alike on both reads holds no start by itself where at least one whole
+  entry of the slot survives and no other check refuses. Where none survives, the load refuses `stale-write`, serves
+  nothing and owes no Publish, and [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) takes that
+  refusal. Where one does, the tenure serves its other
   restored entries and holds every fill, past the open of its suffix log, until its Publish names another slot: a FILL is refused
   meanwhile, with the status that a FILL below `Live` takes, the entry reads a publication due, and the row
   `publication-stuck` fires where that Publish stays away. The Publish follows a pass that walks every slot of the pool
@@ -2130,12 +2133,16 @@ Which unread unit or block holds (`Fold::apply` in `storage/recovery/delta_repla
   holds for the starts of a build with this rule; [RB-rollback](RB-rollback.md) stops a rollback on a build that is
   not shown to carry it.
 
-What tells a person of the hold, and what he can do. Each alarm wants an entry that a sealed report carried.
+What tells a person of the hold, and what he can do. Two of the four alarms read the host's entry, so each of them wants
+one that a sealed report carried.
 `load-refused` raises one ticket at the onset of a refusal on the series of host, shard and volume: it raises none
 again while the series' reports go on carrying a refusal, over however many held starts, and another behind a report
-whose entry carries none. `retention-damage` raises one ticket for each tenure that is held so. `shard-blocked` raises
-one where the shard stays so, and `shard-unserved` pages once the shard
-stands unserved past its bound. A unit that reads at a later start shows itself: that start goes on as an ordinary warm
+whose entry carries none. `retention-damage` raises one ticket for each tenure that is held so. The other two read the
+zone's status and no entry: `shard-blocked` (ticket) fires while the zone counts a blocked shard, and
+`shard-unserved` (page) once a shard stands unserved past its bound. Where one of these comes alone, it can be that no
+report carried the held start, and the alarm says nothing of a unit: take the shard from the zone's status, read its owner
+host's newest entry for the volume (step 2), and where there is none the open line of that host's last start. A unit
+that reads at a later start shows itself: that start goes on as an ordinary warm
 load over every unit, and nobody has to act. No reading proves that a unit never will. What speaks for it is the count of held
 starts in a row, by which the shard record's `attempts` rises, with the same `first_unread_unit` and the same answer
 of the device at each ([step K1](#step-k1-read-the-hold-and-escalate) says how two lines compare). Waiting costs the shard's hits and
@@ -2152,8 +2159,11 @@ the count and the lines.
 The cost of the hold is the shard's warmth and its service together, for the length of a restart where the cause
 was one read. `entries.retention` counts the units and blocks in `unread_units` and `suffix_unread`, and it tells a
 failed read from two reads that differ: `disputed_units` and `disputed_blocks` count the unread units and blocks
-whose two completed reads returned other bytes, and each other unread unit or block had a read that failed or came
-back short. A count of 65,534 reads that many or more, and a count that reads null is unknown. The rows
+whose two completed reads returned other bytes, and each other unread unit or block lay under a read that failed or came
+back short, or is a unit whose own read was not sent or had not ended by the deadline of the reads behind a failed
+command, or one that failed its check and was read no second time. So the count is none of units that the device cannot
+read: one bad unit leaves each unit of its window unread that was not read by itself. A count of 65,534 reads that many
+or more, and a count that reads null is unknown. The rows
 `unit-disputed` and `block-disputed` fire on a count above zero and go to the device route
 ([RB-route-device](RB-route-device.md)). The open line of
 the held incarnation prints the same two counts beside what the report does not carry: behind the
@@ -2234,8 +2244,10 @@ and blocks ended stands in no line and in no report.
   record's and may not be the load's. Read `entries.retention`: `unread_units` counts the slot's unread
   units and `suffix_unread` the unread suffix blocks and the replay's unread markers, and `disputed_units` and
   `disputed_blocks` count those of them whose two completed reads returned other bytes. A disputed count above
-  zero is a device that returned two answers to one read. An unread unit beyond the disputed count had a read that
-  failed or came back short. An unread marker beyond it had one only where the open line below names what the device
+  zero is a device that returned two answers to one read. An unread unit beyond the disputed count lay under a read
+  that failed or came back short, or had no read of its own that was sent and ended in time, or failed its check with no
+  second read, and it need not be a unit that the device cannot read. An unread marker beyond it had one only where the
+  open line below names what the device
   answered for it: `suffix_unread` also counts the region end of an overlong suffix and the first position that a limits
   refusal leaves unread, and neither is a read. The account names neither the unit nor the LSN; the open
   line of the held incarnation names the lowest of each and, in `first_unit_read` and `first_lsn_read`, what

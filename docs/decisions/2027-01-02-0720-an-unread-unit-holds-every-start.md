@@ -55,9 +55,10 @@ last of a generation a start refuses ahead of its read of the slot, also where
 the unit would read again. On a volume of shared reach the owner's restart then
 asks for the volume's retirement, which has its own checks and approvals and
 shows nothing of the unit. `load-refused` tells a
-person at the onset of the refusal, `retention-damage` once for each tenure that
-is held so, and `shard-unserved` pages once the shard stands unserved past its
-bound, each from an entry that a sealed report carried. No act of
+person at the onset of the refusal and `retention-damage` once for each tenure
+that is held so, each from an entry that a sealed report carried. `shard-blocked`
+and `shard-unserved` read the zone's status and no entry: they say that the
+shard is not served, and not why. No act of
 an operator ends such a hold, save the loss of the volume: the fallback clears a
 checkpoint for the causes `Saved` and `Limit` alone and with no failed read, and
 the reconciler replaces a volume on the control plane's evidence of its loss

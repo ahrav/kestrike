@@ -1,5 +1,6 @@
 use super::*;
 use crate::failover::records::{NamedCheckpoint, UNIT_ENTRIES};
+use crate::failover::report::Damage;
 use crate::failover::sim::on_threads;
 use crate::storage::volume_fixture::{MAINTENANCE_COUNT, MAINTENANCE_LEN, RECOVERY_ROOM};
 
@@ -579,7 +580,7 @@ fn a_data_unit_no_read_returns_holds_beside_stable_damage_which_alone_costs_its_
     let base = roomy(1);
     let held = base.world.held.clone();
     let [counts, data, unread] = base.slot;
-    for damaged in [counts, data] {
+    for (index, damaged) in [(0, counts), (1, data)] {
         for (standby, units) in [(false, 1), (false, 4), (true, 1), (true, 4)] {
             let case = format!("damaged unit {damaged}, standby {standby}, reads of {units} units");
             let mut world = base.world.fork();
@@ -597,10 +598,40 @@ fn a_data_unit_no_read_returns_holds_beside_stable_damage_which_alone_costs_its_
                     world.incarnate(identity, GROW, unreadable(unread))
                 });
                 held_and_nothing_written(&first, &what);
+                let narrow = units == 1;
+                let warm = refusal_of(&first).warm;
+                let (_, alone) = slot_reads(&first, base.slot);
+                let of_damaged = alone.iter().filter(|read| **read == (damaged, 1)).count();
+                let (account, read, lowest, end) = match narrow {
+                    true => ((1, 1, 0), 2, 2, "Nvme(1282)"),
+                    false => ((0, 2, 0), 1, index, "Unconfirmed"),
+                };
                 assert_eq!(
-                    refusal_of(&first).warm.unread_units,
-                    1 + u32::from(units == 4),
-                    "{what}: a load that holds confirms no failed check by a read alone"
+                    (warm.failed_units, warm.unread_units, warm.disputed_units),
+                    account,
+                    "{what}: the damage counts as a failed check where its confirming command was issued, and its unit as unread where the load held ahead of it"
+                );
+                assert_eq!(
+                    (of_damaged, warm.first_unread_unit),
+                    (read, Some(lowest)),
+                    "{what}: the reads of the damaged unit alone, and the lowest unread unit"
+                );
+                let reason = first.end().reason.as_deref().expect("the open's reason");
+                assert!(
+                    reason.contains(&format!(" first_unit_read={end} ")),
+                    "{what}: {reason}"
+                );
+                let sealed = first.end().entries.last().expect("a start's entry");
+                let kept = sealed.retention.expect("the load's account");
+                let class = if narrow {
+                    Damage::Header
+                } else {
+                    Damage::Unread
+                };
+                assert_eq!(
+                    (kept.first_damage, kept.failed_units, kept.unread_units),
+                    (Some(class), account.0, account.1),
+                    "{what}: the entry's account"
                 );
             }
             let next = with_reads(units, || world.incarnate(identity, READ, None));

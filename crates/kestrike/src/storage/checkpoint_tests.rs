@@ -6888,6 +6888,46 @@ fn past_their_deadline_no_unit_is_read_alone_and_a_read_under_way_leaves_its_uni
     }
 }
 
+/// A unit that its own read did not return stops the issue of further reads of units alone, and the deadline still
+/// ends each such read that is under way. Unit 2 fails ahead of the deadline and unit 1 returns whole behind it, so
+/// unit 1 is the lowest unread unit, with the end `Late`. A reader that leaves the deadline out once it holds takes
+/// unit 1's bytes and names unit 2.
+#[test]
+fn the_deadline_ends_a_read_of_one_unit_that_an_earlier_unread_unit_left_under_way() {
+    const UNTIL: u64 = 600;
+    let (entries, layout, ck, encoded) = two_windows();
+    let bytes = prefix(&layout, 0, &encoded);
+    let image = |range: DeviceRange| {
+        let at = range.start() as usize;
+        &bytes[at..at + range.byte_len() as usize]
+    };
+    for (passed, lowest, end) in [(false, 2, UNRECOVERED_ALONE), (true, 1, ReadEnd::Late)] {
+        let mut reader = two_window_reader(&layout, ck, entries.len()).reading_units(UNTIL);
+        let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
+        reader.complete(second, image(second));
+        reader.unread(first);
+        let alone: Vec<DeviceRange> = std::iter::from_fn(|| reader.next_read()).collect();
+        assert!(
+            alone.len() > 2 && alone.iter().all(|read| read.byte_len() as usize == IO_UNIT),
+            "premise: units 0, 1 and 2 are each under way alone: {alone:?}"
+        );
+        reader.complete(alone[0], image(alone[0]));
+        reader.end_read(alone[2], UNRECOVERED_ALONE);
+        reader.expire(UNTIL + u64::from(passed));
+        for range in [&alone[1..2], &alone[3..]].concat() {
+            reader.complete(range, image(range));
+        }
+        assert_eq!(reader.next_read(), None, "passed: {passed}");
+        let load = reader.load();
+        assert_eq!(
+            (load.first_unread_unit(), load.first_unit_read),
+            (Some(lowest), Some(end)),
+            "passed: {passed}"
+        );
+        assert!(!load.installable(), "passed: {passed}");
+    }
+}
+
 #[test]
 fn no_unit_is_read_alone_behind_the_first_unread_unit_whatever_the_order_of_the_ends() {
     let (_, _, ck, _) = two_windows();
