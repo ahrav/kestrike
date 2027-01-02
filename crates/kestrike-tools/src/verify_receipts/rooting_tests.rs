@@ -143,7 +143,10 @@ fn a_target_one_table_declares_is_rooted_by_that_table() {
         ),
         (
             format!("{CLOSED}{}", table("bin", "\"tests/probe.rs\"")),
-            elsewhere("tests/probe.rs"),
+            unread(
+                "roots the bin target probe at tests/probe.rs, which is a binary's root and \
+                 no test target's",
+            ),
         ),
         (
             format!("{OPEN}{}", table("test", "\"src/lib.rs\"")),
@@ -2331,4 +2334,31 @@ fn a_library_alone_is_rooted_beside_another_table_s_path_that_is_not_compared() 
     let absent = "roots the test target other at /tests/other.rs, where no regular file stands";
     let found = selected(&other("\"/tests/other.rs\""), files, "far", Kind::Library);
     assert_eq!(found, Ok(unread(absent)));
+}
+
+/// A `[[bin]]` table whose path is the flat test file of its key builds a binary from
+/// that file and no test target, so its refusal names the binary's table by its kind
+/// and states the path once.
+#[test]
+fn a_binary_s_table_at_the_flat_test_file_is_refused_by_its_kind() {
+    let manifest = format!("{CLOSED}{}", table("bin", "\"tests/probe.rs\""));
+    let found = rooted(&manifest, FLAT).unwrap();
+    let words = found.refusal("far", "probe", "a cited test");
+    let named = "the manifest of far roots the bin target probe at tests/probe.rs, which is \
+                 a binary's root and no test target's";
+    assert_eq!(words.as_deref(), Some(named));
+    let spelled = format!("{CLOSED}{}", table("bin", "\"./tests//probe.rs\""));
+    let found = rooted(&spelled, FLAT).unwrap();
+    let words = found.refusal("far", "probe", "a cited test").unwrap();
+    assert_eq!(words.matches("tests//probe.rs").count(), 1, "{words}");
+    assert!(words.contains("the bin target probe"), "{words}");
+    // A test's table at that file roots the target, and a binary's at another file is
+    // read where it stands.
+    let test = format!("{CLOSED}{}", table("test", "\"tests/probe.rs\""));
+    assert_eq!(rooted(&test, FLAT), Ok(Rooting::Tests));
+    let binary = format!("{CLOSED}{}", table("bin", "\"tools/probe.rs\""));
+    assert_eq!(
+        rooted(&binary, &["tools/probe.rs"]),
+        Ok(elsewhere("tools/probe.rs"))
+    );
 }

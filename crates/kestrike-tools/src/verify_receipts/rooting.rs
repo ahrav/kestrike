@@ -927,12 +927,22 @@ fn tabled(
                 )));
             }
             Written::Text(path) => {
-                let rooting = rooted_at(path, test, target);
+                let mut rooting = rooted_at(path, test, target);
                 let library = listed.package.join("src/lib.rs");
                 if rooting == Rooting::First && !ownership::is_file(&library)? {
                     return Err(Stop::Unread(format!(
                         "roots {target} at {path}, where no regular file stands"
                     )));
+                }
+                // A binary's table at the flat test file of its key builds a binary from
+                // that file, and no reader takes a test target's root from a binary: the
+                // refusal names the table by its kind, where the path alone would read
+                // as the test target's own.
+                if !test && names(path, &["tests", &format!("{target}.rs")]) {
+                    rooting = Rooting::Unread(format!(
+                        "roots the bin target {name} at {path}, which is a binary's root and \
+                         no test target's"
+                    ));
                 }
                 (rooting, format!("the [[{kind}]] table {name} at {path}"))
             }
