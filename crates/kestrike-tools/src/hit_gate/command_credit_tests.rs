@@ -536,7 +536,7 @@ fn each_credited_cell_row_reaches_the_tool_entry() {
 /// The recorded inputs of the row `clean`, whose receipts stand alone and whose cases hold no
 /// exit event, pass the cell through the library's judgment of the decoded receipts, as the
 /// row records. Given to the tool's entry, the same inputs leave the cell inconclusive by the
-/// files of its first run: the owner's standard output transcript is not there. So each
+/// files of its first run: neither role's standard output transcript is there. So each
 /// recorded row is held on two roads, and the entry's road lays each run whole.
 #[test]
 fn the_recorded_receipts_alone_are_uncredited_at_the_tool_entry_by_their_run_s_files() {
@@ -561,16 +561,24 @@ fn the_recorded_receipts_alone_are_uncredited_at_the_tool_entry_by_their_run_s_f
     let first = named(lines.next().expect("the schedule's first position"));
     let [block, slot, repeat] =
         ["block", "slot", "repeat"].map(|field| json::text(node(&first, field)));
-    let transcript = super::fs::canonicalize(&arrange.scratch.0)
-        .expect("the scratch path resolves")
-        .join("net-host_pair_tests-the_owner_serves_the_volume.stdout");
-    let transcript = super::Text::from(transcript.to_str().expect("the scratch path is UTF-8"));
+    let scratch = super::fs::canonicalize(&arrange.scratch.0).expect("the scratch path resolves");
+    let lacking = |role: &str, case: &str| {
+        let transcript = scratch.join(format!("{}.stdout", case.replace("::", "-")));
+        let transcript = super::Text::from(transcript.to_str().expect("the path is UTF-8"));
+        format!(
+            "role {role} uncredited by its run's files: {case} has no standard output \
+             transcript at {}: No such file or directory (os error 2)",
+            transcript.repr()
+        )
+    };
     let reason = format!(
         "Refusal: run {id}-request-weighted-idle-x0-b{block}-s{slot}-r{repeat} is uncredited: \
-         role owner uncredited by its run's files: \
-         net::host_pair_tests::the_owner_serves_the_volume has no standard output transcript \
-         at {}: No such file or directory (os error 2)",
-        transcript.repr()
+         {}; {}",
+        lacking("owner", "net::host_pair_tests::the_owner_serves_the_volume"),
+        lacking(
+            "client",
+            "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate"
+        )
     )
     .replace(arrange.dir(), "{dir}");
     let entry = cell(Road::Entry);

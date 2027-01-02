@@ -12,9 +12,9 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, READS, Reads, SCHEDULE_HELP, Unbuffered, command, judge_using,
-    lane, obligation_ids_using, parse_command, parse_command_unique, read_document_using,
-    read_file, render, usage, verdict_exit, write_receipt,
+    CHECK_HELP, HELP, JUDGE_HELP, Reads, SCHEDULE_HELP, Unbuffered, command, files_judged,
+    judge_using, lane, obligation_ids_using, parse_command, parse_command_unique,
+    read_document_using, read_file, reads, render, usage, verdict_exit, write_receipt,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::{asked, limited};
@@ -1862,8 +1862,9 @@ fn whole_run(
 }
 
 /// The recorded run's manifest, its digest and its revision, and the answer for the run `id` of
-/// `receipts` under them: the importer's as the command `judge` asks it, with [`READS`], or,
-/// where `library` holds, that of [`admit`], the library's entry, which reads no file of a run.
+/// `receipts` under them: the importer's as the command `judge` asks it, with the command's
+/// [`reads`] over that manifest written as a file, or, where `library` holds, that of [`admit`],
+/// the library's entry, which reads no file of a run.
 fn imported_by(
     library: bool,
     id: &str,
@@ -1881,6 +1882,12 @@ fn imported_by(
     if library {
         return admit(&lane, &document, &digest, run, &id, revision, 7);
     }
+    let written = scratch("hit-gate-manifest");
+    let path = written.0.join("manifest.json");
+    file(&path, manifest.as_bytes());
+    let held = |profile: &Text, revision: &Text, receipts: &[Value]| {
+        files_judged(&path, profile, revision, receipts)
+    };
     crate::hit_gate::admission::admit_using(
         &lane,
         &document,
@@ -1888,7 +1895,7 @@ fn imported_by(
         run,
         &id,
         (revision, 7),
-        READS,
+        reads(&held),
     )
 }
 
@@ -1898,6 +1905,8 @@ fn imported(id: &str, receipts: [Value; 2]) -> Result<crate::hit_gate::Admitted,
 }
 
 const OWNER_CASE: &str = "net::host_pair_tests::the_owner_serves_the_volume";
+const CLIENT_CASE: &str =
+    "net::host_pair_tests::hit_gate::the_client_drives_the_open_loop_hit_gate";
 
 /// Two whole runs of the recorded profile under one episode, the second a second later: the
 /// roles' hosts, volumes, addresses and peers are the same in both, and the client's
@@ -1905,8 +1914,9 @@ const OWNER_CASE: &str = "net::host_pair_tests::the_owner_serves_the_volume";
 /// receipts tells the runs apart but the clock readings of their events. Each run's own pair is
 /// admitted with its samples. The client's receipt and samples of one run beside the owner's
 /// receipt of the other are refused, the first's client beside the second's owner and the
-/// second's client beside the first's owner alike, by the client's log, which does not hold
-/// the exit event the owner's receipt records. An importer that takes each receipt by its own
+/// second's client beside the first's owner alike, by the lane's judge, whose two reasons are
+/// the refusal: the log beside each receipt does not hold the exit event the other receipt
+/// records. An importer that takes each receipt by its own
 /// members admits both mixed pairs, and so does the library's [`admit`], through which the
 /// measurement frame and the acceptance judge reach the gate: it reads no file of a run, and
 /// the case holds that limit as it stands.
@@ -1926,20 +1936,29 @@ fn a_client_s_receipt_and_samples_of_one_run_beside_an_owner_s_of_another_are_re
         );
         assert_eq!(run.samples().len(), 5);
     }
-    for (owner, client, run) in [(&second, &first, "first"), (&first, &second, "second")] {
+    for (owner, client, owner_run, client_run) in [
+        (&second, &first, "second", "first"),
+        (&first, &second, "first", "second"),
+    ] {
         let refusal = imported("gate-1", [owner[0].clone(), client[1].clone()])
             .expect_err("two roles of two runs credit no run");
         assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
-        let log = dir.join(format!("{run}/client/../observer/gate-1.jsonl"));
+        let log = |run: &str, role: &str| {
+            let log = dir.join(format!("{run}/{role}/../observer/gate-1.jsonl"));
+            Text::from(log.to_str().expect("the scratch path is UTF-8")).repr()
+        };
         assert_eq!(
             refusal.sentence().to_string(),
             format!(
                 "run gate-1 is uncredited: role client uncredited by its run's files: the \
                  observer's log {} does not hold the exit event the receipt of role owner \
-                 records for {OWNER_CASE}",
-                Text::from(log.to_str().expect("the scratch path is UTF-8")).repr()
+                 records for {OWNER_CASE}; role owner uncredited by its run's files: the \
+                 observer's log {} does not hold the exit event the receipt of role client \
+                 records for {CLIENT_CASE}",
+                log(client_run, "client"),
+                log(owner_run, "owner")
             ),
-            "the client of the {run} run"
+            "the client of the {client_run} run"
         );
         imported_by(true, "gate-1", [owner[0].clone(), client[1].clone()])
             .expect("the library's entry takes the lane's word for the decoded receipts");
@@ -3321,6 +3340,10 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         Text::from("the campaign"),
         Text::from(python::hexdigest(campaign.as_bytes())),
     );
+    let manifest = top().join(MANIFEST);
+    let held = |profile: &Text, revision: &Text, receipts: &[Value]| {
+        files_judged(&manifest, profile, revision, receipts)
+    };
     let built = limited(UNFIT_LIMIT, || {
         let campaign = parse_command_unique(campaign.as_bytes(), &what)?;
         judge_using(
@@ -3328,7 +3351,7 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
             &digest,
             &ids,
             &campaign,
-            (&lane, READS),
+            (&lane, reads(&held)),
             Some(&read),
             &judge,
         )

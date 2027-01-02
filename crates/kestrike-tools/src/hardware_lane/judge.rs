@@ -8,7 +8,7 @@
 //! run.
 
 use std::borrow::Cow;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -507,7 +507,18 @@ fn judged<E: fmt::Display, R: fmt::Display>(
         Some(&revision),
     )?;
     if reasons.is_empty() {
-        reasons = judge_run_files(declared, &places, &receipts);
+        let roles = keyed(shape::object(declared).ok(), "roles");
+        let roles = shape::object(roles).ok();
+        let mut judgment = run_files::Judgment::default();
+        for (place, receipt) in places.iter().zip(&receipts) {
+            reasons.extend(run_files::defect(
+                place,
+                section(receipt),
+                roles,
+                &mut judgment,
+            ));
+        }
+        reasons.extend(judgment.apart());
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);
@@ -516,44 +527,6 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     let row = receipts.first().and_then(section).and_then(recorded_row);
     let row = row.cloned().unwrap_or_else(|| Text::from("None"));
     Ok((0, text!(profile, ": credited on platform row ", row)))
-}
-
-/// `judge_run_files` returns the reasons that the files of a run leave its receipts uncredited,
-/// and none where they credit them. `receipts` are the decoded receipts of one judgment, which
-/// [`judge_profile`] left with no reason under the declared profile `profile`, and `places`
-/// holds, for each of them in their order, the place [`receipt_place`] gave for its path ahead
-/// of the read of its bytes. The reasons are the ones [`judge`] states for the files beside a
-/// receipt: the first defect of each receipt's own files, read from the directory of its
-/// place, in the order of the receipts, and behind them the reasons that hold two or more
-/// receipts whose files left no defect to one run, in the order of the roles' names. A caller
-/// that imports a run's credit calls it once for the run, with every receipt of the run, and
-/// trusts each receipt's directory and the directory `observer` beside it as [`judge`]'s caller
-/// does.
-pub fn judge_run_files(profile: &Value, places: &[PathBuf], receipts: &[Value]) -> Vec<Text> {
-    let roles = keyed(shape::object(profile).ok(), "roles");
-    let roles = shape::object(roles).ok();
-    let mut judgment = run_files::Judgment::default();
-    let mut reasons = Vec::new();
-    for (place, receipt) in places.iter().zip(receipts) {
-        reasons.extend(run_files::defect(
-            place,
-            section(receipt),
-            roles,
-            &mut judgment,
-        ));
-    }
-    reasons.extend(judgment.apart());
-    reasons
-}
-
-/// `receipt_place` resolves `path`, a receipt's path as its reader was given it, once: it
-/// returns the pure POSIX spelling of `path`, made canonical, so that it names the receipt's
-/// file behind every link, or that spelling as it stands where it does not resolve. A reader
-/// takes the place ahead of the read of the receipt's bytes, and [`judge_run_files`] reads the
-/// run's files from the directory of that file.
-pub fn receipt_place(path: &OsStr) -> PathBuf {
-    let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
-    fs::canonicalize(&spelled).unwrap_or(spelled)
 }
 
 /// `read_receipt` resolves `path` once, opens the file at that place through the opener of the
@@ -575,7 +548,8 @@ pub fn receipt_place(path: &OsStr) -> PathBuf {
 fn read_receipt(path: &OsString, most: usize) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
     let unread = |cause: String| text!("the receipt ", named, " cannot be read: ", cause);
-    let place = receipt_place(path);
+    let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
+    let place = fs::canonicalize(&spelled).unwrap_or(spelled);
     let file = run_files::regular(&place).map_err(unread)?;
     let bytes = read_open(file, most, close).map_err(|error| unread(error.to_string()))?;
     if bytes.len() > most {

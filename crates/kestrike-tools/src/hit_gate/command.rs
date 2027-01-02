@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
-use super::admission::Reads;
+use super::admission::{Held, Reads};
 use super::binding::object;
 use super::cell::{member, section};
 use super::documents::{obligation_ids_using, read_document_using};
@@ -23,7 +23,7 @@ use super::{
 use crate::args::{
     Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any, integer, integer_check,
 };
-use crate::hardware_lane::{judge_profile, judge_run_files};
+use crate::hardware_lane::{self, judge_profile};
 use crate::json::{self, Integer, Object, Value};
 use crate::judges;
 use crate::python;
@@ -212,7 +212,7 @@ fn commanded(top: &Path, word: &str, values: &Values) -> Result<(String, u8), Re
     match word {
         "check" => Ok((checked(&document, &ids)?, 0)),
         "schedule" => Ok((scheduled(values, &document, &Text::from(digest), &ids)?, 0)),
-        "judge" => judged(values, &document, &Text::from(digest), &ids),
+        "judge" => judged(values, &manifest, &document, &Text::from(digest), &ids),
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
     }
 }
@@ -381,13 +381,14 @@ fn count(key: &str, value: &Value) -> Result<u32, Refusal> {
     })
 }
 
-/// `judged` reads and parses the campaign, judges it with [`lane`], [`READS`] and the hit gate's
-/// build-time digest,
+/// `judged` reads and parses the campaign, judges it with [`lane`], the command's decoder,
+/// [`files_judged`] over the manifest at `manifest` and the hit gate's build-time digest,
 /// and returns `(text, exit)`, where [`verdict_exit`] supplies `exit`. `text` is empty after the
 /// receipt's write to the path `--output` names, and is the receipt's text where `--output` is absent,
 /// empty or exactly `--`.
 fn judged(
     values: &Values,
+    manifest: &Path,
     document: &Value,
     digest: &Text,
     ids: &ObligationIds,
@@ -402,12 +403,15 @@ fn judged(
             "the build holds no digest of the judge hit_gate",
         ))
     })?;
+    let held = |profile: &Text, revision: &Text, receipts: &[Value]| {
+        files_judged(manifest, profile, revision, receipts)
+    };
     let receipt = judge_using(
         document,
         digest,
         ids,
         &campaign,
-        (&lane, READS),
+        (&lane, reads(&held)),
         Some(&campaign_sha256),
         &Text::from(judge_sha256),
     )?;
@@ -426,13 +430,84 @@ fn judged(
     }
 }
 
-/// The command's reads of a run: its own decoder of a receipt and of a sample line, and the
-/// hardware lane's rule of a run's files, so that `judge` credits the receipts its lane credits
-/// only beside the files of their run, as the lane's own command `judge` does.
-const READS: Reads = Reads {
-    decode: parse_command,
-    held: Some(judge_run_files),
-};
+/// The command's reads of a run: its own decoder of a receipt and of a sample line, and `held`,
+/// by which `judge` credits the receipts its lane credits only beside the files of their run.
+fn reads<'r>(held: &'r Held<'r>) -> Reads<'r> {
+    Reads {
+        decode: parse_command,
+        held: Some(held),
+    }
+}
+
+/// `files_judged` holds the receipts of one run to the files of that run, by the hardware lane's
+/// own command `judge`, the public road to the rule that reads the files beside a receipt. It
+/// gives that command the manifest at `manifest`, the profile `profile`, the revision `revision`
+/// and the receipts' paths `receipts` as the run names them, with no registry check, which the
+/// gate's commands do not run, and returns the reasons of the judge's line, as that line joins
+/// them, or none where the judge credits the profile. The judge reads the manifest and each
+/// receipt again by its path, so the importer's caller trusts those paths between the two
+/// reads, as it trusts each receipt's directory and the directory `observer` beside it. A
+/// manifest or a receipt that the judge rejects where the gate read it is a reason as well,
+/// behind the words `the hardware lane's judge rejects the run`.
+///
+/// # Errors
+///
+/// A fault where a name or a path holds a lone surrogate, which no argument encodes, where
+/// the judge's line cannot be read, or where the judge refuses its arguments.
+fn files_judged(
+    manifest: &Path,
+    profile: &Text,
+    revision: &Text,
+    receipts: &[Value],
+) -> Result<Option<Text>, Refusal> {
+    let unencoded = || {
+        Refusal::fault(Text::from(
+            "a name or a receipt's path of the run holds a lone surrogate, which no argument \
+             of the hardware lane's judge encodes",
+        ))
+    };
+    let attached = |option: &str, value: &OsStr| {
+        let mut argument = OsString::from(option);
+        argument.push(value);
+        argument
+    };
+    let mut arguments = vec![attached("--manifest=", manifest.as_os_str())];
+    for (option, value) in [("--profile=", profile), ("--revision=", revision)] {
+        arguments.push(attached(option, &value.to_os().ok_or_else(unencoded)?));
+    }
+    arguments.push(OsString::from("--"));
+    for receipt in receipts {
+        let path = match receipt {
+            Value::String(path) => path.to_os(),
+            _ => None,
+        };
+        arguments.push(path.ok_or_else(unencoded)?);
+    }
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let unasked = || Err::<String, _>("the gate names the revision of each run");
+    let code = hardware_lane::judge(
+        Path::new(""),
+        &arguments,
+        |_: &Value| Ok::<(), std::convert::Infallible>(()),
+        unasked,
+        &mut out,
+        &mut err,
+    );
+    let line = String::from_utf8_lossy(&out);
+    let line = line.strip_suffix('\n').unwrap_or(&line);
+    match (code, line.split_once(": not credited: ")) {
+        (Ok(0), _) => Ok(None),
+        (Ok(1), Some((_, reasons))) => Ok(Some(Text::from(reasons))),
+        (Ok(2), _) if line.starts_with("rejected input: ") => Ok(Some(text!(
+            "the hardware lane's judge rejects the run: ",
+            &line["rejected input: ".len()..]
+        ))),
+        _ => Err(Refusal::fault(text!(
+            "the hardware lane's judge gave no judgment of the run: ",
+            String::from_utf8_lossy(&err).trim_end()
+        ))),
+    }
+}
 
 /// `lane` judges a profile's receipts with [`judge_profile`] under the revision the gate names.
 fn lane(

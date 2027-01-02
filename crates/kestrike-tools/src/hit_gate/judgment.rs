@@ -322,7 +322,7 @@ pub(super) fn judge_using(
     digest: &Text,
     ids: &ObligationIds,
     campaign: &Value,
-    (lane, reads): (&Lane<'_>, Reads),
+    (lane, reads): (&Lane<'_>, Reads<'_>),
     campaign_sha256: Option<&Text>,
     judge_sha256: &Text,
 ) -> Result<Value, Refusal> {
@@ -768,7 +768,7 @@ fn judge_runs(
     cell: &Cell,
     runs: &[Placed<'_>],
     pair: &Revisions<'_>,
-    reads: Reads,
+    reads: Reads<'_>,
 ) -> Result<Value, Refusal> {
     let (q_value, q) = qualification(document)?;
     let protocol = section(q, "protocol", "qualification")?;
@@ -928,7 +928,7 @@ struct Judging<'j> {
     q_value: &'j Value,
     q: &'j Object,
     pair: &'j Revisions<'j>,
-    reads: Reads,
+    reads: Reads<'j>,
 }
 
 fn admitted(

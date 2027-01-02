@@ -27,8 +27,7 @@
 //!
 //! The module's I/O acts on the paths and streams its caller supplies. [`read_manifest`],
 //! [`judge_launch`] and [`judge()`] read the manifest. [`judge()`] also reads receipts and writes to the
-//! streams its caller passes. [`judge_run_files`] reads the files of a run beside the receipts its
-//! caller read, each from the place [`receipt_place`] gave, as [`judge()`] reads them. [`registry_rows`] reads the inventory, the registry and the catalog of
+//! streams its caller passes. [`registry_rows`] reads the inventory, the registry and the catalog of
 //! the checkout its caller names.
 //!
 //! [`registry_rows`] is the registry check that a caller hands [`judge_launch`] and the lane's
@@ -61,7 +60,7 @@ pub use constants::{
 };
 pub use defects::{passing_summary, recorded_defects};
 pub use error::Error;
-pub use judge::{LaunchError, judge, judge_launch, judge_run_files, receipt_place};
+pub use judge::{LaunchError, judge, judge_launch};
 pub use manifest::{check_manifest, read_manifest};
 #[cfg(target_os = "linux")]
 pub(crate) use manifest::{predecessors, read_checked};
