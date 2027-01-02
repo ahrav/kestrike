@@ -356,7 +356,7 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
 /// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
-/// numbers a tick by the census reads its log holds.
+/// numbers a tick by the census reads its log holds. A read of a `build#` key is logged and finds no item.
 struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
@@ -370,6 +370,11 @@ struct FakeTable {
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        // A run reads its build's entry once, ahead of the store client: the plants below are for that client's
+        // reads, and this table holds no entry.
+        if key.starts_with("build#") {
+            return Ok(None);
+        }
         if let Some((_, fault)) = (self.faults.iter()).find(|(prefix, _)| key.starts_with(prefix)) {
             let census = (self.log.borrow().iter())
                 .filter(|call| *call == "GetItem standbys#1")
@@ -633,6 +638,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "listed_disks::child",
         "undecoded_lookups::child",
         "running_file::child",
+        "builds::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1421,7 +1427,9 @@ mod init {
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
         kestrike-reconciler report --config <file> <report file>\n       \
-        kestrike-reconciler running-file [--kept <file>]...\n";
+        kestrike-reconciler running-file [--kept <file>]...\n       \
+        kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
+        dynamodb:PutItem and dynamodb:GetItem on the store table)\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1809,7 +1817,9 @@ mod format_set {
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
              kestrike-reconciler report --config <file> <report file>\n       \
-             kestrike-reconciler running-file [--kept <file>]...\n"
+             kestrike-reconciler running-file [--kept <file>]...\n       \
+             kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
+             dynamodb:PutItem and dynamodb:GetItem on the store table)\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2276,7 +2286,9 @@ mod check {
                      kestrike-reconciler format-set\n       \
                      kestrike-reconciler sealed --config <file> [--field <name>]\n       \
                      kestrike-reconciler report --config <file> <report file>\n       \
-                     kestrike-reconciler running-file [--kept <file>]...\n";
+                     kestrike-reconciler running-file [--kept <file>]...\n       \
+                     kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
+                     dynamodb:PutItem and dynamodb:GetItem on the store table)\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -3971,7 +3983,14 @@ mod runs {
         }
         // One page read from the head of the full pipe frees one buffer. The filler leaves exactly `room` bytes
         // free in that buffer, the two lines a run prints ahead of its first tick.
-        let room = times.len() + opened(&scratch).len() + 1;
+        // NOT KEPT on the input that runs::a_tick_publishes_its_status_ahead_of_failure_lines_that_wait_on_standard_error plays.
+        // A run prints three lines there: the line of its build's entry stands behind those two.
+        let entry = format!(
+            "kestrike-reconciler: build entry build#1#reconciler#{}: absent, so the store's list of builds does \
+             not name this build; builds-enter puts it\n",
+            sha256sum(&std::env::current_exe().unwrap())
+        );
+        let room = times.len() + opened(&scratch).len() + 1 + entry.len();
         // SAFETY: `_SC_PAGESIZE` is a valid `sysconf` selector.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         assert!(room < page, "{room} bytes");
@@ -4040,9 +4059,12 @@ mod runs {
                 "{calls:?}"
             );
             let listed = ["standbys", "shard", "volume", "replacement"];
+            // The run's one read of its build's entry is the read of no record: the run compares its bytes and
+            // decodes none.
             for key in calls
                 .iter()
                 .filter_map(|call| call.strip_prefix("GetItem "))
+                .filter(|key| !key.starts_with("build#"))
             {
                 let kind = key.split('#').next().unwrap();
                 assert!(
@@ -5410,7 +5432,11 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
-        assert_eq!(calls, ["DescribeTable"]);
+        let entry = format!(
+            "GetItem build#1#reconciler#{}",
+            sha256sum(&std::env::current_exe().unwrap())
+        );
+        assert_eq!(calls, ["DescribeTable".to_owned(), entry]);
         let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
         assert!(!stdout.contains("tick="), "{stdout}");
         assert!(
@@ -6001,6 +6027,10 @@ mod long_ticks {
 
     impl Exchange for Slow {
         fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+            // The run's one read of its build entry stands ahead of the ticks and counts as none of their reads.
+            if key.starts_with("build#") {
+                return Ok(None);
+            }
             self.reads.set(self.reads.get() + 1);
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
@@ -7280,3 +7310,7 @@ mod undecoded_lookups;
 
 #[path = "service/running_file.rs"]
 mod running_file;
+
+/// The word `builds-enter` and the line a run says of its entry.
+#[path = "service/builds.rs"]
+mod builds;

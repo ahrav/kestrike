@@ -33,6 +33,12 @@
 //!
 //! UNDECODED-LOOKUP: the run reports decoding failures for looked-up records on standard error after the tick's
 //! status line and any refused-report lines. Each undecoded-lookup line names at most [`NAMED_MAX`] records.
+//!
+//! ENTRY-LINE: [`serve`] reads this build's entry in the store table once, through the exchange `table` gave and
+//! ahead of the store client ([`builds::seen`]), and the run says one line of it on standard error behind the line
+//! of the opened table: the entry stands, is absent, holds other bytes or was not read. The run goes on in each
+//! case and writes nothing to the table; `builds-enter` puts the entry. A call of that read that ended before a
+//! complete reply is named in that line alone and in no tick's.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -62,7 +68,7 @@ use crate::directory::SUCCESSION;
 use crate::sources::{Failures, Marks, NoReports, Noted, Refused, STORE, Sources, Timed};
 use crate::state::{LockedState, StateError, Watermarks};
 use crate::status::DirectoryRead;
-use crate::{base, check, cli, directory, signal, status};
+use crate::{base, builds, check, cli, directory, signal, status};
 
 /// How a run ended.
 #[derive(Debug)]
@@ -238,7 +244,7 @@ fn late_us(tick_us: u64) -> u64 {
     READ_US.saturating_mul(2).saturating_add(tick_us)
 }
 
-fn table_id(instance: Namespace) -> String {
+pub(crate) fn table_id(instance: Namespace) -> String {
     let id = u128::from_be_bytes(instance.bytes());
     format!(
         "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
@@ -306,13 +312,16 @@ where
     if let Err(error) = log.looked() {
         return Exit::State(error);
     }
-    let (exchange, faults) = match table() {
+    let (mut exchange, mut faults) = match table() {
         Ok(opened) => opened,
         Err(error) => {
             let (table, host) = (&service.table, service.dynamodb.host());
             return Exit::Open(format!("store table {table:?} at {host}: {error}"));
         }
     };
+    let entry = builds::seen(&mut exchange, service.bounds.config().zone);
+    // A call fault of the entry's read stands in its line alone: no tick's line names it as the tick's own.
+    let _ = faults();
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);
     let mut sources = Sources {
@@ -328,6 +337,7 @@ where
         &directory,
         log,
         (exchange, faults),
+        &entry,
         &mut sources,
         wall,
     )
@@ -341,12 +351,13 @@ where
 /// zone loop unless two of the tick's clock readings stand that far apart. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
-/// reports one line for each source in it (READ-FAULT).
+/// reports one line for each source in it (READ-FAULT). `entry` is the line of this build's entry (ENTRY-LINE).
 fn run<X, F, I, V, C>(
     service: &Service,
     state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
+    entry: &str,
     sources: &mut Sources<NoReports, I, V, C>,
     mut wall: impl FnMut() -> u64,
 ) -> Exit
@@ -403,6 +414,7 @@ where
         table_id(instance),
         service.state.display()
     ));
+    cli::report(format_args!("{entry}"));
     if let Some(unkept) = unkept {
         cli::report(format_args!("{unkept}"));
     }

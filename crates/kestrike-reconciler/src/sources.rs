@@ -253,7 +253,7 @@ impl<X, C> Noted<X, C> {
 
 /// `fault` in one word: the store's error code behind its `#` namespace, `Transport` or `Unsent`. A character of
 /// a code outside visible ASCII prints escaped, so the word stays on one line.
-fn word(fault: &Fault) -> String {
+pub(crate) fn word(fault: &Fault) -> String {
     match fault {
         Fault::Error(code) => {
             let bare = code

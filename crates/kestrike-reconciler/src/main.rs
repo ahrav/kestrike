@@ -23,6 +23,12 @@
 //! of the command line and the function that asks the service manager, and ends with what it returns. It loads
 //! no configuration, opens neither the state directory nor the store table, takes no lock, writes no file and
 //! sends no request, and `/usr/bin/systemctl` is the one program it starts.
+//!
+//! `builds-enter` is a function of the library (`builds`): it loads its configuration with
+//! `config::load_unguarded`, and the dispatch hands it the store table it opened, or the error of that open, and
+//! ends with what it returns. It opens no state directory and calls no EC2 action, and sends `DescribeTable`,
+//! one `PutItem` and one `GetItem`. Cases run the function over a table of their own; no case runs
+//! `fn builds_enter` here, whose table calls the provider.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -42,7 +48,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{base, directory, running_file, status, viewers};
+use kestrike_reconciler::{base, builds, directory, running_file, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -141,6 +147,7 @@ fn main() -> ExitCode {
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::BuildsEnter { config } => (config, config::load_unguarded, builds_enter),
         Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
@@ -321,4 +328,13 @@ fn verdict(service: &Service) -> u8 {
     let (_, mut volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     process::verdict(service.bounds(), &mut volumes)
+}
+
+/// The store table of `service`, opened for a word of `builds`, which reports no call faults to a tick.
+fn opened(service: &Service) -> Result<aws::StoreTable, String> {
+    aws::table(service).map(|(table, _)| table)
+}
+
+fn builds_enter(service: &Service) -> u8 {
+    builds::enter_word(service, opened(service))
 }

@@ -784,6 +784,7 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::BuildsEnter { config } => (config, config::load_unguarded, builds_enter),
         Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
