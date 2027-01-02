@@ -283,8 +283,8 @@ pub struct FillServiceReport {
     pub examined: usize,
     /// Departed records returned to Free.
     pub released: usize,
-    /// Occupied records left in place: live owners and the record custody
-    /// names.
+    /// Occupied records left in place: live owners, the record custody
+    /// names, and departed records a follower is still joined to.
     pub retained: usize,
     /// The allowance ended before a record's bundle; the cursor rests on it.
     pub budget_exhausted: bool,

@@ -160,7 +160,8 @@ pub enum SuffixRefusal {
     /// The record's last block would reach or exceed `capacity`. Raising the settled floor can free capacity up to the
     /// tenure's bound.
     Capacity,
-    /// The record's last block would reach the reserved end; an extension clears it.
+    /// The record's last block would reach the reserved end; an extension that moves the reserved end past that block
+    /// clears it.
     Reserved,
     /// The record's last block would lie `uncertified` or more blocks past the certified end; writing the waiting
     /// blocks and then certifying the durable prefix clears it.
