@@ -135,19 +135,26 @@ fn a_witness_declared_twice_is_refused_as_a_duplicate_case() {
 }
 
 /// Rejects a table that keeps the count of a witness the model no longer declares. Each model declares
-/// the witness's predicate under another name, so the text stays a module.
+/// the witness's predicate under another name, so the text stays a module. The declaration is one line
+/// of the model: the text without the lines that start with it is one line shorter and is refused by the
+/// same sentence, which a model that spells the declaration only inside another line is not held to by
+/// the replacement alone.
 #[test]
 fn a_least_trace_whose_witness_the_model_lacks_is_refused_by_name() {
     let model = model();
     for (witness, _) in least_traces() {
         let declaration = format!("  val {witness} = ");
+        let sentence =
+            format!("session.qnt: the least trace of {witness} names no witness of the model");
         let without = model.replacen(&declaration, &format!("  val un{witness} = "), 1);
         assert_ne!(without, model, "{witness}");
         let refused = cases(Some(&without)).unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            format!("session.qnt: the least trace of {witness} names no witness of the model")
-        );
+        assert_eq!(refused.to_string(), sentence);
+        let kept = |line: &&str| !line.starts_with(&declaration);
+        let dropped: Vec<&str> = model.lines().filter(kept).collect();
+        assert_eq!(dropped.len() + 1, model.lines().count(), "{witness}");
+        let refused = cases(Some(&dropped.join("\n"))).unwrap_err();
+        assert_eq!(refused.to_string(), sentence);
     }
 }
 
