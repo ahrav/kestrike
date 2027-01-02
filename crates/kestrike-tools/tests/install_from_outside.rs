@@ -42,7 +42,7 @@ use std::time::Duration;
 use crate::paths::tests::{Scratch, private_dir};
 use crate::restart::{bounded, shell_word};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree as Held};
-use crate::rust_lane::{LIMIT, led_by};
+use crate::rust_lane::{LIMIT, Lane, led_by, own_path};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable;
 
@@ -120,11 +120,15 @@ fn beneath(path: &Path) -> (Held, PathBuf) {
     (held, beneath.to_path_buf())
 }
 
-/// Makes the directory `path` and the directories above it, each with mode 0700 and with no link
-/// followed beneath the cases' scratch root.
+/// Makes the directory `path`, which has to be fresh. The directories above it are entered or
+/// made, with no link followed beneath the cases' scratch root. Its own name is made with mode
+/// 0700, and a name that stands there fails the case: the directory is made and not entered.
 fn directory(path: &Path) {
-    let (held, beneath) = beneath(&path.join("entry"));
-    if let Err(error) = held.parent(&beneath, true) {
+    let (held, beneath) = beneath(path);
+    let made = held
+        .parent(&beneath, true)
+        .and_then(|(parent, name)| parent.make_directory(name.as_os_str()));
+    if let Err(error) = made {
         panic!("making the directory {}: {error}", path.display());
     }
 }
@@ -170,23 +174,11 @@ fn same(found: &[u8], asked: &[u8], what: &str) {
     );
 }
 
-/// A start of the program `name` for a case. Its `TMPDIR` is the directory `tmp` of the case's
-/// scratch, so what a script makes with `mktemp` stands under the case and goes with it, whatever
-/// the test process's own `TMPDIR` names. The Bash controls that the test process's environment
-/// may hold are taken out, so a `bash` of the case sources no file and takes no option from it.
+/// A start of the program `name` for a case, one of `cp`, `cc`, `ar` and `uname`. Its `TMPDIR` is
+/// the directory `tmp` of the case's scratch, whatever the test process's own `TMPDIR` names.
 fn program(name: &str, scratch: &Scratch) -> Command {
     let mut command = Command::new(name);
     command.env("TMPDIR", scratch.0.join("tmp"));
-    for control in [
-        "BASH_ENV",
-        "CDPATH",
-        "SHELLOPTS",
-        "BASHOPTS",
-        "BASH_XTRACEFD",
-        "POSIXLY_CORRECT",
-    ] {
-        command.env_remove(control);
-    }
     command
 }
 
@@ -214,8 +206,14 @@ fn include_word(root: &Path) -> &str {
 
 /// The digest that the checkout's `native/header-digest.sh` prints for the headers under `root`: of
 /// their raw bytes, or with `prefixes`, the install's and the record's, ahead of the include root.
+/// The command is a lane's, which ends each process of the start where it drops, at the call's
+/// end; its `PATH` is the test process's own.
 fn digest(scratch: &Scratch, root: &Path, prefixes: Option<(&Path, &Path)>) -> String {
-    let mut command = program("bash", scratch);
+    let lane = Lane::new();
+    let mut command = lane.command("bash");
+    command
+        .env("TMPDIR", scratch.0.join("tmp"))
+        .env("PATH", own_path());
     command.arg(spdk_sys().join("native/header-digest.sh"));
     if let Some((install, record)) = prefixes {
         command.arg("--prefixes").arg(install).arg(record);
@@ -256,6 +254,7 @@ fn build_config(prefix: &Path, lcores: u32) -> String {
 /// Writes a stand-in install's headers under `root`: each of [`HEADERS`] empty, an `rte_config.h`
 /// that pulls in `rte_build_config.h`, and each header of `texts` with its bytes.
 fn headers(root: &Path, texts: &[(&str, &str)]) {
+    directory(root);
     for name in HEADERS {
         write(&root.join(name), "");
     }
@@ -528,10 +527,12 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
 /// opens a fence opens it with the word `text`, and the block closes at the next line that is the
 /// bare fence. It gives a `./configure` row and a `make` row.
 ///
-/// A command is read as a shell reads it, but for the comment's layout: a line that ends in a
-/// backslash goes on in the next line, whose marker and indentation belong to the comment and not
-/// to the command. White space parts two arguments outside double quotes, and between two quotes
-/// every byte is the argument's, so a make variable's value keeps its own spaces.
+/// A command is read as a shell reads it, but for the comment's layout, which is held: a line
+/// that ends in a backslash goes on in the next line, and of that line the marker, its one
+/// separating blank and an indentation of two blanks belong to the comment and not to the command.
+/// A line that goes on a row with another indentation fails the case, and so does a last line
+/// that ends in a backslash. White space parts two arguments outside double quotes, and between
+/// two quotes every byte is the argument's, so a make variable's value keeps its own spaces.
 fn build_inputs() -> String {
     let root = fs::read_to_string(spdk_sys().join("src/lib.rs")).expect("the crate's root reads");
     let lines: Vec<&str> = root.lines().collect();
@@ -560,10 +561,20 @@ fn build_inputs() -> String {
     let mut commands: Vec<String> = Vec::new();
     let mut goes_on = false;
     for line in block {
+        // The doc comment's marker and its one separating blank go. A line that goes on a row
+        // stands indented by two blanks, which are the block's own and go as well; every other
+        // byte of a row stays, a blank inside a quoted value among them.
         let text = line
             .strip_prefix("//!")
-            .expect("a line of the block opens with the comment's marker")
-            .trim_start();
+            .expect("a line of the block opens with the comment's marker");
+        let text = text.strip_prefix(' ').unwrap_or(text);
+        let text = match text.strip_prefix("  ") {
+            Some(rest) if goes_on && !rest.starts_with(char::is_whitespace) => rest,
+            _ if goes_on => {
+                panic!("a line that goes on a row is not indented by two blanks: {line}")
+            }
+            _ => text,
+        };
         let (text, next) = match text.strip_suffix('\\') {
             Some(head) => (head, true),
             None => (text, false),
@@ -574,6 +585,11 @@ fn build_inputs() -> String {
         }
         goes_on = next;
     }
+    assert!(
+        !goes_on,
+        "the last row of the command block goes on behind the block: {}",
+        block.join("\n")
+    );
     let mut inputs = String::new();
     for command in &commands {
         match words(command).split_first() {
@@ -747,9 +763,14 @@ impl<'a> Tree<'a> {
     /// signal: where the runner stops `timeout`, and where the test process is ended hard and the
     /// runner's own signal ends `timeout`, the shell gets `SIGTERM` and its trap ends the job's
     /// group as at the limit.
+    ///
+    /// The command is a lane's, so its processes carry the lane's marker. The lane drops at the
+    /// call's end, on a return and on an unwind, and ends each process that still carries the
+    /// marker, ahead of the case's next step.
     #[track_caller]
     fn install_sh(&self, args: &[&str]) -> Output {
-        let mut command = program("timeout", self.scratch);
+        let lane = Lane::new();
+        let mut command = lane.command("timeout");
         command
             .args(["--foreground", "-s", "TERM"])
             .arg(INSIDE.as_secs().to_string())
@@ -757,6 +778,7 @@ impl<'a> Tree<'a> {
             .arg("bash")
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
+            .env("TMPDIR", self.scratch.0.join("tmp"))
             .env("PATH", led_by(&self.scratch.0.join("bin")));
         let call = format!("{command:?}");
         let output = bounded(command, LIMIT);
@@ -776,6 +798,7 @@ impl<'a> Tree<'a> {
     fn install(&self, name: &str, lcores: u32) -> PathBuf {
         let prefix = self.scratch.0.join(name);
         let root = prefix.join("include");
+        directory(&prefix);
         install_headers(&root, &prefix, lcores);
         metadata(&prefix, &root);
         let archive = written(&self.scratch.0, "stand_in.a");
@@ -837,17 +860,12 @@ impl<'a> Tree<'a> {
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
-    /// and leaves the record as `stood`, the three lines the case wrote, with the install's `Source`
-    /// line and its `Patches` line behind them, each once in the record. The two lines are the ones
-    /// the install's build record held ahead of the call, and behind the call that file and each
-    /// header of the install hold the bytes they held. Returns the record's text as the call left
-    /// it.
+    /// and leaves as the record the text `asked`, whole, by its bytes. Behind the call the
+    /// install's build record and each of its headers hold the bytes they held ahead of it.
     #[track_caller]
-    fn record_takes(&self, prefix: &Path, stood: &str) -> String {
+    fn record_takes(&self, prefix: &Path, asked: &str) {
         let held = build_record(prefix);
         let laid = laid_headers(prefix);
-        let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
-        let expected = format!("{stood}{}", lineage(lines));
         let ran = self.install_sh(&["record", shown(prefix)]);
         headers_stand(prefix, &laid);
         assert!(
@@ -856,22 +874,14 @@ impl<'a> Tree<'a> {
             prefix.display(),
             said(&ran)
         );
-        let left = self.record();
-        assert!(
-            left.starts_with(expected.as_bytes()),
-            "record leaves the record's three lines and, behind them, the lineage that the install \
-             at {} held ahead of the call\n found: {:?}\n asked to open with: {expected:?}",
-            prefix.display(),
-            String::from_utf8_lossy(&left)
+        same(
+            &self.record(),
+            asked.as_bytes(),
+            &format!(
+                "behind the install at {} the record is the text the case wrote down ahead",
+                prefix.display()
+            ),
         );
-        let left = String::from_utf8(left).expect("the record is UTF-8");
-        for name in ["Source: ", "Patches: "] {
-            assert_eq!(
-                left.lines().filter(|line| line.starts_with(name)).count(),
-                1,
-                "record leaves one line of {name:?} in the record: {left}"
-            );
-        }
         same(
             &build_record(prefix),
             &held,
@@ -880,18 +890,16 @@ impl<'a> Tree<'a> {
                 prefix.display()
             ),
         );
-        left
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script turns it down for its
     /// headers, in its own words. It exits with 1, the status of the script's `die`. The last line
-    /// it says is the script's line for this mismatch, and no other line names a digest: the line
-    /// opens with `install.sh:` and the record as the script names it, gives the stored digest
-    /// `recorded` to the record, "records headers with digest", and the measured digest `install`,
-    /// which is another, to the install, "this install's headers digest", and each digest ends
-    /// where its 64 digits end. The advice that the script gives behind the second digest is not
-    /// compared. The script leaves the record as `stood`, and the install's build record and each
-    /// of its headers as they stood ahead of the call.
+    /// it says is the script's line for this mismatch, whole, and no other line names a digest:
+    /// the line opens with `install.sh:` and the record as the script names it, gives the stored
+    /// digest `recorded` to the record, "records headers with digest", and the measured digest
+    /// `install`, which is another, to the install, "this install's headers digest", and ends with
+    /// the script's advice, which names the install. The script leaves the record as `stood`, and
+    /// the install's build record and each of its headers as they stood ahead of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
@@ -913,17 +921,19 @@ impl<'a> Tree<'a> {
         );
         let own = format!(
             "install.sh: src/generated/installs/{}-unknown-linux-gnu-native records headers with \
-             digest {recorded}, and this install's headers digest {install}; ",
-            self.machine
+             digest {recorded}, and this install's headers digest {install}; run regenerate.sh \
+             against this install, then install.sh record {}",
+            self.machine,
+            shown(prefix)
         );
         let naming: Vec<&str> = refusal
             .lines()
             .filter(|line| line.contains(recorded) || line.contains(install))
             .collect();
         assert!(
-            matches!(naming[..], [line] if line.starts_with(&own) && refusal.lines().last() == Some(line)),
+            naming == [own.as_str()] && refusal.lines().last() == Some(own.as_str()),
             "record's last line is not its own for this mismatch, or another line names a digest\n \
-             asked to open with: {own:?}\n said: {refusal}"
+             asked: {own:?}\n said: {refusal}"
         );
         same(
             &self.record(),
@@ -975,9 +985,12 @@ fn headers_stand(prefix: &Path, laid: &[(&'static str, Vec<u8>)]) {
     }
 }
 
-/// The lineage that a build record of the text `build` gives, which is two lines: its `Source` line
-/// and its `Patches` line, as the record holds them.
-fn lineage(build: &str) -> String {
+/// The text that a taken install leaves as the record, for a record that stood as `stood`, with
+/// no lineage, and an install whose build record is `build`: the record's lines and, behind them,
+/// the lineage, which is the `Source` line and the `Patches` line of the build record and no line
+/// more.
+fn taken(stood: &str, build: &[u8]) -> String {
+    let build = std::str::from_utf8(build).expect("the install's build record is UTF-8");
     let line = |name: &str| {
         let mut held = build
             .split_inclusive('\n')
@@ -987,95 +1000,80 @@ fn lineage(build: &str) -> String {
             _ => panic!("the build record holds not one line of {name:?}: {build}"),
         }
     };
-    format!("{}{}", line("Source: "), line("Patches: "))
+    format!("{stood}{}{}", line("Source: "), line("Patches: "))
 }
 
-/// `record` takes the install its record was taken at, and it takes an install at another prefix
-/// where the headers of the two differ in their prefix alone. Behind each call the record holds its
-/// three lines as they stood and, behind them, the install's lineage. Where the
-/// digest is taken of the raw bytes, `record` refuses the second install and names both digests.
-///
-/// The digest `record` takes is the one with the prefix replaced, and the digest of the raw bytes is
-/// none it takes beside it. Against a record at the first install's include root that holds the
-/// digest of the second install's raw bytes, which is another than the first install's, `record`
-/// turns the second install down: it gives that digest to the record and the one it computed, which
-/// is the first install's, to the install, and leaves the record as it stood. It turns the first
-/// install down against that record in the same words. Both digests are taken ahead of every
-/// `record`.
+/// `record` takes an install at another prefix than its record's, where the headers of the two
+/// differ in their prefix alone. The record is the one of a first install: it names that install's
+/// include root and holds the digest of headers that name that install's prefix. No directory
+/// stands at that prefix; the second install stands at its own. `record` is started once, over the
+/// second install. It ends at 0, and the record is, whole, the text the case wrote down ahead of
+/// the start: its three lines and the second install's lineage.
 #[test]
 fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let scratch = case_scratch();
     let tree = Tree::new(&scratch);
-    let first = tree.install("first", 128);
     let second = tree.install("second", 128);
-    let root = first.join("include");
-    let recorded = digest(&scratch, &root, None);
-    let raw = digest(&scratch, &second.join("include"), None);
+    let first = scratch.0.join("first");
+    let named = scratch.0.join("named");
+    install_headers(&named, &first, 128);
+    let recorded = digest(&scratch, &named, None);
 
-    let stood = tree.write_record(&root, &recorded);
-    tree.record_takes(&first, &stood);
-    let stood = tree.write_record(&root, &raw);
-    tree.record_refuses(&first, &stood, &raw, &recorded);
-
-    let stood = tree.write_record(&root, &recorded);
-    tree.record_takes(&second, &stood);
-    let stood = tree.write_record(&root, &raw);
-    tree.record_refuses(&second, &stood, &raw, &recorded);
+    let stood = tree.write_record(&first.join("include"), &recorded);
+    tree.record_takes(&second, &taken(&stood, &build_record(&second)));
 }
 
-/// `record` refuses an install that differs from its record in one further define: it exits with
-/// 1, leaves the record as it stood and names both digests on its last line, the record's and the
-/// install's with its prefix replaced by the record's. The second is the raw digest of a twin, which
-/// holds each header that the install holds with the record's prefix on the line that names it, and
-/// it is another than the record's.
-///
-/// A record that holds a lineage is turned down the same way. The record as a taken call left it,
-/// its three lines and the lineage, meets its own install with one header changed behind that call:
-/// `record` gives the two digests their roles and leaves the record with its lineage.
+/// `record` refuses an install that differs from its record in one further define. The record is
+/// the one of a first install, as in the case of another prefix. `record` is started once, over an
+/// install at another prefix with the define changed. It exits with 1, its last line is the
+/// script's whole line for the mismatch, and the record holds the bytes it held. The line names
+/// the record's digest and the install's with its prefix replaced by the record's, which is the
+/// raw digest of a twin: headers that name the first prefix and hold the changed define.
 #[test]
 fn record_refuses_an_install_with_one_further_define_changed_and_names_both_digests() {
     let scratch = case_scratch();
     let tree = Tree::new(&scratch);
-    let first = tree.install("first", 128);
     let third = tree.install("third", 256);
-    let recorded = digest(&scratch, &first.join("include"), None);
-    let stood = tree.write_record(&first.join("include"), &recorded);
-    let twin = scratch.0.join("twin");
+    let first = scratch.0.join("first");
+    let (named, twin) = (scratch.0.join("named"), scratch.0.join("twin"));
+    install_headers(&named, &first, 128);
     install_headers(&twin, &first, 256);
+    let recorded = digest(&scratch, &named, None);
     let changed = digest(&scratch, &twin, None);
 
+    let stood = tree.write_record(&first.join("include"), &recorded);
     tree.record_refuses(&third, &stood, &recorded, &changed);
-
-    let taken = tree.record_takes(&first, &stood);
-    write(
-        &first.join("include/rte_eal.h"),
-        "#define STAND_IN_LATER 1\n",
-    );
-    let later = digest(&scratch, &first.join("include"), None);
-    tree.record_refuses(&first, &taken, &recorded, &later);
 }
 
 /// Where an include root gives no prefix, `record` compares the digest of the raw bytes and guesses
-/// no prefix. That holds for an install whose metadata names its include root through a link,
-/// another path than its prefix and `/include`, and for a record whose include root does not end in
-/// `/include`. At each of the two layouts `record` takes the install where the record holds the
-/// digest of its raw bytes, although the record names another prefix, and leaves the install's
-/// lineage behind the record's three lines. It turns the install down where the record holds the
-/// digest of other headers, gives each digest its role and leaves the record as it stood.
+/// no prefix; where both roots give one, the raw digest is not what it compares. An include root
+/// gives no prefix for an install whose metadata names it through a link, another path than its
+/// prefix and `/include`, and for a record whose include root does not end in `/include`. `record`
+/// is started five times, each over a record the case lays for that start:
 ///
-/// The other headers are the ones a guessed prefix gives. One header of both installs holds a
-/// quoted lead at the link, which is the prefix of neither. For the linked install the other
-/// headers are its own with its prefix replaced by the record's, which are the first install's,
-/// and its own with the link's lead replaced by the record's prefix, as a prefix guessed from the
-/// include root would have it. For the record whose include root ends otherwise, they are the
-/// first install's under the parent of that root, as a prefix guessed for the record would have
-/// them.
+/// - the linked install against a record that holds the digest of its headers with the link's lead
+///   replaced by the record's prefix, as a prefix guessed from the include root would have it:
+///   turned down, with the install's raw digest named;
+/// - the first install against a record whose include root ends otherwise and which holds the raw
+///   digest of headers with one further define: turned down, with its raw digest named;
+/// - the first install against a record whose include root ends otherwise and which holds the
+///   digest of the first install's headers under the parent of that root, as a prefix guessed for
+///   the record would have it: turned down, with its raw digest named;
+/// - the second install, at a prefix of its own, against a record at the first install's include
+///   root that holds the second install's raw digest: turned down, with the digest named that its
+///   headers have with its prefix replaced by the record's;
+/// - the linked install against a record that holds its raw digest, although the record names
+///   another prefix: taken, and the record is, whole, its three lines and the install's lineage.
+///
+/// One header of the first install and of the linked one holds a quoted lead at the link, which is
+/// the prefix of neither.
 #[test]
 fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
     let scratch = case_scratch();
     let tree = Tree::new(&scratch);
     let first = tree.install("first", 128);
     let odd = tree.install("odd", 128);
+    let second = tree.install("second", 128);
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&odd, &link).expect("the link to the install is made");
     let linked = link.join("include");
@@ -1085,25 +1083,56 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
         write(&install.join("include/rte_eal.h"), led(&link));
     }
     let elsewhere = scratch.0.join("elsewhere/headers");
-    let (by_link, under) = (scratch.0.join("by-link"), scratch.0.join("under"));
+    let [further, by_link, under, named] =
+        ["further", "by-link", "under", "named"].map(|name| scratch.0.join(name));
+    install_headers(&further, &scratch.0.join("third"), 256);
     install_headers(&by_link, &odd, 128);
     write(&by_link.join("rte_eal.h"), led(&first));
     install_headers(&under, &scratch.0.join("elsewhere"), 128);
     write(&under.join("rte_eal.h"), led(&link));
+    install_headers(&named, &first, 128);
     let plain = digest(&scratch, &first.join("include"), None);
     let raw = digest(&scratch, &linked, None);
-    let by_link = digest(&scratch, &by_link, None);
-    let under = digest(&scratch, &under, None);
+    let [further, by_link, under, named] =
+        [further, by_link, under, named].map(|root| digest(&scratch, &root, None));
+    let other = digest(&scratch, &second.join("include"), None);
 
-    let stood = tree.write_record(&first.join("include"), &raw);
-    tree.record_takes(&odd, &stood);
-    for other in [&plain, &by_link] {
-        let stood = tree.write_record(&first.join("include"), other);
-        tree.record_refuses(&odd, &stood, other, &raw);
-    }
+    let stood = tree.write_record(&first.join("include"), &by_link);
+    tree.record_refuses(&odd, &stood, &by_link, &raw);
 
-    let stood = tree.write_record(&elsewhere, &plain);
-    tree.record_takes(&first, &stood);
+    let stood = tree.write_record(&elsewhere, &further);
+    tree.record_refuses(&first, &stood, &further, &plain);
     let stood = tree.write_record(&elsewhere, &under);
     tree.record_refuses(&first, &stood, &under, &plain);
+
+    let stood = tree.write_record(&first.join("include"), &other);
+    tree.record_refuses(&second, &stood, &other, &named);
+
+    let stood = tree.write_record(&first.join("include"), &raw);
+    tree.record_takes(&odd, &taken(&stood, &build_record(&odd)));
+}
+
+/// The next install meets the record that the last one left. `record` takes the first install,
+/// and the case writes the record no more. `record` then takes the second install, which differs
+/// from the first in its prefix alone, against the record as the first start left it, with its
+/// lineage: it ends at 0 and the record holds, whole, the bytes it held. A third install, with one
+/// further define, then meets that record and is turned down in the script's own line, and the
+/// record holds the bytes it held.
+#[test]
+fn record_takes_the_next_install_against_the_record_the_last_one_left() {
+    let scratch = case_scratch();
+    let tree = Tree::new(&scratch);
+    let first = tree.install("first", 128);
+    let second = tree.install("second", 128);
+    let third = tree.install("third", 256);
+    let twin = scratch.0.join("twin");
+    install_headers(&twin, &first, 256);
+    let recorded = digest(&scratch, &first.join("include"), None);
+    let changed = digest(&scratch, &twin, None);
+
+    let stood = tree.write_record(&first.join("include"), &recorded);
+    let left = taken(&stood, &build_record(&first));
+    tree.record_takes(&first, &left);
+    tree.record_takes(&second, &left);
+    tree.record_refuses(&third, &left, &recorded, &changed);
 }
