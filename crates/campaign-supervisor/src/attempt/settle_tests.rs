@@ -1548,7 +1548,7 @@ fn settlement_open_faults_remain_store_errors_and_refusals_are_held() {
 }
 
 #[path = "finding_tests.rs"]
-mod findings;
+pub(crate) mod findings;
 
 /// `backlog` counts each pin while its finding's latest disposition is not
 /// `resolved`, so two pins count two, and a later decision after a

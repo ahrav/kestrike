@@ -209,11 +209,27 @@ pub(super) fn classify(finished: &Finished, evidence: &Evidence) -> Class {
     }
 }
 
-/// Bound artifact findings take precedence over the watchdog class. A
-/// violation that the run printed counts where the summary shows none: the
-/// summary is the inspection's, and the inspection can refuse the bundle or
-/// print another summary.
+/// The kind of the finding that an attempt's evidence gives. A violation
+/// that the run printed gives one where [`inspected_kind`] gives none: the
+/// artifact's summary is the inspection's, and the inspection can refuse
+/// the bundle or print another summary. It changes no kind that the rest of
+/// the evidence gives.
 pub(crate) fn finding_kind(
+    finished: &Finished,
+    bound: Option<&super::BoundArtifact>,
+) -> Option<crate::record::FindingKind> {
+    inspected_kind(finished, bound).or_else(|| {
+        bound
+            .is_some_and(super::BoundArtifact::violation)
+            .then_some(crate::record::FindingKind::Violation)
+    })
+}
+
+/// The kind without the violation that a run printed alone. Triage judges
+/// a step by it: a step is judged again at each read, and a stored result
+/// that differs is held.
+/// Bound artifact findings take precedence over the watchdog class.
+pub(crate) fn inspected_kind(
     finished: &Finished,
     bound: Option<&super::BoundArtifact>,
 ) -> Option<crate::record::FindingKind> {
@@ -257,8 +273,7 @@ pub(crate) fn finding_kind(
                 outcome: Outcome::Violation,
                 ..
             })
-        ) || bound.violation()
-        {
+        ) {
             return Some(FindingKind::Violation);
         }
         if bound.panic() {

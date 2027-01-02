@@ -2,6 +2,7 @@
 //! evidence binds the retained artifact and manifest to recorded digests and
 //! to the attempt record.
 
+use crate::protocol::{Outcome, Terminal};
 use crate::record::{Artifact, Attempt, BOUND, Binding, BoundEvidence, Digest, Held};
 #[cfg(test)]
 use crate::store::Store;
@@ -19,9 +20,9 @@ pub struct BoundArtifact {
     artifact: Artifact,
     binding: BoundEvidence,
     panic: bool,
-    /// The run's standard output holds a line that opens with
-    /// `terminal: complete violation `. The artifact's summary is the
-    /// inspection's, so it need not repeat that line.
+    /// The run printed a violation as its last terminal line and exited
+    /// with the code of one. The artifact's summary is the inspection's, so
+    /// it need not repeat that line.
     violation: bool,
     targeted: Option<super::targeted::Judgment>,
 }
@@ -273,10 +274,12 @@ fn bind(
         });
         violation |= phase.as_str() == "run"
             && stream == "stdout"
-            && output
-                .bytes()
-                .split(|byte| *byte == b'\n')
-                .any(|line| line.starts_with(b"terminal: complete violation "));
+            && artifact
+                .record()
+                .workers
+                .get(phase)
+                .is_some_and(|run| run.exit == Some(1))
+            && printed_violation(output.bytes());
         if matches!(command, "branch" | "explore")
             && phase.as_str() == command
             && stream == "stdout"
@@ -332,6 +335,25 @@ fn bind(
         violation,
         targeted,
     })
+}
+
+/// Whether the last terminal line of the run form's `output` states a
+/// complete violation. The line counts whole, with its newline: a cut line
+/// and a line that [`Terminal::parse`] refuses state no terminal.
+fn printed_violation(output: &[u8]) -> bool {
+    let terminal = output
+        .split_inclusive(|byte| *byte == b'\n')
+        .rev()
+        .find_map(|line| line.strip_prefix(b"terminal: "))
+        .and_then(|line| std::str::from_utf8(line.strip_suffix(b"\n")?).ok())
+        .and_then(|line| Terminal::parse(line, "terminal").ok());
+    matches!(
+        terminal,
+        Some(Terminal::Complete {
+            outcome: Outcome::Violation,
+            ..
+        })
+    )
 }
 
 fn panic_header(line: &[u8]) -> bool {

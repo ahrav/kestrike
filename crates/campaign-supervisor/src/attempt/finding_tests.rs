@@ -5,7 +5,7 @@ use crate::store::Store;
 use crate::store::fixture::snapshot;
 use std::fs;
 
-fn fixture(kind: FindingKind) -> Fixture {
+pub(crate) fn fixture(kind: FindingKind) -> Fixture {
     let class = match kind {
         FindingKind::Engine => Class::EngineFailure,
         FindingKind::Unsuccessful => Class::Unsuccessful,
@@ -571,14 +571,23 @@ fn passing_retry_preserves_the_first_truncated_finding() {
     assert_eq!(listed["release_blockers"], serde_json::json!([]));
 }
 
+/// What a run prints that ends in a violation, up to its terminal line.
+pub(crate) const PRINTED_VIOLATION: &[u8] =
+    b"digest: f524dec13f9c0f31be2de651057fad6650d068a55d69e55f62e58b6df1875dfa\n\
+        decisions: 61\n\
+        terminal: complete violation fired=03 required=03\n";
+
 /// One `incomplete` attempt whose run printed a violation and exited 1,
 /// and whose inspection shows none: the inspection ended with `exit`, and
 /// the artifact holds its summary, a passing one, where `summarized` and
 /// no summary otherwise.
-fn unrepeated_violation(exit: u64, summarized: bool) -> Fixture {
-    let printed = b"digest: f524dec13f9c0f31be2de651057fad6650d068a55d69e55f62e58b6df1875dfa\n\
-        decisions: 61\n\
-        terminal: complete violation fired=03 required=03\n";
+pub(crate) fn unrepeated_violation(exit: u64, summarized: bool) -> Fixture {
+    ended_run(PRINTED_VIOLATION, 1, exit, summarized)
+}
+
+/// [`unrepeated_violation`] with the standard output `printed` and the exit
+/// code `ran` of the run.
+fn ended_run(printed: &[u8], ran: u64, exit: u64, summarized: bool) -> Fixture {
     let f = Fixture::new(&[Class::Incomplete]);
     let directory = f.artifact_directory(1);
     let mut artifact = f
@@ -593,7 +602,7 @@ fn unrepeated_violation(exit: u64, summarized: bool) -> Fixture {
         .unwrap();
     let run = artifact.workers.get_mut(&text("run")).unwrap();
     run.stdout = Digest::of(printed);
-    run.exit = Some(1);
+    run.exit = Some(ran);
     artifact.workers.get_mut(&text("inspect")).unwrap().exit = Some(exit);
     if summarized {
         assert_eq!(
@@ -645,6 +654,180 @@ fn a_violation_the_run_printed_is_kept_where_its_inspection_prints_none() {
         let (kinds, blockers) = kinds_and_blockers(&f);
         assert_eq!(kinds, ["violation"], "{row}");
         assert_eq!(blockers, serde_json::json!([id]), "{row}");
+    }
+}
+
+/// A run's violation is the one its last terminal line states, read whole,
+/// behind the exit code 1 that a run ends with on a violation. A line that
+/// opens like one and states no terminal is a note, a later terminal line
+/// takes the place of an earlier one, and a run that exits 0 or 3 ended
+/// in something else. The inspection refuses the bundle in every row, so
+/// the run's output is all that could make a finding.
+#[test]
+fn a_printed_violation_counts_as_the_run_s_last_terminal_line_with_its_exit() {
+    let violation = "terminal: complete violation fired=03 required=03\n";
+    let unsuccessful = "terminal: complete unsuccessful fired=00 required=03\n";
+    let rows = [
+        ("ends-with-it", violation.to_owned(), 1),
+        (
+            "behind-another",
+            format!("{unsuccessful}{violation}turns: 4\n"),
+            1,
+        ),
+        (
+            "note",
+            "terminal: complete violation of the key order\n".to_owned(),
+            1,
+        ),
+        (
+            "cut-mask",
+            "terminal: complete violation fired=03 required=0\n".to_owned(),
+            1,
+        ),
+        ("unterminated", violation.trim_end().to_owned(), 1),
+        ("ahead-of-another", format!("{violation}{unsuccessful}"), 1),
+        ("other-outcome", unsuccessful.to_owned(), 1),
+        ("counting-exit", violation.to_owned(), 0),
+        ("incomplete-exit", violation.to_owned(), 3),
+    ];
+    let mut listed = Vec::new();
+    for (row, printed, ran) in rows {
+        let f = ended_run(printed.as_bytes(), ran, 2, false);
+        assert!(f.settle().unwrap().is_none(), "{row}");
+        let (kinds, _) = kinds_and_blockers(&f);
+        if !kinds.is_empty() {
+            assert_eq!(kinds, ["violation"], "{row}");
+            listed.push(row);
+        }
+    }
+    assert_eq!(listed, ["ends-with-it", "behind-another"]);
+}
+
+/// An attempt whose run printed a violation, and whose inspection ended in
+/// a failure that is a finding of `kind` by itself.
+fn failed_inspection(kind: FindingKind) -> Fixture {
+    let f = unrepeated_violation(2, false);
+    let directory = f.artifact_directory(1);
+    let mut artifact = f
+        .store
+        .read_record::<Artifact>(&directory, &name("artifact"))
+        .unwrap()
+        .unwrap()
+        .record()
+        .clone();
+    let inspect = artifact.workers.get_mut(&text("inspect")).unwrap();
+    let class = match kind {
+        FindingKind::Panic => {
+            let panicked = b"thread 'main' panicked at inspect.rs:1:1:\n";
+            f.store
+                .replace(&directory, &name("inspect.stderr"), panicked)
+                .unwrap();
+            inspect.stderr = Digest::of(panicked);
+            inspect.exit = Some(101);
+            Class::EngineFailure
+        }
+        FindingKind::Abort => {
+            inspect.ended = text("signaled");
+            inspect.exit = None;
+            inspect.signal = Some(libc::SIGABRT as u64);
+            Class::EngineFailure
+        }
+        FindingKind::Truncated => {
+            inspect.ended = text("oversized");
+            inspect.exit = None;
+            Class::Incomplete
+        }
+        FindingKind::Harness => {
+            let mut summary = crate::attempt::tests::artifact("any", Digest::of(b"any"))
+                .summary
+                .unwrap();
+            summary.counts = false;
+            summary.terminal = text("infrastructure defect");
+            artifact.summary = Some(summary);
+            Class::EngineFailure
+        }
+        FindingKind::Watchdog => {
+            let attempt = f.directory(1);
+            let mut finished = f.expected(1).finished;
+            finished.watchdog = true;
+            f.store
+                .replace_record(&attempt, &name("finished"), &finished)
+                .unwrap();
+            Class::Watchdog
+        }
+        kind => panic!("no inspection ends in {kind:?}"),
+    };
+    f.store
+        .replace_record(&directory, &name("artifact"), &artifact)
+        .unwrap();
+    rebind(&f, class);
+    f
+}
+
+/// The kinds of [`failed_inspection`], each with its name.
+const STOOD: [(FindingKind, &str); 5] = [
+    (FindingKind::Panic, "panic"),
+    (FindingKind::Abort, "abort"),
+    (FindingKind::Harness, "harness"),
+    (FindingKind::Truncated, "truncated"),
+    (FindingKind::Watchdog, "watchdog"),
+];
+
+/// The violation that a run printed adds a finding where the rest of the
+/// evidence gives none, and it changes no finding that the rest gives: the
+/// failure of the inspection keeps its kind, and the attempt has that one
+/// finding.
+#[test]
+fn a_finding_of_another_kind_keeps_its_kind_beside_a_printed_violation() {
+    let listed = STOOD.map(|(kind, _)| {
+        let f = failed_inspection(kind);
+        f.settle().unwrap();
+        kinds_and_blockers(&f).0
+    });
+    assert_eq!(listed, STOOD.map(|(_, kind)| vec![serde_json::json!(kind)]));
+}
+
+/// A finding is durable ahead of its capture marker and of the job's pin
+/// and result, so a controller that stops between them leaves the finding
+/// alone. A state directory in which the printed violation was not read
+/// holds the kind of the failed inspection there, and the next settlement
+/// takes that finding as it stands.
+#[test]
+fn a_retained_finding_ahead_of_its_marker_settles_beside_a_printed_violation() {
+    for (kind, row) in STOOD {
+        let f = failed_inspection(kind);
+        f.settle().unwrap();
+        let id = format!("{}-0001", f.job.job().id());
+        let retained = f.case.state.join("findings").join(&id);
+        let root = f.store.open_dir(f.store.root(), &name("findings"));
+        let directory = f.store.open_dir(&root.unwrap().unwrap(), &name(&id));
+        let directory = directory.unwrap().unwrap();
+        let mut finding = f
+            .store
+            .read_record::<Finding>(&directory, &name("finding.json"))
+            .unwrap()
+            .unwrap()
+            .record()
+            .clone();
+        finding.kind = kind;
+        f.store
+            .replace_record(&directory, &name("finding.json"), &finding)
+            .unwrap();
+        fs::remove_file(f.attempt_path(1).join("captured")).unwrap();
+        for settled in [f.path("result"), f.path("pin")] {
+            if settled.exists() {
+                fs::remove_file(settled).unwrap();
+            }
+        }
+        let before = fs::read(retained.join("finding.json")).unwrap();
+        f.settle()
+            .unwrap_or_else(|error| panic!("{row}: {error:?}"));
+        assert_eq!(
+            fs::read(retained.join("finding.json")).unwrap(),
+            before,
+            "{row}"
+        );
+        assert!(f.attempt_path(1).join("captured").exists(), "{row}");
     }
 }
 

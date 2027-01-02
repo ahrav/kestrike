@@ -261,7 +261,7 @@ pub(super) fn judge(
         return Ok(result);
     };
     if step.record.record().kind == StepKind::Rerun
-        && crate::attempt::finding_kind(finished, completed.bound())
+        && crate::attempt::inspected_kind(finished, completed.bound())
             .is_some_and(|kind| kind != step.finding.record().kind)
     {
         result.status = Some(ReplayStatus::Diverged);
@@ -311,7 +311,7 @@ pub(super) fn judge(
         {
             Some(FindingKind::Violation)
         } else {
-            crate::attempt::finding_kind(finished, completed.bound())
+            crate::attempt::inspected_kind(finished, completed.bound())
         };
         let observed_identity = match observed_kind {
             Some(kind) => {
@@ -366,7 +366,7 @@ pub(super) fn judge(
         )? == expected_identity;
     result.status = Some(match step.record.record().kind {
         StepKind::Rerun => {
-            if let Some(kind) = crate::attempt::finding_kind(finished, completed.bound()) {
+            if let Some(kind) = crate::attempt::inspected_kind(finished, completed.bound()) {
                 let observed = identity(store, &step_artifact(store, step)?, Some(artifact), kind)?;
                 let declared = artifact
                     .summary
@@ -409,7 +409,7 @@ pub(super) fn judge(
                                 .signal
                                 .is_some_and(|signal| signal > 0 && signal <= 64)
                     })
-                && crate::attempt::finding_kind(finished, completed.bound())
+                && crate::attempt::inspected_kind(finished, completed.bound())
                     == Some(FindingKind::Abort)
                 && identity(
                     store,
@@ -425,6 +425,17 @@ pub(super) fn judge(
         }
         StepKind::Replay | StepKind::Reduce => match artifact.comparison.as_ref() {
             Some(comparison) => match comparison.status.as_str() {
+                // The run alone printed this finding's violation. A replay
+                // that agrees with the retained summary repeats an outcome
+                // that is no violation.
+                "reproduced"
+                    if step.finding.record().kind == FindingKind::Violation
+                        && original
+                            .as_ref()
+                            .is_none_or(|summary| !complete_violation(summary)) =>
+                {
+                    ReplayStatus::InsufficientEvidence
+                }
                 "reproduced"
                     if step.record.record().kind == StepKind::Replay
                         && matches!(finished.exit, Some(0 | 1))

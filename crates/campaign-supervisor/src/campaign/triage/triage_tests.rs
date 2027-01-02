@@ -3324,6 +3324,244 @@ fn changed_artifact_step_with(
     Ok(result)
 }
 
+/// The status that the judge gives a finished step `kind` over the one
+/// finding of `f`. The step stands on the disk as an executed one does,
+/// with no start: its worker left `artifact` and the phase outputs
+/// `streams`, and it ended with `exit` in `class`.
+fn judged_on_disk(
+    f: &crate::attempt::tests::settlement::Fixture,
+    kind: StepKind,
+    mut artifact: Artifact,
+    streams: &[(&str, &[u8])],
+    (class, exit): (Class, u64),
+) -> Option<ReplayStatus> {
+    let store = &f.store;
+    let mut limits = crate::campaign::calibration::tests::config()
+        .config()
+        .clone();
+    limits.insert(text("attempt_output").unwrap(), 1 << 20);
+    let config = Configuration::new(limits).unwrap();
+    store
+        .create_record(store.root(), &name("config.json"), &config)
+        .unwrap();
+    let id = format!("{}-0001", f.job.job().id());
+    let finding = history::finding(store, &id).unwrap();
+    let descend = |parent: &crate::store::Dir, component: &str| {
+        store.mkdir(parent, &name(component)).unwrap();
+        store.open_dir(parent, &name(component)).unwrap().unwrap()
+    };
+    let triage = descend(store.root(), "triage");
+    let root = descend(&descend(&triage, &id), "steps");
+    let directory = descend(&root, "0001");
+    let attempt = crate::record::Attempt {
+        attempt: text(&format!("{id}-triage-0001")).unwrap(),
+        file_bytes: config.file_bytes(),
+        ..finding.record().attempt.clone()
+    };
+    let token = TriageStep {
+        attempt: attempt.clone(),
+        finding: text(&id).unwrap(),
+        kind,
+        launcher: text("/campaign").unwrap(),
+        limits: config.config().clone(),
+    };
+    store
+        .create_record(&directory, &name("step"), &token)
+        .unwrap();
+    let evidence = descend(&descend(&directory, "artifacts"), attempt.attempt.as_str());
+    let retained = executor::retained(store, &id).unwrap();
+    let manifest = store
+        .read(&retained, &name("manifest"), BOUND)
+        .unwrap()
+        .unwrap();
+    store
+        .create_once(&evidence, &name("manifest"), manifest.bytes())
+        .unwrap();
+    store
+        .create_once(
+            &evidence,
+            &name(Artifact::bundle_name(kind.command())),
+            b"bundle",
+        )
+        .unwrap();
+    artifact.command = text(kind.command()).unwrap();
+    artifact.manifest = Some(attempt.manifest);
+    artifact.run_id = attempt.attempt.clone();
+    for (phase, worker) in &mut artifact.workers {
+        for (stream, digest) in [
+            ("stdout", &mut worker.stdout),
+            ("stderr", &mut worker.stderr),
+        ] {
+            let entry = format!("{}.{stream}", phase.as_str());
+            let written = streams.iter().find(|(name, _)| *name == entry);
+            let bytes = written.map_or(b"".as_slice(), |(_, bytes)| bytes);
+            store.create_once(&evidence, &name(&entry), bytes).unwrap();
+            *digest = Digest::of(bytes);
+        }
+    }
+    store
+        .create_record(&evidence, &name("artifact"), &artifact)
+        .unwrap();
+    let bound = BoundEvidence {
+        artifact: crate::record::Record::encoded_digest(&artifact),
+        attempt: attempt.attempt.clone(),
+        bundle: artifact.bundle,
+    };
+    let intent = Intent {
+        attempt: attempt.attempt.clone(),
+        boot: text("boot").unwrap(),
+        cgroup: text(f.case.state.join("absent-cgroup").to_str().unwrap()).unwrap(),
+    };
+    let started = Started {
+        attempt: attempt.attempt.clone(),
+        baseline: Kernel::default(),
+        boot: intent.boot.clone(),
+        cgroup: intent.cgroup.clone(),
+        cgroup_inode: 1,
+        launcher_pid: 1,
+    };
+    let finished = Finished {
+        attempt: attempt.attempt.clone(),
+        binding: Binding::Matching,
+        bound: Some(bound.clone()),
+        class,
+        exit: Some(exit),
+        interruption: None,
+        kernel: Kernel::default(),
+        residual_members: false,
+        signal: None,
+        watchdog: false,
+    };
+    store
+        .create_record(&directory, &name("intent"), &intent)
+        .unwrap();
+    store
+        .create_record(&directory, &name("started"), &started)
+        .unwrap();
+    store
+        .create_record(&directory, &name("bound"), &bound)
+        .unwrap();
+    store
+        .create_record(&directory, &name("finished"), &finished)
+        .unwrap();
+    let step = history::pending(store, &root, finding, 1).unwrap();
+    step.stage_inputs(store, &mut None).unwrap();
+    let completed =
+        crate::attempt::read_completed(store, &step.directory, &attempt, kind.command()).unwrap();
+    let result = verdict::judge(store, &step, &completed, None).unwrap();
+    assert_eq!(result.state, StepState::Complete);
+    result.status
+}
+
+/// A rerun's evidence: the run printed a violation and exited 1, and the
+/// inspection ended with `exit` and left `terminal` in its summary, or no
+/// summary.
+fn reran(exit: u64, terminal: Option<&str>) -> Artifact {
+    let mut artifact = crate::attempt::tests::artifact("any", Digest::of(b"any"));
+    let worker = |artifact: &mut Artifact, phase: &str, exit| {
+        let worker = artifact.workers.get_mut(&text(phase).unwrap());
+        worker.unwrap().exit = Some(exit);
+    };
+    worker(&mut artifact, "run", 1);
+    worker(&mut artifact, "inspect", exit);
+    match terminal {
+        Some(terminal) => {
+            let summary = artifact.summary.as_mut().unwrap();
+            summary.counts = false;
+            summary.terminal = text(terminal).unwrap();
+            artifact.class = text("complete").unwrap();
+        }
+        None => {
+            artifact.summary = None;
+            artifact.class = text("incomplete").unwrap();
+        }
+    }
+    artifact
+}
+
+/// A step is judged again at each read, and a stored result that differs
+/// holds the finding's triage. So a violation that a rerun printed, and
+/// that its inspection does not show, changes no status that the rest of
+/// the evidence gives: the first three rows are the statuses that stored
+/// results hold for such reruns. A violation that stands in a run's output
+/// alone has no summary to compare. A replay of its bundle whose two
+/// summaries agree on a pass repeats the pass, and a rerun that prints a
+/// violation again names no failure identity, so neither reproduces it.
+#[test]
+fn a_printed_violation_changes_no_status_and_two_passing_summaries_reproduce_none() {
+    use crate::attempt::tests::settlement::findings::{
+        PRINTED_VIOLATION, fixture, unrepeated_violation,
+    };
+    let printed = [("run.stdout", PRINTED_VIOLATION)];
+    let mut statuses = Vec::new();
+    let mut judge = |f: crate::attempt::tests::settlement::Fixture, kind, artifact, ended| {
+        f.settle().unwrap();
+        statuses.push(judged_on_disk(&f, kind, artifact, &printed, ended));
+    };
+
+    let mut aborted = reran(2, None);
+    let inspect = aborted.workers.get_mut(&text("inspect").unwrap()).unwrap();
+    inspect.ended = text("signaled").unwrap();
+    inspect.exit = None;
+    inspect.signal = Some(libc::SIGABRT as u64);
+    judge(
+        fixture(FindingKind::Abort),
+        StepKind::Rerun,
+        aborted,
+        (Class::EngineFailure, 4),
+    );
+    judge(
+        fixture(FindingKind::Abort),
+        StepKind::Rerun,
+        reran(2, None),
+        (Class::Incomplete, 4),
+    );
+    judge(
+        fixture(FindingKind::Violation),
+        StepKind::Rerun,
+        reran(0, Some("complete inconclusive fired=00 required=03")),
+        (Class::Inconclusive, 1),
+    );
+
+    let mut replayed = crate::attempt::tests::artifact("any", Digest::of(b"any"));
+    let worker = replayed.workers.values().next().unwrap().clone();
+    replayed.workers = ["replay", "inspect-original", "inspect-replay"]
+        .map(|phase| (text(phase).unwrap(), worker.clone()))
+        .into();
+    replayed.comparison = Some(Comparison {
+        candidate: None,
+        divergence: None,
+        failure_identity: None,
+        failure_kind: None,
+        observed: replayed.summary.clone(),
+        original: replayed.summary.clone(),
+        output: None,
+        status: text("reproduced").unwrap(),
+    });
+    judge(
+        unrepeated_violation(0, true),
+        StepKind::Replay,
+        replayed,
+        (Class::Pass, 0),
+    );
+    judge(
+        unrepeated_violation(0, true),
+        StepKind::Rerun,
+        reran(2, None),
+        (Class::Incomplete, 4),
+    );
+    assert_eq!(
+        statuses,
+        [
+            Some(ReplayStatus::Reproduced),
+            Some(ReplayStatus::InsufficientEvidence),
+            Some(ReplayStatus::Diverged),
+            Some(ReplayStatus::InsufficientEvidence),
+            Some(ReplayStatus::InsufficientEvidence),
+        ]
+    );
+}
+
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn passing_rerun_on_another_archive_is_misbound_not_unreproduced() {
