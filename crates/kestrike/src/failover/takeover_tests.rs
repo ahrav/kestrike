@@ -6746,6 +6746,171 @@ fn another_shard_s_name_on_the_volume_record_during_either_report_refuses_at_its
     }
 }
 
+/// C's takeover of [`shard_record`] over a volume record that a writer outside the product replaces during a
+/// Report: by a raw exact-version write, with `relaid` of its layout and every other member kept, and with the
+/// fence of the volume record raised to a session of the shard's generation, a change that a reread admits.
+/// `first` runs the write at Report #1 and otherwise at Report #2. The same writer then names the shard record's
+/// checkpoint again, under a later capture, in `slot`. The result carries, beside a refusal, what the takeover
+/// hands its caller for a keep.
+fn taken_over_under(
+    first: bool,
+    relaid: fn(&mut crate::failover::records::Layout),
+    slot: u32,
+) -> (Result<Restarted, Refused>, Option<Kept>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let stored = store.clone();
+    let hook: Box<dyn FnOnce()> = Box::new(move || {
+        rewrite_volume(&stored, |volume| {
+            relaid(&mut volume.layout);
+            volume.fence = shard_record().generation.get() << 32 | 8;
+        });
+        rewrite(&stored, |record| {
+            restart_tests::named_later_at(record, slot)
+        });
+    });
+    if first {
+        card.on_report = Some(hook);
+    } else {
+        card.on_second = Some(hook);
+    }
+    let (result, kept) = takeover_of(&store, c_host()).run_kept(
+        &mut client(&store),
+        &stored_c(),
+        &mut card,
+        |_, _, _| Ok(()),
+    );
+    (result, kept, card, store)
+}
+
+/// The takeover completes only under the layout that its step 1 admitted. Step 1 reads a volume record of three
+/// checkpoint slots. A writer outside the product replaces it during a Report with one of four slots and the
+/// same units, which the layout's floor admits, and names the shard record's checkpoint again in slot 3: a
+/// place that the admitted layout has no slot for and that the replaced one holds. A volume record keeps its
+/// layout (`SuccessorRule::Layout`), so no writer of the product writes that record. The reread behind the
+/// Report turns the takeover down `Records` of `Successor(Layout)` with the own tenure as the recovery hint:
+/// behind Report #1 ahead of the preempt, behind Report #2 with no further command, and in both with no
+/// coverage page fenced. The turn-down holds at that tenure and names no restart: a same-host restart has the
+/// replaced volume record as its first read and no other, and that read judges a layout by its floor and by the
+/// checkpoint the shard record names, so one that started here would complete under the four slots. Beside the
+/// refusal the takeover hands its caller what a keep needs: the record its compare-and-swap committed and the
+/// three slots step 1 admitted.
+///
+/// A reread that judges the layout by its floor alone goes on to the last shard read, whose record the four
+/// slots hold, and completes under them with the checkpoint of slot 3 as its warm source. It fails the
+/// `expect_err`.
+#[test]
+fn a_takeover_refuses_a_volume_record_of_another_layout_read_behind_either_report() {
+    use crate::failover::records::SuccessorRule;
+    let admitted = with_c().layout;
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let runs = [true, false]
+        .map(|first| taken_over_under(first, |layout| layout.slots += 1, admitted.slots));
+    let completed: Vec<&str> = ["Report #1", "Report #2"]
+        .into_iter()
+        .zip(&runs)
+        .filter_map(|(at, (result, ..))| result.is_ok().then_some(at))
+        .collect();
+    assert!(
+        completed.is_empty(),
+        "the takeover completed under a layout that step 1 did not admit, read behind {completed:?}"
+    );
+    for (first, (result, kept, card, store)) in [true, false].into_iter().zip(runs) {
+        assert_eq!(
+            volume_now(&store).layout.slots,
+            admitted.slots + 1,
+            "first {first}: the reread returns the replaced layout"
+        );
+        let refused = result.expect_err("the reread's layout is not the one step 1 admitted");
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (
+                Check::Records(StoreError::Successor(SuccessorRule::Layout)),
+                Some(own_target())
+            ),
+            "first {first}"
+        );
+        assert!(
+            matches!(path.next(&refused), Next::Hold(own) if own == own_target()),
+            "first {first}: the turn-down holds at C's own tenure and names no restart"
+        );
+        let keep = Kept {
+            record: taken(&shard_record(), c_host()),
+            layout: admitted,
+        };
+        assert_eq!(
+            kept,
+            Some(keep),
+            "first {first}: the turn-down hands over the record the compare-and-swap committed and the \
+             admitted layout"
+        );
+        let log = if first { &TO_REPORT[..] } else { &FULL[..] };
+        assert_eq!(
+            card.log, log,
+            "first {first}: no command follows the reread"
+        );
+        assert_eq!(
+            restart_tests::fences(&store),
+            unfenced,
+            "first {first}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the layout's comparison: the same takeover over the same two writes with the layout left as step 1
+/// read it completes. The volume record that each reread returns stands at a later version and holds a raised
+/// fence, and the shard record names a later checkpoint in the admitted layout's last slot. The takeover
+/// completes at its own tenure under the admitted layout, with that checkpoint as its warm source and every
+/// coverage page fenced under its session. A comparison of the whole record, or of its version, refuses here.
+#[test]
+fn control_a_takeover_completes_over_a_volume_record_replaced_with_its_layout_kept() {
+    let admitted = with_c().layout;
+    for first in [true, false] {
+        let (result, kept, card, store) = taken_over_under(first, |_| {}, admitted.slots - 1);
+        let taken = result.expect("the reread's layout is the one step 1 admitted");
+        assert_eq!(
+            kept, None,
+            "first {first}: a takeover that completes hands nothing over"
+        );
+        assert_eq!(taken.session().target(), own_target(), "first {first}");
+        assert_eq!(card.log, FULL, "first {first}");
+        assert_eq!(taken.layout(), admitted, "first {first}");
+        assert_ne!(volume_now(&store).fence, with_c().fence, "first {first}");
+        let named = taken.read().value().checkpoint;
+        assert_eq!(named.map(|named| named.slot), Some(admitted.slots - 1));
+        let warm = taken.warm().map(|source| source.named());
+        assert_eq!(warm, named, "first {first}: the warm source");
+        let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+        assert_eq!(restart_tests::fences(&store), fenced, "first {first}");
+    }
+}
+
+/// The layout's hold is one arm of `Refused::held`. A refusal `Records` of the layout's successor rule that
+/// names a recovery tenure holds at that tenure: it names no restart, and the takeover's next step is the hold.
+/// The same check with no recovery tenure, which the sequence gives ahead of its compare-and-swap alone, is no
+/// hold and stops. An arm that left the layout's rule to the restart would name the restart in the first row.
+#[test]
+fn a_refusal_by_the_layout_s_rule_holds_at_its_recovery_tenure_and_names_no_restart() {
+    use crate::failover::records::SuccessorRule;
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let relaid = Check::Records(StoreError::Successor(SuccessorRule::Layout));
+    let hinted = Refused {
+        check: relaid.clone(),
+        recovery: Some(own_target()),
+    };
+    assert_eq!(hinted.held(), Some(own_target()));
+    assert!(!hinted.restarts());
+    assert!(matches!(path.next(&hinted), Next::Hold(own) if own == own_target()));
+    let unhinted = Refused {
+        check: relaid,
+        recovery: None,
+    };
+    assert_eq!(unhinted.held(), None);
+    assert!(matches!(path.next(&unhinted), Next::Stop));
+}
+
 #[test]
 fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preempts_past_it() {
     use crate::failover::identity::{Epoch, Incarnation, Key as ReservationKey};

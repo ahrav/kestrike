@@ -112,8 +112,8 @@ use crate::failover::reconcile::{Enrolling, StandbyGate, enroll_standby, records
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
-    Execution, Label, LabelState, Reach, ShardRecord, StatedLimits, VolumeId, VolumeRecord,
-    VolumeState,
+    Execution, Label, LabelState, Reach, ShardRecord, StatedLimits, SuccessorRule, VolumeId,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Barrier, Ended as Exited, HeldShape, Metadata, Phase, RecordedRole, Recovery as RecoveryPart,
@@ -2261,6 +2261,8 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
     match &refused.check {
         Check::Deposed => Exit::Deposed,
+        // LAYOUT-ADMITTED in `failover::restart`: a reread of another layout is no failed read, and it holds.
+        Check::Records(StoreError::Successor(SuccessorRule::Layout)) => split(refused),
         Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }

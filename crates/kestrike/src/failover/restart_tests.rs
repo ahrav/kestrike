@@ -9,7 +9,7 @@ use crate::failover::records::{
     PastLimit, RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
-use crate::failover::takeover::tests::{b_host, b_pair, lineage};
+use crate::failover::takeover::tests::{b_host, b_pair, lineage, rewrite_volume};
 use crate::storage::gate_fixture::{ZeroClock, encode_report, limits};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store_tests::{client, record as shard_of, shard};
@@ -3176,6 +3176,157 @@ fn the_reread_after_a_clean_report_passes_step_one_again() {
                 "Report #{at}, {trigger:?}"
             );
         }
+    }
+}
+
+/// A shard record at `E = 2` that names a checkpoint in `slot`, and a volume record of `slots` checkpoint slots
+/// under the fixture's units, which the layout's floor admits for three slots and for four.
+fn named_in(slot: u32, slots: u32) -> (ShardRecord, VolumeRecord) {
+    use crate::failover::records::NamedCheckpoint;
+    let session = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
+    let named = ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot,
+            session,
+            capture: 3,
+            units: 2,
+        }),
+        cut: 5,
+        ..shard_record(2)
+    };
+    let mut volume = volume_record();
+    volume.layout.slots = slots;
+    assert_eq!(volume.layout.check_floor(), Ok(()));
+    (named, volume)
+}
+
+/// The restart of [`named_in`] over a volume record that a writer outside the product replaces once the bytes
+/// of Report `at` are taken: by a raw exact-version write, with `slots` checkpoint slots, a fence raised to a
+/// session of the shard's generation, which a reread admits, and every other member kept. The result carries,
+/// beside a refusal, what the restart hands its caller for a keep. The last member returned counts the write
+/// requests the store received during the run, that writer's one among them.
+fn restarted_under(
+    (slot, admitted): (u32, u32),
+    at: usize,
+    slots: u32,
+) -> (Result<Restarted, Refused>, Option<Kept>, Card, Shared, u64) {
+    let (named, volume) = named_in(slot, admitted);
+    let store = store(named, volume);
+    let mut card = Card::new();
+    card.on_report_at = at;
+    let writer = store.clone();
+    card.on_report = Some(Box::new(move || {
+        rewrite_volume(&writer, |volume| {
+            volume.layout.slots = slots;
+            volume.fence = shard_of().generation.get() << 32 | 2;
+        });
+    }));
+    let before = writes(&store);
+    let (result, kept) = restart().run_kept(&mut client(&store), &sample(), &mut card);
+    let sent = writes(&store) - before;
+    (result, kept, card, store, sent)
+}
+
+/// The restart completes only under the layout that its step 1 admitted. Step 1 reads a volume record of four
+/// checkpoint slots and a shard record that names a checkpoint in slot 3, the last of the four, which step 2
+/// judges against them. A writer outside the product replaces the volume record during a Report with one of
+/// three slots, which the layout's floor admits as well. A volume record keeps its layout
+/// (`SuccessorRule::Layout`), so no writer of the product writes that record. The reread behind the Report turns
+/// the restart down `Records` of `Successor(Layout)` and holds with no flip. Behind Report #1 it stands ahead of
+/// the bump and the preempt: the store receives no write but that writer's, the shard record keeps its `E`, and
+/// the recovery hint names the tenure that step 1 read. Behind Report #2 it stands behind both and names the
+/// bumped tenure. Neither fences a coverage page. Beside the refusal the restart hands its caller what a keep
+/// needs: the four slots step 1 admitted, with the record step 1 read ahead of the bump and the record the bump
+/// committed behind it.
+///
+/// A reread that judges the layout by its floor alone goes on. The self preempt completes on the record its own
+/// bump committed, which no check holds to the three slots, and hands its tenure a warm source of slot 3 under a
+/// layout of three. It fails the first assertion.
+#[test]
+fn a_restart_refuses_a_volume_record_of_another_layout_read_behind_either_report() {
+    use crate::failover::records::SuccessorRule;
+    let runs = [1, 2].map(|at| restarted_under((3, 4), at, 3));
+    let completed: Vec<usize> = (1..)
+        .zip(&runs)
+        .filter_map(|(at, (result, ..))| result.is_ok().then_some(at))
+        .collect();
+    assert!(
+        completed.is_empty(),
+        "the restart completed under a layout that step 1 did not admit, read behind Report {completed:?}"
+    );
+    let (named, admitted) = named_in(3, 4);
+    for (at, (result, kept, card, store, sent)) in (1..).zip(runs) {
+        assert_eq!(
+            client(&store)
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap()
+                .value()
+                .layout
+                .slots,
+            3,
+            "Report #{at}: the reread returns the replaced layout"
+        );
+        let refused = result.expect_err("the reread's layout is not the one step 1 admitted");
+        // Behind Report #1 the tenure is the one step 1 read, and the one write is the outside writer's.
+        let (log, attempts, writes) = if at == 1 {
+            (&FULL[..4], named.attempts, 1)
+        } else {
+            (&FULL[..], named.attempts + 1, 2)
+        };
+        let held = Target {
+            attempts,
+            ..Target::of(&named)
+        };
+        assert_eq!(
+            (&refused.check, refused.flip, refused.recovery),
+            (
+                &Check::Records(StoreError::Successor(SuccessorRule::Layout)),
+                None,
+                Some(held)
+            ),
+            "Report #{at}"
+        );
+        assert_eq!(card.log, log, "Report #{at}: no command follows the reread");
+        assert_eq!(sent, writes, "Report #{at}: the writes the store received");
+        assert_eq!(shard_now(&store).attempts, attempts, "Report #{at}");
+        let keep = Kept {
+            record: ShardRecord { attempts, ..named },
+            layout: admitted.layout,
+        };
+        assert_eq!(
+            kept,
+            Some(keep),
+            "Report #{at}: the turn-down hands over the record of its tenure and the admitted layout"
+        );
+        assert_eq!(
+            fences(&store),
+            vec![0; usize::from(shard_of().pages.get())],
+            "Report #{at}: no coverage page is fenced"
+        );
+    }
+}
+
+/// Control of the layout's comparison: the same restart over a volume record replaced during a Report with its
+/// layout kept completes. Each reread behind the write returns a record at a later version that holds a raised
+/// fence, and the restart reaches its fencing boundary under the four slots step 1 admitted, with the checkpoint
+/// of slot 3 as its warm source. A comparison of the whole record, or of its version, refuses here.
+#[test]
+fn control_a_restart_completes_over_a_volume_record_replaced_with_its_layout_kept() {
+    for at in [1, 2] {
+        let (result, kept, card, store, _) = restarted_under((3, 4), at, 4);
+        let restarted = result.expect("the reread's layout is the one step 1 admitted");
+        assert_eq!(
+            kept, None,
+            "Report #{at}: a restart that completes hands nothing over"
+        );
+        assert_eq!(card.log, FULL, "Report #{at}");
+        assert_eq!(restarted.layout().slots, 4, "Report #{at}");
+        let slot = restarted.warm().map(|source| source.named().slot);
+        assert_eq!(slot, Some(3), "Report #{at}: the warm source");
+        let held = client(&store)
+            .read::<VolumeRecord>(Key::Volume(volume_id()))
+            .unwrap();
+        assert_ne!(held.value().fence, 0, "Report #{at}: the replaced record");
     }
 }
 

@@ -174,6 +174,18 @@
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
 //!   planned transfer (`Client::transfer`) clear it.
+//! - LAYOUT-ADMITTED (`failover::restart`): the takeover completes only under the layout that step 1's read of the
+//!   volume record admitted. The volume record read behind each Report is held to that layout by the restart's one
+//!   comparison (`restart::keeps_layout`), directly behind the read and ahead of every other judgment of it. A
+//!   reread of another layout refuses `Records` of `StoreError::Successor` of the layout's rule with the own tenure
+//!   as the recovery hint: behind Report #1 ahead of the Register, the tenure read and the preempt, behind
+//!   Report #2 ahead of the last shard read, and in both with no page fenced and no warm source. No first read of
+//!   a same-host restart judges a layout against an earlier one, so the refusal holds at the own tenure
+//!   ([`Next::Hold`]) and names no restart. [`Takeover::run_kept`] returns, beside the refusal, the record the CAS
+//!   committed and the admitted layout, so that the caller can keep them. The hold reaches this incarnation
+//!   alone: the next start is not held
+//!   yet. A restart that a later incarnation starts admits the replaced layout at its step 1 by the floor, and
+//!   completes under it where the layout holds the checkpoint the shard record names.
 //!
 //! [`Reconciler::designate`]: crate::failover::reconcile::Reconciler::designate
 //! [`MAX_ATTACHED`]: crate::failover::records::MAX_ATTACHED
@@ -188,11 +200,11 @@ use crate::failover::records::{
     Layout, PastLimit, ShardRecord, SuccessorRule, VolumeId, VolumeRecord,
 };
 use crate::failover::restart::{
-    Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
-    layout_holds, parse, succeeds_own,
+    Driver, Failed, Kept, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
+    keeps_layout, parse, record_fits, succeeds_own,
 };
 use crate::failover::retire::{Role, Target, Trigger};
-use crate::storage::page_coverage::{FenceRefused, Fencing};
+use crate::storage::page_coverage::FenceRefused;
 use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
 
@@ -284,7 +296,9 @@ pub enum Check {
     /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
     /// shard read also refuses so, with `StoreError::Successor`, a record that breaks a successor rule other than
     /// the tenure's against the record the CAS committed (LAST-READ-JUDGED); that refusal holds with no restart
-    /// where no first read of a restart judges the rule ([`Refused::held`]).
+    /// where no first read of a restart judges the rule ([`Refused::held`]). A volume reread after a Report
+    /// refuses so, with `StoreError::Successor` of the layout's rule, a record whose layout is not the one step 1
+    /// admitted (LAYOUT-ADMITTED), and that refusal holds with no restart.
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.
@@ -370,6 +384,10 @@ impl Refused {
     /// [`Takeover::next`] returns [`Next::Hold`] exactly then.
     pub(crate) fn held(&self) -> Option<Target> {
         match self.check {
+            // LAYOUT-ADMITTED: a volume record read behind a Report whose layout is not the one step 1 admitted
+            // holds at the own tenure. A same-host restart would admit the replaced layout as its first read of
+            // the volume record, which it judges by the floor and against no earlier layout.
+            Check::Records(StoreError::Successor(SuccessorRule::Layout)) => self.recovery,
             Check::Records(StoreError::Successor(rule)) if !first_read_judges(rule) => {
                 self.recovery
             }
@@ -538,6 +556,41 @@ impl<'a> Takeover<'a> {
         device: &mut D,
         vet: impl FnOnce(&mut Client<S, L>, &VolumeRecord, &ShardRecord) -> Result<(), String>,
     ) -> Result<Restarted, Refused> {
+        self.run_kept(client, local, device, vet).0
+    }
+
+    /// [`Takeover::run_vetted`], with what a turn-down for the layout hands its caller for a keep.
+    ///
+    /// The second member is `Some` beside the turn-down of a volume record read behind a Report under another
+    /// layout than step 1 admitted (LAYOUT-ADMITTED): the [`Kept`] of that layout and of the record the CAS
+    /// committed. It is `None` beside every other refusal and beside a takeover that completed.
+    pub(crate) fn run_kept<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+        vet: impl FnOnce(&mut Client<S, L>, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+    ) -> (Result<Restarted, Refused>, Option<Kept>) {
+        let mut kept = None;
+        let ran = self.sequence(client, local, device, vet, &mut kept);
+        let relaid = Check::Records(StoreError::Successor(SuccessorRule::Layout));
+        let handed = match &ran {
+            Err(refused) if refused.check == relaid => kept,
+            _ => None,
+        };
+        (ran, handed)
+    }
+
+    /// The sequence of [`Takeover::run_vetted`]. It leaves in `kept` the record the CAS committed with the layout
+    /// step 1 admitted, once that write is acknowledged.
+    fn sequence<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+        vet: impl FnOnce(&mut Client<S, L>, &VolumeRecord, &ShardRecord) -> Result<(), String>,
+        kept: &mut Option<Kept>,
+    ) -> Result<Restarted, Refused> {
         let before = |check| Refused {
             check,
             recovery: None,
@@ -564,6 +617,8 @@ impl<'a> Takeover<'a> {
             own,
             volume.value().pinned_attach(self.restart.holder.host, own),
         );
+        // LAYOUT-ADMITTED: the layout step 1 admitted, which every later volume read is held to.
+        let layout = volume.value().layout;
         // `vet` judges the shard read the compare-and-swap conditions on.
         vet(client, volume.value(), shard.value())
             .map_err(|reason| before(Check::Unvetted(reason)))?;
@@ -577,6 +632,10 @@ impl<'a> Takeover<'a> {
                 check: Check::TakeOver(error),
             })?;
         let committed = *taken.committed().value();
+        *kept = Some(Kept {
+            record: committed,
+            layout,
+        });
         let session = Session::activate(taken)
             .expect("step 1 refused an exhausted generation or attempt counter");
         let refuse = |check| Refused {
@@ -605,7 +664,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::FirstReport(failed)))?;
         let report = parse(self.restart.limits, &first, &mut entries)
             .map_err(|refusal| refuse(Check::Unparsed(refusal)))?;
-        let volume = (self.reread(client, pin, shard.value(), mark)).map_err(refuse)?;
+        let volume = (self.reread(client, pin, shard.value(), (mark, &layout))).map_err(refuse)?;
         let admitted: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let preempt = LineagePreempt::resolve(
             &report,
@@ -629,7 +688,7 @@ impl<'a> Takeover<'a> {
             .map_err(|failed| refuse(Check::SecondReport(failed)))?;
         let report = parse(self.restart.limits, &second, &mut entries)
             .map_err(|refusal| refuse(Check::SecondUnparsed(refusal)))?;
-        let volume = (self.reread(client, pin, shard.value(), mark)).map_err(refuse)?;
+        let volume = (self.reread(client, pin, shard.value(), (mark, &layout))).map_err(refuse)?;
         let recorded: Vec<Pair> = volume.value().admitted(report.entries).copied().collect();
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
@@ -775,16 +834,20 @@ impl<'a> Takeover<'a> {
 
     /// READ-ORDER-ADMISSION: a Report is judged against a volume record read after it, which must pass the volume
     /// checks and still enroll the own pair under an entry that binds the holder's instance or none.
+    /// LAYOUT-ADMITTED: ahead of those checks the record is held to `admitted`, the layout step 1 admitted, and
+    /// one of another layout refuses `Records` of `StoreError::Successor`.
     fn reread<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         (own, attach): (Pair, Option<u32>),
         shard: &ShardRecord,
-        mark: (u32, InstanceId),
+        (mark, admitted): ((u32, InstanceId), &Layout),
     ) -> Result<Read<VolumeRecord>, Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.restart.holder.volume))
             .map_err(Check::Records)?;
+        keeps_layout(volume.value(), admitted)
+            .map_err(|rule| Check::Records(StoreError::Successor(rule)))?;
         self.judge(shard, volume.value(), Some((own, attach)))?;
         let reread = self.fenced(volume.value());
         #[cfg(test)]
@@ -797,14 +860,17 @@ impl<'a> Takeover<'a> {
     }
 }
 
+/// The checks step 1 and the final shard read make of a record the takeover could not complete on: the journal's
+/// limit, then the restart's two checks of such a record in their order (`restart::record_fits`), the named
+/// checkpoint against `layout` and the page cap, each under this sequence's own reason.
 fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
+    use crate::failover::restart::Check as Unfit;
     record.within_limit().map_err(Check::PastLimit)?;
-    if !layout_holds(record, layout) {
-        return Err(Check::Named);
-    }
-    Fencing::page_bytes(record)
-        .map(drop)
-        .map_err(|refusal| Check::Coverage(FenceRefused::Fencing(refusal)))
+    record_fits(record, layout).map_err(|unfit| match unfit {
+        Unfit::Coverage(refused) => Check::Coverage(refused),
+        // `record_fits` refuses by the named checkpoint's check or by the page cap's, and by no other.
+        _ => Check::Named,
+    })
 }
 
 #[cfg(test)]

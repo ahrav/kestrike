@@ -1855,6 +1855,16 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             held.clone(),
         ),
         (Check::Unfenced, None, Some(at), held.clone()),
+        // LAYOUT-ADMITTED: a volume reread of another layout than step 1 admitted is no failed read. It holds,
+        // where the failed read of the first row reruns.
+        (
+            Check::Records(StoreError::Successor(
+                crate::failover::records::SuccessorRule::Layout,
+            )),
+            None,
+            Some(at),
+            held.clone(),
+        ),
         (
             Check::Coverage(FenceRefused::Unresolved { page: 0 }),
             None,

@@ -105,6 +105,27 @@
 //! - HOST-LOSS-KEEPS-VOLUME: a step-2 refusal other than a retained refusal, and the `Local::Unenrolled` or
 //!   `Local::Altered` refusal of the volume record reread at step 5 or 8, leave `flip` `None`, so a retained volume
 //!   stays active through host-local faults.
+//! - LAYOUT-ADMITTED: a sequence completes only under the layout that its first read of the volume record admitted.
+//!   The restart reads the volume record again behind each Report (`admit`) and, in the lineage arm, ahead of its
+//!   preempt (`attached`), and the takeover reads it again behind each of its Reports. Each of those reads is held
+//!   to the layout of the first one by one comparison
+//!   ([`keeps_layout`]), which stands directly behind the read, ahead of every other judgment of the record, of
+//!   every further store request and of every device command, and costs no store request of its own. A volume
+//!   record keeps its layout under every write of the product (`SuccessorRule::Layout`), so a reread of another
+//!   layout shows a write from outside it, and the tenure's checkpoint units and suffix blocks would take their
+//!   addresses from a layout that no check of this sequence judged the shard record's checkpoint against. The
+//!   restart turns such a reread down by the store's rule, `StoreError::Successor` of `SuccessorRule::Layout`, and
+//!   holds with no flip (DEVICE-FAILURE-HOLD): as [`Check::Records`] behind Report #1, ahead of the bump, with the
+//!   tenure step 1 read as the recovery hint and no write sent, and behind the self preempt's Report #2 with the
+//!   bumped tenure; in the lineage arm as [`Lineage::Reread`] ahead of the preempt and as [`Lineage::Confirm`] of
+//!   `Check::Records` behind Report #2, each with the bumped tenure. No page is fenced and no warm source is read.
+//!   A turn-down leaves the caller the layout it admitted and the record its own write committed: `admit`
+//!   replaces the caller's volume record only with a reread that kept the layout, and [`Restart::run_kept`]
+//!   returns both beside the refusal ([`Kept`]), so that the caller can keep them for the starts that follow.
+//!   The comparison reaches one run,
+//!   as the comparison of LAST-READ-JUDGED does: the next start is not held yet. Its first read of the volume
+//!   record admits the replaced layout by the floor alone, and it completes under that layout where the layout
+//!   holds the checkpoint the shard record names.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
@@ -381,7 +402,9 @@ pub enum Local {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     /// A volume or shard read in `records`, or the volume reread in `admit` outside the lineage arm's Report #2,
-    /// failed.
+    /// failed. The same reread also refuses so, with `StoreError::Successor` of `SuccessorRule::Layout`, a volume
+    /// record whose layout is not the one step 1 admitted (LAYOUT-ADMITTED). That one refusal holds with the
+    /// tenure the Report was taken under as its recovery hint; every other one requests nothing and carries none.
     Records(StoreError),
     /// The step-1 shard record names another owner or another active volume, or in `admit` a `ForeignHolder`
     /// refusal's `superseded`, checked against the reread volume record before the reread's step-1 and enrollment
@@ -520,7 +543,9 @@ pub enum Lineage {
     Superseded,
     /// A shard reread of the arm, before the preempt or after Report #2, failed; or the reread after Report #2
     /// returned a record that breaks a successor rule other than the tenure's against the record the bump
-    /// committed, which `StoreError::Successor` names (LAST-READ-JUDGED).
+    /// committed, which `StoreError::Successor` names (LAST-READ-JUDGED). The arm's volume reread ahead of the
+    /// preempt refuses so as well, a failed read and, with `StoreError::Successor` of `SuccessorRule::Layout`, a
+    /// record whose layout is not the one step 1 admitted (LAYOUT-ADMITTED).
     Reread(StoreError),
     /// The Preempt-and-Abort of the holder's key did not complete with success.
     Preempt(Failed),
@@ -706,6 +731,39 @@ impl Restart<'_> {
         local: &impl LocalSource,
         device: &mut D,
     ) -> Result<Restarted, Refused> {
+        self.run_kept(client, local, device).0
+    }
+
+    /// [`Restart::run`], with what a turn-down for the layout hands its caller for a keep.
+    ///
+    /// The second member is `Some` beside the turn-down of a volume record read again under another layout than
+    /// step 1 admitted (LAYOUT-ADMITTED): the [`Kept`] of that layout and of the record the bump committed, or
+    /// ahead of the bump of the record step 1 read. It is `None` beside every other refusal and beside a restart
+    /// that reached its fencing boundary.
+    pub(crate) fn run_kept<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+    ) -> (Result<Restarted, Refused>, Option<Kept>) {
+        let mut kept = None;
+        let ran = self.sequence(client, local, device, &mut kept);
+        let handed = match &ran {
+            Err(refused) if relaid(&refused.check) => kept,
+            _ => None,
+        };
+        (ran, handed)
+    }
+
+    /// The sequence of [`Restart::run`]. It leaves in `kept` the layout step 1 admitted with the record step 1
+    /// read, from Report #1 on, and with the record the bump committed once that write is acknowledged.
+    fn sequence<S: Store, L: WatermarkLog, D: Device>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut D,
+        kept: &mut Option<Kept>,
+    ) -> Result<Restarted, Refused> {
         #[cfg(test)]
         if tests::planted(tests::Plant::StartBeforeRecords) {
             let _ = device.start();
@@ -749,6 +807,10 @@ impl Restart<'_> {
         let Parsed { report, room } =
             parse_first(own, &first, self.limits, &self.bounds, &mut entries)
                 .map_err(|refusal| refuse(Check::NotHolding(refusal)))?;
+        *kept = Some(Kept {
+            record: *shard.value(),
+            layout: volume.layout,
+        });
         if room == Room::Above {
             return Err(refuse(self.above(
                 client,
@@ -817,6 +879,10 @@ impl Restart<'_> {
             .map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
         let refuse = |check: Check| Refused::at(check, bumped_target);
         let committed = bumped.committed().clone();
+        *kept = Some(Kept {
+            record: *committed.value(),
+            layout: volume.layout,
+        });
         let session = Session::activate(bumped)
             .expect("step 1 refused an exhausted generation or attempt counter");
         debug_assert_eq!(session.target(), bumped_target);
@@ -843,7 +909,7 @@ impl Restart<'_> {
                 if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
                     self.current(client, &session).map_err(refuse)?;
                 }
-                self.attached(client, pin).map_err(refuse)?;
+                self.attached(client, pin, &volume.layout).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
                     .preempt_lineage(preempt)
@@ -933,15 +999,20 @@ impl Restart<'_> {
     /// behind the arm's bump, so that refusal holds as every refusal there but a deposition does
     /// (DEVICE-FAILURE-HOLD): it is [`Lineage::Confirm`] of `Check::Volume(Trigger::VolumeState)`, the form a
     /// volume trigger of Report #2's reread takes in the arm, with no flip and the bumped target as the recovery
-    /// hint. A name that lands behind this read is read at Report #2's reread, behind the preempt.
+    /// hint. A name that lands behind this read is read at Report #2's reread, behind the preempt. Ahead of both
+    /// judgments the read is held to `admitted`, the layout step 1 admitted (LAYOUT-ADMITTED): a record of another
+    /// layout refuses [`Lineage::Reread`] of `StoreError::Successor`, ahead of the preempt.
     fn attached<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         own: (Pair, Option<u32>),
+        admitted: &Layout,
     ) -> Result<(), Check> {
         let volume = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
             .map_err(|error| Check::Lineage(Lineage::Reread(error)))?;
+        keeps_layout(volume.value(), admitted)
+            .map_err(|rule| Check::Lineage(Lineage::Reread(StoreError::Successor(rule))))?;
         if volume.value().shard != Some(self.shard) {
             let named = Check::Volume(Trigger::VolumeState);
             return Err(Check::Lineage(Lineage::Confirm(Box::new(named))));
@@ -1042,6 +1113,10 @@ impl Restart<'_> {
     /// that `unheld_among_recorded` accepts over the reread record's pairs refuses as `Unheld` (NO-HOLDER-HOLD).
     /// After a clean or refused Report, the reread record must pass step 1's checks. `Ok(None)` admits the own pair as
     /// the holder.
+    /// LAYOUT-ADMITTED: ahead of each of those judgments the reread is held to the layout of `volume` as the caller
+    /// gave it, which is the layout step 1 admitted. A reread of another layout refuses `Check::Records` of
+    /// `StoreError::Successor` and leaves `volume` as it was given, so the caller keeps the admitted layout
+    /// behind the turn-down; `admit` replaces `volume` only with a reread that kept the layout.
     fn admit<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -1080,11 +1155,12 @@ impl Restart<'_> {
             ) => Some(refusal),
             Err(refusal) => return Err(unparsed(refusal)),
         };
-        *volume = client
+        let reread = client
             .read::<VolumeRecord>(Key::Volume(self.holder.volume))
-            .map_err(Check::Records)?
-            .value()
-            .clone();
+            .map_err(Check::Records)?;
+        keeps_layout(reread.value(), &volume.layout)
+            .map_err(|rule| Check::Records(StoreError::Successor(rule)))?;
+        *volume = reread.into_value();
         match refusal {
             None if volume.ended(self.holder.host) => return Err(Check::Local(Local::Ended)),
             Some(NotSole::ForeignHolder) if self.superseded(client, report, volume, tenure) => {
@@ -1251,6 +1327,43 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
         return Err(SessionRefusal::AttemptsExhausted);
     }
     Ok(())
+}
+
+/// LAYOUT-ADMITTED: whether `read`, a volume record that a sequence read again behind its first read of it, carries
+/// `admitted`, the layout that first read admitted. The restart and the takeover each call it directly behind
+/// such a read and turn the sequence down with their own reason. It reads the two layouts alone and makes no
+/// store request.
+///
+/// # Errors
+///
+/// [`SuccessorRule::Layout`], the rule a write of the volume record is held to, for a `read` of another layout.
+pub(crate) fn keeps_layout(read: &VolumeRecord, admitted: &Layout) -> Result<(), SuccessorRule> {
+    match read.layout == *admitted {
+        true => Ok(()),
+        false => Err(SuccessorRule::Layout),
+    }
+}
+
+/// What a sequence hands its caller beside the turn-down of a volume record it read again under another layout
+/// (LAYOUT-ADMITTED), so that the caller can keep it for the starts that follow: the layout the sequence's first
+/// read of the volume record admitted, and the shard record the sequence's own acknowledged write committed, or
+/// ahead of that write the record step 1 read, which the store then still holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kept {
+    pub(crate) record: ShardRecord,
+    pub(crate) layout: Layout,
+}
+
+/// Whether `check` is the restart's turn-down of a volume record read again under another layout than step 1
+/// admitted: `Records` of the layout's rule behind a Report, the lineage arm's `Reread` of it ahead of the
+/// preempt, and the arm's `Confirm` of that `Records` behind Report #2.
+fn relaid(check: &Check) -> bool {
+    let layout = StoreError::Successor(SuccessorRule::Layout);
+    match check {
+        Check::Records(error) | Check::Lineage(Lineage::Reread(error)) => *error == layout,
+        Check::Lineage(Lineage::Confirm(inner)) => **inner == Check::Records(layout),
+        _ => false,
+    }
 }
 
 /// Whether `layout` can hold the checkpoint `shard` names: the slot lies below the layout's slots, the unit count
@@ -1424,7 +1537,8 @@ pub(crate) enum Disposition {
     Flip,
     /// DEVICE-FAILURE-HOLD: none of these refusals shows volume loss, so each keeps the retained volume with a
     /// recovery hint and no flip, a deposing status included (STATUS-IS-DEPOSITION). The rerun's Report #1 judges the
-    /// holder.
+    /// holder. A volume reread of another layout than step 1 admitted holds so as well (LAYOUT-ADMITTED), the one
+    /// `Check::Records` that does.
     Hold,
     /// HOST-LOSS-KEEPS-VOLUME: host-local state, a failed read, a deposition, or a step-1 record this host starts no
     /// tenure from (`E = 0`, a suffix-only history, a checkpoint the layout cannot hold) requests nothing and
@@ -1440,6 +1554,7 @@ pub(crate) fn disposition(check: &Check) -> Disposition {
         }
         Check::NotHolding(_)
         | Check::NotSole(_)
+        | Check::Records(StoreError::Successor(SuccessorRule::Layout))
         | Check::RecordedHolder
         | Check::Lineage(_)
         | Check::Unheld

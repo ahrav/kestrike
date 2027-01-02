@@ -702,6 +702,82 @@ fn a_lineage_restart_refuses_a_record_with_a_page_fewer_put_behind_its_bump() {
     );
 }
 
+/// The lineage arm completes only under the layout that its step 1 admitted. A writer outside the product
+/// replaces the volume record behind the arm's bump with one of a checkpoint slot more under the same units,
+/// which the layout's floor admits and no writer of the product writes (`SuccessorRule::Layout`). Row 0 replaces
+/// it once the arm's Register completes, so the arm's volume reread ahead of its preempt returns it: the arm
+/// refuses `Lineage::Reread` of `Successor(Layout)` and issues no preempt. Row 1 replaces it once the lineage
+/// preempt completes, so the reread behind Report #2 returns it: the arm refuses `Lineage::Confirm` of `Records`
+/// of `Successor(Layout)` with no further command. Both hold with no flip and the bumped tenure as the recovery
+/// hint, fence no coverage page, and hand the caller what a keep needs: the record the bump committed and the
+/// layout step 1 admitted.
+///
+/// A reread that judges the layout by its floor alone goes on, and the arm completes under the replaced layout.
+/// It fails the first assertion.
+#[test]
+fn a_lineage_restart_refuses_a_volume_record_of_another_layout_read_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::takeover::tests::rewrite_volume;
+    let another = StoreError::Successor(SuccessorRule::Layout);
+    let rows = [
+        (Check::Lineage(Lineage::Reread(another)), &UNLISTED[..5]),
+        (
+            Check::Lineage(Lineage::Confirm(Box::new(Check::Records(another)))),
+            &UNLISTED[..],
+        ),
+    ];
+    let runs = [true, false].map(|ahead| {
+        let store = seeded(shard_record(5), handed());
+        let mut card = predecessor_holds();
+        let stored = store.clone();
+        let relaid: super::tests::CardStep = Box::new(move |_| {
+            rewrite_volume(&stored, |volume| volume.layout.slots += 1);
+        });
+        if ahead {
+            card.after_register = Some(relaid);
+        } else {
+            card.after_lineage = Some(relaid);
+        }
+        let (result, kept) = restart().run_kept(&mut client(&store), &sample(), &mut card);
+        (result, kept, card, store)
+    });
+    let completed: Vec<usize> = (0..)
+        .zip(&runs)
+        .filter_map(|(at, (result, ..))| result.is_ok().then_some(at))
+        .collect();
+    assert!(
+        completed.is_empty(),
+        "the arm completed under a layout that step 1 did not admit, in rows {completed:?}"
+    );
+    for (at, ((check, log), (result, kept, card, store))) in rows.into_iter().zip(runs).enumerate()
+    {
+        let refused = result.expect_err("the reread's layout is not the one step 1 admitted");
+        let held = Refused {
+            check,
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        };
+        assert_eq!(refused, held, "row {at}");
+        let keep = Kept {
+            record: shard_record(6),
+            layout: handed().layout,
+        };
+        assert_eq!(
+            kept,
+            Some(keep),
+            "row {at}: the turn-down hands over the record the bump committed and the admitted layout"
+        );
+        assert_eq!(card.log, log, "row {at}: no command follows the reread");
+        assert_eq!(card.preempted.len(), at, "row {at}: the preempts issued");
+        assert_eq!(shard_now(&store), shard_record(6), "row {at}");
+        assert_eq!(
+            fences(&store),
+            [0, 0],
+            "row {at}: no coverage page is fenced"
+        );
+    }
+}
+
 /// A record that holds a suffix and names no checkpoint, at the arm's last read. The record that step 1 reads
 /// names no checkpoint and holds no suffix. A writer outside the product replaces the record once the lineage
 /// preempt completes, at the bumped tenure, with one that keeps every member, appends one suffix of the bumped
