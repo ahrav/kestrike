@@ -22,9 +22,12 @@ where the caller ends during the call; that it starts no process is not
 that ground, since a helper that already runs can write later. The trait
 cannot tell which implementation that is, so one that says nothing is
 refused. The refusal answers every call alike and ran nothing. A rerun
-under a new device name would repeat the link and address commands and
-meet it again, and a lookup that finds no device would put `Network` in
-the refusal's place. The type tells the refusal from a program's error,
+under a new device name would repeat the link and address commands and,
+where it still needs a route command, meet the refusal again; where
+another change has made the record's route stand by then, it needs no
+route command and succeeds. A lookup that finds no device would put
+`Network` in the refusal's place. The type tells the refusal from a
+program's error,
 whose kind can be `Unsupported` as well and which keeps its reruns.
 
 Effect on an existing implementor of `Kernel`: one that gave the method

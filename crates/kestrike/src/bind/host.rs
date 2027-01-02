@@ -118,6 +118,15 @@ pub trait Kernel {
     /// replay of the host makes its route read while one of them still
     /// writes.
     ///
+    /// The method needs of `program` that it keeps the file: the start
+    /// hands the file over and can hold no program to it, so the method
+    /// asks for a program that does not close its descriptor of `held`
+    /// ahead of its exit. A program that closed `held` and ran on would run without
+    /// the file, and a lock on it could end while that program still
+    /// writes. The program that writes a replay's routes keeps the lock's
+    /// file until it has exited, and a replay runs no other program
+    /// through this method.
+    ///
     /// An implementation says in a body of its own what its run does with
     /// `held`. One that starts a process starts the program holding `held`,
     /// as [`SysfsKernel`] does. One that starts its programs through
@@ -1264,10 +1273,13 @@ impl SysfsKernel {
     /// descriptor has. The start hands the file over at the exec and holds
     /// no program to it. The program that writes a replay's routes has to
     /// keep the file until it has exited, as [`Kernel::run_holding`]
-    /// states, and a replay starts no other program through this start. No
-    /// other process the caller starts takes the file where the caller's
-    /// own descriptor carries its close-on-exec flag, which the forked
-    /// child clears in its own table alone.
+    /// states, and a replay starts no other program through this start.
+    /// Where the caller's own descriptor carries its close-on-exec flag,
+    /// which the forked child clears in its own table alone, no other
+    /// process that the caller starts has the file behind its exec. The
+    /// flag closes a descriptor at an exec and at nothing else: a child
+    /// that the caller forks and that makes no exec holds the file until
+    /// it closes it or ends.
     ///
     /// `held` stands at descriptor 3 or above. The forked child puts the
     /// program's three standard streams at descriptors 0, 1 and 2 ahead of
@@ -1392,7 +1404,10 @@ impl Kernel for SysfsKernel {
 
     /// The program is started by [`spawn_holding`](Self::spawn_holding), so
     /// it inherits `held` across its exec, and a `held` at descriptor 0, 1
-    /// or 2 is refused with no program started.
+    /// or 2 is refused with no program started. The start holds no program
+    /// to the file: this method needs of `program` that it does not close
+    /// its descriptor of `held` ahead of its exit, as the trait's method
+    /// asks, and such a program keeps `held` open until it exits.
     fn run_holding(
         &self,
         program: &str,

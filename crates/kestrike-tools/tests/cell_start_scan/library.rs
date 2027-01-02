@@ -64,9 +64,12 @@ const LEFT: &[Row] = &[
          either; `stand_ins` of `interrupted_listing_tests.rs` starts through the first under \
          the guard, `Torn::start` and `Torn::start_arrays` of that file start through it in the \
          one-case child of each \
-         case that reads a listing again, and the two cases of `route_step_lock_tests.rs` that \
+         case that reads a listing again, `settled_answer` of that file starts a settled listing \
+         run through it and asks to stand in a one-case child, where each case that calls it \
+         runs alone, and the two cases of `route_step_lock_tests.rs` that \
          start through the second run in a one-case child, as does its case of the low \
-         descriptor numbers, which calls the second for a file at each of descriptors 0 to 3 \
+         descriptor numbers, which asks `SysfsKernel::run_holding`, and through it the second, \
+         for a file at each of descriptors 0 to 3 \
          and starts through it at 3. The namespace cases of \
          `network_tests.rs` reach it where a route is replayed, in the one-case child that \
          `spawn_namespace` starts. The ignored release case of `group_hardware_tests.rs` \
