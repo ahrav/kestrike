@@ -611,7 +611,21 @@ fn same_directory(one: &Path, other: &Path) -> io::Result<bool> {
 /// package's own root reaches. [`spliced_for`] reads a module file for the package of the
 /// root that a walk starts from.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
-    spliced_with(text, path, None, nested)
+    spliced_with(text, path, Build::Own, nested)
+}
+
+/// The build that a file with an include of a generated list is read for.
+pub(super) enum Build<'p> {
+    /// The build of the file's own package: the file is read as a root, or by a caller
+    /// that walks to it from none.
+    Own,
+    /// The build of the package at this directory, whose root a walk starts from and which
+    /// holds the file as a module, with the walk's answer on the file's own gate: whether
+    /// the inner attributes at the head of the file's text, which it is handed, take the
+    /// file out of that build. The question is asked where a check of this build would
+    /// refuse the file, and at no other time: a walk's gate hears of no file that the
+    /// checks pass.
+    Of(&'p Path, &'p mut dyn FnMut(&str) -> Result<bool, PathError>),
 }
 
 /// [`spliced`] for a module file at `path` that a walk reads for the build of `package`,
@@ -632,18 +646,28 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
 /// the file's own text answers for it where the file is the root. Below another root, of
 /// its own package too, the file is a module, and the root that compiles it can write
 /// `extern crate self as core;` beside a macro named `include`.
-pub(super) fn spliced_for(text: String, path: &Path, package: &Path) -> Result<String, PathError> {
-    spliced_with(text, path, Some(package), nested)
+///
+/// Those two refusals and the one of [`Generated::standard`] hold the file's own text to
+/// the build that compiles it. Where one of them would refuse the file, `left_out` is asked
+/// whether the file's own inner gate takes it out of the walk's build, and a file that is
+/// left out meets none of the three. Every other refusal of the splice stands for it. The
+/// errors of `left_out` are returned.
+pub(super) fn spliced_for(
+    text: String,
+    path: &Path,
+    package: &Path,
+    left_out: &mut dyn FnMut(&str) -> Result<bool, PathError>,
+) -> Result<String, PathError> {
+    spliced_with(text, path, Build::Of(package, left_out), nested)
 }
 
 /// `spliced_with` calls `groups` on the masked code at most once, when the first include stands
 /// in code and names the file's own list. `spliced_with` reuses those ranges to test whether
-/// each matching include is outermost. `compiled` is the package whose build the file is read
-/// for, where a walk names one.
+/// each matching include is outermost. `build` is the build the file is read for.
 fn spliced_with(
     text: String,
     path: &Path,
-    compiled: Option<&Path>,
+    build: Build<'_>,
     groups: impl FnOnce(&str) -> Vec<Range<usize>>,
 ) -> Result<String, PathError> {
     if !text.contains("OUT_DIR") {
@@ -679,31 +703,70 @@ fn spliced_with(
             gates.push(gated);
         }
     }
-    // Which package compiles the file is asked of the two directories, and of no spelling.
-    let foreign = || -> Result<Option<PathError>, PathError> {
-        let Some(other) = compiled else {
+    let (compiled, mut left_out) = match build {
+        Build::Own => (None, None),
+        Build::Of(package, asked) => (Some(package), Some(asked)),
+    };
+    // The first refusal of the checks that hold the file's own text to the build that
+    // compiles it. Which package that is, is asked of the two directories and of no
+    // spelling. With `listed`, for a call that the splice takes: the crate's root alone
+    // can give `core` to another crate, and a file that a walk reads as a module is no
+    // root, so its own text says nothing of the root that compiles it; and the names of
+    // the call are the standard library's as far as the file's text says.
+    let unheld = |listed: bool| -> Result<Option<PathError>, PathError> {
+        if let Some(other) = compiled {
+            let same =
+                same_directory(other, package).map_err(|error| PathError::new(path, error))?;
+            if !same {
+                let reason = format!(
+                    "the file includes the module list of {}, which the build script of its \
+                     own package writes, and the lookup reads it for the build of another \
+                     package, at {}, whose script writes the list that build includes",
+                    generated.directory,
+                    other.display()
+                );
+                return Ok(Some(refused(path, reason)));
+            }
+            if listed && generated.call.starts_with("::core") {
+                let reason = format!(
+                    "the file includes the module list of {} by a call of `::core`, which \
+                     its own text holds to the standard library's where the file is its \
+                     target's root, and the lookup reads it as a module of another root, \
+                     which can give the name `core` to another crate",
+                    generated.directory
+                );
+                return Ok(Some(refused(path, reason)));
+            }
+        }
+        if !listed {
             return Ok(None);
+        }
+        let named = generated.standard(&text, &masked, &calls, &groups, path);
+        Ok(named.err())
+    };
+    // A file that its own gate takes out of the walk's build meets none of those checks:
+    // the gate is asked here, where one of them would refuse the file, and not before.
+    let mut held = |refusal: Option<PathError>| -> Result<(), PathError> {
+        let Some(refusal) = refusal else {
+            return Ok(());
         };
-        let same = same_directory(other, package).map_err(|error| PathError::new(path, error))?;
-        Ok((!same).then(|| {
-            let reason = format!(
-                "the file includes the module list of {}, which the build script of its own \
-                 package writes, and the lookup reads it for the build of another package, \
-                 at {}, whose script writes the list that build includes",
-                generated.directory,
-                other.display()
-            );
-            refused(path, reason)
-        }))
+        let out = match &mut left_out {
+            Some(asked) => asked(&text)?,
+            None => false,
+        };
+        match out {
+            true => Ok(()),
+            false => Err(refusal),
+        }
     };
     if !includer.written {
         // The path does not write the file's place in its package, so the file stays as
         // written, as it did before the packages were compared as directories. A call of
         // the list in it is refused for the root of another package all the same.
-        if calls.is_empty() {
-            return Ok(text);
+        if !calls.is_empty() {
+            held(unheld(false)?)?;
         }
-        return foreign()?.map_or(Ok(text), Err);
+        return Ok(text);
     }
     let mut spliced = String::new();
     let mut kept = 0;
@@ -724,23 +787,7 @@ fn spliced_with(
         let declarations = match &declared {
             Some(declarations) => declarations,
             None => {
-                if let Some(refusal) = foreign()? {
-                    return Err(refusal);
-                }
-                // The crate's root alone can give `core` to another crate, and a file that
-                // a walk reads as a module is no root: its own text says nothing of the
-                // root that compiles it.
-                if compiled.is_some() && generated.call.starts_with("::core") {
-                    let reason = format!(
-                        "the file includes the module list of {} by a call of `::core`, \
-                         which its own text holds to the standard library's where the file \
-                         is its target's root, and the lookup reads it as a module of \
-                         another root, which can give the name `core` to another crate",
-                        generated.directory
-                    );
-                    return Err(refused(path, reason));
-                }
-                generated.standard(&text, &masked, &calls, &groups, path)?;
+                held(unheld(true)?)?;
                 generated.supplied(package, path)?;
                 let mut written = generated.declarations(package, path, LIMIT)?;
                 // The include's own line feed ends the last declaration.

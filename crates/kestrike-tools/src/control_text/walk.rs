@@ -511,6 +511,26 @@ fn counted(total: &mut u64, bytes: usize, path: &Path) -> Result<(), PathError> 
     Err(too_large(path, words))
 }
 
+/// Whether the walk's build leaves the module file at `file` out by the file's own inner
+/// gate: the inner attributes at the head of `text`, the file's text, weighed by `gate`. The
+/// splice of a generated list asks this where a check that holds an including file's text
+/// to the walk's build would refuse the file, and at no other time, so the gate hears of no
+/// file that those checks pass, and of each other file where the scope's own weighing asks
+/// it. A gate with no answer leaves the file in: the check refuses it.
+///
+/// # Errors
+///
+/// The error of [`Declared::inner`] with `file`.
+fn left_out(
+    declared: &mut Declared,
+    text: &str,
+    file: &Path,
+    gate: &mut Gate<'_>,
+) -> Result<bool, PathError> {
+    let inner = declared.inner(text, file)?;
+    Ok(!inner.is_empty() && gate(&inner) == Some(false))
+}
+
 /// The file a walk reads a module from: `file`, the regular file it opened at `target`,
 /// which a walk that holds its checkout's top as `within` holds to that top by the
 /// descriptor itself ([`in_checkout`]), once for the holder of `declared`
@@ -679,6 +699,9 @@ type Reached = Vec<(Option<String>, PathBuf)>;
 /// [`Input::Root`], the walk splices the sibling includes of an inline module of the root's
 /// own text once those gates have selected the module, and no sooner: the sibling of a
 /// module the build leaves out, or that the id's way does not enter, is not opened.
+/// A module file's own inner gate is weighed ahead of its scope as well, where a check that
+/// holds an including file of a tools package to the walk's build would refuse the file
+/// ([`left_out`]): a file that the build leaves out meets none of those checks.
 ///
 /// Module file bytes, selected inline module bytes, and splice growth share one [`LIMIT`] byte
 /// budget ([`counted`]).
@@ -762,7 +785,9 @@ fn walked(
                     continue;
                 };
                 let file = module_file(file, &target, within.as_deref(), declared)?;
-                let text = spliced_for(source_text(file, &target)?, &target, &package)?;
+                let text = source_text(file, &target)?;
+                let asked = &mut |raw: &str| left_out(declared, raw, &target, gate);
+                let text = spliced_for(text, &target, &package, asked)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -794,7 +819,9 @@ fn walked(
                     }
                 };
                 let file = module_file(file, &target, within.as_deref(), declared)?;
-                let text = spliced_for(source_text(file, &target)?, &target, &package)?;
+                let text = source_text(file, &target)?;
+                let asked = &mut |raw: &str| left_out(declared, raw, &target, gate);
+                let text = spliced_for(text, &target, &package, asked)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }

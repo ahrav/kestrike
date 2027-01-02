@@ -11,7 +11,8 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    GENERATED, KEYWORDS, LIMIT, Module, PROBED, includes_item, list_within, spliced, spliced_with,
+    Build, GENERATED, KEYWORDS, LIMIT, Module, PROBED, includes_item, list_within, spliced,
+    spliced_with,
 };
 use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
@@ -764,7 +765,7 @@ fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone()
             reads += 1;
             nested(masked)
         };
-        let read = spliced_with(text.to_owned(), &includer, None, groups).unwrap();
+        let read = spliced_with(text.to_owned(), &includer, Build::Own, groups).unwrap();
         (reads, read)
     };
     let passed = [
